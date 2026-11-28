@@ -66,9 +66,10 @@ export function SetUpClient({
       live = false;
     };
   }, [of.skillId, of.ready]);
-  const state = useConnectorState(id ?? "", {
+  const connector = useConnectorState(id ?? "", {
     query: { select: (r) => r, enabled: !!id },
-  }).data;
+  });
+  const state = connector.data;
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [busy, setBusy] = useState(false);
@@ -125,7 +126,24 @@ export function SetUpClient({
 
       <p className="mt-4 text-meta text-dim">Its redirect address has to be exactly this:</p>
       <p className="mt-1 select-all break-all rounded-lg bg-sunk px-3 py-2 font-mono text-meta text-bone">
-        {state?.redirectUri ?? "…"}
+        {/* **A line where the address is going to be, on the first load
+            only.** It was a literal "…". A refetch keeps the address it has,
+            so this never replaces one somebody is copying; and a read that
+            failed says so rather than breathing forever. Inline, so the box
+            is one line tall either way. The scopes below cannot be held a
+            place for: whether a connector has any is only known once this
+            answers. */}
+        {state ? (
+          state.redirectUri
+        ) : connector.isError ? (
+          <span className="text-brick">{why(connector.error)}</span>
+        ) : (
+          <span
+            className="settling inline-block h-2.5 w-[46ch] max-w-full align-middle"
+            role="status"
+            aria-label="Loading the redirect address"
+          />
+        )}
       </p>
 
       {/* The consent screen has to carry these, or the authorization is
