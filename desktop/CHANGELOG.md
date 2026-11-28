@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.39.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.38.0...desktop-v0.39.0) (2026-11-28)
+
+
+### Features
+
+* **desktop:** change your own email on the Account page in a browser ([0d785e2](https://github.com/firetower-cloud/firetower/commit/0d785e23e27f794bdfb5a49c4721f60156fa86ac))
+* **desktop:** one "+" in both composers, for a file and the skills ([d8798f8](https://github.com/firetower-cloud/firetower/commit/d8798f8162c85486334d6a44f5ae629e4b5df64d))
+* **desktop:** the home opens on one of five lines, centred ([a4ce084](https://github.com/firetower-cloud/firetower/commit/a4ce08414004163b73242a00a5a213134ff30cd7))
+
+
+### Bug Fixes
+
+* **desktop:** change your password on the Account page in a browser ([7b601de](https://github.com/firetower-cloud/firetower/commit/7b601de53743986e285c3c2454cfd04e5bb336c3))
+* **desktop:** Organisation sits at the foot of the rail, just above the avatar ([cadcf91](https://github.com/firetower-cloud/firetower/commit/cadcf911a78b810659821d4a52d393980bd23766))
+* **desktop:** People, Teams and Directories drop their explainer notes ([f4edbbf](https://github.com/firetower-cloud/firetower/commit/f4edbbf5585eda8feda402f2e75b69cbd6c99771))
+* **desktop:** Schedules, Repositories, Git hosts and Machines drop their explainer notes ([cd7856c](https://github.com/firetower-cloud/firetower/commit/cd7856c4fd2161bc7d638f7a6783428eff09ee6b))
+* **desktop:** the Account page's password form is drawn the way the app draws forms ([9a13cdd](https://github.com/firetower-cloud/firetower/commit/9a13cddc5b4dbdf05b73d867483dd6a1192849f0))
+* **desktop:** the agent menu ends like the skills menu, and its rows are menu rows ([d942d4e](https://github.com/firetower-cloud/firetower/commit/d942d4e18d49b72afb5b3e4fa053b5fe7011d4b5))
+* **desktop:** the appearance switch is one row of three icons ([1106268](https://github.com/firetower-cloud/firetower/commit/11062684664174f334e5e8b29d885bee284418ac))
+* **desktop:** the composer's skills and agent menus drop their empty-state hints ([c0b9620](https://github.com/firetower-cloud/firetower/commit/c0b9620b0c7b39d4cb7fded6f3c55ca18bccda03))
+* **desktop:** the floating panel's top lines up with the sheet's in a tab ([86fc90a](https://github.com/firetower-cloud/firetower/commit/86fc90a1570e359b631b730dbeb0074c5d5e4f89))
+* **desktop:** the main sheet stands off the top of a tab ([febbdf6](https://github.com/firetower-cloud/firetower/commit/febbdf6e0949e9b64baf662908551b8582de0d74))
+* **desktop:** the mic sits beside send in both composers, the same size and round ([e9d7e15](https://github.com/firetower-cloud/firetower/commit/e9d7e15920534beab44711d071cfa1b8c22e4caa))
+* **desktop:** the rail and the panel's name clear the top of a tab ([e7931f9](https://github.com/firetower-cloud/firetower/commit/e7931f987c756c95d0a7d3281ed106bb51341c0b))
+* **desktop:** the rail and the panel's name clear the top of a tab ([dad052b](https://github.com/firetower-cloud/firetower/commit/dad052bd0157d6c4ce873f29889a29bbfd8b53a4))
+* **desktop:** the rail previews a destination only while the panel is collapsed ([f585dfa](https://github.com/firetower-cloud/firetower/commit/f585dfa4df955fc25fe7dc656d9952d4a30f6c0f))
+* **desktop:** the rail sits 8px either side of its icons, and the sheet 8px from them ([118f074](https://github.com/firetower-cloud/firetower/commit/118f074278502e9907c66a2132d6a349df7a8eb2))
+* **desktop:** the rail's current destination is the hover's ground, not an inverted square ([bb25703](https://github.com/firetower-cloud/firetower/commit/bb257032388d4ce099390ac54699c743b4393fc8))
+* **desktop:** the Vault page drops its note about scopes ([11983ae](https://github.com/firetower-cloud/firetower/commit/11983aeece38157c673b9f93cbe456f31835c8b5))
+* **desktop:** the Workspaces panel drops its empty-state line ([8ae44a9](https://github.com/firetower-cloud/firetower/commit/8ae44a92d342c91144d96a42e79dbe8b94a996ee))
+
 ## [0.38.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.37.0...desktop-v0.38.0) (2026-11-28)
 
 

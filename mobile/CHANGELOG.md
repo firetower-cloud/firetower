@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.22.0...mobile-v0.23.0) (2026-11-28)
+
+
+### Features
+
+* **desktop:** change your own email on the Account page in a browser ([0d785e2](https://github.com/firetower-cloud/firetower/commit/0d785e23e27f794bdfb5a49c4721f60156fa86ac))
+
 ## [0.22.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.21.0...mobile-v0.22.0) (2026-11-27)
 
 
