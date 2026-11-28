@@ -26,7 +26,7 @@
  * employee they are new is a screen they stop believing.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, LogOut } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import { useLogout } from "~/api/generated/auth/auth";
 import { dropCache, useBackendKey } from "~/backend";
 import { forget } from "~/servers";
@@ -65,17 +65,17 @@ export function ReplacePassword({ username, onForgot }: { username?: string; onF
             changes the answer to every question the app has already asked and
             cached as a refusal, and `Gate` then goes wherever is next: setup
             if the server still has some, the app otherwise. */}
-        <NewPassword serverId={key} temporary onChanged={() => void cache.invalidateQueries()} />
+        <NewPassword serverId={key} temporary door onChanged={() => void cache.invalidateQueries()} />
 
         <p className="alt">Everything of yours stays exactly where it is while you do.</p>
 
+        {/* The door's footer link, as `Connect` draws its own way out. */}
         <button
           type="button"
           disabled={leave.isPending}
           onClick={() => leave.mutate()}
-          className="btn quiet mx-auto mt-4 flex"
+          className="mx-auto mt-5 block text-meta text-mute transition-colors hover:text-dim"
         >
-          <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
           Sign out
         </button>
       </div>

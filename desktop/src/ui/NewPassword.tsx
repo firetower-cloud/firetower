@@ -23,6 +23,7 @@
  * can be refused (`updateToken`).
  */
 import { useState, type FormEvent } from "react";
+import { Loader2 } from "lucide-react";
 import { useChangePassword } from "~/api/generated/auth/auth";
 import { Button } from "~/components/ui";
 import { why } from "~/data";
@@ -45,11 +46,19 @@ export function holdTemporary(serverId: string, password: string) {
 export function NewPassword({
   serverId,
   temporary = false,
+  door = false,
   onChanged,
 }: {
   serverId: string;
   /** A password somebody else chose, being replaced before anything else. */
   temporary?: boolean;
+  /**
+   * Drawn on a door — a `.first` card, as `Connect` draws sign-in — so the
+   * submit is that screen's own action: the full-width primary `.go`, 12px
+   * under the last field, a spinner while it waits, and the trouble centred
+   * above it. On a page it stays the plain button beside its message.
+   */
+  door?: boolean;
   /** After the token has been swapped. */
   onChanged?: () => void;
 }) {
@@ -109,14 +118,46 @@ export function NewPassword({
     </label>
   );
 
-  return (
-    <form onSubmit={submit} className="form mt-[11px]">
+  const fields = (
+    <>
       {asking &&
         (temporary
           ? field("Temporary password", current, setCurrent, "current-password", "The one you were given")
           : field("Current password", current, setCurrent, "current-password", "Your current password"))}
       {field("New password", next, setNext, "new-password", "At least 5 characters")}
       {field("New password, again", again, setAgain, "new-password", "The same again")}
+    </>
+  );
+  const ready = !!current && !!next && !!again && !change.isPending;
+
+  /* The door's own action, exactly as `Connect` draws "Sign in". The fields
+     keep the form's rhythm; the button sits outside it so the gap above it
+     is `.go`'s 12px, as it is under the sign-in fields. */
+  if (door) {
+    return (
+      <form onSubmit={submit} className="mt-[11px]">
+        <div className="form !mt-0">{fields}</div>
+        {trouble && (
+          <p role="alert" className="mt-2.5 text-center text-meta text-brick">
+            {trouble}
+          </p>
+        )}
+        <button type="submit" disabled={!ready} className="btn primary go">
+          {change.isPending ? (
+            <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+          ) : temporary ? (
+            "Choose this password"
+          ) : (
+            "Change password"
+          )}
+        </button>
+      </form>
+    );
+  }
+
+  return (
+    <form onSubmit={submit} className="form mt-[11px]">
+      {fields}
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={!current || !next || !again || change.isPending}>
           {change.isPending ? "Changing…" : temporary ? "Choose this password" : "Change password"}
