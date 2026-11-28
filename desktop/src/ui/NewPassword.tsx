@@ -23,9 +23,9 @@
  * can be refused (`updateToken`).
  */
 import { useState, type FormEvent } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Lock } from "lucide-react";
 import { useChangePassword } from "~/api/generated/auth/auth";
-import { Button } from "~/components/ui";
+import { Button, Icon } from "~/components/ui";
 import { why } from "~/data";
 import { updateToken } from "~/servers";
 
@@ -130,13 +130,39 @@ export function NewPassword({
   );
   const ready = !!current && !!next && !!again && !change.isPending;
 
-  /* The door's own action, exactly as `Connect` draws "Sign in". The fields
-     keep the form's rhythm; the button sits outside it so the gap above it
-     is `.go`'s 12px, as it is under the sign-in fields. */
+  /* **The door's own fields and action, exactly as `Connect` draws sign-in**:
+     `.in` with a lock in front of a bare input, the name in the placeholder,
+     22px above the first, 10px between, and the full-width `.go` 12px under
+     the last. Same sizes as the "Who are you here?" fields, because they are
+     those fields. */
   if (door) {
+    const doorField = (
+      name: string,
+      value: string,
+      set: (v: string) => void,
+      autoComplete: string,
+      first: boolean,
+    ) => (
+      <label className={`in ${first ? "" : "!mt-2.5"}`}>
+        <Icon of={Lock} size={16} className="shrink-0 text-mute" />
+        <input
+          type="password"
+          value={value}
+          onChange={(e) => set(e.target.value)}
+          placeholder={name}
+          aria-label={name}
+          autoComplete={autoComplete}
+          spellCheck={false}
+          className="bg-transparent placeholder:text-mute focus:outline-none"
+        />
+      </label>
+    );
     return (
-      <form onSubmit={submit} className="mt-[11px]">
-        <div className="form !mt-0">{fields}</div>
+      <form onSubmit={submit}>
+        {asking &&
+          doorField(temporary ? "Temporary password" : "Current password", current, setCurrent, "current-password", true)}
+        {doorField("New password", next, setNext, "new-password", !asking)}
+        {doorField("New password, again", again, setAgain, "new-password", false)}
         {trouble && (
           <p role="alert" className="mt-2.5 text-center text-meta text-brick">
             {trouble}

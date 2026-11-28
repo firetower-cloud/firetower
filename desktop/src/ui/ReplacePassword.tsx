@@ -67,9 +67,7 @@ export function ReplacePassword({ username, onForgot }: { username?: string; onF
             if the server still has some, the app otherwise. */}
         <NewPassword serverId={key} temporary door onChanged={() => void cache.invalidateQueries()} />
 
-        <p className="alt">Everything of yours stays exactly where it is while you do.</p>
-
-        {/* The door's footer link, as `Connect` draws its own way out. */}
+        {/* The door's footer link, where `Connect` draws its own way out. */}
         <button
           type="button"
           disabled={leave.isPending}
