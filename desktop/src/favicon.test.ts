@@ -18,6 +18,7 @@ import { describe, expect, it } from "vitest";
 
 const shell = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const iconPath = new URL("../public/favicon.svg", import.meta.url);
+const fallbackPath = new URL("../public/favicon.ico", import.meta.url);
 
 describe("the application's shell", () => {
   it("declares the mark as its icon", () => {
@@ -26,15 +27,21 @@ describe("the application's shell", () => {
     expect(shell).toContain('type="image/svg+xml"');
   });
 
-  /* The browsers that will not take an SVG icon ask for this name instead.
-     It is deliberately not in this bundle: `/favicon.ico` resolves out of the
-     administration bundle, and a copy here would be the same name in both —
-     which `the_bundles_claim_no_name_in_common` in crates/ft-server/src/web.rs
-     refuses, and rightly, since two files answering one name means whichever
-     is looked up first wins silently. */
-  it("names a fallback for browsers that refuse an SVG", () => {
+  /* The browsers that will not take an SVG icon ask for this name instead,
+     and most ask for it unprompted whatever the shell declares. It used to be
+     shipped by the administration bundle, the only place that name could
+     exist while there were two; with that bundle deleted it is this one's, or
+     it is a 404 on every cold load. */
+  it("names a fallback for browsers that refuse an SVG, and ships it", () => {
     expect(shell).toContain('href="/favicon.ico"');
-    expect(existsSync(new URL("../public/favicon.ico", import.meta.url))).toBe(false);
+    expect(existsSync(fallbackPath)).toBe(true);
+  });
+
+  it("ships the fallback as a real icon file", () => {
+    /* `00 00 01 00`: the ICO header. Vite copies `public/` through without
+       reading it, so nothing else here would notice a file that is not one. */
+    const head = readFileSync(fallbackPath).subarray(0, 4);
+    expect([...head]).toEqual([0, 0, 1, 0]);
   });
 });
 
