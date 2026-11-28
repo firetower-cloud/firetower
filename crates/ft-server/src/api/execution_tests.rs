@@ -11802,7 +11802,9 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
         super::auth::change_email(
             State(state.clone()),
             Extension(as_ana.clone()),
-            Json(super::auth::NewEmail { email: email.into() }),
+            Json(super::auth::NewEmail {
+                email: email.into(),
+            }),
         )
     };
 
@@ -11814,9 +11816,19 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
     assert_eq!(bob.email.as_deref(), Some("bob@example.test"));
 
     let error = change("not an address").await.unwrap_err();
-    assert!(error.message.contains("does not look like an email address"), "{}", error.message);
+    assert!(
+        error
+            .message
+            .contains("does not look like an email address"),
+        "{}",
+        error.message
+    );
     let error = change("bob@example.test").await.unwrap_err();
-    assert!(error.message.contains("already somebody's"), "{}", error.message);
+    assert!(
+        error.message.contains("already somebody's"),
+        "{}",
+        error.message
+    );
 
     let ana = state.accounts.user_by_name("ana").await.unwrap().unwrap();
     assert_eq!(ana.email.as_deref(), Some("ana@elsewhere.test"));
