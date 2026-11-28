@@ -51,9 +51,11 @@ describe("the connect door's stages", () => {
 });
 
 describe("the way back to the address question", () => {
-  /* **One binding, four readers.** The count is the assertion: four screens
-     offer a way back, and if a fifth is added with its own `setStage` the
-     `fixed` case stops holding for it and nothing else would notice. */
+  /* **One binding, three readers.** The count is the assertion: three screens
+     offer a way back, and if a fourth is added with its own `setStage` the
+     `fixed` case stops holding for it and nothing else would notice. There
+     were four until the temporary-password screen left this flow: a temporary
+     password now signs in like any other, and the app replaces it. */
   it("is set in exactly one place", () => {
     const sets = [...source.matchAll(/setStage\(\{\s*at:\s*"where"\s*\}\)/g)].length;
     expect(sets).toBe(1);
@@ -61,7 +63,7 @@ describe("the way back to the address question", () => {
 
   it("is what every screen that offers one is handed", () => {
     const handed = [...source.matchAll(/onBack=\{back\}/g)].length;
-    expect(handed).toBe(4);
+    expect(handed).toBe(3);
     // And nothing bypasses it with a literal of its own.
     expect(source).not.toMatch(/onBack=\{\(\) =>/);
   });
@@ -77,7 +79,6 @@ describe("the way back to the address question", () => {
      wired to `undefined`, which would look like a control and do nothing. */
   it("is drawn only where it exists", () => {
     expect([...source.matchAll(/\{onBack && /g)].length).toBe(3);
-    expect(source).toContain('backLabel={back ? "Use a different address" : undefined}');
   });
 });
 

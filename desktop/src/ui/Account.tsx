@@ -5,18 +5,14 @@
  * stored user can be stale, and whether a password still has to be replaced is
  * a fact about the server, not about this client.
  *
- * **An email and a password form in a tab, and neither in the app.** The
- * installed app sends
- * you to the control plane's own interface, which is one address it already
- * knows and is never a version behind the server, as an app can be. A page in
- * a tab *is* that interface, served by the same server, so sending it
- * elsewhere was sending somebody to where they already were. It carries the
- * form itself: current, new, again, as `web/components/Account.tsx` does.
- * The server answers a change with a fresh token and ends every other
- * session, this one included, so the token is swapped before anything else
- * can be refused (`updateToken`).
+ * **A password form in both shells, and an email form in a tab.** The
+ * password is `NewPassword`, the same form the forced-replacement screen
+ * draws. The installed app used to send you to the old administration site
+ * for it instead, on the reasoning that the site is never a version behind the
+ * server; but `POST /auth/password` is as old as the app, so there was never a
+ * version to be behind.
  *
- * The email form is the tab's only for a second reason: `PUT /auth/email`
+ * The email form is the tab's only for that very reason: `PUT /auth/email`
  * is newer than the apps already installed, and an app can be talking to a
  * server that does not have it yet. A page is always served by its own
  * server, so it always does.
@@ -32,15 +28,14 @@
  */
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, KeyRound, LogOut, Trash2 } from "lucide-react";
-import { getMeQueryKey, useChangeEmail, useChangePassword, useLogout, useMe } from "~/api/generated/auth/auth";
+import { KeyRound, LogOut, Trash2 } from "lucide-react";
+import { getMeQueryKey, useChangeEmail, useLogout, useMe } from "~/api/generated/auth/auth";
 import { Button } from "~/components/ui";
 import { useBackendKey, dropCache } from "~/backend";
 import { installedApp } from "~/installed-app";
-import { forget, servers, updateToken } from "~/servers";
+import { forget, servers } from "~/servers";
 import { navigate } from "~/shims/next-navigation";
-import { openExternal } from "~/open";
-import { passwordPage } from "~/ui/ReplacePassword";
+import { NewPassword } from "~/ui/NewPassword";
 import type { Backend } from "~/fleet";
 
 import { why } from "~/data";
@@ -62,19 +57,11 @@ export function Account({ backend, onForgot }: { backend: Backend; onForgot: () 
   });
 
   /* Dropping a Firetower is only meaningful where there can be another one.
-     Read once: the password section and the sign-in row both ask it. */
+     Read once: the email section and the sign-in row both ask it. */
   const canForget = installedApp();
   const user = me.data?.user;
   const org = me.data?.organization;
   const stored = servers().find((s) => s.serverId === key);
-  // Parsed before it is offered: a URL written by an older build, or edited by
-  // hand in `localStorage`, should not produce a button that goes nowhere.
-  let origin = backend.url;
-  try {
-    origin = new URL(backend.url).origin;
-  } catch {
-    /* keep it as stored; the button is still better than no way out */
-  }
 
   /** The one-letter monogram, from whatever name there is. */
   const mark = (user?.username ?? backend.user ?? "?")
@@ -113,8 +100,8 @@ export function Account({ backend, onForgot }: { backend: Backend; onForgot: () 
           <div className="warnbar">
             <span className="g"><KeyRound className="h-4 w-4" strokeWidth={1.75} /></span>
             <p>
-              <b>This password has to be replaced before anything else here will work.</b>{" "}
-              {canForget ? "Open the control plane below and choose your own." : "Choose your own below."}
+              <b>This password has to be replaced before anything else here will work.</b> Choose your own
+              below.
             </p>
           </div>
         )}
@@ -132,22 +119,6 @@ export function Account({ backend, onForgot }: { backend: Backend; onForgot: () 
           </p>
         )}
 
-        {/* The address this client reached the server on, which is the one proven
-            to work from here — not a value the server reports about itself.
-
-            **Through `passwordPage`, not the bare origin.** This is the second
-            half of the defect `42b3bfad` fixed on the other screen and only
-            there: serving the application at `/` took that path off the
-            administration site, so this button opened the very app it was
-            pressed in — a control that looks like a way out and is a way back
-            to where you already are. There were exactly two screens that send
-            somebody to this Firetower's own web interface, and the rule they
-            both go through now lives in `ReplacePassword.tsx` beside the
-            reasoning for it. `replace-password.test.ts` pins both.
-
-            **The app's only.** In a tab this page is already the control
-            plane's own interface, so the form is drawn here instead; see the
-            top of this file. */}
         {/* Above the password: it is the one of the two that is about how
             you are reached rather than how you get in. The tab's only — see
             the top of this file. */}
@@ -159,27 +130,12 @@ export function Account({ backend, onForgot }: { backend: Backend; onForgot: () 
           </section>
         )}
 
+        {/* Both shells: the form is `NewPassword`, and it used to be a button
+            out to the old administration site in the app. */}
         <section className="lsec">
           <h2>Password</h2>
-          {canForget ? (
-            <>
-              <p className="note">
-                Your account and your password are managed on the Firetower control plane — one address this app
-                already knows, and never a version behind the server.
-              </p>
-              <div className="card1">
-                <button onClick={() => void openExternal(passwordPage(origin))} className="btn plain">
-                  Open {origin.replace(/^https?:\/\//, "")}
-                  <ExternalLink className="h-3 w-3" strokeWidth={1.75} />
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <p className="note">Changing it signs every other browser and app out.</p>
-              <NewPassword serverId={key} />
-            </>
-          )}
+          <p className="note">Changing it signs every other browser and app out.</p>
+          <NewPassword serverId={key} />
         </section>
 
         {/* **The way out, and nothing said around it.** It had a heading,
@@ -221,89 +177,6 @@ export function Account({ backend, onForgot }: { backend: Backend; onForgot: () 
         </section>
       </div>
     </div>
-  );
-}
-
-/**
- * Current, new, again — the form `web/components/Account.tsx` carries, for a
- * page served by the control plane.
- *
- * **Drawn the way this app draws a form**, not the way the web site does:
- * `.form` of `.fld` labels over `.box` fields, as the profile editor and the
- * invite sheet have them, on the sheet rather than in a `.card1`. The fields
- * are `--color-ground` and a card is `--color-raise`, two greys apart by a
- * shade, which is why the first draft's boxes read as switched off. The
- * button and its message are the Name row's in Deployment: a plain `Button`,
- * and an `aside1` that turns brick only for something that failed.
- *
- * The length rule is the server's and so is its sentence: it is checked
- * there, and a second copy here would be a second number to keep in step.
- * Only the one thing the server cannot see is checked before asking — that
- * the two new ones agree.
- */
-function NewPassword({ serverId }: { serverId: string }) {
-  const [current, setCurrent] = useState("");
-  const [next, setNext] = useState("");
-  const [again, setAgain] = useState("");
-  const [done, setDone] = useState(false);
-  const [trouble, setTrouble] = useState<string | null>(null);
-  /* The swap is the hook's own `onSuccess`, which runs before anything the
-     caller passes to `mutate`: the old token is dead the moment the server
-     answered, and every request until this runs is refused. */
-  const change = useChangePassword({ mutation: { onSuccess: ({ token }) => updateToken(serverId, token) } });
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!current || !next || change.isPending) return;
-    setDone(false);
-    setTrouble(null);
-    if (next !== again) return setTrouble("The two new passwords differ.");
-    change.mutate(
-      { data: { current, new: next } },
-      {
-        onSuccess: () => {
-          setCurrent("");
-          setNext("");
-          setAgain("");
-          setDone(true);
-        },
-        onError: (err) => setTrouble(why(err)),
-      },
-    );
-  };
-
-  const field = (label: string, value: string, set: (v: string) => void, autoComplete: string, placeholder: string) => (
-    <label className="fld">
-      <span>{label}</span>
-      <span className="box tight">
-        <input
-          type="password"
-          value={value}
-          onChange={(e) => set(e.target.value)}
-          autoComplete={autoComplete}
-          placeholder={placeholder}
-          spellCheck={false}
-        />
-      </span>
-    </label>
-  );
-
-  return (
-    <form onSubmit={submit} className="form mt-[11px]">
-      {field("Current password", current, setCurrent, "current-password", "Your current password")}
-      {field("New password", next, setNext, "new-password", "At least 5 characters")}
-      {field("New password, again", again, setAgain, "new-password", "The same again")}
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" disabled={!current || !next || !again || change.isPending}>
-          {change.isPending ? "Changing…" : "Change password"}
-        </Button>
-        {trouble ? (
-          <span role="alert" className="aside1 !text-brick">{trouble}</span>
-        ) : (
-          done && <span className="aside1">Password changed.</span>
-        )}
-      </div>
-    </form>
   );
 }
 

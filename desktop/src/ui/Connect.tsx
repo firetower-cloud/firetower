@@ -19,7 +19,7 @@ import { markOf } from "~/fleet";
 import { Mark } from "~/ui/Mark";
 import { candidates, MIN_SERVER, packaged, reach, signIn, type Bootstrap } from "~/probe";
 import { remember } from "~/servers";
-import { ReplacePassword } from "~/ui/ReplacePassword";
+import { holdTemporary } from "~/ui/NewPassword";
 
 type Stage =
   | { at: "where" }
@@ -27,10 +27,6 @@ type Stage =
   | { at: "unreachable"; typed: string; detail: string }
   | { at: "refused"; typed: string; detail: string }
   | { at: "who"; url: string; boot: Bootstrap }
-  // The password was right and is temporary. A third question, after where and
-  // who: nothing is stored, because a server this Mac cannot yet use is not a
-  // server this Mac has been connected to.
-  | { at: "locked"; url: string; boot: Bootstrap; user: string }
   | { at: "joining" };
 
 export function Connect({
@@ -192,23 +188,17 @@ export function Connect({
           />
         )}
 
-        {stage.at === "locked" && (
-          <ReplacePassword
-            url={stage.url}
-            username={stage.user}
-            retryLabel="Sign in again"
-            onRetry={() => setStage({ at: "who", url: stage.url, boot: stage.boot })}
-            onBack={back}
-            backLabel={back ? "Use a different address" : undefined}
-          />
-        )}
-
         {stage.at === "who" && (
           <Who
             url={stage.url}
             boot={stage.boot}
             onBack={back}
-            onLocked={(user) => setStage({ at: "locked", url: stage.url, boot: stage.boot, user })}
+            /* **A temporary password signs in like any other.** The session
+               is kept and the app's `Gate` asks for a password of their own
+               before anything else — handed the one just typed, so it is not
+               asked for twice. It used to keep nothing and point at the old
+               administration site to do the replacing. */
+            onLocked={(password) => holdTemporary(stage.boot.serverId ?? stage.url, password)}
             onIn={(token, user) => {
               const serverId = stage.boot.serverId ?? stage.url;
               remember({
@@ -423,8 +413,9 @@ function Who({
   url: string;
   boot: Bootstrap;
   onIn: (token: string, user: string) => void;
-  /** The password was correct and has to be replaced before anything else. */
-  onLocked: (user: string) => void;
+  /** The password was correct and temporary: handed over, before `onIn`, for
+   *  the screen that replaces it. */
+  onLocked: (password: string) => void;
   /** Absent where the address is fixed: there is no different one to use. */
   onBack?: () => void;
 }) {
@@ -452,10 +443,8 @@ function Who({
     }
     // Not `setWrong`: the password was right. Saying so under the field they
     // just filled in would send them to look for a typo that is not there.
-    if (out.mustChangePassword) {
-      onLocked(out.user);
-      return;
-    }
+    // In they go, and `Gate` asks for one of their own first.
+    if (out.mustChangePassword) onLocked(password);
     onIn(out.token, out.user);
   };
 

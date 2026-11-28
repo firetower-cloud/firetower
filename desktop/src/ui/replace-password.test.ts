@@ -1,44 +1,25 @@
 /**
- * The button on the replace-a-password screen has to open a page that can
- * actually replace a password.
+ * A password is replaced in the app, and nothing in the app sends anybody to
+ * the old administration site to do it.
  *
- * It opened the bare root, and the bare root moved. Serving the application at
- * `/` took that path off the administration site, so the button opened the app
- * that had just explained it does not carry this screen — which drew the same
- * gate again, in the shell as well as in a browser. Nothing errored. Somebody
- * with a temporary password simply could not get in.
+ * **What this file used to pin, and why it now pins the opposite.** The
+ * replace-a-password screen was a button out to the control plane's own web
+ * interface, and that button broke twice: it opened the bare root, which had
+ * become the application and drew the same screen again; then `/login`, which
+ * sent a voluntary change straight back into the app. Both were caught here,
+ * as a rule (`passwordPage`) and a sweep over every screen that called it.
  *
- * So the target is pinned here rather than left to the next person who moves a
- * route to discover from a user who is locked out. Two halves, because the
- * defect had two: the path itself, and that both of this screen's buttons use
- * it — the one met at the door and the one met mid-session when an
- * administrator has reset a password under a running app.
- *
- * **And there were two screens, not one.** The first fix pinned this file and
- * left `Account.tsx` opening the bare origin, which is the same control with
- * the same destination and the same way of failing — a button that looks like
- * a way out of the app and lands you back inside it. Fixing one of two and
- * testing the one you fixed is how a defect survives its own regression test,
- * so the sweep below is over every screen rather than over this one.
- *
- * **The target moved once more, and for the same reason the sweep exists.**
- * It was `/login`, chosen by reasoning about the duress screen alone: signed
- * out and holding a temporary password, `/login` routes to `/setup` and the
- * password gets replaced. The other caller is the voluntary change, where
- * nothing is owed — so `/login` signed those people in and returned them to
- * the application, and the one form in the product that lets somebody change a
- * password they still know was unreachable from the only control that offers
- * it. `/account` is that form. Pinned below as the path, not merely as
- * "not the root", because "not the root" was satisfied by the target that
- * could not work.
+ * The form is in the app now — `NewPassword`, drawn by the forced screen and
+ * by the Account page in both shells — so the rule has no callers and is gone.
+ * What is worth keeping from that history is the sweep: the failure was always
+ * a control that *looks* like a way to a password form and lands somewhere
+ * else, so this asks every screen whether it still points at the old site's
+ * pages at all. The answer has to be none, because the site is going.
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { passwordPage } from "./ReplacePassword";
-
-const source = readFileSync(new URL("./ReplacePassword.tsx", import.meta.url), "utf8");
 
 /** Every `.ts`/`.tsx` under `src`, the walk `reuse.test.ts` established. */
 function sources(): { path: string; text: string }[] {
@@ -58,81 +39,61 @@ function sources(): { path: string; text: string }[] {
   return out;
 }
 
+const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+
 describe("where a password is replaced", () => {
-  it("is the form on the control plane, not a door in front of it", () => {
-    expect(passwordPage("https://ft.westlabs.dev")).toBe("https://ft.westlabs.dev/account");
-    expect(passwordPage("http://127.0.0.1:4400")).toBe("http://127.0.0.1:4400/account");
+  /* Both screens that replace a password draw the one form, and neither draws
+     a password field of its own — a second copy of the screen that decides
+     whether somebody can get in is the thing this file has always guarded. */
+  it("is the app's own form, on both screens that replace one", () => {
+    for (const file of ["./ReplacePassword.tsx", "./Account.tsx"]) {
+      const text = read(file);
+      expect(text, file).toMatch(/<NewPassword\b/);
+      expect(text, file).not.toMatch(/type="password"/);
+    }
+    // The forced screen asks for the temporary password, by that name.
+    expect(read("./ReplacePassword.tsx")).toMatch(/<NewPassword[^>]*\btemporary\b/);
   });
 
-  /* The second regression in its own words. `/login` is a sign-in screen and
-     sends you on by what the *server* says is outstanding, which for somebody
-     changing a password voluntarily is nothing — so it returns them to the
-     application. Only `/account` carries three password fields. */
-  it("is not the sign-in screen, which sends a voluntary change back to the app", () => {
-    const opened = passwordPage("https://ft.westlabs.dev");
-    expect(new URL(opened).pathname).not.toBe("/login");
-    expect(new URL(opened).pathname).not.toBe("/setup");
+  /* The Account page used to draw the form in a tab and a link out in the
+     app. Both shells get the form now; the email form alone is the tab's. */
+  it("is offered on the Account page whichever shell it is in", () => {
+    const account = read("./Account.tsx");
+    expect(account).not.toMatch(/canForget\s*\?\s*\(/);
+    expect(account).not.toContain("openExternal");
   });
 
-  /* The first regression in its own words. `/` and `/index.html` are the
-     application's; `/account` is the administration site's. */
-  it("is not the root, which is the application and would draw this screen again", () => {
-    const opened = passwordPage("https://ft.westlabs.dev");
-    expect(opened).not.toBe("https://ft.westlabs.dev");
-    expect(opened).not.toBe("https://ft.westlabs.dev/");
-    expect(opened).not.toBe("https://ft.westlabs.dev/index.html");
-    expect(new URL(opened).pathname).toBe("/account");
-  });
-
-  /* Asserted against the source, because reaching either button needs a
-     sign-in and these tests render to a string. The invariant is cheap and it
-     is the one that was broken: *both* ways out go through the same rule. */
-  it("is where both of this screen's buttons point", () => {
-    // Every call, however its argument is written, and then how many of them
-    // go through the rule. Counting only the correct shape would pass a file
-    // that had grown a third button straight back to the root.
-    const calls = [...source.matchAll(/openExternal\(/g)].length;
-    const routed = [...source.matchAll(/openExternal\(passwordPage\(origin\)\)/g)].length;
-    expect(calls).toBe(2);
-    expect(routed).toBe(calls);
+  /* The forced screen used to be a button out and a "try again" for after.
+     It replaces the password itself, so it opens nothing. */
+  it("sends nobody anywhere from the forced screen", () => {
+    expect(read("./ReplacePassword.tsx")).not.toContain("openExternal");
   });
 
   /**
-   * **The sweep, which is what would have caught the second screen.**
-   *
-   * `origin` is this app's name for *the Firetower this window is signed in
-   * to*, and since the renderer took `/` that address is the application
-   * itself. So handing it to `openExternal` is never right: whatever the
-   * caller wanted, it is a path on the control plane and not the root. Asked
-   * of every screen rather than of the two known ones, because the question
-   * is "is there a third" and a list of two cannot answer it.
+   * **The sweep.** No screen opens the old administration site's `/login`,
+   * `/setup` or `/account` — not through the deleted rule, not as a literal,
+   * not as a path glued to this Firetower's origin. In-app routes go through
+   * `navigate` and are not what this is about.
    */
+  it("never points at the old administration site's pages, on any screen", () => {
+    const offenders = sources()
+      .filter(
+        (f) =>
+          /passwordPage\(/.test(f.text) ||
+          /openExternal\([^)]*\/(account|login|setup)\b/.test(f.text) ||
+          /\$\{origin\}\/(account|login|setup)\b/.test(f.text),
+      )
+      .map((f) => f.path);
+    expect(offenders).toEqual([]);
+  });
+
+  /* Kept from before: `origin` is the Firetower this window is signed in to,
+     and that address is the application itself, so handing it to
+     `openExternal` is never right on any screen. */
   it("is never the bare origin, on any screen", () => {
     const offenders = sources()
       .filter((f) => /openExternal\(\s*origin\s*\)/.test(f.text))
       .map((f) => f.path);
     expect(offenders).toEqual([]);
-  });
-
-  /* The two screens that send somebody to this Firetower's own interface, by
-     name — so that a third arriving is a decision rather than an accident.
-     Every other `openExternal` in the app points at somewhere else entirely:
-     a pull request, an artifact, a provider's settings page, an agent's
-     device-code page. */
-  it("is reached through the one rule, from both of the screens that send you there", () => {
-    const sending = sources()
-      .filter((f) => /passwordPage\(/.test(f.text))
-      .map((f) => f.path)
-      .sort();
-    expect(sending).toEqual(["src/ui/Account.tsx", "src/ui/ReplacePassword.tsx"]);
-    const account = sources().find((f) => f.path === "src/ui/Account.tsx")!.text;
-    expect(account).toContain("openExternal(passwordPage(origin))");
-  });
-
-  it("still carries no password form of its own, which is the whole reason it sends you away", () => {
-    // The point of this screen is that the form lives in exactly one place.
-    // A password field appearing here would be the second copy its own
-    // documentation argues against.
-    expect(source).not.toMatch(/type="password"/);
   });
 });
