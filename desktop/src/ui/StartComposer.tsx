@@ -41,6 +41,7 @@ import {
   Server,
   ServerOff,
   TriangleAlert,
+  UserPlus,
   UserRound,
   X,
 } from "lucide-react";
@@ -1426,7 +1427,6 @@ export function ProfileMenu({
                 onPick={() => onPick(null, null)}
                 icon={<UserRound className="h-4 w-4" strokeWidth={1.8} />}
                 title="Just an agent"
-                sub="No profile — a plain workspace"
               />
             )}
             {shown.some((x) => x.kind === "team") && <Head>Teams</Head>}
@@ -1478,24 +1478,31 @@ export function ProfileMenu({
       {/* **The consequence of what is picked, said rather than implied.**
           One agent or eight is the whole of what this choice decides, and it
           is not visible anywhere else on the screen — the chip shows a name,
-          and a name says nothing about how many agents a send will start. */}
-      <div className="pkfoot">
-        {/* Empty when nothing is picked: `consequence` is about a choice, and
-            before one is made there is no consequence to state. */}
-        {consequence(profiles, teams, profileId, teamId) && (
-          <p>{consequence(profiles, teams, profileId, teamId)}</p>
-        )}
-        {profiles.length === 0 && (
-          <button
-            onClick={() => navigate("/configuration/roles")}
-            className={`control border border-line bg-panel text-ui text-bone hover:bg-overlay ${
-              consequence(profiles, teams, profileId, teamId) ? "mt-2.5" : ""
-            }`}
-          >
-            Create a profile
-          </button>
-        )}
-      </div>
+          and a name says nothing about how many agents a send will start.
+          Dim text in the menu, the way the skills menu says its own; it sat
+          in a grey box, which was also drawn empty whenever there was
+          nothing to say. Absent when nothing is picked: `consequence` is
+          about a choice, and before one is made there is none to state. */}
+      {consequence(profiles, teams, profileId, teamId) && (
+        <p className="px-3 py-2 text-meta text-dim">{consequence(profiles, teams, profileId, teamId)}</p>
+      )}
+      {/* **The way out of an empty list, as a menu row.** The same row as
+          the skills menu's "Manage skills & MCP": a rule above, the icon,
+          the words and the arrow that says it leaves for another screen.
+          Only when there is nothing to pick, as before. */}
+      {profiles.length === 0 && (
+        <button
+          type="button"
+          className="prow tight mt-1 border-t border-line pt-2 text-dim"
+          onClick={() => navigate("/configuration/roles")}
+        >
+          <span className="grid h-5 w-5 shrink-0 place-items-center">
+            <UserPlus className="h-4 w-4" strokeWidth={1.6} />
+          </span>
+          <span className="lbl flex-1">Create a profile</span>
+          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-mute" strokeWidth={1.6} />
+        </button>
+      )}
     </>
   );
 }

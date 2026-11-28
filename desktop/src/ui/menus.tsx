@@ -70,9 +70,11 @@ export function Opt({
         if (keepOpen) e.stopPropagation();
         onPick();
       }}
-      className={`flex w-full items-center gap-2.5 px-3 py-2 text-left ${
-        disabled ? "opacity-40" : "hover:bg-raise"
-      }`}
+      /* **A menu row, the menu rows' own class.** It drew a square band
+         across the card on hover; the skills menu, "Add a file" and the
+         avatar's menu draw `.prow` — rounded, inset by the card's padding,
+         the same hover — and every picker built on this now does too. */
+      className={`prow tight ${disabled ? "opacity-40 disabled:hover:bg-transparent" : ""}`}
     >
       <span className={`shrink-0 ${on ? "text-bone" : "text-dim"}`}>{icon}</span>
       <span className="min-w-0 flex-1">
