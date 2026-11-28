@@ -388,7 +388,7 @@ function Window() {
                     corners on the other, because an app does not draw a
                     second set of corners inside the ones it has. In a tab it
                     also stands off the top — see `.sheet` in `styles.css`. */}
-                <div className="sheet ml-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-l-sheet bg-panel shadow-(--shadow-raise)">
+                <div className="sheet flex min-w-0 flex-1 flex-col overflow-hidden rounded-l-sheet bg-panel shadow-(--shadow-raise)">
                   <Routes
                     backend={here}
                     onSwitch={pick}
