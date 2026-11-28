@@ -373,27 +373,23 @@ describe("the controls", () => {
    * repository is for sat above it on every visit forever.
    */
   /**
-   * **Reversed by the drawing, deliberately.** This asserted the opposite —
-   * that the populated screen carries no lede — which was a reasonable call
-   * before there was a drawing to check it against. `desktop-redesign.html`
-   * puts one sentence under every page heading, populated or not: it is what
-   * makes eleven configuration panes read as one product rather than eleven
-   * lists. What it still must not do is explain itself *at length*, which is
-   * what this now says.
+   * **Reversed twice.** This first asserted that the populated screen carries
+   * no lede; `desktop-redesign.html` then put one sentence under every page
+   * heading and this followed it. The user has since asked for those
+   * sentences to go — the list and its heading say what the screen is — so
+   * it is back to the first answer: the heading, and nothing explaining it.
    */
-  it("says what the screen is in one sentence, and no more", () => {
+  it("carries its heading and no lede", () => {
     const html = draw({
       hosts: [gitlab({ connected: true })],
       repos: [repo("acme/web", "https://git.acme.internal/acme/web.git")],
       available: { gitlab_01j: [] },
     });
-    expect(html).toContain("What Firetower cuts worktrees from");
-    // One sentence under the heading, not the old two-paragraph preamble.
-    expect(html).not.toContain("a colleague&#x27;s looks different");
-    const sub = /<p class="sub">([^<]*)<\/p>/.exec(html)?.[1] ?? "";
-    expect(sub.length).toBeLessThan(130);
     // The heading stays.
     expect(html).toContain("Repositories");
+    // Nothing under it: no sentence, and not the old two-paragraph preamble.
+    expect(html).not.toContain('<p class="sub">');
+    expect(html).not.toContain("a colleague&#x27;s looks different");
   });
 
   /**

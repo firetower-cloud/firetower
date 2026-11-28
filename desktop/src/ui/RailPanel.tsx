@@ -717,11 +717,6 @@ function Schedules({ path }: { path: string }) {
       {/* **No New schedule here.** It was the same action twice: *All
           schedules* is one row above it and carries the button. Two rows in
           this panel, then the sections. */}
-      {everything.length === 0 && (
-        <p className="px-2 pt-3 text-meta text-dim">
-          Nothing on a clock yet. Start one from an example.
-        </p>
-      )}
       {waiting.length > 0 && (
         <>
           <Label>Waiting for you</Label>

@@ -19,7 +19,7 @@ import { useMemo, useState } from "react";
 import { ArrowLeft, Clock, MoreHorizontal, Play, Plus } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon, IconButton } from "~/components/ui";
-import { Section, WhereTo } from "~/ui/config/bits";
+import { Section } from "~/ui/config/bits";
 import { ContextMenu, useMenu, type MenuItem } from "~/ui/ContextMenu";
 import { useConfirm } from "~/ui/Confirm";
 import { navigate } from "~/shims/next-navigation";
@@ -145,11 +145,6 @@ function Library({
             <Examples onPick={onNew} />
           </>
         )}
-
-        <WhereTo>
-          Schedules run as <b>you</b>. The agent uses your subscription and pushes with your git
-          token. You cannot share a schedule or file it in a directory.
-        </WhereTo>
       </Section>
     </div>
   );
@@ -289,11 +284,11 @@ function Examples({ first, onPick }: { first?: boolean; onPick: (e: Example) => 
       <h2>
         Start from an example <span className="n">{EXAMPLES.length}</span>
       </h2>
-      <p className="note">
-        {first
-          ? "Nothing is on a clock yet. Each of these is a prompt, a cadence, and what the run leaves behind — start from one and change it."
-          : "Each is a prompt and a cadence. Starting from one opens the sheet with it filled in."}
-      </p>
+      {/* Nothing under the heading the first time: the cards say what they
+          are. Once there are schedules, one line on what picking one does. */}
+      {!first && (
+        <p className="note">Each is a prompt and a cadence. Starting from one opens the sheet with it filled in.</p>
+      )}
       <div className="s-egs">
         {EXAMPLES.map((e) => (
           <button className="s-eg" key={e.name} onClick={() => onPick(e)}>
@@ -396,10 +391,6 @@ function AllRuns() {
             </section>
           ))}
         {runs.length === 0 && <p className="note">Nothing has run yet.</p>}
-        <p className="s-foot-note">
-          A row with an arrow still has a workspace to open. The rest are records: the workspace was
-          deleted after the run, or no workspace was started.
-        </p>
       </Section>
     </div>
   );
