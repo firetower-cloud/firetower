@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.62.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.61.0...firetower-v0.62.0) (2026-11-28)
+
+
+### Features
+
+* **desktop:** change your own email on the Account page in a browser ([0d785e2](https://github.com/firetower-cloud/firetower/commit/0d785e23e27f794bdfb5a49c4721f60156fa86ac))
+
 ## [0.61.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.60.0...firetower-v0.61.0) (2026-11-28)
 
 
