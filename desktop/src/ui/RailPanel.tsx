@@ -331,10 +331,6 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
           error && <p className="px-2.5 py-1 text-meta text-brick">{error}</p>
         )}
 
-        {nothing && !loading && !error && (
-          <p className="pnone">Nothing running yet. Start something on the home and it appears here.</p>
-        )}
-
         {mine.flat.length > 0 && <Listing places={mine} every={every} by={by} path={path} />}
 
         {theirs.flat.length > 0 && (
