@@ -486,7 +486,6 @@ export function Roles() {
       /* **Agent profiles**, which is what the rail calls it. "Profiles" alone
          is the account's word on every other product somebody has used. */
       title="Agent profiles"
-      note="A saved way of working. One with a team leads, one without is a worker."
       action={blank ? undefined : newProfile}
       controls={
         rows.data.length > 0 ? (

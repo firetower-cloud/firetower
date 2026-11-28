@@ -151,7 +151,6 @@ function TeamList({ feed }: { feed: ReturnType<typeof useAgentTeams> }) {
   return (
     <Section
       title="Agent teams"
-      note="A team is a lead and the profiles under it. What a position has directly beneath it is what that agent can hand work to — and a profile started on its own hands work to nobody."
       action={
         <CreateMenu
           label="New team"
@@ -227,10 +226,7 @@ function TeamList({ feed }: { feed: ReturnType<typeof useAgentTeams> }) {
                   New team
                 </button>
               }
-            >
-              Until a profile is in a team it hands work to nobody — it does its own work and
-              reports back. A team is what gives one somebody to hand to.
-            </Blank>
+            />
           )
         }
       >
