@@ -34,7 +34,7 @@ import { useDirectories, why } from "~/data";
 import { pathSlug } from "~/filing";
 import { Face, PickPeople } from "~/ui/PickPeople";
 import { Pop } from "~/ui/Pop";
-import { Group, Rows, Section, WhereTo } from "~/ui/config/bits";
+import { Group, Rows, Section } from "~/ui/config/bits";
 import { useConfirm } from "~/ui/Confirm";
 
 /** What a level is called on screen. `writer` is the wire's word for Editor. */
@@ -147,17 +147,6 @@ export function Directories() {
         ))}
       </Rows>
       </Group>
-
-      {/* Never beside a blank: the difference between a grant and an
-          exception is about operating directories this reader does not have
-          yet, and the blank has one sentence and one button. */}
-      {!blank && (
-        <WhereTo>
-          <b>A grant is not an exception.</b> Letting one person into one workspace is the sharing
-          sheet&rsquo;s job, and the two are kept apart on purpose — they were one flat list once
-          and read as equivalents, which they are not. An exception can never be <i>Admin</i>.
-        </WhereTo>
-      )}
     </Section>
   );
 }

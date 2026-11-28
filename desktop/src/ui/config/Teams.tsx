@@ -60,7 +60,7 @@ import { trouble, useDirectories, why } from "~/data";
 import { PickPeople } from "~/ui/PickPeople";
 import { RowMenu, type RowMenuItem } from "~/ui/RowMenu";
 import { usePrompt } from "~/ui/Confirm";
-import { Group, Rows, Section, WhereTo } from "~/ui/config/bits";
+import { Group, Rows, Section } from "~/ui/config/bits";
 import {
   consequenceState,
   grantsHeldBy,
@@ -188,17 +188,6 @@ export function Teams() {
           ))}
         </Rows>
       </Group>
-
-      {/* The distinction, which is the thing a reader of this list actually
-          needs. Never beside a blank: it is about operating teams this reader
-          does not have yet. */}
-      {!blank && (
-        <WhereTo>
-          A team <b>outlives every resource it was ever granted on</b>, so who is in one is a
-          statement about the organisation. Granting a team access to a directory is the opposite —
-          it belongs beside the thing being shared — and the two are kept apart on purpose.
-        </WhereTo>
-      )}
 
       {leaving && (
         <DeleteTeam
