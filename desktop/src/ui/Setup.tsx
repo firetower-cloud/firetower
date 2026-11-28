@@ -6,11 +6,11 @@
  * Configuration and is one click away.
  *
  * **The password step is not here.** A password that came from a file is
- * replaced on the control plane's own interface, like every other password in
- * the product, and `Gate` sends people there before this screen is reached.
- * Which also means `needsOrganization` is the only question left: naming an
- * organisation is refused by the server while a password is outstanding, so
- * this screen could never have been the one to ask both.
+ * replaced before this screen is reached: `Gate` draws `ReplacePassword`
+ * first, the same form as every other password in the app. Which also means
+ * `needsOrganization` is the only question left: naming an organisation is
+ * refused by the server while a password is outstanding, so this screen could
+ * never have been the one to ask both.
  */
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";

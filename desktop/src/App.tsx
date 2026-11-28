@@ -366,7 +366,15 @@ function Window() {
                   destinations: drawing a rail of six places beside them offers
                   six ways to go nowhere. The title bar stays — switching
                   Firetower is the one thing still worth doing from here. */}
-              <Gate backend={here}>
+              <Gate
+                backend={here}
+                onForgot={() => {
+                  const left = servers();
+                  setReal(left);
+                  setWhich(left[0]?.serverId ?? null);
+                  navigate(left.length ? "/" : "/connect");
+                }}
+              >
               <Rail
                 backend={here}
                 onSwitch={pick}
