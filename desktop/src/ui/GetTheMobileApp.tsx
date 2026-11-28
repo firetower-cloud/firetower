@@ -50,10 +50,10 @@
  *
  * ## Mobile only
  *
- * `web/components/GetTheApp.tsx` carries a desktop half too — `generalPin` and
- * its six channel-manifest outcomes, three platform tiles, `BetaRoute`, Linux.
- * That half is **not** here and is not dying with the native shell; it is
- * dying with `web/`, and it still has no home. It is a screen, not a menu row:
+ * The administration site's `components/GetTheApp.tsx` carried a desktop half
+ * too — `generalPin` and its six channel-manifest outcomes, three platform
+ * tiles, `BetaRoute`, Linux. That half is **not** here; it went with `web/`,
+ * and it still has no home. It is a screen, not a menu row:
  * a different audience, a different trigger, and a body of correctness that
  * was argued over twice. A row saying *Get the mobile app* cannot honestly
  * hold a Windows installer.

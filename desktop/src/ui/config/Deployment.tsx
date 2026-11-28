@@ -20,7 +20,7 @@
  * sign-on and the trusted proxy are `FIRETOWER_AUTH`,
  * `FIRETOWER_TRUSTED_PROXY_HEADER` and `FIRETOWER_TRUSTED_PROXY` — environment
  * variables read once by `auth::load()` at boot into an immutable policy. There
- * is no settings table in any migration, and the administration site has no
+ * is no settings table in any migration, and the administration site had no
  * screen for any of the three either.
  *
  * So this moves what exists — the name and telemetry — and **reads back** the

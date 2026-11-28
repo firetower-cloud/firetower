@@ -34,7 +34,7 @@ CONTRIBUTING.md for the rest.
 ## Before you push
 
 ```sh
-just gen-check   # the contract and the three clients match their sources
+just gen-check   # the contract and both clients match their sources
 just test
 ```
 
@@ -48,8 +48,8 @@ handler, the committed `api/openapi.json` and each client's
 * **Don't edit `CHANGELOG.md`, `version.txt`, `.release-please-manifest.json`
   or the version in any `Cargo.toml`/`package.json`.** release-please owns all
   of them and its pull request will conflict with you.
-* **Don't edit anything under `src/api/generated/`** in `web/`, `desktop/` or
-  `mobile/` by hand. Change the Rust handler and run `just gen`.
+* **Don't edit anything under `src/api/generated/`** in `desktop/` or `mobile/`
+  by hand. Change the Rust handler and run `just gen`.
 * **Don't push to `main`.** It is unprotected, which is not an invitation.
 
 [Conventional Commits]: https://www.conventionalcommits.org

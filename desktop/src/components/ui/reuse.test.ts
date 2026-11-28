@@ -138,10 +138,10 @@ describe("every token is used by something", () => {
   const ALL = [...FILES.map((f) => f.text), ...SHEETS].join("\n");
 
   /** The tokens, by the name a utility would use: `--color-scrim` → `scrim`. */
-  /* **`styles.css` only.** `globals.css` is byte-shared with the web client,
-     so a token dead *here* may be alive there, and criterion 6 holds web
-     still — whether `--radius` and `--color-ember-soft` should go is a
-     question for whoever owns both, not one this file can answer. The desk's
+  /* **`styles.css` only.** `globals.css` is shared with the phone, which
+     generates its tokens from it, so a token dead *here* may be alive there
+     — whether `--radius` and `--color-ember-soft` should go is a question
+     for whoever owns both, not one this file can answer. The desk's
      own sheet has no such excuse. */
   const tokens = [
     ...new Set([...SHEETS[1].matchAll(/^\s*(--[\w-]+)\s*:/gm)].map((m) => m[1])),

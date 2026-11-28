@@ -1,20 +1,21 @@
 # Firetower on macOS — style guideline
 
-The token system lives in `web/app/globals.css` and is enforced by `just check-style`.
-Nothing here redefines it. This covers what the tokens cannot: density, native
-surfaces, and the two things a multi-server client has to express that a
-single-server web app never did.
+The token system lives in `desktop/src/globals.css` and is enforced by `just
+check-style`. Nothing else redefines it. This covers what the tokens cannot:
+density, native surfaces, and the two things a multi-server client has to
+express that a single-server web app never did.
 
-**`web/app/globals.css` is the source. `desktop/src/globals.css` is a copy of
-it and nothing else.** The desk compiles its own Tailwind and cannot import the
-web app's sheet without dragging the web app's source-scanning along with it,
-so the file is duplicated — and it had quietly drifted: the desk's copy was
-missing `--color-amber`, so `text-amber` in `config/Skills.tsx` compiled to
-nothing and the *needs review* tag shipped with no colour at all. `just
-check-style` now diffs the two and fails if they differ. **Edit the web app's
-and copy it over; never edit the desk's.** Anything the desk alone needs — the
-syntax palette, the chrome geometry, the vibrant surfaces — belongs in
-`desktop/src/styles.css`, which is where the rest of the native layer is.
+**`desktop/src/globals.css` is the source, for every client.** It used to be a
+copy of `web/app/globals.css`, diffed against it by `just check-style` after the
+copy quietly drifted — it was missing `--color-amber`, so `text-amber` in
+`config/Skills.tsx` compiled to nothing and the *needs review* tag shipped with
+no colour at all. With `web/` deleted there is one sheet and nothing to drift
+from. The phone's tokens are generated from it (`mobile/scripts/tokens.mjs`,
+run by `just gen`), so **a change here is a change to the phone too** — and
+`just gen-check` fails until the generated tokens are committed with it.
+Anything the desk alone needs — the syntax palette, the chrome geometry, the
+vibrant surfaces — belongs in `desktop/src/styles.css`, which is where the rest
+of the native layer is.
 
 ## The rule everything else serves
 
@@ -99,14 +100,14 @@ Rule 1 is the one that is asserted rather than remembered. `SERIES_FRAMES` in
 `usage-chart`, `usage-key` and `usage-tip` — and `usage.test.tsx` renders the
 pane and asserts the string `--color-series-` appears inside none of anything
 else. That check is why Usage's ledger meter is one neutral length where the
-web's is a four-hue stack on every one of twenty-five rows.
+web console's was a four-hue stack on every one of twenty-five rows.
 
 ## Density
 
-The web build carries a 44px floor on anything tappable below `md`. The Mac app is
-mouse-only and tighter:
+The web console this was drawn against (`web/`, since deleted) carried a 44px
+floor on anything tappable below `md`. The Mac app is mouse-only and tighter:
 
-| | web | mac |
+| | web console | mac |
 |---|---|---|
 | chrome row | 44px | **32px** (`--row-tight`, which `.row` uses) |
 | content row | 44px | **40px** (`--row`), 46px for a row you read |
@@ -138,12 +139,12 @@ together.
   control in a drag region that forgets this becomes furniture you cannot click.
 - **Vibrancy.** `--color-panel-vibrant` and `--color-strip` are the same values as
   their opaque tokens at reduced alpha, over `NSVisualEffectMaterial::Sidebar`.
-  The web build never sees them and stays opaque.
+  Off macOS — a browser tab included — they resolve to the opaque tokens.
 
 ## Motion
 
-`--dur-native: 140ms` on `--ease-swift`, where the web build uses 200ms. Native is
-quicker; the curve is the same.
+`--dur-native: 140ms` on `--ease-swift`, where the web console used 200ms. Native
+is quicker; the curve is the same.
 
 `ember-pulse` is unchanged. It is the one thing allowed to be slow, because it is
 the one thing meant to catch your eye from across the room.
@@ -160,8 +161,8 @@ than sentence case, which is the opposite of what a legend is for. A section
 label is a sentence now — `--text-meta` in `--color-dim`, in the words you would
 say out loud.
 
-The class itself stays in `web/app/globals.css`, because the web client has
-eighteen of its own and this document does not govern it. Four call sites are
+The class itself stays in `desktop/src/globals.css`, from when the sheet was
+shared with a web client that had eighteen of its own. Four call sites are
 left in `desktop/src` and each goes with the screen that carries it: the column
 headers in `Dashboard.tsx` and `TasksPage.tsx`, the *Missing* label in
 `HostReadiness.tsx`, and `components/ui/Panel.tsx`'s `PageHead`, whose
@@ -174,25 +175,25 @@ wants its own document rather than a line here.
 
 ## Where the rules live
 
-- Tokens and components: `web/app/globals.css`
+- Tokens and components: `desktop/src/globals.css`
 - The native layer: `desktop/src/styles.css`
 - Rendered, with every state: run the app and open `#/style`
 
 The style page is also the prototype's remote — drop a server, fire an ember,
 stall a request — because these states are otherwise only reachable by waiting.
 
-## What this client shares with the web build
+## What this client kept from the web build
 
 Patterns and vocabulary, not layout.
 
-**Shared, and resolved out of `../web` rather than copied:** `group()` for
-repositories and workspaces, `doing()` for what a place is up to, `Signal`,
-`AgentMark`, `elapsed()`, the `ui/` primitives, every token.
+**Kept, and this client's own now rather than resolved out of `../web`:**
+`group()` for repositories and workspaces, `doing()` for what a place is up to,
+`Signal`, `AgentMark`, `elapsed()`, the `ui/` primitives, every token.
 
-**Not shared:** the screens. A window gets 32px chrome rows, a title bar that is
+**Not kept:** the screens. A window gets 32px chrome rows, a title bar that is
 part of the app, ⌘-numbered destinations and no drawer.
 
-Two rules fall out of the shared half and are worth stating, because both were
+Two rules fall out of the kept half and are worth stating, because both were
 violated on the first pass:
 
 - **`Icon` takes 12, 14, 16 or 20.** Not 11, not 13. The scale is deliberate and

@@ -54,21 +54,10 @@ export function Setup({ onDone }: { onDone: () => void }) {
         <Check className="h-6 w-6" strokeWidth={2} />
       </span>
       <h1>{s.organization?.name ?? "This Firetower"} is set up</h1>
-      {/* **Main's words, our shape.** Two things, in this order, and neither
-          is optional: a machine is where an agent runs, and a repository
-          cannot even be read without one. It used to say "when you are ready.
-          Nothing else is needed to start", which was true only while
-          Firetower ran agents on itself — and that machine is retired. */}
-      <p>Two things before anything can run, and they go in this order: an agent runs on a machine, and a repository is read by that machine.</p>
-      {/* Said here because this is the last screen before the app, and an
-          opt-out nobody was told about is not one. Short on purpose: the full
-          list, and the switch, are one click away where the setting lives. */}
-      <p className="alt !text-left">
-        Firetower reports daily usage counts so we can see how it is actually used — never your
-        code, your prompts or your repository names. An administrator can read exactly what is sent,
-        or turn it off, under Organisation → Settings.
-      </p>
-      <button disabled={complete.isPending} onClick={() => complete.mutate(undefined as never, { onSuccess: () => { refresh(); onDone(); } })} className="btn primary go">{complete.isPending ? "Finishing…" : "Open Firetower"}</button>
+      {/* Straight under the heading, so the first control's 22px — what a
+          `.in` field keeps under a heading on every other step — rather than
+          `.go`'s 12px, which is for under a field. */}
+      <button disabled={complete.isPending} onClick={() => complete.mutate(undefined as never, { onSuccess: () => { refresh(); onDone(); } })} className="btn primary go mt-5.5">{complete.isPending ? "Finishing…" : "Open Firetower"}</button>
     </Frame>
   );
 }

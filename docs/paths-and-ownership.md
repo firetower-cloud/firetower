@@ -396,9 +396,9 @@ them read a `u/` prefix as *mine* when it only means *somebody's*, and the
 sharing dialog did not ask at all, so a viewer was offered "move this into your
 own space" and got a refusal when they took it. A control that is offered and
 refused reads as a broken button rather than as a permission you do not have.
-`mayMove` in `desktop/src/filing.ts` and `web/src/filing.ts` is now the one
-answer, and it mirrors `may_share`. If you add a screen that offers a move, call
-it; if you change the rule, change it in three places and say so in the commit.
+`mayMove` in `desktop/src/filing.ts` is now the one answer, and it mirrors
+`may_share`. If you add a screen that offers a move, call it; if you change the
+rule, change it in both places and say so in the commit.
 
 **A query that forgot a column, and a row reader that panicked over it.**
 `directory_by_slug` did not select `level` — reasonably, since it has no person
@@ -424,7 +424,7 @@ rule exists to prevent is easier to cause than to prevent.
 | `crates/ft-core/src/grants.rs` | `Level`, `SubjectKind`, `rank` |
 | `crates/ft-server/src/access.rs` | `filed_where`, directories, grants, `transfer` |
 | `crates/ft-server/src/api/access.rs` | the endpoints, `may_share`, `file_items` |
-| `desktop/src/filing.ts`, `web/src/filing.ts` | `mayMove` — what the clients draw, mirroring `may_share` |
+| `desktop/src/filing.ts` | `mayMove` — what the app draws, mirroring `may_share` |
 | `crates/ft-server/src/vault.rs` | `hand_over`, `names_for`, `owner_for` |
 | `migrations/server/…people_teams_and_paths.sql` | the schema, with the reasoning |
 | `docs/teams-and-directories.md` | the same thing for somebody using it |

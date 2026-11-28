@@ -32,20 +32,19 @@ destinations took the global number row, and two things cannot have it.
 
 The style guide is in the rail while developing.
 
-## Nothing is shared with `web/`
+## The contract, and the tokens
 
-The two clients are generated from the same contract, `api/openapi.json`, and
-that is the whole relationship. `orval.config.ts` here writes this client's
-SDK into `src/api/generated/` with `src/client/http.ts` as the mutator, which
-is how the desktop gets a *current server*: a Mac that has connected to
-several needs one base URL and one token per server, not one in module scope.
+This client and the phone are generated from the same contract,
+`api/openapi.json`. `orval.config.ts` here writes this client's SDK into
+`src/api/generated/` with `src/client/http.ts` as the mutator, which is how the
+desktop gets a *current server*: a Mac that has connected to several needs one
+base URL and one token per server, not one in module scope.
 
-Everything else the desktop once resolved out of `../web` lives here now:
-the API helpers in `src/api/`, `Signal`, `AgentMark`, `Markdown` and the
-`ui/` primitives in `src/components/`, and the tokens in `src/globals.css`.
-The web console keeps its own copies of the few it still uses, and the two
-are free to drift: a window wants 34px rows, a title bar that is part of the
-app and tabs with ⌘-numbers, none of which a page does.
+Everything the desktop once resolved out of `../web` — the old administration
+site, since deleted — lives here: the API helpers in `src/api/`, `Signal`,
+`AgentMark`, `Markdown` and the `ui/` primitives in `src/components/`, and the
+tokens in `src/globals.css`. That sheet is the source now rather than a copy:
+`mobile/scripts/tokens.mjs` generates the phone's tokens from it.
 
 ## Several servers, not one
 

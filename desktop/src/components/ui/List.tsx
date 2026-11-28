@@ -84,6 +84,4 @@ export function Row({
    screen in `desktop/src` ever pointed at it. There are two shapes for an
    empty list now and both live in `ui/config/bits.tsx`: `Blank` for a page
    whose body has nothing in it, and `Note` for a page that has content, one
-   part of which is empty.
-
-   `web/components/ui/List.tsx` keeps its twin until the web client is done. */
+   part of which is empty. */

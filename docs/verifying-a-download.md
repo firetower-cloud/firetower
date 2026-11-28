@@ -5,8 +5,7 @@ updater fetches a manifest, downloads the bundle it names, and checks a
 signature against a public key compiled into the application. Nothing in that
 sequence trusts the network, and nobody has to remember to do it.
 
-A bundle you download from the administration site's *Get the app* page and
-open yourself gets none of that. That is the trade the manual install makes,
+A bundle you download from a release yourself and open gets none of that. That is the trade the manual install makes,
 and it is the one thing it is worth doing by hand in exchange — most of all on
 the beta route, where installing by hand once is the only way onto the channel
 for a copy that predates it.

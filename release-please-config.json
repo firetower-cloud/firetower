@@ -8,12 +8,7 @@
       "package-name": "firetower",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
-        "Cargo.toml",
-        {
-          "type": "json",
-          "path": "web/package.json",
-          "jsonpath": "$.version"
-        }
+        "Cargo.toml"
       ],
       "exclude-paths": [
         "desktop",

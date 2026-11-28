@@ -233,7 +233,7 @@ export function actionsFor({
  * same object `locksTheRoom` is asked about and the same object `change_user`
  * is sent, which is what makes "could this be refused" and "what am I asking
  * for" literally the same value rather than two expressions of it written a
- * hundred lines apart. The administration site builds these inline at four call
+ * hundred lines apart. The administration site built these inline at four call
  * sites — two of them in a bulk bar — and a role string assembled beside the
  * button is how a screen ends up asking for something its own confirmation did
  * not describe.

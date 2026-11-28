@@ -162,10 +162,9 @@
      to do — being found without being read — and leaves the palette alone.
      GitHub's is white because its mark has no colour of its own.
 
-     Here rather than in the desktop's sheet, where they used to live, because
-     that copy had drifted from this one and a brand colour is not the desk's to
-     own. The web client has no GitLab or Gitea mark to draw yet; when it does,
-     the colours are already here. */
+     In the shared tokens rather than the desk's own layer, because a brand
+     colour is not the desk's alone to own: the phone's tokens are generated
+     from this sheet, and carry all three. */
   --color-host-github: #f4f4f5;
   --color-host-gitlab: #fc6d26;
   --color-host-gitea: #609926;
@@ -194,11 +193,12 @@
 
 /* ── Light, derived rather than guessed ─────────────────────────────────
    Light is the design and dark follows from it, but this file was written
-   dark-first and three clients are already drawn on it — so every current
+   dark-first and every client was already drawn on it — so every current
    value stays where it is, as the default, and light is an override. A client
    that never sets `data-theme` is pixel-identical to the build before this
-   block existed. That is what lets the desk take light while the web and the
-   phone stay exactly as they are until they opt in.
+   block existed. That is what let the desk take light while the clients it
+   then shared this sheet with stayed exactly as they were until they opted
+   in.
 
    **Unlayered on purpose.** `@theme` compiles into `@layer theme`, and a
    declaration outside every layer beats a layered one whatever its
@@ -207,9 +207,9 @@
 
    **And no `prefers-color-scheme` default here.** Following the system is the
    client's job, not the sheet's — the desk resolves it in `theme.ts` and sets
-   the attribute. A media query in this file would move the web client for
-   anybody whose Mac is in light mode, which is precisely what keeping the dark
-   values as the default is for.
+   the attribute, and the phone reads its own system setting. A media query in
+   this file would take that choice away from every client at once, which is
+   precisely what keeping the dark values as the default is for.
 
    ## How each value was derived
 

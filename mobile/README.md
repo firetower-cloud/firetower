@@ -47,32 +47,32 @@ Tailscale name.
 | | |
 |---|---|
 | `app/` | the screens, as routes — `expo-router` |
-| `src/api/` | the generated client, and the folds shared with the other two |
+| `src/api/` | the generated client, and the folds shared with the desktop |
 | `src/ui/` | the components |
-| `src/design/` | tokens, **generated** from `web/app/globals.css` |
+| `src/design/` | tokens, **generated** from `desktop/src/globals.css` |
 | `src/native/` | the registry, and the Keychain |
 
 ### The tokens are generated, not copied
 
-`scripts/tokens.mjs` reads the `@theme` block out of `web/app/globals.css` and
+`scripts/tokens.mjs` reads the `@theme` block out of `desktop/src/globals.css` and
 writes the Tailwind config NativeWind compiles against, plus the raw values for
 the places a class name cannot reach — a Reanimated worklet, the status bar, an
 SVG fill. Run by `just gen`, checked by `just gen-check`.
 
 So a colour that exists here and not in `globals.css` is a build failure rather
 than a review comment, and `just check-style` covers `mobile/` the same way it
-covers `web/`.
+covers `desktop/src`.
 
 ### What is shared with the desktop, and why
 
 `view.ts`, `workspaces.ts`, `conversation.ts`, `steps.ts`, `ship.ts`,
 `patch.ts`, `syntax.ts`, `frames.ts`, `issues.ts` — and their tests, which is
-most of the point. They are pure functions over the contract, and three clients
+most of the point. They are pure functions over the contract, and two clients
 that decide separately what a workspace is *doing* will eventually disagree in
 front of somebody.
 
-Copied rather than resolved out of a package, for now, the way `desktop/` copies
-from `web/`. If they drift, extract the package then.
+Copied rather than resolved out of a package, for now, the way `desktop/` once
+copied from the deleted `web/`. If they drift, extract the package then.
 
 ### What React Native made different
 

@@ -74,10 +74,12 @@ pub struct User {
     /// owner: out of a file for the first administrator, and by an
     /// administrator for everybody invited or reset since.
     ///
-    /// Nothing but replacing it is permitted until this clears, and replacing
-    /// it is done on the control plane's own interface — the native clients
-    /// read this to send people there rather than offering a form of their
-    /// own.
+    /// Until this clears the server refuses everything but replacing it,
+    /// signing out, and the two reads the form for that is drawn from
+    /// (`permitted_while_locked`, in `auth.rs`). The interface reads it to ask
+    /// before anything else: in the desktop app and in a browser alike, `Gate`
+    /// puts a "Choose your own password" form in front of every screen, which
+    /// sends `POST /auth/password` with the temporary password and the new one.
     pub must_change_password: bool,
     /// Switched off by an administrator: cannot sign in, keeps what they made.
     #[serde(default)]

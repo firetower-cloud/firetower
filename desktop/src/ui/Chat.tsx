@@ -2,7 +2,7 @@
  * The conversation, off the stream.
  *
  * Everything drawn here comes from `useConversation` in
- * `web/src/api/conversation.ts` — the fold from lifecycle events into items,
+ * `src/api/conversation.ts` — the fold from lifecycle events into items,
  * requests, questions, tasks, plan, usage and mode. That fold is the contract;
  * this file only decides how each thing looks at desk size.
  *

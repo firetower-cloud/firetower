@@ -21,9 +21,10 @@ fn main() -> anyhow::Result<()> {
     let json = merged.to_pretty_json()?;
 
     // Anchored to the source tree, not to wherever this was run from. A
-    // relative path here once put a second contract in `web/api/`, where it
-    // went stale and sat for a month because nothing reads it and nothing
-    // checked it.
+    // relative path here once put a second contract in a client's directory —
+    // `web/api/`, in the administration site since deleted — where it went
+    // stale and sat for a month because nothing reads it and nothing checked
+    // it.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)

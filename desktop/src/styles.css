@@ -1,15 +1,14 @@
 /**
- * The web application's design system, plus the layer that only exists on a Mac.
+ * The layer on top of the design system (`globals.css`) that only exists on a Mac.
  *
  * Nothing here redefines a token that `globals.css` already owns. The system is
  * good and it is enforced (`just check-style`); what a native window needs is an
  * *extension* — a translucent surface, a title bar that is part of the app, and
  * a way to say which server a row came from.
  */
-/* The faces `next/font/local` would have loaded, declared by hand. They are
-   checked into `web/public/fonts` for the same reason the web build uses them
-   rather than a CDN: a build that needs the network to render text fails for
-   reasons that have nothing to do with the change being made. */
+/* The three faces, declared by hand. They are checked into `src/fonts` rather
+   than loaded from a CDN: a build that needs the network to render text fails
+   for reasons that have nothing to do with the change being made. */
 @font-face {
   font-family: "Archivo";
   src: url("./fonts/archivo.woff2") format("woff2");
@@ -121,9 +120,9 @@
      between tiers — and the gap between what you read and what you operate
      is what makes a dense screen readable.
 
-     **Overridden here, not in `globals.css`.** That sheet is byte-shared
-     with the web client and criterion 6 holds web still until it opts in;
-     the desk's own layer is exactly where a desk-only scale belongs. Every
+     **Overridden here, not in `globals.css`.** That sheet is shared — the
+     phone's tokens are generated from it — and the desk's own layer is
+     exactly where a desk-only scale belongs. Every
      line-height is unitless and scales with the size, so none is touched.
      32, 34 and 40 are unchanged: the rule is *below* 28. */
   --text-display: 1.5625rem;       /* 24 → 25 */
@@ -262,8 +261,8 @@
      `assert-design.mjs` found it on its first run. #f3f5fb → #f4f4fb holds
      L* to a fraction of a point and leaves the blue lift alone.
 
-     Here rather than in `globals.css`: that sheet is byte-shared with the
-     web client and criterion 6 holds web still until it opts in. */
+     Here rather than in `globals.css`: that sheet is shared with the phone,
+     and this correction is the desk's to make. */
   --color-line-soft: #f4f4fb;
 
   --color-syn-comment: #878792;
@@ -308,12 +307,10 @@
      the markup reads as correct. One line, in the layer everything else
      builds on.
 
-     Here rather than in `globals.css`: that sheet is byte-shared with the
-     web client, and a global `[hidden] !important` there would change how
-     the web application and Spend draw, which is not what this rule was
-     written to do. It landed in the desk's copy of the shared sheet, which
-     is the one place `STYLE.md` says nothing may be edited, and `just
-     check-style` had been red ever since. */
+     Here rather than in `globals.css`, which is tokens shared with the
+     phone: a rule about how the desk draws belongs in the desk's layer. It
+     once landed there while that file was a byte-for-byte copy of the web
+     client's sheet, and `just check-style` was red until it moved. */
   [hidden] {
     display: none !important;
   }
@@ -477,8 +474,8 @@
      What `.eyebrow` was for, said in the voice the rest of the design uses.
      Tracked-out capitals were section labels in eighteen places; they read as
      shouting and they are *harder* to scan than sentence case, which is the
-     opposite of what a legend is for. The class stays in the shared sheet
-     because the web client still has its own; the desk uses this. */
+     opposite of what a legend is for. The class stays in the shared sheet,
+     from when a web client shared it and had its own; the desk uses this. */
   .legend {
     font-size: var(--text-meta);
     line-height: var(--text-meta--line-height);
@@ -8651,9 +8648,8 @@ html[data-shell="browser"] .panel-float {
      The profile-menu row's dialog: two codes, two links and this
      Firetower's address. Four classes, and each one earns itself below.
 
-     Here rather than in `globals.css` because the web client has no such
-     dialog and `just check-style` diffs the two copies of that file byte
-     for byte — anything the desk alone needs belongs in this sheet. */
+     Here rather than in `globals.css`, which is tokens shared with the
+     phone — anything the desk alone needs belongs in this sheet. */
 
   /* **No width.** `.dlg` is 27rem and this dialog is wider, but *how much*
      wider is arithmetic on the encoded URLs — two code boxes, the gap, and
@@ -8735,10 +8731,10 @@ html[data-shell="browser"] .panel-float {
 
   /* ── The code's two colours, which the theme does not get a say in ──
      A camera reads dark-on-light, and the standard says so: an inverted code
-     is outside ISO/IEC 18004. The web client's copy of this component fills
+     is outside ISO/IEC 18004. The web client's copy of this component filled
      the plate with `--color-bone` and the modules with `--color-ground`,
      which is right in dark and **reversed in light** — bone is #161617 there
-     and ground is #f2f2f3 — so it draws near-white modules on a near-black
+     and ground is #f2f2f3 — so it drew near-white modules on a near-black
      plate. An iPhone decodes one anyway; a good many Android scanners do not.
 
      So the pair is bound to whichever two tokens are light and dark *in each

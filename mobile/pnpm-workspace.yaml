@@ -4,7 +4,7 @@
 # setting out of .npmrc, which is why it belongs here and not there.
 nodeLinker: hoisted
 
-# Same convention as web/ and desktop/: approving a build script means the
+# Same convention as desktop/: approving a build script means the
 # decision is reviewed and in version control rather than re-prompted on every
 # clone.
 #

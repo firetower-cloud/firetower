@@ -761,8 +761,8 @@ export function windowSaid(scope: string): string {
  * printed: `15d 4h` and not `15d 4h 0m`.
  *
  * Here rather than in `filing.ts`: this is the only thing on the desk that
- * counts down to anything, and `web/src/filing.ts` — where its twin lives —
- * goes away with the rest of `web/`.
+ * counts down to anything. Its twin lived in the administration site's
+ * `filing.ts`, and went with the rest of `web/`.
  */
 export function untilText(ms: number): string {
   const mins = Math.round(ms / 60_000);

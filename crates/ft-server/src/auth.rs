@@ -296,9 +296,12 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
 /// chose: a file on the server for the first administrator, and an
 /// administrator who read it out for everybody since.
 ///
-/// `setup` is in the list for its `publicUrl` as much as its flags. A native
-/// client that has just been refused needs to be able to say where to go and
-/// fix it, and this is the only call it has left.
+/// `setup` is the second of the two reads because `Gate` asks it, beside
+/// `auth/me`, what comes once the password is replaced: the setup wizard if
+/// the server still has some, the application otherwise. It was also once the
+/// only way a native client could learn `publicUrl` and send somebody off to
+/// the administration site to do this; the clients have the form themselves
+/// now, and the site is gone.
 fn permitted_while_locked(request: &Request) -> bool {
     matches!(
         request.uri().path(),

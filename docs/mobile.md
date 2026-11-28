@@ -87,10 +87,10 @@ They are Phase 6.
 
 ## Where it lives
 
-`mobile/`, beside `desktop/` and `web/`, in this repository.
+`mobile/`, beside `desktop/`, in this repository.
 
-Three clients in one tree is already the shape: the contract in
-`api/openapi.json` is generated once from the Rust and consumed three times,
+Clients in one tree is already the shape: the contract in
+`api/openapi.json` is generated once from the Rust and consumed by each of them,
 and `just gen-check` is what stops any of them drifting. A separate repository
 would mean a published contract, a version skew nobody notices until a phone
 in somebody's pocket 400s, and a second place to fix the same bug.
@@ -107,7 +107,7 @@ mobile/
   src/
     api/               generated client + the folds (conversation, steps, ship…)
     ui/                the components
-    design/            tokens, generated from web/app/globals.css
+    design/            tokens, generated from desktop/src/globals.css
     native/            keychain, registry, notifications, deep links
   STYLE.md             the phone's half of the style guide
   app.config.ts
@@ -177,8 +177,8 @@ and the parts that are decisions rather than effects are already split out into
 How to share it is a real choice and the cheap answer is right for now:
 **copy, with `just gen` regenerating the generated half and a test suite on
 both sides.** The desktop already copied from web rather than resolving across
-the workspace, `pnpm` workspaces across three apps with three different
-bundlers is a day of nobody's time well spent, and a `shared/` package can be
+the workspace, `pnpm` workspaces across apps with different bundlers is a
+day of nobody's time well spent, and a `shared/` package can be
 extracted later from files that are already identical. What must not happen is
 the phone growing its own idea of what `doing()` returns. If the copies drift,
 extract the package then.
@@ -190,13 +190,13 @@ down about the web client and it applies again with the sign flipped.
 
 ## The design system on a phone
 
-The tokens are the contract, and they have one home: `web/app/globals.css`.
+The tokens are the contract, and they have one home: `desktop/src/globals.css`.
 Nothing is redefined here and no hex value is typed into a `.tsx` file in
-`mobile/` — which is what `just check-style` already enforces for `web/`, and
-what it will enforce for `mobile/` with one more path in the grep.
+`mobile/` — which is what `just check-style` enforces, for `desktop/src` and
+`mobile/` alike.
 
 **The token pipeline.** A generator parses the `@theme` block in
-`web/app/globals.css` into two outputs:
+`desktop/src/globals.css` into two outputs:
 
 - `mobile/src/design/tokens.generated.js` — consumed by `tailwind.config.js`,
   so `bg-raise` and `text-dim` mean the same thing here as there.
@@ -617,7 +617,7 @@ just mobile-test       # tsc --noEmit, vitest, eslint
 just mobile-build      # eas build --profile preview, both platforms
 just gen               # extended: orval for mobile, + the token generator
 just gen-check         # extended: fails on a stale client or stale tokens
-just check-style       # extended: mobile/ joins web/ in the grep
+just check-style       # extended: mobile/ joins desktop/src in the grep
 just doctor            # extended: node, pnpm, eas-cli, xcode, java
 ```
 

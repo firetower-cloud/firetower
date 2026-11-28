@@ -1,8 +1,8 @@
 /**
  * The design tokens, taken from the places they live.
  *
- * `web/app/globals.css` holds the `@theme` block every client is drawn from,
- * and the rule the desktop already follows is that nothing redefines it there.
+ * `desktop/src/globals.css` holds the `@theme` block every client is drawn
+ * from, and the rule the desktop follows is that nothing redefines it there.
  * A phone cannot read a CSS file at runtime, so this reads them at build time
  * and writes three things:
  *
@@ -37,10 +37,10 @@
  * or does not have, and the alternative to declaring that is hex in a
  * component.
  *
- *   1. `web/app/globals.css` `@theme`               — the dark defaults
- *   2. `web/app/globals.css` `[data-theme="light"]` — the light branch
- *   3. `desktop/src/styles.css` `--color-syn-*`     — the syntax palette only
- *   4. `mobile/src/design/phone.css`                — the phone's overrides
+ *   1. `desktop/src/globals.css` `@theme`               — the dark defaults
+ *   2. `desktop/src/globals.css` `[data-theme="light"]` — the light branch
+ *   3. `desktop/src/styles.css` `--color-syn-*`         — the syntax palette only
+ *   4. `mobile/src/design/phone.css`                    — the phone's overrides
  *
  * Order matters: each later source overrides the earlier ones, per branch.
  * Nothing is written twice, and every override in (4) carries a tag saying
@@ -52,7 +52,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const shared = resolve(here, "../../web/app/globals.css");
+const shared = resolve(here, "../../desktop/src/globals.css");
 /**
  * And the syntax palette, which lives on the desk.
  *
@@ -297,8 +297,9 @@ if (missing.length) {
   process.exit(1);
 }
 
-/* The web resolves these through `next/font`; a phone loads the files itself,
-   so the family names are the ones `expo-font` is given in `app/_layout.tsx`.
+/* The desk loads these with `@font-face` over its own woff2; a phone loads the
+   files itself, so the family names are the ones `expo-font` is given in
+   `app/_layout.tsx`.
    React Native does not synthesise weights — a bold Archivo is a different
    file, not the same one asked to try harder. So each weight is its own
    family, named exactly as `app/_layout.tsx` loads it. */

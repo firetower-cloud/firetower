@@ -382,9 +382,10 @@ fn public_url(config: &Config) -> String {
         }
     }
 
-    // In development the interface is on its own port, so the URL that works
-    // is the dev server's rather than this one's.
-    let port = if config.dev { 3000 } else { config.port };
+    // In development the interface is the renderer's Vite dev server
+    // (`desktop/vite.config.ts`, `server.port`), so the URL that works is that
+    // one rather than this one's.
+    let port = if config.dev { 5273 } else { config.port };
     format!("http://localhost:{port}")
 }
 
@@ -881,10 +882,12 @@ mod tests {
         assert_eq!(allowed_for(false, "https://example.com").await, None);
     }
 
+    /// The renderer's Vite dev server, which is the interface in development
+    /// and an origin of its own.
     #[tokio::test]
     async fn development_answers_everybody() {
         assert_eq!(
-            allowed_for(true, "http://localhost:3000").await.as_deref(),
+            allowed_for(true, "http://localhost:5273").await.as_deref(),
             Some("*")
         );
     }
