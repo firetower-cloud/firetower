@@ -4577,6 +4577,13 @@ html[data-shell="browser"] .rhead {
     transform: translateX(11px);
     background: var(--color-panel);
   }
+  /* A switch that is not yours to move — a required skill in the composer's
+     "+" menu, on and staying on. Half strength, which is what a disabled
+     `.btn` is too; the switch had no disabled state until something needed
+     one. */
+  .tog:disabled {
+    opacity: 0.5;
+  }
 
   /* The machine's own directory: a quiet paragraph, because it is a fact and
      not an alert. */
