@@ -7,8 +7,8 @@
  * `RailPanel`, which is **what is in the place you are pointing at**.
  *
  * Seven destinations at the top, and Organisation at the foot just above the
- * avatar. 42px targets, 20px icons, 4px gaps. Selection is a pill in the sheet's own colour, because the
- * selected destination is the sheet's handle; nothing else fills.
+ * avatar. 34px targets, 20px icons, 4px gaps. Selection is the hover's own
+ * faint ground with the glyph at full ink; nothing in the rail fills.
  *
  * **The rule and the two doors below it are gone.** Settings and Updates were
  * drawn here *and* as rows in the profile menu, and a thing in two places is a

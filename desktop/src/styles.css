@@ -2121,9 +2121,10 @@ html[data-shell="browser"] .rhead {
 }
 /* The sheet too. In a window the title bar is above it, so its top edge meets
    chrome and its rounded corner reads; in a tab it ran into the top of the
-   viewport and the corner was cut off. It stands off by the same step it
-   stands off the rail with (`ml-2`), and as a flex item stretched down the row
-   it gives that height back rather than pushing the page into a scroll. */
+   viewport and the corner was cut off. It stands off by the same 8px step as
+   the gaps around it — the rail's own inset beside it, and a pinned panel's
+   margin — and as a flex item stretched down the row it gives that height
+   back rather than pushing the page into a scroll. */
 html[data-shell="browser"] .sheet {
   margin-top: --spacing(2);
 }
