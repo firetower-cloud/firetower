@@ -90,7 +90,6 @@ export function GitHosts({ live }: { live: boolean }) {
     <>
       <Section
         title="Git hosts"
-        note="Signed in as you, because a commit has to be attributable to a person. Everybody here connects their own."
         settling={providers.loading}
         trouble={providers.trouble}
         error={providers.error}

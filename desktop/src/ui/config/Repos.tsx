@@ -151,7 +151,6 @@ export function Repos({ live, open: asked = null }: { live: boolean; open?: stri
   return (
     <Section
       title="Repositories"
-      note="What Firetower cuts worktrees from. Every workspace is a branch of one of these, in a copy of its own."
       settling={repos.loading}
       trouble={repos.trouble ?? providers.trouble}
       error={repos.error ?? providers.error}

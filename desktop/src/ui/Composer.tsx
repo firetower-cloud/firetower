@@ -18,7 +18,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
-import { ArrowUp, Diamond, Loader2, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Diamond, Loader2, Paperclip, Plus, Square, X } from "lucide-react";
 import { interruptible, type Conversation } from "~/api/conversation";
 import type { Artifact, Attached, Control, ControlKind, Session } from "~/api/generated/model";
 import { mentionArtifact, useListArtifacts } from "~/api/generated/artifacts/artifacts";
@@ -38,6 +38,7 @@ import { Mic } from "~/ui/voice/Mic";
 import { VoiceDialog } from "~/ui/voice/Dialogs";
 import { useVoice } from "~/ui/voice/useVoice";
 import { SkillPicker } from "~/ui/SkillPicker";
+import { Pop } from "~/ui/Pop";
 import { useAgents, useSessionSkillIds, why } from "~/data";
 import { fromDefaults } from "~/skills";
 
@@ -70,6 +71,9 @@ type Suggestion =
   | { kind: "file"; value: string; hint?: string }
   | { kind: "artifact"; artifact: Artifact };
 const directoryOf = (q: string) => (q.includes("/") ? q.slice(0, q.lastIndexOf("/")) : "");
+
+/** Send's height and corners, which stop and the mic beside it share. */
+const SEND = "h-8 rounded-full";
 
 export function Composer({
   session,
@@ -130,6 +134,25 @@ export function Composer({
      modal is the control; the count is read from the server rather than kept
      here, so two windows on one session agree. */
   const [picking, setPicking] = useState(false);
+  /* The "+" and its menu. Focus goes back to the "+" when the menu closes
+     from inside it — Escape, or a row — and is left alone when a click
+     elsewhere has already put it somewhere. */
+  const [adding, setAdding] = useState<HTMLElement | null>(null);
+  const plus = useRef<HTMLButtonElement>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const addFile = useRef<HTMLButtonElement>(null);
+  /* Opening it puts the keyboard on its first row, after the frame in which
+     the menu measures and places itself. */
+  useEffect(() => {
+    if (!adding) return;
+    const frame = requestAnimationFrame(() => addFile.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, [adding]);
+  const doneAdding = () => {
+    const inside = !!document.activeElement?.closest('[role="menu"]');
+    setAdding(null);
+    if (inside) plus.current?.focus();
+  };
   const skills = useSessionSkillIds(session.id);
   const [chips, setChips] = useState<Chip[]>([]);
   const [refused, setRefused] = useState<string | null>(null);
@@ -449,7 +472,57 @@ export function Composer({
         {voice.blocked && (
           <VoiceDialog blocked={voice.blocked} onDismiss={voice.dismiss} onConfigure={voice.configure} />
         )}
-        {picking && <SkillPicker session={session} onClose={() => setPicking(false)} />}
+        {adding && (
+          <Pop anchor={adding} onClose={doneAdding} width={248} align="left">
+            <div className="py-1">
+              <button
+                ref={addFile}
+                type="button"
+                className="prow tight"
+                onClick={() => {
+                  file.current?.click();
+                  doneAdding();
+                }}
+              >
+                <span className="grid h-5 w-5 shrink-0 place-items-center text-mute">
+                  <Paperclip className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <span className="lbl flex-1">Add a file</span>
+              </button>
+              {/* Beside the model and the mode, because all three decide how
+                  the next turn is answered — and so it opens the picker that
+                  confirms a change, as the chip it replaces did. */}
+              <button
+                type="button"
+                className="prow tight mt-1 border-t border-line pt-2"
+                title={
+                  fromDefaults(skills.data, skills.repos, skills.alwaysOn)
+                    ? `Which skills this agent is reading: your ${fromDefaults(skills.data, skills.repos, skills.alwaysOn)}`
+                    : "Which skills this agent is reading"
+                }
+                onClick={() => {
+                  setAdding(null);
+                  setPicking(true);
+                }}
+              >
+                <span className="grid h-5 w-5 shrink-0 place-items-center text-mute">
+                  <Diamond className="h-4 w-4" strokeWidth={1.6} />
+                </span>
+                <span className="lbl flex-1">Skills</span>
+                <span className="text-meta tabular-nums text-mute">{skills.data.length}</span>
+              </button>
+            </div>
+          </Pop>
+        )}
+        {picking && (
+          <SkillPicker
+            session={session}
+            onClose={() => {
+              setPicking(false);
+              plus.current?.focus();
+            }}
+          />
+        )}
         {refused && (
           <div className="mb-2 flex items-center gap-2 text-meta text-brick">
             <X className="h-3.5 w-3.5" strokeWidth={2} />
@@ -586,29 +659,35 @@ export function Composer({
               button with no word in it at all. */}
           <div className="flex items-start gap-1.5 px-2.5 pb-2.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            <label className="control shrink-0 cursor-pointer text-mute hover:bg-raise hover:text-bone" title="Attach a file or an image">
-              <Paperclip className="h-4 w-4" strokeWidth={1.75} />
-              <input type="file" multiple className="hidden" onChange={(e) => take(e.target.files)} />
-            </label>
+            {/* **One "+" for what goes in with the message**: a file, and the
+                skills the agent is reading. It used to be a paperclip and a
+                "3 skills" chip side by side. The skills keep their own
+                picker: changing the set changes the system prompt and the
+                next turn re-bills the conversation, so it stays a choice
+                that is confirmed (`SkillPicker`), opened from the menu,
+                rather than switches that act on the spot.
 
-            {voice.possible && <Mic state={voice.state} onStart={voice.start} onStop={voice.stop} />}
-
-            {/* Beside the model and the mode, because all three decide how the
-                next turn is answered. Not ember: ember means an agent is
-                waiting on somebody, and this is not that. */}
+                The file input is out here, not in the menu, so it outlives
+                the menu while the system's file dialog is open. Same input
+                as the paperclip had. */}
             <button
-              onClick={() => setPicking(true)}
-              title={
-                fromDefaults(skills.data, skills.repos, skills.alwaysOn)
-                  ? `Which skills this agent is reading: your ${fromDefaults(skills.data, skills.repos, skills.alwaysOn)}`
-                  : "Which skills this agent is reading"
-              }
-              className="control shrink-0 gap-1.5 text-mute hover:bg-raise hover:text-bone"
+              ref={plus}
+              type="button"
+              onClick={(e) => {
+                const at = e.currentTarget;
+                setAdding((o) => (o ? null : at));
+              }}
+              aria-haspopup="menu"
+              aria-expanded={!!adding}
+              aria-label="Add files and skills"
+              title="Add files and skills"
+              className={`grid aspect-square shrink-0 place-items-center text-mute transition-colors hover:bg-raise hover:text-bone ${SEND} ${
+                adding ? "bg-raise text-bone" : ""
+              }`}
             >
-              <Diamond className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span className="tabular-nums">{skills.data.length}</span>
-              <span>{skills.data.length === 1 ? "skill" : "skills"}</span>
+              <Plus className="h-4 w-4" strokeWidth={1.75} />
             </button>
+            <input ref={file} type="file" multiple className="hidden" onChange={(e) => take(e.target.files)} />
 
             <AgentPicker
               agent={session.agent}
@@ -638,6 +717,13 @@ export function Composer({
 
             </div>
 
+            {/* **Beside send, and outside the group that wraps**, so it stays
+                on the first line next to it however the controls fold. It is
+                a way of typing, and it belongs beside the thing that sends
+                what was typed — the new-workspace composer draws it in the
+                same place. */}
+            {voice.possible && <Mic state={voice.state} onStart={voice.start} onStop={voice.stop} pair={SEND} />}
+
             {/* `interruptible`, not `working`: a subagent the turn left
                 running keeps the session working, but an interrupt cannot
                 reach it — so the button would report success and do nothing. */}
@@ -646,7 +732,7 @@ export function Composer({
                 onClick={stop}
                 disabled={stopping}
                 title={stopping ? "Stopping" : "Interrupt the agent"}
-                className="ml-auto grid h-8 w-8 place-items-center rounded-full border border-line bg-raise text-bone transition-colors hover:bg-overlay disabled:text-mute disabled:hover:bg-raise"
+                className={`${SEND} ml-auto grid w-8 place-items-center border border-line bg-raise text-bone transition-colors hover:bg-overlay disabled:text-mute disabled:hover:bg-raise`}
               >
                 {stopping ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2.5} />
@@ -659,7 +745,7 @@ export function Composer({
                 onClick={say}
                 disabled={disabled || busy || (!text.trim() && chips.length === 0)}
                 title={busy ? (chips.some((c) => c.pending && c.kind === "artifact") ? "Waiting for the artifact" : "Waiting for the files") : "Send"}
-                className="ml-auto grid h-8 w-8 place-items-center rounded-full bg-bone text-ground transition-opacity duration-150 hover:opacity-90 disabled:bg-raise disabled:text-mute"
+                className={`${SEND} ml-auto grid w-8 place-items-center bg-bone text-ground transition-opacity duration-150 hover:opacity-90 disabled:bg-raise disabled:text-mute`}
               >
                 <ArrowUp className="h-4 w-4" strokeWidth={2.5} />
               </button>

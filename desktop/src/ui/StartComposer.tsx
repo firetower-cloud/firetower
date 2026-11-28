@@ -41,6 +41,7 @@ import {
   Server,
   ServerOff,
   TriangleAlert,
+  UserPlus,
   UserRound,
   X,
 } from "lucide-react";
@@ -423,7 +424,8 @@ export function StartComposer({
   const prefilled = !profileId && !teamId
     ? allSkills.filter((s) => (library.data ?? []).some((i) => i.skillId === s.id))
     : allSkills.filter((s) => (profile?.skillScope ?? []).includes(s.id));
-  /* What a profile decided, named, so nobody wonders what chose it. */
+  /* What a profile decided, named, so nobody wonders what chose it — on the
+     "+"'s tooltip, now that the chip that said it is in its menu. */
   const decidedBy = teamId ? team?.name : profileId ? profile?.name : null;
   /* The only thing that can actually block a start: tools the agent would be
      handed and cannot call, because nobody has authorized them. Read from the
@@ -439,12 +441,9 @@ export function StartComposer({
       .filter((i) => i.kind === "server" && i.connected === false)
       .map((i) => i.skillId),
   );
-  const needing = prefilled.filter((s) => unconnected.has(s.id));
   /* **Counted from what is shown, not from the person's own defaults.** The
      chip read `8 — Engineer` for a profile holding two, because the number
      came from one source and the list beside it from another. One source. */
-  /* What somebody may actually turn off. A required built-in is not one. */
-  const choosable = prefilled.filter((s) => !required.has(s.id));
   const selectedSkills = prefilled
     .map((s) => s.id)
     .filter((id) => required.has(id) || (!muted.has(id) && !unconnected.has(id)));
@@ -625,6 +624,26 @@ export function StartComposer({
     );
 
   const close = () => setOpen(null);
+  /* The "+" menu returns focus to the "+" when it closes from inside —
+     Escape, or a row — so the keyboard is back where it started. A click
+     elsewhere moves focus there instead, and this does not fight it. */
+  const plus = useRef<HTMLButtonElement>(null);
+  const file = useRef<HTMLInputElement>(null);
+  /* Opening it puts the keyboard on its first row. After a frame, because the
+     menu measures itself before it is placed; `autoFocus` inside the portal
+     did not take. */
+  const addFile = useRef<HTMLButtonElement>(null);
+  const plusOpen = open?.which === "plus";
+  useEffect(() => {
+    if (!plusOpen) return;
+    const frame = requestAnimationFrame(() => addFile.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, [plusOpen]);
+  const closePlus = () => {
+    const inside = !!document.activeElement?.closest('[role="menu"]');
+    close();
+    if (inside) plus.current?.focus();
+  };
   const toggle = (which: string, at: HTMLElement) =>
     setOpen((o) => (o?.which === which ? null : { which, at }));
 
@@ -844,60 +863,31 @@ export function StartComposer({
 
             {/* The footer: who does the work, and how. */}
             <div className="bar">
-              <label className="chip cursor-pointer" title="Attach a file or an image">
-                <Paperclip className="h-4 w-4" strokeWidth={1.75} />
-                <input type="file" multiple className="hidden" onChange={(e) => void take(e.target.files)} />
-              </label>
+              {/* **One "+" for everything that goes in with the message**:
+                  a file, and the skills the agent opens with. It used to be
+                  a paperclip and a puzzle chip side by side, two doors for
+                  one question. The skills are still changeable here for
+                  nothing — before the first message there is no prompt cache
+                  to invalidate — and the menu is where they are listed.
 
-              {/* **The prefill, where it can still be changed for nothing.**
-                  There used to be no chip here, on the reasoning that a
-                  count before you have chosen a profile is a number about a
-                  decision you have not made. That was right about a *count*
-                  and wrong about the field: this is what the session will
-                  open with, and before the first message changing it costs
-                  nothing — there is no prompt cache yet to invalidate. A
-                  profile decides instead, so the chip is absent when one is
-                  picked rather than showing a set it would override. */}
-              {prefilled.length > 0 && (
-                <button
-                  onClick={(e) => toggle("prefill", e.currentTarget)}
-                  data-set
-                  className="chip"
-                  title={
-                    decidedBy
-                      ? `What ${decidedBy} always has. Untick for this conversation only.`
-                      : "What this session opens with. Untick for this conversation only."
-                  }
-                >
-                  <span className="grid place-items-center text-mute">
-                    <Puzzle className="h-[15px] w-[15px]" strokeWidth={1.8} />
-                  </span>
-                  <span className="lbl">
-                    {selectedSkills.length}
-                    {decidedBy ? ` — ${decidedBy}` : ""}
-                  </span>
-                  {/* **The only thing that can actually stop you.** A server
-                      nobody authorized is a tool the agent is handed and
-                      cannot call, which fails on the first turn rather than
-                      here. Ember, because it is the one loud thing. */}
-                  {/* **A mark and a count, not a sentence.** Every phrasing
-                      tried here promised something: "to connect" is a button
-                      that does not exist for a server registering no clients,
-                      and "not ready" is three words on a bar where everything
-                      else is one. The triangle is the whole message and the
-                      row inside says which of the two problems it is.
-
-                      Quiet, too. Ember is for the thing that is going wrong
-                      now; this is a thing that will not work when it is
-                      reached, which is worth saying and not worth shouting. */}
-                  {needing.length > 0 && (
-                    <span className="need" title={`${needing.length} will not answer yet`}>
-                      <TriangleAlert className="h-[13px] w-[13px]" strokeWidth={1.75} />
-                      {needing.length}
-                    </span>
-                  )}
-                </button>
-              )}
+                  The file input lives out here rather than in the menu, so
+                  it outlives the menu closing while the system's file
+                  dialog is open. Same input as the paperclip had. */}
+              <button
+                ref={plus}
+                type="button"
+                onClick={(e) => toggle("plus", e.currentTarget)}
+                aria-haspopup="menu"
+                aria-expanded={open?.which === "plus"}
+                aria-label="Add files and skills"
+                title={decidedBy ? `Add files and skills — the skills are what ${decidedBy} has` : "Add files and skills"}
+                className={`grid aspect-square h-(--send) shrink-0 place-items-center rounded-full text-mute transition-colors hover:bg-raise hover:text-bone ${
+                  open?.which === "plus" ? "bg-raise text-bone" : ""
+                }`}
+              >
+                <Plus className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+              <input ref={file} type="file" multiple className="hidden" onChange={(e) => void take(e.target.files)} />
               <button
                 onClick={(e) => toggle("profile", e.currentTarget)}
                 data-set={!!profile || !!team}
@@ -936,8 +926,8 @@ export function StartComposer({
                   about to happen is not otherwise on the screen.
 
                   `margin-left: auto` so it right-aligns whether or not
-                  dictation is available on this machine; the mic keeps its
-                  own, which does nothing once this has taken the slack. */}
+                  dictation is available on this machine; the mic and send
+                  keep their own, as one group. */}
               {task && (
                 <span
                   className="br"
@@ -948,33 +938,35 @@ export function StartComposer({
                 </span>
               )}
 
-              {/* **At the right-hand end**, where the drawing puts it: the
-                  chips on the left are what this run will be, and dictation
-                  is a way of typing — it belongs beside the thing it types
-                  into, not in the middle of the settings. */}
-              {voice.possible && (
-                <span className="ml-auto">
-                  <Mic state={voice.state} onStart={voice.start} onStop={voice.stop} />
-                </span>
-              )}
-              {/* Already disabled, correctly, by `ready`. Its title said
-                  **Start it** either way, which is the one thing it cannot
-                  do. */}
-              <button
-                onClick={go}
-                disabled={!ready}
-                title={
-                  busy
-                    ? "Waiting for the images"
-                    : all.length === 0
-                      ? "Add a machine first"
-                      : "Start it   ⏎"
-                }
-                aria-label={all.length === 0 ? "Add a machine first" : "Start it"}
-                className="send"
-              >
-                <ArrowUp className="h-[17px] w-[17px]" strokeWidth={2.5} />
-              </button>
+              {/* **At the right-hand end, directly beside send**: the chips on
+                  the left are what this run will be, and dictation is a way
+                  of typing — it belongs beside the thing that sends what was
+                  typed, not in the middle of the settings. One group with one
+                  `margin-left: auto`: the mic used to carry its own and so
+                  did `.send`, and two auto margins split the slack, which
+                  left the mic floating a long way from the button it serves.
+                  The session's composer draws it in the same place. */}
+              <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                {voice.possible && <Mic state={voice.state} onStart={voice.start} onStop={voice.stop} pair="h-(--send) rounded-full" />}
+                {/* Already disabled, correctly, by `ready`. Its title said
+                    **Start it** either way, which is the one thing it cannot
+                    do. */}
+                <button
+                  onClick={go}
+                  disabled={!ready}
+                  title={
+                    busy
+                      ? "Waiting for the images"
+                      : all.length === 0
+                        ? "Add a machine first"
+                        : "Start it   ⏎"
+                  }
+                  aria-label={all.length === 0 ? "Add a machine first" : "Start it"}
+                  className="send"
+                >
+                  <ArrowUp className="h-[17px] w-[17px]" strokeWidth={2.5} />
+                </button>
+              </span>
             </div>
           </div>
           </div>
@@ -1000,96 +992,114 @@ export function StartComposer({
         </Pop>
       )}
 
-      {open?.which === "prefill" && (
-        <Pop anchor={open.at} onClose={close} width={248}>
+      {open?.which === "plus" && (
+        <Pop anchor={open.at} onClose={closePlus} width={248} align="left">
           {/* **No paragraph.** A list of switches explains itself, and the
               sentence that used to sit above it said three things nobody had
               asked: what the list was, that unticking is temporary, and what
-              it is not. The one thing worth saying — that a profile chose
-              this — is already on the chip that opened it. */}
+              it is not. */}
           <div className="py-1">
-            {choosable.length > 5 && (
-              <input
-                autoFocus
-                value={look}
-                onChange={(e) => setLook(e.target.value)}
-                placeholder="Search"
-                aria-label="Search what this agent gets"
-                className="mb-1 w-full border-b border-line bg-transparent px-3 pb-2 pt-1 text-ui text-bone outline-none placeholder:text-mute"
-              />
+            {/* First, because it is the thing the paperclip was: the same
+                input, and the same chips under the box after it. */}
+            <button
+              ref={addFile}
+              type="button"
+              className="prow tight"
+              onClick={() => {
+                file.current?.click();
+                closePlus();
+              }}
+            >
+              <span className="grid h-5 w-5 shrink-0 place-items-center text-mute">
+                <Paperclip className="h-4 w-4" strokeWidth={1.6} />
+              </span>
+              <span className="lbl flex-1">Add a file</span>
+            </button>
+            {prefilled.length > 0 && (
+              <div className="mt-1 border-t border-line pt-1">
+                {prefilled.length > 5 && (
+                  <input
+                    value={look}
+                    onChange={(e) => setLook(e.target.value)}
+                    placeholder="Search"
+                    aria-label="Search what this agent gets"
+                    className="mb-1 w-full border-b border-line bg-transparent px-3 pb-2 pt-1 text-ui text-bone outline-none placeholder:text-mute"
+                  />
+                )}
+                {/* **The always-on ones are here too, switched on and fixed.**
+                    They used to be left out, because a row with nothing to
+                    change costs height to say "you cannot change this". The
+                    chip that counted them has gone into this menu, so this
+                    list is now the one place that says everything the agent
+                    will have — and a required one says so by a switch that is
+                    on and will not move. */}
+                {/* **Capped, and the list scrolls inside the cap.** Everything a
+                    person has went in one growing column, so a library of twenty
+                    drew a menu taller than the window with the search at the top
+                    of it scrolled off. The search and the way out stay put; only
+                    the rows move. */}
+                <div className="max-h-[264px] overflow-y-auto">
+                {prefilled
+                  /* Both, because the readable name is what somebody sees and the
+                     slug is what they may have read in a manifest. */
+                  .filter((s) => {
+                    const t = look.trim().toLowerCase();
+                    return !t || `${s.displayName ?? ""} ${s.name}`.toLowerCase().includes(t);
+                  })
+                  .map((s) => {
+                    const always = required.has(s.id);
+                    const on = always || !muted.has(s.id);
+                    const short = unconnected.has(s.id);
+                    return (
+                      <div key={s.id} className="prow tight">
+                        <Mark logo={s.logo} name={s.displayName || s.name} />
+                        {/* **The name for people, which this screen was still
+                            missing.** The library and the detail screens were
+                            given `displayName` and the composer was not — so the
+                            one list somebody opens every time they start an agent
+                            was the one still saying `google-sheets`. */}
+                        <span className="lbl flex-1 truncate">{s.displayName || s.name}</span>
+                        {/* The one thing that stops it working gets the only
+                            colour, and takes the switch's place: a server nobody
+                            authorized has nothing to turn on. */}
+                        {short ? (
+                          <span
+                            className="grid h-4 w-4 shrink-0 place-items-center text-ember"
+                            title={
+                              needsHand.has(s.id)
+                                ? `${s.displayName || s.name} needs an OAuth application you create once — open it from Skills & MCP and use Set it up.`
+                                : `${s.displayName || s.name} is not connected, so its tools will not answer. Connect it from Skills & MCP.`
+                            }
+                          >
+                            <TriangleAlert className="h-4 w-4" strokeWidth={1.75} />
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={on}
+                            aria-label={s.name}
+                            disabled={always}
+                            title={always ? "Always on — it loads every time" : undefined}
+                            className="tog shrink-0"
+                            onClick={() =>
+                              setMuted((m) => {
+                                const next = new Set(m);
+                                if (on) next.add(s.id);
+                                else next.delete(s.id);
+                                return next;
+                              })
+                            }
+                          >
+                            <i />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             )}
-            {/* **The always-on ones are not here.** They were drawn with no
-                switch and nothing to the right of them, which is a row that
-                costs height to say "you cannot change this". The chip still
-                counts them, because it answers what the agent will have
-                rather than what you may alter. */}
-            {choosable.length === 0 && (
-              <p className="px-3 py-2 text-meta text-dim">
-                Nothing to change — everything you have loads every time.
-              </p>
-            )}
-            {/* **Capped, and the list scrolls inside the cap.** Everything a
-                person has went in one growing column, so a library of twenty
-                drew a menu taller than the window with the search at the top
-                of it scrolled off. The search and the way out stay put; only
-                the rows move. */}
-            <div className="max-h-[264px] overflow-y-auto">
-            {choosable
-              /* Both, because the readable name is what somebody sees and the
-                 slug is what they may have read in a manifest. */
-              .filter((s) => {
-                const t = look.trim().toLowerCase();
-                return !t || `${s.displayName ?? ""} ${s.name}`.toLowerCase().includes(t);
-              })
-              .map((s) => {
-                const on = !muted.has(s.id);
-                const short = unconnected.has(s.id);
-                return (
-                  <div key={s.id} className="prow tight">
-                    <Mark logo={s.logo} name={s.displayName || s.name} />
-                    {/* **The name for people, which this screen was still
-                        missing.** The library and the detail screens were
-                        given `displayName` and the composer was not — so the
-                        one list somebody opens every time they start an agent
-                        was the one still saying `google-sheets`. */}
-                    <span className="lbl flex-1 truncate">{s.displayName || s.name}</span>
-                    {/* The one thing that stops it working gets the only
-                        colour, and takes the switch's place: a server nobody
-                        authorized has nothing to turn on. */}
-                    {short ? (
-                      <span
-                        className="grid h-4 w-4 shrink-0 place-items-center text-ember"
-                        title={
-                          needsHand.has(s.id)
-                            ? `${s.displayName || s.name} needs an OAuth application you create once — open it from Skills & MCP and use Set it up.`
-                            : `${s.displayName || s.name} is not connected, so its tools will not answer. Connect it from Skills & MCP.`
-                        }
-                      >
-                        <TriangleAlert className="h-4 w-4" strokeWidth={1.75} />
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={on}
-                        aria-label={s.name}
-                        className="tog shrink-0"
-                        onClick={() =>
-                          setMuted((m) => {
-                            const next = new Set(m);
-                            if (on) next.add(s.id);
-                            else next.delete(s.id);
-                            return next;
-                          })
-                        }
-                      >
-                        <i />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
             <button
               type="button"
               className="prow tight mt-1 border-t border-line pt-2 text-dim"
@@ -1417,7 +1427,6 @@ export function ProfileMenu({
                 onPick={() => onPick(null, null)}
                 icon={<UserRound className="h-4 w-4" strokeWidth={1.8} />}
                 title="Just an agent"
-                sub="No profile — a plain workspace"
               />
             )}
             {shown.some((x) => x.kind === "team") && <Head>Teams</Head>}
@@ -1469,22 +1478,31 @@ export function ProfileMenu({
       {/* **The consequence of what is picked, said rather than implied.**
           One agent or eight is the whole of what this choice decides, and it
           is not visible anywhere else on the screen — the chip shows a name,
-          and a name says nothing about how many agents a send will start. */}
-      <div className="pkfoot">
-        {/* Empty when nothing is picked: `consequence` is about a choice, and
-            before one is made there is no consequence to state. */}
-        {consequence(profiles, teams, profileId, teamId) && (
-          <p>{consequence(profiles, teams, profileId, teamId)}</p>
-        )}
-        {profiles.length === 0 && (
-          <button
-            onClick={() => navigate("/configuration/roles")}
-            className="control mt-2.5 border border-line bg-panel text-ui text-bone hover:bg-overlay"
-          >
-            Create a profile
-          </button>
-        )}
-      </div>
+          and a name says nothing about how many agents a send will start.
+          Dim text in the menu, the way the skills menu says its own; it sat
+          in a grey box, which was also drawn empty whenever there was
+          nothing to say. Absent when nothing is picked: `consequence` is
+          about a choice, and before one is made there is none to state. */}
+      {consequence(profiles, teams, profileId, teamId) && (
+        <p className="px-3 py-2 text-meta text-dim">{consequence(profiles, teams, profileId, teamId)}</p>
+      )}
+      {/* **The way out of an empty list, as a menu row.** The same row as
+          the skills menu's "Manage skills & MCP": a rule above, the icon,
+          the words and the arrow that says it leaves for another screen.
+          Only when there is nothing to pick, as before. */}
+      {profiles.length === 0 && (
+        <button
+          type="button"
+          className="prow tight mt-1 border-t border-line pt-2 text-dim"
+          onClick={() => navigate("/configuration/roles")}
+        >
+          <span className="grid h-5 w-5 shrink-0 place-items-center">
+            <UserPlus className="h-4 w-4" strokeWidth={1.6} />
+          </span>
+          <span className="lbl flex-1">Create a profile</span>
+          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-mute" strokeWidth={1.6} />
+        </button>
+      )}
     </>
   );
 }
@@ -1515,9 +1533,6 @@ export function consequence(
   const profile = profiles.find((p) => p.id === profileId);
   if (profile) {
     return `Starts ${profile.name} on its own. It cannot hand work to anybody — a team is what gives a profile somebody to hand to.`;
-  }
-  if (profiles.length === 0 && teams.length === 0) {
-    return "You can create agent profiles to divide your work across teams of agents (e.g. a designer, an engineer, a security advisor, a QA, etc.)";
   }
   /* **Nothing when nothing is chosen.** The line used to explain what a
      profile and a team are, to somebody who is looking at a list of their

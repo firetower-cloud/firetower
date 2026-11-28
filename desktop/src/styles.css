@@ -49,11 +49,15 @@
   --chrome-title: 40px;
   --chrome-lights: 78px;
 
-  /* The rail, and the panel beside it. 62px holds a 42px target with 10px of
-     air each side; 252px is a workspace name and a timestamp without either
-     of them truncating at the widths people actually use. Measured on the
-     artifact at 1280 × 824, where they leave the sheet 958px. */
-  --rail: 62px;
+  /* The rail, and the panel beside it. 50px holds the 34px `.rbtn` with 8px
+     each side, and that 8px is the whole gap to whatever is next: the sheet
+     sits straight against the rail when the panel is collapsed, and the
+     pinned panel carries the same 8px on its own far side (`RailPanel`). It
+     was 62px around a button that had shrunk from 42 to 34, plus the sheet's
+     own 8px — 22px from the icons to the sheet. 252px is a workspace name and
+     a timestamp without either of them truncating at the widths people
+     actually use. */
+  --rail: 50px;
   --panel: 252px;
 
   /* One radius on one object. The sheet is rounded on the side that faces the
@@ -386,9 +390,8 @@
   /* ── The rail ──────────────────────────────────────────────────
      Six destinations and the avatar; no rule and no doors under them, since
      Settings and Updates became rows in the profile menu and nothing else.
-     Selection is a pill in the *sheet's* own colour, because the selected
-     destination is the sheet's handle — nothing else in here fills. Hover
-     and preview are the same gesture at two
+     Selection is the hover's own faint ground with the glyph at full ink, so
+     nothing in here fills. Hover and preview are the same gesture at two
      strengths, drawn in the ink rather than in a hue: a rail that lights up is
      a rail competing with the one thing on screen that is allowed to. */
   .rbtn {
@@ -411,6 +414,12 @@
     transition:
       background var(--dur-native) var(--ease-swift),
       color var(--dur-native) var(--ease-swift);
+    /* The one ground a rail button takes, hovered or current — a faint wash
+       in the ink. One value read by both rules, so the two cannot drift. */
+    --rbtn-ground: rgb(255 255 255 / 0.06);
+  }
+  [data-theme="light"] .rbtn {
+    --rbtn-ground: rgb(22 22 23 / 0.05);
   }
   /* **Hover does not apply to the destination you are already on.**
      `[data-theme="light"] .rbtn:hover` has three compound parts against
@@ -424,11 +433,8 @@
      rail. Dark hid it: the unscoped hover ties the active rule on specificity
      and loses on source order, which is why checking dark said nothing. */
   .rbtn:not([aria-current="page"]):hover {
-    background: rgb(255 255 255 / 0.06);
+    background: var(--rbtn-ground);
     color: var(--color-text);
-  }
-  [data-theme="light"] .rbtn:not([aria-current="page"]):hover {
-    background: rgb(22 22 23 / 0.05);
   }
   /* The same shape, and it would have bitten the moment somebody put the
      keyboard on the destination they are already in. */
@@ -439,13 +445,15 @@
   [data-theme="light"] .rbtn:not([aria-current="page"])[data-peek="true"] {
     background: rgb(22 22 23 / 0.07);
   }
-  /* **Inverted, and the only thing in the chrome that is.** It was a white
-     pill with a lift — the same *direction* as hover, so on and hovered read
-     alike. The rail is the one place with no label, so it is the one place
-     that earns an inversion. */
+  /* **The soft state, at the user's request.** It was inverted — a solid
+     bone square with a panel-coloured glyph, the one inverted thing in the
+     chrome — and before that a white pill with a lift. Now it is the hover's
+     own ground (`--rbtn-ground`, so the two cannot drift) with the glyph at
+     full ink and its heavier stroke: what tells it from a hovered neighbour is
+     the glyph, `--color-bone` at 2 against `--color-text` at 1.8. */
   .rbtn[aria-current="page"] {
-    background: var(--color-bone);
-    color: var(--color-panel);
+    background: var(--rbtn-ground);
+    color: var(--color-bone);
   }
   /* **There is an update to take.** Deliberately not ember: ember means an
      agent is waiting on *you*, and a newer build is not that.
@@ -961,6 +969,9 @@
     align-items: center;
     gap: 3px;
     margin-top: 12px;
+    /* Send's size, and the mic's beside it, which takes the same so the two
+       read as a pair. */
+    --send: 34px;
   }
   /* A chip in the composer's footer, and a chip on its shelf: the same object
      at two jobs. Quiet until it has been set, because an unset default is not
@@ -1131,8 +1142,8 @@
     place-items: center;
     flex: none;
     margin-left: auto;
-    width: 34px;
-    height: 34px;
+    width: var(--send);
+    height: var(--send);
     border-radius: 99px;
     background: var(--color-bone);
     color: var(--color-panel);
@@ -2107,6 +2118,22 @@ html[data-shell="browser"] .rail {
 }
 html[data-shell="browser"] .rhead {
   margin-top: 6px;
+}
+/* The sheet too. In a window the title bar is above it, so its top edge meets
+   chrome and its rounded corner reads; in a tab it ran into the top of the
+   viewport and the corner was cut off. It stands off by the same 8px step as
+   the gaps around it — the rail's own inset beside it, and a pinned panel's
+   margin — and as a flex item stretched down the row it gives that height
+   back rather than pushing the page into a scroll. */
+html[data-shell="browser"] .sheet {
+  margin-top: --spacing(2);
+}
+/* And the panel that floats over it when the rail is hovered, whose top edge
+   would otherwise sit 8px above the sheet's. Unlayered, so it outranks the
+   `top-0` utility it is drawn with; the window keeps that, where both meet
+   the title bar. */
+html[data-shell="browser"] .panel-float {
+  top: --spacing(2);
 }
 
 /* With the walk stopped, working would be a solid square — the one shape the
@@ -3759,6 +3786,20 @@ html[data-shell="browser"] .rhead {
     background: var(--color-panel);
     box-shadow: var(--shadow-raise);
   }
+  /* Icons only: a small pill of round 24px segments. The track and the
+     raised knob are the rules above, unchanged; only the size and the
+     corners differ. */
+  .seg[data-icons] {
+    padding: 2px;
+    border-radius: 99px;
+  }
+  .seg[data-icons] button {
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 99px;
+  }
 
   /* ── A labelled input, with its hint and its error ───────────────── */
   .form {
@@ -3831,6 +3872,17 @@ html[data-shell="browser"] .rhead {
   }
   .fld .box:focus-within {
     border-color: var(--color-dim);
+  }
+  /* **A field at a control's height**, for a settings section where a form
+     sits among buttons rather than filling a sheet: `--control` tall with
+     the input at `--text-ui`, as a control's text is. The border, the ground
+     and the focus are the box's own. The Account page's fields use it. */
+  .fld .box.tight {
+    min-height: var(--control);
+    padding: 5px 12px;
+  }
+  .fld .box.tight input {
+    font-size: var(--text-ui);
   }
   /* The box carries the focus, so the control inside it must not draw a
      second one. This is the `focus:outline-none` half of the standard. */
@@ -4573,6 +4625,13 @@ html[data-shell="browser"] .rhead {
   .tog[aria-checked="true"] i {
     transform: translateX(11px);
     background: var(--color-panel);
+  }
+  /* A switch that is not yours to move — a required skill in the composer's
+     "+" menu, on and staying on. Half strength, which is what a disabled
+     `.btn` is too; the switch had no disabled state until something needed
+     one. */
+  .tog:disabled {
+    opacity: 0.5;
   }
 
   /* The machine's own directory: a quiet paragraph, because it is a fact and

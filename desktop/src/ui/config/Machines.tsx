@@ -72,7 +72,7 @@ export function Machines({ live, open: asked = null }: { live: boolean; open?: s
     <>
     <Section
       title="Machines"
-      note="Where agents run. One owner per machine, until sessions are isolated from each other."
+      note="Where agents run."
       settling={hosts.loading}
       trouble={hosts.trouble}
       error={hosts.error}
@@ -130,7 +130,6 @@ export function Machines({ live, open: asked = null }: { live: boolean; open?: s
       {!blank && (
         <WhereTo>
           A machine that is <b>not answering keeps its workspaces</b> until it comes back.
-          Draining stops new work without ending what is running.
         </WhereTo>
       )}
     </Section>

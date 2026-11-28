@@ -1,14 +1,14 @@
 /**
- * The 62px rail, and the panel it opens.
+ * The 50px rail, and the panel it opens.
  *
  * What used to be here was a 256px column doing three jobs at once —
  * navigation, the workspace list and the configuration index — and swapping
  * between them. It is two things now: this, which is **where you can go**, and
  * `RailPanel`, which is **what is in the place you are pointing at**.
  *
- * Seven destinations and nothing under them but the avatar. 42px targets, 20px
- * icons, 4px gaps. Selection is a pill in the sheet's own colour, because the
- * selected destination is the sheet's handle; nothing else fills.
+ * Seven destinations at the top, and Organisation at the foot just above the
+ * avatar. 34px targets, 20px icons, 4px gaps. Selection is the hover's own
+ * faint ground with the glyph at full ink; nothing in the rail fills.
  *
  * **The rule and the two doors below it are gone.** Settings and Updates were
  * drawn here *and* as rows in the profile menu, and a thing in two places is a
@@ -25,7 +25,8 @@
  *
  * ## Hover previews, and so does focus
  *
- * Pointing at a destination swaps the panel's contents without navigating.
+ * With the panel collapsed, pointing at a destination floats its panel in
+ * without navigating; with it open, pointing does nothing but highlight.
  * Pressing it commits. It is a convenience rather than a load-bearing thing —
  * the rail works without it — but **focus does exactly what hover does**, so
  * nothing in here is reachable by pointer only. 180ms in and 240ms out, with
@@ -141,26 +142,29 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
   /**
    * Whether pointing at a destination should preview it.
    *
-   * | destination | panel | preview |
-   * |---|---|---|
-   * | active | open | **no** — it is already on screen |
-   * | active | collapsed | **yes** |
-   * | not active | either | **yes** |
+   * | panel | preview |
+   * |---|---|
+   * | open | **no**, for every destination — the panel is already on screen |
+   * | collapsed | **yes**, for every destination, the one you are on included |
    *
-   * It used to be "anything but the one you are on", which made the active
-   * destination the one place a collapsed panel could never be glimpsed —
-   * exactly the case somebody with the panel shut is in most of the time.
+   * It used to preview any destination but the active one even with the
+   * panel open, so running the pointer down the rail on the way somewhere
+   * swapped a panel somebody had chosen to keep open out from under them.
+   * Before that it was "anything but the one you are on", which made the
+   * active destination the one place a collapsed panel could never be
+   * glimpsed — exactly the case somebody with the panel shut is in most of
+   * the time. Focus follows the same rule.
    */
-  const previews = (to: DestinationId) => to !== here || !pinned;
+  const previews = !pinned;
 
   const startPeek = (to: DestinationId) => {
     hold();
-    if (!previews(to)) return;
+    if (!previews) return;
     timer.current = setTimeout(() => setPeek(to), 180);
   };
   const showPeek = (to: DestinationId) => {
     hold();
-    setPeek(previews(to) ? to : null);
+    setPeek(previews ? to : null);
   };
   const endPeek = () => {
     hold();
@@ -236,18 +240,22 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
         {DESTINATIONS.map((d) => (
           <RailButton
             key={d.id}
+            foot={d.foot}
             icon={d.icon}
             label={d.label}
             hint={advertisedKey(d.key)}
             on={d.id === here}
-            peeked={peek === d.id && previews(d.id)}
+            peeked={peek === d.id && previews}
             onPick={() => go(d.href)}
             onPoint={() => startPeek(d.id)}
             onFocus={() => showPeek(d.id)}
           />
         ))}
 
-        <span className="flex-1" />
+        {/* A destination at the foot pushes itself, and the avatar after it,
+            to the bottom (`mt-auto` on its button); a spacer here as well
+            would take that room first and leave it at the top. */}
+        {!DESTINATIONS.some((d) => d.foot) && <span className="flex-1" />}
 
         <ProfileMenu backend={backend} waitingElsewhere={elsewhere} onSwitch={onSwitch} onForgot={onForgot} />
       </nav>
@@ -290,6 +298,7 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
  * it enforces is right, and this is the one surface that argues with it.
  */
 function RailButton({
+  foot,
   icon: Glyph,
   label,
   hint,
@@ -299,6 +308,8 @@ function RailButton({
   onPoint,
   onFocus,
 }: {
+  /** At the foot of the rail rather than the top. See `Destination.foot`. */
+  foot?: boolean;
   icon: LucideIcon;
   label: string;
   hint?: string;
@@ -317,7 +328,7 @@ function RailButton({
       aria-label={label}
       title={hint ? `${label}  ${hint}` : label}
       data-peek={peeked}
-      className="rbtn"
+      className={foot ? "rbtn mt-auto" : "rbtn"}
     >
       {/* **No dot can appear on a destination**, in any state. The one mark
           the rail ever carried — *a newer build is out* — is on the avatar

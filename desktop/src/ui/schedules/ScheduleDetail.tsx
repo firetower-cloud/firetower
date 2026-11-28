@@ -636,8 +636,7 @@ function History({
           : `Showing ${runs.length === 1 ? "the one run" : `all ${runs.length} runs`}. `}
         {norepo
           ? "Without a repository, runs are not summarised. The outcome and the timing are still kept."
-          : "Each line is the agent’s own summary, written when it hands back. A run without one shows what git can see instead."}{" "}
-        A row with an arrow still has a workspace to open.
+          : "Each line is the agent’s own summary, written when it hands back. A run without one shows what git can see instead."}
       </p>
     </>
   );

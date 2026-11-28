@@ -6,8 +6,9 @@
  * swapped wholesale between them. This is the second job, per destination: a
  * few sub-destinations, then the live things you actually have.
  *
- * **It previews.** Pointing at a rail icon, or giving it focus, swaps what is
- * in here without navigating; pressing it commits. So the panel is often
+ * **It previews, when collapsed.** Pointing at a rail icon, or giving it focus,
+ * floats this in with that destination's contents without navigating;
+ * pressing it commits. An open panel is left alone. So the panel is often
  * showing somewhere you are *not*, which is the point — looking into a
  * destination without leaving the one you are in.
  *
@@ -103,10 +104,13 @@ export function RailPanel({
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
       onFocusCapture={onEnter}
+      /* Pinned, the 8px between the panel and the sheet is the panel's: the
+         sheet has no margin of its own, so that with the panel collapsed it
+         sits the rail's 8px from the icons and no more. See `--rail`. */
       className={
         floating
           ? "panel-float absolute top-0 bottom-3 left-(--rail) z-20 flex w-(--panel) flex-col overflow-hidden"
-          : "flex w-(--panel) shrink-0 flex-col overflow-hidden"
+          : "mr-2 flex w-(--panel) shrink-0 flex-col overflow-hidden"
       }
     >
       <div className={`flex min-h-0 flex-1 flex-col ${stale ? "stale" : ""}`}>
@@ -325,10 +329,6 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
           <p className="px-2.5 py-1 text-meta text-mute">Can’t reach it — showing what was last known.</p>
         ) : (
           error && <p className="px-2.5 py-1 text-meta text-brick">{error}</p>
-        )}
-
-        {nothing && !loading && !error && (
-          <p className="pnone">Nothing running yet. Start something on the home and it appears here.</p>
         )}
 
         {mine.flat.length > 0 && <Listing places={mine} every={every} by={by} path={path} />}
@@ -717,11 +717,6 @@ function Schedules({ path }: { path: string }) {
       {/* **No New schedule here.** It was the same action twice: *All
           schedules* is one row above it and carries the button. Two rows in
           this panel, then the sections. */}
-      {everything.length === 0 && (
-        <p className="px-2 pt-3 text-meta text-dim">
-          Nothing on a clock yet. Start one from an example.
-        </p>
-      )}
       {waiting.length > 0 && (
         <>
           <Label>Waiting for you</Label>

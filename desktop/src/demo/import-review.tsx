@@ -70,11 +70,12 @@ function Harness() {
         ))}
       </div>
       <div className="flex min-h-0 flex-1">
-        {/* The rail's 62px, as a spacer. The app's own breakpoint keys off the
-            window and not the pane, so a narrow shot is only true if the
-            window is 880 *and* the content has 818 to live in. Without this the
-            narrow pictures would be 62px kinder than the app. */}
-        <div data-harness="rail" className="w-[62px] shrink-0 border-r border-line-soft bg-panel" />
+        {/* The rail's width, as a spacer — `--rail` itself, so it cannot fall
+            behind the rail again. The app's own breakpoint keys off the window
+            and not the pane, so a narrow shot is only true if the window is
+            880 *and* the content has what the rail leaves of it. Without this
+            the narrow pictures would be a rail's width kinder than the app. */}
+        <div data-harness="rail" className="w-(--rail) shrink-0 border-r border-line-soft bg-panel" />
         <div className="scroll-slim flex h-full min-h-0 flex-1 flex-col overflow-y-auto">
       <ImportProfiles
         key={name}
