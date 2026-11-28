@@ -78,7 +78,7 @@ import { trouble, why } from "~/data";
 import { Pop } from "~/ui/Pop";
 import { RowMenu, type RowMenuItem } from "~/ui/RowMenu";
 import { useConfirm } from "~/ui/Confirm";
-import { Group, Note, Rows, Section, Typed, WhereTo } from "~/ui/config/bits";
+import { Group, Note, Rows, Section, Typed } from "~/ui/config/bits";
 import { AddPerson, HandOver, type Handed } from "~/ui/config/AddPerson";
 import { Offboard } from "~/ui/config/Offboard";
 import {
@@ -163,11 +163,9 @@ export function People() {
   return (
     <Section
       title="People"
-      note={
-        mayInvite(mine)
-          ? "Who can sign in, and what each of them is. The server holds the rules that would lock the room — the last administrator cannot be demoted, switched off or removed — and refuses in a sentence."
-          : "Everybody with an account on this Firetower."
-      }
+      /* Nothing under the title for somebody who can add people: the list
+         and the button say what this is. */
+      note={mayInvite(mine) ? undefined : "Everybody with an account on this Firetower."}
       settling={settling}
       trouble={trouble(error)}
       error={error ? why(error) : null}
@@ -242,20 +240,6 @@ export function People() {
           ))}
         </Rows>
       </Group>
-
-      {/* What used to be the paragraph naming somewhere else to go. An account
-          is this installation's and nothing federates it, which is the one
-          thing somebody adding their first colleague does not already know —
-          and it is a fact about what an account *is* rather than directions to
-          another address.
-
-          **Never beside a blank**, and never to somebody who cannot add one. */}
-      {!blank && !settling && mayInvite(mine) && (
-        <WhereTo>
-          Accounts made here <b>exist on this Firetower only</b>. Somebody added here cannot sign in
-          to another one with the same name, and removing them here removes them nowhere else.
-        </WhereTo>
-      )}
 
       {adding && (
         <AddPerson
