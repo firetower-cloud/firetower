@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       # No ports set, so this is the profile exactly as a contributor gets it:
-      # 4400, 3000 and 5433, published on 127.0.0.1.
+      # 4400, 5273 and 5433, published on 127.0.0.1.
       - name: the whole stack, in containers
         run: docker compose --profile full up -d --build
 
@@ -97,13 +97,31 @@ jobs:
           echo "no 200 from /api/v1/bootstrap in ${SECONDS}s"
           exit 1
 
+      # The other half of `just _dev`: the application's development server,
+      # through its published port. It listens on FIRETOWER_BIND inside the
+      # container, and this is what fails if it ever goes back to the
+      # container's own loopback — up, and answering nothing. By now it has
+      # had the whole of the workspace build to start in, so a minute is
+      # generous.
+      - name: the application answers on its published port
+        run: |
+          for _ in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://127.0.0.1:5273/ 2>/dev/null; then
+              curl -sS http://127.0.0.1:5273/ | head -5
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "no 200 from the application on :5273"
+          exit 1
+
       # The host side of every published port is loopback on purpose, so that
       # the development stack answers the machine running it and not the
       # network around it. One line, so that publishing it to the world again
       # fails here rather than in somebody's review.
       - name: and only on loopback
         run: |
-          for binding in firetower:4400 firetower:3000 postgres:5432; do
+          for binding in firetower:4400 firetower:5273 postgres:5432; do
             published=$(docker compose --profile full port "${binding%:*}" "${binding#*:}")
             echo "$binding -> $published"
             case "$published" in

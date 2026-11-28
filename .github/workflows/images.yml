@@ -16,15 +16,25 @@ name: images
 on:
   push:
     branches: [main]
-    # Only when something in an image could have changed. `web/**` matters to
-    # the control plane, which compiles the interface into its binary.
+    # Only when something in an image could have changed. `desktop/` matters
+    # to the control plane, which compiles the interface into its binary — the
+    # paths are the ones the Dockerfile's `renderer` stage copies, so a change
+    # to the Tauri shell alone does not rebuild an image that never contains
+    # it.
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/**"
       - "migrations/**"
       - "install/**"
-      - "web/**"
+      - "desktop/package.json"
+      - "desktop/pnpm-lock.yaml"
+      - "desktop/pnpm-workspace.yaml"
+      - "desktop/index.html"
+      - "desktop/vite.config.ts"
+      - "desktop/tsconfig*.json"
+      - "desktop/src/**"
+      - "desktop/public/**"
       - "Dockerfile"
       - "Dockerfile.updater"
       - ".github/workflows/images.yml"

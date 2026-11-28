@@ -29,7 +29,7 @@ on:
     paths:
       - "mobile/**"
       - "api/openapi.json"
-      - "web/app/globals.css"
+      - "desktop/src/globals.css"
       # The stand-in control plane the smoke flow connects to. It lives under
       # desktop/ because that is who wrote it, and a change to it can break
       # a boot check that has nothing to do with the desktop app.
@@ -69,7 +69,7 @@ jobs:
       - run: pnpm tsc --noEmit
       - run: pnpm test
 
-      # The tokens are generated from web/app/globals.css, so a colour changed
+      # The tokens are generated from desktop/src/globals.css, so a colour changed
       # there and not regenerated here is drift the build should catch rather
       # than something somebody notices on a screenshot.
       - name: the design tokens are not stale
