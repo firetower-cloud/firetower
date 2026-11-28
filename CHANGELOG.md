@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.63.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.62.0...firetower-v0.63.0) (2026-11-28)
+
+
+### Features
+
+* **server:** serve only the application; the old admin addresses redirect into it ([6af6c1a](https://github.com/firetower-cloud/firetower/commit/6af6c1a471ab97c7be24256781f442b3bef1f069))
+
 ## [0.62.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.61.0...firetower-v0.62.0) (2026-11-28)
 
 

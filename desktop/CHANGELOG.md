@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.40.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.39.0...desktop-v0.40.0) (2026-11-28)
+
+
+### Features
+
+* **desktop:** choose your own password in the app, not on the admin site ([2d41a67](https://github.com/firetower-cloud/firetower/commit/2d41a67b465af8fb8d826c41c2e3c6517cbd5954))
+
+
+### Bug Fixes
+
+* **desktop:** Agent teams and Agent profiles drop their explainer notes ([f78f396](https://github.com/firetower-cloud/firetower/commit/f78f3965af5a00d6be9a5bd1666ea251d0311532))
+* **desktop:** the application ships /favicon.ico itself ([87445ef](https://github.com/firetower-cloud/firetower/commit/87445ef86314df6e07d94847a6ead4696c67463a))
+* **desktop:** the connector's setup form shows a settling line, not "…", while it loads ([f96b8da](https://github.com/firetower-cloud/firetower/commit/f96b8da8323b81048f451678945d27ebf71acfd9))
+* **desktop:** the forced password screen's action is the door's own button ([4ad7a64](https://github.com/firetower-cloud/firetower/commit/4ad7a64ae92cd96e4d1064cc91f9c9747b6fad5a))
+* **desktop:** the forced password screen's fields are the sign-in screen's ([39c95c5](https://github.com/firetower-cloud/firetower/commit/39c95c5d6f670d39341dd6ce54ebbcbf86ddab6f))
+* **desktop:** the recessed boxes, the library's segmented track and the setup form's fields draw again ([5d823b5](https://github.com/firetower-cloud/firetower/commit/5d823b5514b93118491c84bfe32d2e1ac14f60a2))
+* **desktop:** the setup form's loading placeholder is two lines ([74a3716](https://github.com/firetower-cloud/firetower/commit/74a371603ae4504fe90ef8bc3188e5b3f10024b6))
+* **desktop:** the setup wizard's last step drops its two paragraphs ([c5100b9](https://github.com/firetower-cloud/firetower/commit/c5100b96fce9347fb78fb3a207dff61c4b69fd74))
+
 ## [0.39.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.38.0...desktop-v0.39.0) (2026-11-28)
 
 

@@ -1,7 +1,7 @@
 {
   "name": "firetower-desktop",
   "private": true,
-  "version": "0.39.0",
+  "version": "0.40.0",
   "packageManager": "pnpm@11.21.0",
   "type": "module",
   "scripts": {
