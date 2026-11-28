@@ -15,24 +15,24 @@
 # machine (transport.rs), `sh` through it, `ssh-keygen` for its own key pair
 # (sshkey.rs), and `curl` at build time for the worker tarballs below.
 
-# The interface first, because the Rust build embeds its output. There are two
-# bundles of it and the binary carries both: the application at the root address
-# and the administration site beside it. A binary built with only one serves
-# neither and says which is missing, so neither of these stages is optional —
-# see crates/ft-server/src/web.rs.
+# The interface first, because the Rust build embeds its output: the
+# application, served at the root address. A binary built without it serves
+# nothing and says so, so this stage is not optional — see
+# crates/ft-server/src/web.rs.
 #
-# Both are pinned to the machine doing the building: they produce JavaScript,
-# which is the same bytes whatever it was built on, and emulating them under
-# QEMU for a foreign architecture would cost minutes for nothing.
+# Pinned to the machine doing the building: it produces JavaScript, which is
+# the same bytes whatever it was built on, and emulating it under QEMU for a
+# foreign architecture would cost minutes for nothing.
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS renderer
 WORKDIR /desktop
 
-# Pinned explicitly, where the stage below reads a pin out of
-# `web/package.json`. `desktop/package.json` carries no `packageManager` field,
-# so corepack would otherwise activate whatever its own default happens to be on
-# this base image — a version number nothing else that touches this tree uses.
-# 11 is what .github/workflows/desktop.yml installs for the same lockfile.
-RUN corepack enable && corepack prepare pnpm@11.21.0 --activate
+# pnpm's version comes from the `packageManager` field in
+# `desktop/package.json`, copied in below before anything runs pnpm: corepack
+# reads it from the working directory. One pin, in the file every other way of
+# installing this tree reads too, rather than a second one here to drift from
+# it. Without the field corepack would activate whatever its own default
+# happens to be on this base image.
+RUN corepack enable
 
 # The lockfile alone first, so changing a component does not re-install
 # everything.
@@ -46,20 +46,6 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store,sharing=locked \
 COPY desktop/index.html desktop/vite.config.ts desktop/tsconfig*.json ./
 COPY desktop/src ./src
 COPY desktop/public ./public
-RUN pnpm build
-
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web
-WORKDIR /web
-
-RUN corepack enable
-
-# The lockfile alone first, so changing a component does not re-install
-# everything.
-COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
-RUN --mount=type=cache,target=/root/.local/share/pnpm/store,sharing=locked \
-    pnpm install --frozen-lockfile
-
-COPY web/ ./
 RUN pnpm build
 
 # Cross-compiled, not emulated — the same arrangement as Dockerfile.worker, and
@@ -99,11 +85,9 @@ COPY migrations ./migrations
 # Embedded in the control plane: the worker installer it runs over ssh.
 COPY install ./install
 
-# Where the two previous stages left the interface. rust-embed reads these at
-# compile time, so they have to be in place before cargo runs rather than copied
-# in after.
+# Where the first stage left the interface. rust-embed reads it at compile
+# time, so it has to be in place before cargo runs rather than copied in after.
 COPY --from=renderer /desktop/dist ./desktop/dist
-COPY --from=web /web/out ./web/out
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \

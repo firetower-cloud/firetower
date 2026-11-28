@@ -51,14 +51,14 @@ doctor:
     check git         "git --version"         "install git"
     check tmux        "tmux -V"               "brew install tmux"
     check node        "node --version"        "brew install node"
-    # pnpm is asked in `web/` rather than here. Its version is pinned in
-    # web/package.json, and a pnpm that came from corepack — which is what
+    # pnpm is asked in `desktop/` rather than here. Its version is pinned in
+    # desktop/package.json, and a pnpm that came from corepack — which is what
     # `brew install node` leaves on a machine — resolves that pin from the
     # working directory. At the repository root, which has no package.json,
     # it answers with corepack's own newest instead: a version number that is
-    # not the one anything in this file installs with. In `web/` it answers
-    # with the pinned version or it fails, and either is worth knowing.
-    check pnpm        "cd web && pnpm --version" "brew install pnpm"
+    # not the one anything in this file installs with. In `desktop/` it
+    # answers with the pinned version or it fails, and either is worth knowing.
+    check pnpm        "cd desktop && pnpm --version" "brew install pnpm"
     check cargo-watch "cargo-watch --version" "cargo install cargo-watch"
     check docker      "docker --version"      "https://docs.docker.com/get-docker"
     echo
@@ -74,16 +74,16 @@ doctor:
 setup:
     #!/usr/bin/env bash
     set -euo pipefail
+    # The application, which `just build` builds into the binary and `just dev`
+    # serves. It was missing from here for as long as nothing outside
+    # `desktop/` needed it — `just test` has always reached into it and a fresh
+    # clone has always had to work that out from a `vite: not found`.
+    #
     # `cd` rather than `--dir`, for the reason written out above `_dev`: a
     # pnpm that came from corepack reads the pinned version out of the
     # working directory, and the repository root has no package.json to read
     # it from — so from here it fetches its own newest pnpm and then refuses
-    # to install `web/` with it.
-    (cd web && pnpm install)
-    # The application, which `just build` now builds into the binary. It was
-    # missing from here for as long as nothing outside `desktop/` needed it —
-    # `just test` has always reached into it and a fresh clone has always had to
-    # work that out from a `vite: not found`.
+    # to install `desktop/` with it.
     (cd desktop && pnpm install)
     (cd mobile && pnpm install)
     cargo fetch
@@ -119,7 +119,7 @@ db:
 up:
     {{compose}} --profile full up --build
 
-# Control plane and web application, both with reload. The database first.
+# Control plane and application, both with reload. The database first.
 dev: db _dev
 
 # The same two processes, for somewhere the database is already running —
@@ -143,16 +143,16 @@ _dev:
 
     # The interface's dependencies, if nothing has installed them yet. On a
     # machine that is `just setup`'s job and this costs one directory check;
-    # in the compose stack web/node_modules is a volume of its own, which
+    # in the compose stack desktop/node_modules is a volume of its own, which
     # starts empty, and nothing else there would ever fill it.
     #
     # `cd` rather than `--dir`, because pnpm's own version is pinned in
-    # web/package.json and a pnpm that came from corepack resolves that pin
-    # from the working directory instead of from `--dir`. Run from the
+    # desktop/package.json and a pnpm that came from corepack resolves that
+    # pin from the working directory instead of from `--dir`. Run from the
     # repository root — which has no package.json — it fetches its own newest
-    # pnpm and then refuses to use it on `web/`.
-    if [ ! -d web/node_modules ]; then
-        (cd web && pnpm install) || exit 1
+    # pnpm and then refuses to use it on `desktop/`.
+    if [ ! -d desktop/node_modules ]; then
+        (cd desktop && pnpm install) || exit 1
     fi
 
     pids=()
@@ -174,15 +174,22 @@ _dev:
     # that build once and are deleted, and the environment variable outranks
     # the profile, so the interactive loop here keeps its fast rebuild.
     CARGO_INCREMENTAL=1 FIRETOWER_WORKER_ARTIFACTS=target/artifacts cargo watch -x 'run -p ft-cli -- serve --dev' & pids+=($!)
-    # The API's address lives in web/.env.development, committed, so that one
-    # file answers it wherever the interface runs — and so that an environment
-    # variable can override it, which is what the compose stack needs: there
-    # the browser is on the host and the control plane behind a published port.
+    # The application, from Vite on :5273 (`desktop/vite.config.ts`). Nothing
+    # tells it where the API is: a development build always asks (`probe.ts`
+    # — adopting :5273 would point it at a bundler), and the answer is this
+    # control plane, on localhost:4400 unless FIRETOWER_PORT moved it.
+    #
+    # Vite listens on localhost unless told otherwise, which is right on a
+    # machine and answers nothing in a container — the published port would
+    # reach a process listening on the container's own loopback. So it
+    # listens wherever the control plane does: FIRETOWER_BIND is unset on a
+    # machine and 0.0.0.0 in the compose stack, which sets it for exactly
+    # this reason.
     #
     # `cd` for the reason above, and `exec` so that this is still one process
     # rather than a subshell holding one: the cleanup reaps `$!` and its
     # children, and a layer in between would leave the dev server running.
-    (cd web && exec pnpm dev) & pids+=($!)
+    (cd desktop && exec pnpm dev ${FIRETOWER_BIND:+--host "$FIRETOWER_BIND"}) & pids+=($!)
 
     # `wait -n` would be tidier but needs bash 4.3, and macOS ships 3.2.
     # Polling is portable and a second of latency is irrelevant here.
@@ -202,7 +209,6 @@ _dev:
 gen:
     cargo run --quiet -p ft-server --bin gen-openapi
     cargo run --quiet -p ft-updater --bin firetower-updater -- openapi > api/updater.json
-    cd web && pnpm orval && pnpm tsc --noEmit
     cd desktop && pnpm orval && pnpm tsc --noEmit
     cd mobile && pnpm orval && pnpm tokens && pnpm tsc --noEmit
 
@@ -210,18 +216,15 @@ gen:
 # which runs the same script so a local verdict and a CI verdict agree.
 gen-check: gen
     .github/scripts/same-orval.sh
-    .github/scripts/unchanged.sh api/ web/src/api/generated desktop/src/api/generated mobile/src/api/generated mobile/src/design
+    .github/scripts/unchanged.sh api/ desktop/src/api/generated mobile/src/api/generated mobile/src/design
 
-# The release artifact. Both front ends first: the Rust build embeds their
-# output, and it embeds *both* — the application at the root address and the
-# administration site beside it. A binary with only one of them serves neither
-# and says so, which is deliberate (`crates/ft-server/src/web.rs`) and is also
-# why this recipe cannot be half-run.
+# The release artifact. The application first: the Rust build embeds its
+# output and serves it at the root address. A binary built without it serves
+# nothing and says so, which is deliberate (`crates/ft-server/src/web.rs`).
 #
 # `cd`, for the same reason `setup` and `_dev` do it.
 build:
     cd desktop && pnpm build
-    cd web && pnpm build
     cargo build --release
 
 # The worker, packed the way a release publishes it, for this machine's shape.
@@ -251,7 +254,7 @@ mobile-ios:
 mobile-android:
     cd mobile && pnpm android
 
-# The design tokens, from web/app/globals.css. Part of `just gen`; here on its
+# The design tokens, from desktop/src/globals.css. Part of `just gen`; here on its
 # own for when only a colour changed.
 tokens:
     cd mobile && pnpm tokens
@@ -264,14 +267,12 @@ tokens:
 test: db
     cargo test --workspace
     node --test .github/scripts/*.test.mjs
-    cd web && pnpm tsc --noEmit
     cd desktop && pnpm tsc --noEmit && pnpm test
     cd mobile && pnpm tsc --noEmit && pnpm test
 
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo fmt --check
-    cd web && pnpm lint
     just check-style
 
 # Drop the schemas the tests leave behind.
@@ -500,7 +501,7 @@ worker-wipe:
     rm -rf "$root"
     echo "  wiped $root"
 
-# The design system, enforced. Sizes and colours belong in web/app/globals.css;
+# The design system, enforced. Sizes and colours belong in desktop/src/globals.css;
 # written at the point of use they drift a half-pixel apart across twenty files
 # and the app stops looking like one thing.
 check-style:
@@ -516,7 +517,7 @@ check-style:
     # text, again.
     #
     found=$(grep -rnE 'text-\[[0-9.]+px\]|rounded-\[[0-9]+px\]|(bg|text|border)-\[#[0-9a-fA-F]{3,8}\]|fontSize: *[0-9]' \
-        web/app web/components web/src mobile/app mobile/src desktop/src --include='*.tsx' || true)
+        mobile/app mobile/src desktop/src --include='*.tsx' || true)
     # A colour written into a `style` prop is the same offence, and the regex
     # above structurally could not see it: it only ever looked for `#rrggbb`
     # inside a Tailwind arbitrary value. So `backgroundColor: "rgba(0,0,0,0.45)"`
@@ -538,19 +539,11 @@ check-style:
     if [ -n "$found" ]; then
         echo "$found"
         echo
-        echo "  Off the scale. Use a token from web/app/globals.css."
+        echo "  Off the scale. Use a token from desktop/src/globals.css."
         exit 1
     fi
-    # And the sheet itself is in two places, because the desk compiles its own
-    # Tailwind and cannot import the web app's. They used to drift — the desk's
-    # copy was missing `--color-amber`, so `text-amber` in `config/Skills.tsx`
-    # resolved to nothing and the *needs review* tag had no colour at all. One
-    # file is the source; the other is a copy and has to prove it.
-    if ! diff -q web/app/globals.css desktop/src/globals.css >/dev/null; then
-        diff -u web/app/globals.css desktop/src/globals.css | head -40
-        echo
-        echo "  desktop/src/globals.css has drifted. Copy web/app/globals.css over it;"
-        echo "  anything the desk alone needs belongs in desktop/src/styles.css."
-        exit 1
-    fi
+    # The sheet used to be in two places — the administration site's, and a
+    # copy here proving it had not drifted — until the site was deleted. There
+    # is one now, `desktop/src/globals.css`, and the phone's tokens are
+    # generated from it by `just tokens`, which `just gen-check` holds to.
     echo "  On the scale."

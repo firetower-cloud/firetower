@@ -3,9 +3,9 @@
  *
  * **A camera reads dark-on-light.** An inverted code — light modules on a dark
  * plate — is outside ISO/IEC 18004: an iPhone decodes one anyway and a good
- * many Android scanners do not. The web client's copy of this component drew
- * exactly that in light, because it bound the plate to `--color-bone` and the
- * modules to `--color-ground`: right in dark, and reversed in light, where
+ * many Android scanners do not. The old web client's copy of this component
+ * drew exactly that in light, because it bound the plate to `--color-bone` and
+ * the modules to `--color-ground`: right in dark, and reversed in light, where
  * bone is `#161617` and ground is `#f2f2f3`.
  *
  * ## Why this test reads the stylesheets
@@ -18,8 +18,7 @@
  * the dark default, `styles.css`'s `[data-theme="dark"]` over it, and
  * `globals.css`'s light branch plus the desk's own light overrides for light.
  *
- * Then one rule, in both themes and in both clients: **the plate is lighter
- * than the modules.** That is the assertion the shipped bug fails, and the
+ * Then one rule, in both themes: **the plate is lighter than the modules.** That is the assertion the shipped bug fails, and the
  * resolver is proved against a hand-written inverted pair below before it is
  * pointed at the real ones — a guard that cannot fail is not a guard.
  */
@@ -32,7 +31,6 @@ import { QrCode, codeWidth } from "./QrCode";
 const at = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 const GLOBALS = at("../../globals.css");
 const STYLES = at("../../styles.css");
-const WEB_QR = at("../../../../web/components/ui/QrCode.tsx");
 
 /* ══ resolving a token the way the renderer does ═══════════════════════ */
 
@@ -112,10 +110,10 @@ describe("the rule, proved against a pair that should fail it", () => {
     expect(readsAsACode({ plate: "#ffffff", ink: "#161617" }).plateIsLighter).toBe(true);
   });
 
-  /* This is the shipped pair, in light: `--color-bone` on the plate and
-     `--color-ground` in the modules. If the rule below cannot fail here it
-     cannot catch anything. */
-  it("fails the inversion the web client ships today", () => {
+  /* This is the pair the old web client shipped, in light: `--color-bone`
+     on the plate and `--color-ground` in the modules. If the rule below
+     cannot fail here it cannot catch anything. */
+  it("fails the inversion the web client used to ship", () => {
     const light = under("light");
     const shipped = {
       plate: resolve("var(--color-bone)", light),
@@ -188,69 +186,6 @@ describe("the code the desk draws", () => {
        was for. */
     expect(svg).not.toMatch(/fill="(?!none)/);
     expect(svg).not.toContain("stroke=");
-  });
-});
-
-/* ══ the web client, which is where it is live today ═══════════════════ */
-
-/**
- * `web/` has no stylesheet of its own — `globals.css` is byte-shared with the
- * desk and `just check-style` diffs it — so the same pair is carried there as
- * Tailwind utilities with a light variant. Read out of the source and put
- * through the same rule.
- */
-describe("the code the web client draws, for as long as /index is served", () => {
-  /**
-   * The three paints, in the order the component writes them: the plate's
-   * fill, the modules' fill, and the corner rings' stroke. Each appears twice
-   * — once bare, once behind the light variant — and the pair below is read
-   * out of whichever of the two is in force.
-   */
-  const paints = (theme: "dark" | "light") => {
-    const found: { light: boolean; token: string }[] = [];
-    for (const m of WEB_QR.matchAll(/(\[\[data-theme=light\]_&\]:)?(?:fill|stroke)-([a-z-]+)/g)) {
-      found.push({ light: !!m[1], token: m[2] });
-    }
-    const vars = under(theme);
-    return found.filter((p) => p.light === (theme === "light")).map((p) => resolve(`var(--color-${p.token})`, vars));
-  };
-
-  it("paints exactly three things, and the same two in each theme", () => {
-    /* If this drifts, every assertion below is reading the wrong strings —
-       so it is checked rather than assumed. */
-    const names = [...WEB_QR.matchAll(/(\[\[data-theme=light\]_&\]:)?(fill|stroke)-([a-z-]+)/g)].map(
-      (m) => `${m[1] ? "light:" : ""}${m[2]}-${m[3]}`,
-    );
-    expect(names).toEqual([
-      "fill-bone",
-      "light:fill-panel",
-      "fill-ground",
-      "light:fill-bone",
-      "stroke-ground",
-      "light:stroke-bone",
-    ]);
-  });
-
-  it.each(["dark", "light"] as const)("is dark-on-light in %s", (theme) => {
-    const [plate, modules, rings] = paints(theme);
-    /* The rings are stroked rather than filled and they are part of the code:
-       a ring left in the old colour is a code with three inverted corners. */
-    expect(rings).toBe(modules);
-    const read = readsAsACode({ plate, ink: modules });
-    expect(read.plateIsLighter).toBe(true);
-    expect(read.contrast).toBeGreaterThan(10);
-  });
-
-  it("draws a light plate and dark modules in light theme", () => {
-    const [plate, modules] = paints("light");
-    expect({ plate, modules }).toEqual({ plate: "#ffffff", modules: "#161617" });
-  });
-
-  it("no longer paints either colour with a token whose role flips", () => {
-    /* The literal shape of the defect: one `var()` for both themes. */
-    expect(WEB_QR).not.toContain('fill="var(--color-bone)"');
-    expect(WEB_QR).not.toContain('fill="var(--color-ground)"');
-    expect(WEB_QR).not.toContain('stroke="var(--color-ground)"');
   });
 });
 
