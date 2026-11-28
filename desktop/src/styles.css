@@ -390,9 +390,8 @@
   /* ── The rail ──────────────────────────────────────────────────
      Six destinations and the avatar; no rule and no doors under them, since
      Settings and Updates became rows in the profile menu and nothing else.
-     Selection is a pill in the *sheet's* own colour, because the selected
-     destination is the sheet's handle — nothing else in here fills. Hover
-     and preview are the same gesture at two
+     Selection is the hover's own faint ground with the glyph at full ink, so
+     nothing in here fills. Hover and preview are the same gesture at two
      strengths, drawn in the ink rather than in a hue: a rail that lights up is
      a rail competing with the one thing on screen that is allowed to. */
   .rbtn {
@@ -415,6 +414,12 @@
     transition:
       background var(--dur-native) var(--ease-swift),
       color var(--dur-native) var(--ease-swift);
+    /* The one ground a rail button takes, hovered or current — a faint wash
+       in the ink. One value read by both rules, so the two cannot drift. */
+    --rbtn-ground: rgb(255 255 255 / 0.06);
+  }
+  [data-theme="light"] .rbtn {
+    --rbtn-ground: rgb(22 22 23 / 0.05);
   }
   /* **Hover does not apply to the destination you are already on.**
      `[data-theme="light"] .rbtn:hover` has three compound parts against
@@ -428,11 +433,8 @@
      rail. Dark hid it: the unscoped hover ties the active rule on specificity
      and loses on source order, which is why checking dark said nothing. */
   .rbtn:not([aria-current="page"]):hover {
-    background: rgb(255 255 255 / 0.06);
+    background: var(--rbtn-ground);
     color: var(--color-text);
-  }
-  [data-theme="light"] .rbtn:not([aria-current="page"]):hover {
-    background: rgb(22 22 23 / 0.05);
   }
   /* The same shape, and it would have bitten the moment somebody put the
      keyboard on the destination they are already in. */
@@ -443,13 +445,15 @@
   [data-theme="light"] .rbtn:not([aria-current="page"])[data-peek="true"] {
     background: rgb(22 22 23 / 0.07);
   }
-  /* **Inverted, and the only thing in the chrome that is.** It was a white
-     pill with a lift — the same *direction* as hover, so on and hovered read
-     alike. The rail is the one place with no label, so it is the one place
-     that earns an inversion. */
+  /* **The soft state, at the user's request.** It was inverted — a solid
+     bone square with a panel-coloured glyph, the one inverted thing in the
+     chrome — and before that a white pill with a lift. Now it is the hover's
+     own ground (`--rbtn-ground`, so the two cannot drift) with the glyph at
+     full ink and its heavier stroke: what tells it from a hovered neighbour is
+     the glyph, `--color-bone` at 2 against `--color-text` at 1.8. */
   .rbtn[aria-current="page"] {
-    background: var(--color-bone);
-    color: var(--color-panel);
+    background: var(--rbtn-ground);
+    color: var(--color-bone);
   }
   /* **There is an update to take.** Deliberately not ember: ember means an
      agent is waiting on *you*, and a newer build is not that.
