@@ -33,14 +33,15 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, KeyRound, LogOut, Trash2 } from "lucide-react";
-import { getMeQueryKey, useChangeEmail, useChangePassword, useLogout, useMe } from "~/api/generated/auth/auth";
+import { getMeQueryKey, useChangeEmail, useLogout, useMe } from "~/api/generated/auth/auth";
 import { Button } from "~/components/ui";
 import { useBackendKey, dropCache } from "~/backend";
 import { installedApp } from "~/installed-app";
-import { forget, servers, updateToken } from "~/servers";
+import { forget, servers } from "~/servers";
 import { navigate } from "~/shims/next-navigation";
 import { openExternal } from "~/open";
 import { passwordPage } from "~/ui/ReplacePassword";
+import { NewPassword } from "~/ui/NewPassword";
 import type { Backend } from "~/fleet";
 
 import { why } from "~/data";
@@ -221,89 +222,6 @@ export function Account({ backend, onForgot }: { backend: Backend; onForgot: () 
         </section>
       </div>
     </div>
-  );
-}
-
-/**
- * Current, new, again — the form `web/components/Account.tsx` carries, for a
- * page served by the control plane.
- *
- * **Drawn the way this app draws a form**, not the way the web site does:
- * `.form` of `.fld` labels over `.box` fields, as the profile editor and the
- * invite sheet have them, on the sheet rather than in a `.card1`. The fields
- * are `--color-ground` and a card is `--color-raise`, two greys apart by a
- * shade, which is why the first draft's boxes read as switched off. The
- * button and its message are the Name row's in Deployment: a plain `Button`,
- * and an `aside1` that turns brick only for something that failed.
- *
- * The length rule is the server's and so is its sentence: it is checked
- * there, and a second copy here would be a second number to keep in step.
- * Only the one thing the server cannot see is checked before asking — that
- * the two new ones agree.
- */
-function NewPassword({ serverId }: { serverId: string }) {
-  const [current, setCurrent] = useState("");
-  const [next, setNext] = useState("");
-  const [again, setAgain] = useState("");
-  const [done, setDone] = useState(false);
-  const [trouble, setTrouble] = useState<string | null>(null);
-  /* The swap is the hook's own `onSuccess`, which runs before anything the
-     caller passes to `mutate`: the old token is dead the moment the server
-     answered, and every request until this runs is refused. */
-  const change = useChangePassword({ mutation: { onSuccess: ({ token }) => updateToken(serverId, token) } });
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!current || !next || change.isPending) return;
-    setDone(false);
-    setTrouble(null);
-    if (next !== again) return setTrouble("The two new passwords differ.");
-    change.mutate(
-      { data: { current, new: next } },
-      {
-        onSuccess: () => {
-          setCurrent("");
-          setNext("");
-          setAgain("");
-          setDone(true);
-        },
-        onError: (err) => setTrouble(why(err)),
-      },
-    );
-  };
-
-  const field = (label: string, value: string, set: (v: string) => void, autoComplete: string, placeholder: string) => (
-    <label className="fld">
-      <span>{label}</span>
-      <span className="box tight">
-        <input
-          type="password"
-          value={value}
-          onChange={(e) => set(e.target.value)}
-          autoComplete={autoComplete}
-          placeholder={placeholder}
-          spellCheck={false}
-        />
-      </span>
-    </label>
-  );
-
-  return (
-    <form onSubmit={submit} className="form mt-[11px]">
-      {field("Current password", current, setCurrent, "current-password", "Your current password")}
-      {field("New password", next, setNext, "new-password", "At least 5 characters")}
-      {field("New password, again", again, setAgain, "new-password", "The same again")}
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" disabled={!current || !next || !again || change.isPending}>
-          {change.isPending ? "Changing…" : "Change password"}
-        </Button>
-        {trouble ? (
-          <span role="alert" className="aside1 !text-brick">{trouble}</span>
-        ) : (
-          done && <span className="aside1">Password changed.</span>
-        )}
-      </div>
-    </form>
   );
 }
 
