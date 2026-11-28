@@ -6171,8 +6171,10 @@ html[data-shell="browser"] .panel-float {
     color: var(--color-bone);
     box-shadow: var(--shadow-raise);
   }
+  /* On the overlay track, the raised step, as `.seg`'s knob is — the same
+     colour as the track would be a knob nobody can see. */
   [data-theme="dark"] .seg2 button[aria-pressed="true"] {
-    background: var(--color-overlay);
+    background: var(--color-raise);
   }
 
   /* A section's job for a line's cost. At forty rows that is the difference
@@ -8620,7 +8622,10 @@ html[data-shell="browser"] .panel-float {
     flex: none;
     padding: 3px;
     border-radius: 99px;
-    background: var(--color-sunk);
+    /* The recessed track — `--sunk` in the drawing, `--color-overlay` here.
+       This said `--color-sunk`, which no sheet defines, so the track drew
+       nothing; and being unlayered it emptied the panel's `.seg2` too. */
+    background: var(--color-overlay);
   }
   .seg2 button {
     font: inherit;

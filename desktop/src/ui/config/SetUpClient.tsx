@@ -14,6 +14,7 @@
  */
 import { useEffect, useState } from "react";
 import { ExternalLink, Loader2 } from "lucide-react";
+import { Input } from "~/components/ui";
 import { why } from "~/data";
 import { openExternal } from "~/open";
 import { setClient, useConnectorState } from "~/api/generated/connectors/connectors";
@@ -125,7 +126,10 @@ export function SetUpClient({
       )}
 
       <p className="mt-4 text-meta text-dim">Its redirect address has to be exactly this:</p>
-      <p className="mt-1 select-all break-all rounded-lg bg-sunk px-3 py-2 font-mono text-meta text-bone">
+      {/* `bg-overlay`, the recessed surface — what the drawing calls `--sunk`.
+          These said `bg-sunk`, a token this app never had, so they drew no
+          ground at all. */}
+      <p className="mt-1 select-all break-all rounded-lg bg-overlay px-3 py-2 font-mono text-meta text-bone">
         {/* **Two lines where the address is going to be, on the first load
             only** — a long one and a shorter one, the shape of a short
             paragraph. It was a literal "…". A refetch keeps the address it
@@ -152,7 +156,7 @@ export function SetUpClient({
           <p className="mt-3 text-meta text-dim">
             Its consent screen needs these scopes, and no others are asked for:
           </p>
-          <ul className="mt-1 select-all rounded-lg bg-sunk px-3 py-2 font-mono text-meta text-text">
+          <ul className="mt-1 select-all rounded-lg bg-overlay px-3 py-2 font-mono text-meta text-text">
             {state.scopes.split(" ").map((s) => (
               <li key={s} className="break-all">
                 {s}
@@ -162,25 +166,28 @@ export function SetUpClient({
         </>
       )}
 
+      {/* The app's own field (`Input`): a border on the ground, brighter on
+          focus. These were `bg-panel` inside a dialog that is itself the
+          panel in light, so they read as loose placeholder text. */}
       <div className="mt-4 flex flex-col gap-2">
-        <input
+        <Input
+          mono
           value={clientId}
-          onChange={(e) => setClientId(e.target.value)}
+          onChange={setClientId}
           placeholder="Client ID"
           aria-label="Client ID"
           autoFocus
-          className="rounded-lg bg-panel px-3 py-2 font-mono text-ui text-bone outline-none placeholder:text-mute"
         />
-        <input
+        <Input
+          mono
           value={clientSecret}
-          onChange={(e) => setClientSecret(e.target.value)}
+          onChange={setClientSecret}
           type="password"
           placeholder="Client secret — leave empty if it has none"
           aria-label="Client secret"
           onKeyDown={(e) => {
             if (e.key === "Enter" && clientId.trim() && !busy) void save();
           }}
-          className="rounded-lg bg-panel px-3 py-2 font-mono text-ui text-bone outline-none placeholder:text-mute"
         />
       </div>
 

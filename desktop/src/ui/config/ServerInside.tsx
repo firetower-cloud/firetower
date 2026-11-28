@@ -291,7 +291,7 @@ export function ServerInside({
               {tools.names.map((t) => (
                 <span
                   key={t}
-                  className="rounded-md bg-sunk px-2 py-1 font-mono text-meta text-text"
+                  className="rounded-md bg-overlay px-2 py-1 font-mono text-meta text-text"
                 >
                   {t}
                 </span>
