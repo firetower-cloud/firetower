@@ -1,11 +1,11 @@
 /**
  * The generated client's one mutator, for a Mac that talks to several servers.
  *
- * `web/orval.config.ts` points every generated operation at a single `http`,
- * so replacing that one file is how the desktop gets a **current backend**:
- * the web's mutator reads one base URL and one token from module scope, which
- * is exactly what has to change for N servers. Everything here is a real
- * request with the token that server minted; nothing is faked.
+ * `orval.config.ts` points every generated operation at a single `http`, and
+ * this is it — which is how the desktop gets a **current backend**: a mutator
+ * that read one base URL and one token from module scope, as the deleted web
+ * console's did, is exactly what cannot work for N servers. Everything here is
+ * a real request with the token that server minted; nothing is faked.
  */
 import { servers, signedOut } from "~/servers";
 

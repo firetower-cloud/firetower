@@ -334,8 +334,8 @@ the concept.
 
 ## Contract and protocol
 
-- Regenerate: `cargo run -p ft-server --bin gen-openapi`, then `orval` in all
-  three clients. CI fails on a stale contract.
+- Regenerate: `cargo run -p ft-server --bin gen-openapi`, then `orval` in both
+  clients. CI fails on a stale contract.
 - Bump `PROTOCOL_VERSION` for any change to a worker message, and write down
   why on the line above it.
 - A bump means server, workers **and** clients go out together. It is not a

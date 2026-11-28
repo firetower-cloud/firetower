@@ -1,7 +1,7 @@
 import { defineConfig } from "orval";
 
 /**
- * The same contract the web console is generated from, `api/openapi.json`,
+ * The same contract the phone is generated from, `api/openapi.json`,
  * turned into this client's own typed SDK. The one hand-written file is the
  * mutator, `src/client/http.ts`, which knows which server is current.
  *

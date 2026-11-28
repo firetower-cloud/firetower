@@ -12,17 +12,16 @@
  * the one dialog whose whole job is handing out the app. It also means the
  * code is vector: it stays crisp when the window is zoomed.
  *
- * ## Copied from `web/`, with two changes
+ * ## Copied from the deleted `web/`, with two changes
  *
- * This is `web/components/ui/QrCode.tsx` with the two things the mobile-app
- * contract asks for. The desk resolves nothing out of `../web` in practice —
- * there is not one such import under `desktop/src` — so a copy is what porting
- * means here, and `web/` keeps its own for as long as `/index` is served.
+ * This began as the administration site's `components/ui/QrCode.tsx`, with the
+ * two things the mobile-app contract asks for. The site is gone; this is the
+ * only copy.
  *
- * **The two colours moved to CSS, because the web copy inverts in light.**
- * It fills the plate with `--color-bone` and the modules with
+ * **The two colours moved to CSS, because the web copy inverted in light.**
+ * It filled the plate with `--color-bone` and the modules with
  * `--color-ground`, which are the right way round in dark and reversed in
- * light: bone is `#161617` there and ground is `#f2f2f3`, so the code comes
+ * light: bone is `#161617` there and ground is `#f2f2f3`, so the code came
  * out near-white modules on a near-black plate. Inverted codes are outside
  * ISO/IEC 18004 — an iPhone decodes one anyway, a good many Android scanners
  * do not. The pair is now bound in `.qr` to whichever two tokens are light and

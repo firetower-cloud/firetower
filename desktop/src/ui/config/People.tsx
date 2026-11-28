@@ -32,8 +32,8 @@
  *
  * ## The row, not a table
  *
- * The administration site builds this on a table, a checkbox and a menu, and
- * none of the three is ported. The row carries it: the role is a `.lvl` menu —
+ * The administration site built this on a table, a checkbox and a menu, and
+ * none of the three was ported. The row carries it: the role is a `.lvl` menu —
  * the shape Directories already uses for its levels — the state is a tag drawn
  * only when there is something to say, and the rest is behind the row's own
  * menu on hover. **The checkbox column does not survive, and bulk demotion and
@@ -469,7 +469,7 @@ function One({
  *
  * `.lvl` and the same two-step as Directories' levels: the pill says what they
  * are, and the rest opens on demand. **A badge with the verb beside it was the
- * other option and is what the administration site draws** — a tag reading
+ * other option and is what the administration site drew** — a tag reading
  * *Administrator* and a separate *Make a member* in the overflow — which puts
  * the fact and the control two places apart and makes the fact look like a
  * state being flagged.

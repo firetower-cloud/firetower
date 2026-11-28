@@ -37,7 +37,7 @@ For everything else, come and talk to us in the [community](https://discord.gg/Y
 | **git** | Mirrors and worktrees. Already on most machines. |
 | **tmux** | Holds the agent's terminal. This is the piece that keeps a session alive after you disconnect, so it isn't optional. |
 | **Docker** | Postgres for the control plane. |
-| **Node 22+ and pnpm** | Builds the web application. |
+| **Node 22+ and pnpm** | Builds the interface, and the phone app. |
 | **[just](https://github.com/casey/just)** | Task runner. Every command below assumes it. |
 | **cargo-watch** | Rebuilds the control plane on save. Only needed for `just dev`. |
 
@@ -62,17 +62,18 @@ git clone https://github.com/westlabs/firetower
 cd firetower
 just doctor     # checks you have the tools
 just setup      # installs dependencies, once
-just dev        # Postgres, control plane on :4400, interface on :3000
+just dev        # Postgres, control plane on :4400, interface on :5273
 ```
 
-Open `http://localhost:3000`. `just dev` starts Postgres with the rest — you
-don't start the database by hand.
+Open `http://localhost:5273` and give it `localhost:4400` when it asks where
+your Firetower is. `just dev` starts Postgres with the rest — you don't start
+the database by hand.
 
 The first start makes an administrator and prints its password once. Sign in
 with it and Firetower asks you to replace it. Authentication is on in
 development too — there is one way in rather than a second, untested one that
 only exists in production, and in development it matters *more*: the API sets
-`access-control-allow-origin: *` so the interface on :3000 can reach it, which
+`access-control-allow-origin: *` so the interface on :5273 can reach it, which
 means any page you visit could otherwise read your vault from your own browser.
 
 Locked out? `cargo run -p ft-cli -- passwd admin`.
@@ -103,17 +104,17 @@ worktree with it, which is the ordinary way that directory gets smaller.
 
 ## Day to day
 
-The web application has its own dev server, so development runs two processes:
+The interface has its own dev server, so development runs two processes:
 
 ```sh
-just dev        # control plane on :4400, web application on :3000
+just dev        # control plane on :4400, interface on :5273
 just test
 just gen        # regenerate the API contract and the typed client
 just gen-check  # ...and fail if what is committed is not what they produce
 just build-worker   # a worker tarball for this machine's shape, for a real host
 ```
 
-The contract and the three clients generated from it are committed, which is
+The contract and the two clients generated from it are committed, which is
 what lets a fresh clone typecheck without a Rust toolchain, and what puts the
 blast radius of a renamed field into the diff a reviewer reads. The `contract`
 workflow regenerates all of it on every pull request that could move it and
@@ -141,10 +142,11 @@ taken away. Add beside the old thing and leave it in place. See
 [docs/channels.md](docs/channels.md).
 
 While developing, the interface and the control plane are two processes on two
-ports, so the interface has to be told where the API is. That lives in
-`web/.env.development`, which is committed. If every request 404s from Next
-instead of reaching the control plane, that file is why — the interface is
-asking itself.
+ports, so the interface cannot do what a page the control plane served does and
+take its own origin as the API's address — :5273 is a bundler, not a
+Firetower. A development tab asks *Where is your Firetower?* instead, the way
+the desktop app does, and the answer is `localhost:4400`. `ownFiretowerFrom`
+in `desktop/src/probe.ts` is where that is decided.
 
 Don't edit Rust while a local session is cloning: `cargo watch` restarts the
 control plane, which kills the local worker as its child and abandons the
@@ -152,8 +154,9 @@ fetch. If you change the shape of a protocol frame, bump `PROTOCOL_VERSION` in
 `ft-proto` and reinstall the worker on any machine you are testing against —
 an old worker fails the handshake with the stream closing.
 
-The web application is pinned to pnpm. Running `npm install` in `web/` would
-produce a second lockfile, so `packageManager` refuses it.
+The interface is pinned to pnpm, by `packageManager` in `desktop/package.json`.
+Running `npm install` there would produce a second lockfile, so the pin refuses
+it.
 
 `.env.example` is for contributors. Nobody running Firetower needs one.
 
@@ -173,9 +176,9 @@ Write [Conventional Commits], `type(scope): subject`:
 | `docs` `test` `refactor` `chore` `ci` `style` `build` | no bump, no line |
 | `feat!`, or a `BREAKING CHANGE:` footer | pre-1.0, so a minor bump |
 
-The scope is the area — `server`, `worker`, `desktop`, `mobile`, `web`,
-`design`, `access`, `artifacts`, `skills`, `api` — and is left off for a change
-that spans them.
+The scope is the area — `server`, `worker`, `desktop`, `mobile`, `design`,
+`access`, `artifacts`, `skills`, `api` — and is left off for a change that
+spans them.
 
 **Pull requests are merged with a merge commit, so every commit you write lands
 on `main` and every one of them is read. The pull request's title is not.**
@@ -228,37 +231,33 @@ just db-vacuum    # give the disk back
 
 Left alone for three days of heavy use, this reached 1,117 schemas and 514 MB.
 
-## The interface is two bundles inside the binary
+## The interface is one bundle inside the binary
 
-`vite build` writes `desktop/dist` and `next build` writes `web/out`, and the
-control plane compiles both into the binary — that is what makes a deployment
-one image and one origin. Five things follow:
+`vite build` writes `desktop/dist`, and the control plane compiles it into the
+binary — that is what makes a deployment one image and one origin. Four things
+follow:
 
-* Neither directory is committed, and neither is a placeholder in it: a build
-  empties the directory before writing it, so anything committed there is
-  deleted the first time somebody builds. `crates/ft-server/build.rs` creates
-  them on the way into every build instead, so a clone that has never run
-  `pnpm build` still compiles.
-* `just build` builds both, in that order, and a binary carrying only one of
-  them serves neither — it answers every path with a sentence naming the half
-  that is missing. That is deliberate; see `crates/ft-server/src/web.rs`.
-* `desktop/dist` takes `/` and its own filenames; `web/out` keeps its other
-  paths. **Which is why adding a file to `desktop/public/` is not free**: it is
-  copied to the root of that bundle under its own name and wins that path, so
-  an extensionless `login` or `account` would take a route the site serves as
-  `login.html`. `the_bundles_claim_one_name_in_common` refuses any overlap
-  except `index.html`, which the renderer wins on purpose — so `/` and
-  `/index.html` are both the application, and the site's own index is reachable
-  at `/index`.
+* The directory is not committed, and nor is a placeholder in it: a build
+  empties it before writing, so anything committed there is deleted the first
+  time somebody builds. `crates/ft-server/build.rs` creates it on the way into
+  every build instead, so a clone that has never run `pnpm build` still
+  compiles.
+* `just build` builds it before the binary, and a binary built without it
+  answers every path outside the API with a sentence saying what to run. That
+  is deliberate; see `crates/ft-server/src/web.rs`.
 * The application is a hash router, so its routes live after a `#` and never
   reach the server — which is why there is no single-page fallback, and why
-  adding one would swallow the API, previews and artifacts.
-* Both carry a content policy, a frame refusal and `nosniff`, set in `web.rs`
-  and nowhere else — the reverse proxy in `deploy/Caddyfile` sets none. The
-  policy is derived from the one the desktop shell ships and is **a
-  production-only failure class**: a directive that is too narrow is a feature
-  that quietly does not work, for everybody except the person who wrote it.
-  Tighten it only against a browser, never against the string.
+  adding one would swallow the API, previews and artifacts. A path that is
+  neither a file in the bundle nor the API is a 404. The three addresses the
+  old administration site answered are the exception, kept so a bookmark still
+  lands somewhere: `/login` and `/setup` redirect to `/`, and `/account` to
+  `/#/account`.
+* The bundle is served with a content policy, a frame refusal and `nosniff`,
+  set in `web.rs` and nowhere else — the reverse proxy in `deploy/Caddyfile`
+  sets none. The policy is derived from the one the desktop shell ships and is
+  **a production-only failure class**: a directive that is too narrow is a
+  feature that quietly does not work, for everybody except the person who
+  wrote it. Tighten it only against a browser, never against the string.
 
 ## Images, and the worker
 

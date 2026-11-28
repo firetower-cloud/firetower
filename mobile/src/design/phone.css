@@ -1,22 +1,21 @@
 /* ───────────────────────────────────────────────────────────────────────────
    The phone's own branch of the token sheet.
 
-   `web/app/globals.css` is the shared sheet and **nothing here redefines it
-   there**. That file is byte-shared with the web client, and
-   `docs/redesign-acceptance.md` criterion 6 holds `web/` still until it opts
-   in — so a value the phone needs differently lives here, exactly the way
+   `desktop/src/globals.css` is the shared sheet and **nothing here redefines
+   it there**. That file is also the desk's own, and a change to it moves the
+   desk — so a value the phone needs differently lives here, exactly the way
    `desktop/src/styles.css` carries the desk's own re-derived dark. That file
    is the precedent for this one.
 
    This is a **declared generator source**, not a pile of hex.
    `scripts/tokens.mjs` resolves the phone's palette from, in order:
 
-     1. `web/app/globals.css`  `@theme`                — the dark defaults
-     2. `web/app/globals.css`  `[data-theme="light"]`  — the light branch
-     3. `desktop/src/styles.css` `--color-syn-*` only  — the syntax palette,
+     1. `desktop/src/globals.css` `@theme`               — the dark defaults
+     2. `desktop/src/globals.css` `[data-theme="light"]` — the light branch
+     3. `desktop/src/styles.css` `--color-syn-*` only    — the syntax palette,
         both branches, because highlighting is a viewer's concern and the desk
         owns it
-     4. **this file**                                  — the phone's overrides
+     4. **this file**                                    — the phone's overrides
 
    The discipline is unchanged and still enforced: a colour that exists on the
    phone and is in none of those four sources is a build failure. What has
@@ -98,7 +97,7 @@
 /* ── Light, which is the design ──────────────────────────────────────────── */
 [data-theme="light"] {
   /* PHONE IDIOM · the role differs, not the taste.
-     On the web and the desk `--color-ground` is the *chrome* and
+     On the desk `--color-ground` is the *chrome* and
      `--color-panel` is the page you read on top of it. A phone has no chrome
      beside content: it is one full-bleed page, so **`--color-ground` is the
      page** and it takes the one pure white. `--color-panel` becomes the rare

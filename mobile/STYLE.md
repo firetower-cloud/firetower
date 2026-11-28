@@ -1,6 +1,6 @@
 # Firetower on a phone — style guideline
 
-The token system lives in `web/app/globals.css` and reaches here through
+The token system lives in `desktop/src/globals.css` and reaches here through
 `scripts/tokens.mjs`. Nothing below redefines it. This covers what the tokens
 cannot: density, what replaces the chrome a window has, and the two or three
 places where being a phone changes the answer rather than the size.

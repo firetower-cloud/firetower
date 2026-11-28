@@ -37,7 +37,7 @@
  * ## Organisation is the eighth, and it is **appended**
  *
  * People, Teams and Directories are the only place accounts, teams and filing
- * exist once the administration site goes, and a surface that is the only home
+ * exist now the administration site is gone, and a surface that is the only home
  * of a thing is a place rather than a mirror of one. The reasoning that put
  * Settings in the profile menu — *nobody goes to Settings to do their work*,
  * and *it was drawn twice* — does not survive that: nothing here is drawn

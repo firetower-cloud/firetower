@@ -126,7 +126,7 @@ export function AddPerson({
           </label>
 
           {/* **A segmented control, which is what two mutually exclusive things
-              are.** The administration site draws two bordered cards with a
+              are.** The administration site drew two bordered cards with a
               radio dot and a paragraph in each, which is a lot of furniture for
               a choice between two words — and the reason to pick one is a
               sentence that only matters for whichever is chosen, so it reads

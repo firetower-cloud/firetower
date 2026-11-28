@@ -118,11 +118,12 @@ stops a sign-in; offboarding requires it first.
 
 ## Where it lives
 
-The administration site, by `docs/which-surface.md`: who exists is the
-organisation's. It is the user-centric view of permissions — *ana → what she
-reaches, what is hers* — which is the mirror of the desktop's resource-centric
-*this workspace → who reaches it*. Both touch access; neither duplicates the
-other.
+The app's Organisation panes (`desktop/src/ui/config/Offboard.tsx`), by
+`docs/which-surface.md`: who exists is the organisation's. It is the
+user-centric view of permissions — *ana → what she reaches, what is hers* —
+which is the mirror of the resource-centric view on everybody's own side of
+the app, *this workspace → who reaches it*. Both touch access; neither
+duplicates the other.
 
 ## What this does not do
 
