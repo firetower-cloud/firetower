@@ -126,23 +126,22 @@ export function SetUpClient({
 
       <p className="mt-4 text-meta text-dim">Its redirect address has to be exactly this:</p>
       <p className="mt-1 select-all break-all rounded-lg bg-sunk px-3 py-2 font-mono text-meta text-bone">
-        {/* **A line where the address is going to be, on the first load
-            only.** It was a literal "…". A refetch keeps the address it has,
-            so this never replaces one somebody is copying; and a read that
-            failed says so rather than breathing forever. Inline, so the box
-            is one line tall either way. The scopes below cannot be held a
-            place for: whether a connector has any is only known once this
-            answers. */}
+        {/* **Two lines where the address is going to be, on the first load
+            only** — a long one and a shorter one, the shape of a short
+            paragraph. It was a literal "…". A refetch keeps the address it
+            has, so this never replaces one somebody is copying; and a read
+            that failed says so rather than breathing forever. The scopes below
+            cannot be held a place for: whether a connector has any is only
+            known once this answers. */}
         {state ? (
           state.redirectUri
         ) : connector.isError ? (
           <span className="text-brick">{why(connector.error)}</span>
         ) : (
-          <span
-            className="settling inline-block h-2.5 w-[46ch] max-w-full align-middle"
-            role="status"
-            aria-label="Loading the redirect address"
-          />
+          <span className="flex flex-col gap-2 py-1" role="status" aria-label="Loading the redirect address">
+            <span className="settling block h-2.5 w-[46ch] max-w-full" />
+            <span className="settling block h-2.5 w-[28ch] max-w-full" />
+          </span>
         )}
       </p>
 
