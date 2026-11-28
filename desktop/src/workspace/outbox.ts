@@ -64,14 +64,26 @@
  * transcripts `server:session` and `~/backend` keeps a QueryClient each.
  */
 import { useSyncExternalStore } from "react";
-import type { Attached, Event, Session } from "~/api/generated/model";
+import type { Artifact, Attached, Event, Session } from "~/api/generated/model";
 import { attachFile, getSession, sendTurn } from "~/api/generated/sessions/sessions";
+import { mentionArtifact } from "~/api/generated/artifacts/artifacts";
 import { listEvents } from "~/api/generated/events/events";
 import { ready, stepLines } from "~/components/Steps";
 import { currentBackend } from "~/client/http";
 import { base64 } from "~/ui/attach";
+import { mentionBlock, withoutHandle, type Mention } from "~/mentions";
 import { dropDraft } from "~/workspace/draft";
 import { why } from "~/data";
+
+/**
+ * An artifact picked on the New page, where its page had nowhere to go.
+ *
+ * `mention_artifact` puts the page in the workspace and answers with the path
+ * the block under the message names — so a mention is an attachment, and it
+ * waits for a workspace exactly as a file does. The handle is already in the
+ * sentence; what is missing is the line that resolves it.
+ */
+export type Picked = { handle: string; artifact: Artifact };
 
 /** A first message, waiting for somewhere to go. */
 export type Parcel = {
@@ -81,6 +93,8 @@ export type Parcel = {
   images: Attached[];
   /** Everything else, to be put in the workspace once there is one. */
   files: File[];
+  /** Artifacts named in the text, to be placed once there is a workspace. */
+  mentions: Picked[];
 };
 
 /**
@@ -254,6 +268,8 @@ export type Ports = {
   mine: () => boolean;
   until: (sessionId: string) => Promise<void>;
   place: (sessionId: string, file: File) => Promise<string>;
+  /** An artifact's page into the workspace, answering with where it landed. */
+  hand: (sessionId: string, artifactId: string) => Promise<string>;
   send: (sessionId: string, text: string, images: Attached[]) => Promise<void>;
 };
 
@@ -273,6 +289,7 @@ export function portsFor(server: string): Ports {
     until: (sessionId) => untilReady(sessionId, mine),
     place: async (sessionId, file) =>
       (await attachFile(sessionId, { name: file.name, data: await base64(file) })).path,
+    hand: async (sessionId, artifactId) => (await mentionArtifact(sessionId, { artifactId })).path,
     send: async (sessionId, text, images) => void (await sendTurn(sessionId, { text, images })),
   };
 }
@@ -302,14 +319,42 @@ export function nothingAttached(parcel: Pick<Parcel, "files" | "images">): strin
 }
 
 /**
+ * What an artifact whose page could not be placed is worth saying.
+ *
+ * Its handle has come out of the sentence — a reference the agent cannot
+ * follow is worse than no reference — so this is the only trace left of a
+ * thing the person asked for, and it names it rather than counting it.
+ */
+export function unmentioned(titles: string[]): string {
+  if (titles.length === 0) return "";
+  const which = titles.join(", ");
+  return titles.length === 1
+    ? `${which} could not be put in the workspace, so it is not mentioned.`
+    : `These could not be put in the workspace, so they are not mentioned: ${which}.`;
+}
+
+/** A sentence with nothing in it dropped, and the spacing still right. */
+const said = (...parts: string[]) => parts.filter(Boolean).join(" ");
+
+/** The sentence with the handles of mentions that went nowhere struck out. */
+const unhandled = (text: string, mentions: Picked[]) =>
+  mentions.reduce((s, m) => withoutHandle(s, m.handle), text);
+
+/** What a mention is called, for a sentence about the ones that went nowhere. */
+const titles = (mentions: Picked[]) => mentions.map((m) => m.artifact.title);
+
+/**
  * The message, as `Composer.submit` builds one.
  *
  * Pictures are not in it — they travel beside it, because the model looks at
  * them. Everything else is named by the path it landed at, which is what the
- * agent can act on, one per line and a blank line below the sentence.
+ * agent can act on, one per line and a blank line below the sentence. A
+ * mention is named in a block of its own, because the handle in the sentence
+ * needs the title, the version and where it came from to resolve to — which a
+ * bare path does not say.
  */
-export function firstMessage(text: string, paths: string[]): string {
-  return [text.trim(), paths.join("\n")].filter(Boolean).join("\n\n");
+export function firstMessage(text: string, paths: string[], mentions: Mention[] = [], sessionId = ""): string {
+  return [text.trim(), paths.join("\n"), mentionBlock(mentions, sessionId)].filter(Boolean).join("\n\n");
 }
 
 /**
@@ -323,6 +368,8 @@ export function firstMessage(text: string, paths: string[]): string {
 export async function run(sessionId: string, parcel: Parcel, ports: Ports): Promise<Trouble | null> {
   const placed: string[] = [];
   const missing: string[] = [];
+  const mentioned: Mention[] = [];
+  const dropped: string[] = [];
 
   try {
     await ports.until(sessionId);
@@ -334,8 +381,15 @@ export async function run(sessionId: string, parcel: Parcel, ports: Ports): Prom
     /* Nothing has moved, so nothing is half-sent. The words go back to the
        composer, and the attachments can only be named: there was never a
        workspace to put a file in, and handing the pictures to a composer that
-       cannot reach the agent either would be theatre. */
-    return { text: parcel.text, why: `Your first message was not sent — ${why(e)}. ${nothingAttached(parcel)}`.trim() };
+       cannot reach the agent either would be theatre.
+
+       The handles go with them. No page was placed, so every one of them
+       resolves to nothing, and a sentence handed back with a dead reference
+       in it is a sentence somebody sends without noticing. */
+    return {
+      text: unhandled(parcel.text, parcel.mentions),
+      why: said(`Your first message was not sent — ${why(e)}.`, nothingAttached(parcel), unmentioned(titles(parcel.mentions))),
+    };
   }
 
   for (const file of parcel.files) {
@@ -353,28 +407,49 @@ export async function run(sessionId: string, parcel: Parcel, ports: Ports): Prom
     }
   }
 
-  const text = firstMessage(parcel.text, placed);
-  if (!text && parcel.images.length === 0) return missing.length ? { why: lost(missing) } : null;
+  /* The pages, through the same frame and for the same reason — and one at a
+     time, as the files are. A handle whose page never landed comes out of the
+     sentence: the whole of what a handle is for is a file the agent can open. */
+  let text = parcel.text;
+  for (const m of parcel.mentions) {
+    let path: string | null = null;
+    if (ports.mine()) {
+      try {
+        path = await ports.hand(sessionId, m.artifact.id);
+      } catch {
+        path = null;
+      }
+    }
+    if (path) mentioned.push({ ...m, path });
+    else {
+      text = withoutHandle(text, m.handle);
+      dropped.push(m.artifact.title);
+    }
+  }
+
+  const message = firstMessage(text, placed, mentioned, sessionId);
+  const left = () => said(lost(missing), unmentioned(dropped));
+  if (!message && parcel.images.length === 0) return missing.length || dropped.length ? { why: left() } : null;
 
   /* The files that did land are named in this text and are on the server this
      parcel is for, so handing it back is what lets a second press — made while
      looking at that workspace — finish the job rather than start it again. */
-  if (!ports.mine()) return { text, why: `Your first message was not sent — ${MOVED}. ${lost(missing)}`.trim() };
+  if (!ports.mine()) return { text: message, why: said(`Your first message was not sent — ${MOVED}.`, left()) };
 
   try {
     /* Once, never twice. A socket that has accepted the frame has delivered it
        as far as anyone here can tell, so a retry on a lost answer would say the
        same thing to the agent a second time — the worker's own rule, and the
        reason `tell_when_listening` retries only a failure to connect. */
-    await ports.send(sessionId, text, parcel.images);
+    await ports.send(sessionId, message, parcel.images);
   } catch (e) {
     /* The files that landed are already in the workspace and already named in
        this text, so handing it back is what lets a second press deliver all of
        it without putting anything there twice. */
-    return { text, why: `Your first message was not sent — ${why(e)}. ${lost(missing)}`.trim() };
+    return { text: message, why: said(`Your first message was not sent — ${why(e)}.`, left()) };
   }
 
-  return missing.length ? { why: lost(missing) } : null;
+  return missing.length || dropped.length ? { why: left() } : null;
 }
 
 /**
@@ -390,7 +465,7 @@ export async function deliver(to: Address, parcel: Parcel, ports: Ports): Promis
   going.add(one);
   try {
     const trouble = await run(to.sessionId, parcel, ports).catch((e) => ({
-      text: parcel.text,
+      text: unhandled(parcel.text, parcel.mentions),
       why: `Your first message was not sent — ${why(e)}.`,
     }));
     /* The words are somewhere else now — the agent's, or the trouble below's —

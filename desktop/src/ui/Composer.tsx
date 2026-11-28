@@ -16,16 +16,15 @@
  * The meter is the agent's own report of its context window, off the last
  * finished turn. Adding up deltas here would drift.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ReactNode, RefObject } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
 import { ArrowUp, Diamond, Loader2, Paperclip, Plus, Square, X } from "lucide-react";
 import { interruptible, type Conversation } from "~/api/conversation";
 import type { Artifact, Attached, Control, ControlKind, Session } from "~/api/generated/model";
 import { mentionArtifact, useListArtifacts } from "~/api/generated/artifacts/artifacts";
-import { elapsed, minutesSince } from "~/api/view";
-import { ArtifactShot } from "~/components/ArtifactShot";
 import { base64, chipFor, Chips, sift, type Chip, type Hand } from "~/ui/attach";
-import { handleFor, mentionBlock, MOST_ARTIFACTS, MOST_ROWS, originOf, rankArtifacts, withoutHandle, type Mention } from "~/mentions";
+import { directoryOf, MentionRows, Option, rows, useTrigger, type Suggestion } from "~/ui/mention";
+import { handleFor, mentionBlock, MOST_ROWS, rankArtifacts, withoutHandle, type Mention } from "~/mentions";
 import { useAttachFile, useInterruptSession, useListFiles, useSendTurn } from "~/api/generated/sessions/sessions";
 import { useChooseControl, useSessionControls } from "~/api/generated/conversation/conversation";
 import { takeDraft } from "~/workspace/draft";
@@ -52,25 +51,10 @@ import { fromDefaults } from "~/skills";
  */
 export { TAKES, type Hand } from "~/ui/attach";
 
-/**
- * What is being typed after a trigger character, if anything. The web's rule,
- * read at the caret rather than at the end of the draft: an `@` in the middle
- * of a sentence somebody went back to is a trigger too.
- */
-export type Token = { kind: "@" | "/"; at: number; query: string; end: number };
-export function triggerAt(draft: string, caret: number = draft.length): Token | undefined {
-  const head = draft.slice(0, caret);
-  const match = /(^|\s)([@/])([^\s]*)$/.exec(head);
-  if (!match) return undefined;
-  return { kind: match[2] as "@" | "/", at: match.index + match[1].length, query: match[3], end: caret };
-}
-
-/** One row of the list above the box. */
-type Suggestion =
-  | { kind: "command"; value: string; hint?: string }
-  | { kind: "file"; value: string; hint?: string }
-  | { kind: "artifact"; artifact: Artifact };
-const directoryOf = (q: string) => (q.includes("/") ? q.slice(0, q.lastIndexOf("/")) : "");
+/* The trigger, the list and what a pick writes into the draft live in
+   `~/ui/mention`, for the same reason and the same two screens: the home
+   composer offers the same `@`, and two copies of one picker is two pickers
+   that disagree within a release. */
 
 /** Send's height and corners, which stop and the mic beside it share. */
 const SEND = "h-8 rounded-full";
@@ -176,34 +160,13 @@ export function Composer({
      files off the worker, one directory at a time, relative to the workspace
      root. Commands and files are the web build's affordances; artifacts are
      `~/mentions`. The list is read at the caret, and Escape closes it until
-     the next trigger — `dismissed` remembers which one was waved away. */
-  const [caret, setCaret] = useState(0);
-  const token = triggerAt(text, caret);
-  const [dismissed, setDismissed] = useState<number | null>(null);
-  const at = token?.at;
-  useEffect(() => {
-    if (at === undefined) setDismissed(null);
-  }, [at]);
-  const open = token !== undefined && dismissed !== token.at;
-  /* Where the caret belongs once the draft has been rewritten under it: a
-     pick replaces the token with a handle, and the caret goes just after that
-     rather than to the end of whatever sentence followed. Applied once the
-     new text is drawn, because the box cannot be told before. */
-  const wantCaret = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (wantCaret.current === null || !el) return;
-    const pos = wantCaret.current;
-    wantCaret.current = null;
-    el.setSelectionRange(pos, pos);
-    setCaret(pos);
-  }, [text]);
+     the next trigger — `useTrigger` remembers which one was waved away. */
+  const { token, open, pick, setPick, moved, dismiss, replace } = useTrigger(text, setText, box);
 
   /* What `Posters` keeps warm for every screen; no interval of its own. */
   const library = useListArtifacts();
   const wantFiles = open && token?.kind === "@";
   const listing = useListFiles(session.id, { path: directoryOf(token?.query ?? "") }, { query: { enabled: !!wantFiles, staleTime: 30_000 } });
-  const [pick, setPick] = useState(0);
 
   const commands: Suggestion[] =
     open && token?.kind === "/"
@@ -225,15 +188,11 @@ export function Composer({
       : [];
   /* Eight rows in all, as the `/` list has always had: up to five artifacts,
      and the files fill what is left. */
-  const shownArtifacts = artifacts.slice(0, MOST_ARTIFACTS);
-  const shownFiles = files.slice(0, MOST_ROWS - shownArtifacts.length);
-  const suggestions: Suggestion[] =
-    token?.kind === "/" ? commands : [...shownArtifacts.map((artifact): Suggestion => ({ kind: "artifact", artifact })), ...shownFiles];
+  const suggestions: Suggestion[] = token?.kind === "/" ? commands : rows(artifacts, files).suggestions;
   /* An empty library is said once, so the feature can be found at all; the
      line goes as soon as a query is typed. */
   const libraryEmpty = library.isSuccess && (library.data?.length ?? 0) === 0;
   const panel = open && token !== undefined && (token.kind === "/" ? suggestions.length > 0 : suggestions.length > 0 || token.query !== "" || libraryEmpty);
-  useEffect(() => setPick(0), [token?.query, token?.kind]);
 
   const mentioned = () => chips.flatMap((c) => (c.artifact && c.handle ? [{ artifact: c.artifact, handle: c.handle }] : []));
 
@@ -242,15 +201,11 @@ export function Composer({
      in the row above it, and its page starts its way into the workspace. */
   const accept = (chosen: Suggestion) => {
     if (!token) return;
-    const before = text.slice(0, token.at);
-    const after = text.slice(token.end);
     const inserted =
       chosen.kind === "artifact"
         ? `@${handleFor(chosen.artifact, mentioned())} `
         : `${chosen.value}${chosen.value.endsWith("/") ? "" : " "}`;
-    setText(`${before}${inserted}${after}`);
-    wantCaret.current = before.length + inserted.length;
-    box.current?.focus();
+    replace(inserted);
     if (chosen.kind === "artifact") void mention(chosen.artifact, inserted.trim().slice(1));
   };
 
@@ -555,56 +510,17 @@ export function Composer({
                     ),
                 )
               ) : (
-                <>
-                  {(shownArtifacts.length > 0 || (token.query === "" && libraryEmpty)) && <Heading title="Artifacts" count={artifacts.length} />}
-                  {token.query === "" && libraryEmpty && (
-                    <p className="px-2.5 pb-2 text-meta text-mute">No artifacts yet. Ask an agent to make one and it will be listed here.</p>
-                  )}
-                  {shownArtifacts.map((a, n) => {
-                    const here = a.fromSessionId === session.id;
-                    return (
-                      <Option key={a.id} n={n} on={n === pick} onHover={() => setPick(n)} onPick={() => accept({ kind: "artifact", artifact: a })}>
-                        <span className="block w-9 shrink-0">
-                          <ArtifactShot artifact={a} />
-                        </span>
-                        <span className={`truncate text-ui ${n === pick ? "text-bone" : "text-text"}`}>{a.title}</span>
-                        <span className="shrink-0 font-mono text-micro text-mute">v{a.version}</span>
-                        <span className={`truncate text-meta ${here ? "text-dim" : "text-mute"}`}>{originOf(a, session.id).label}</span>
-                        <span className="ml-auto shrink-0 text-micro text-mute">{elapsed(minutesSince(a.updatedAt))}</span>
-                      </Option>
-                    );
-                  })}
-                  {artifacts.length > shownArtifacts.length && <More n={artifacts.length - shownArtifacts.length} />}
-                  {shownFiles.length > 0 && <Heading title="Files" count={files.length} />}
-                  {shownFiles.map((sug, i) => {
-                    const n = shownArtifacts.length + i;
-                    return (
-                      sug.kind === "file" && (
-                        <Option key={sug.value} n={n} on={n === pick} onHover={() => setPick(n)} onPick={() => accept(sug)}>
-                          <span className={`font-mono text-ui ${n === pick ? "text-bone" : "text-text"}`}>{sug.value}</span>
-                          {sug.hint && <span className="truncate text-meta text-mute">{sug.hint}</span>}
-                        </Option>
-                      )
-                    );
-                  })}
-                  {files.length > shownFiles.length && <More n={files.length - shownFiles.length} />}
-                  {suggestions.length === 0 && token.query !== "" && (
-                    <p className="px-2.5 py-2 text-meta text-mute">Nothing called “{token.query}” — not an artifact, not a file.</p>
-                  )}
-                  {/* The keys where they are used, which is the desk's rule. */}
-                  <div className="flex items-center gap-3 border-t border-line-soft px-2.5 py-1.5 text-micro text-mute">
-                    <span className="flex items-center gap-1">
-                      <span className="keycap">↑</span>
-                      <span className="keycap">↓</span> move
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <span className="keycap">⏎</span> mention
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <span className="keycap">esc</span> leave it
-                    </span>
-                  </div>
-                </>
+                <MentionRows
+                  artifacts={artifacts}
+                  files={files}
+                  sessionId={session.id}
+                  query={token.query}
+                  libraryEmpty={libraryEmpty}
+                  offersFiles
+                  pick={pick}
+                  onHover={setPick}
+                  onPick={accept}
+                />
               )}
             </div>
           )}
@@ -618,9 +534,9 @@ export function Composer({
             aria-expanded={panel}
             aria-controls={panel ? "composer-suggestions" : undefined}
             aria-activedescendant={panel && suggestions.length > 0 ? `composer-option-${pick}` : undefined}
-            onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+            onSelect={(e) => moved(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
             onChange={(e) => {
-              setCaret(e.target.selectionStart ?? e.target.value.length);
+              moved(e.target.selectionStart ?? e.target.value.length);
               voice.typed(e.target.value);
             }}
             onPaste={(e) => e.clipboardData.files.length && take(e.clipboardData.files)}
@@ -633,7 +549,7 @@ export function Composer({
               /* Leaves the sentence exactly as typed and stays away until the
                  next trigger — not the trailing space this used to add, which
                  was a visible edit to somebody's words. */
-              if (panel && e.key === "Escape") { e.preventDefault(); setDismissed(token?.at ?? null); return; }
+              if (panel && e.key === "Escape") { e.preventDefault(); dismiss(); return; }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 say();
@@ -784,42 +700,4 @@ export function Composer({
       </div>
     </div>
   );
-}
-
-
-/**
- * One row of the list. Picking is on mouse down, with the default prevented,
- * so the box keeps the focus and the caret; hovering moves the highlight the
- * way the arrow keys do.
- */
-function Option({ n, on, onHover, onPick, children }: { n: number; on: boolean; onHover: () => void; onPick: () => void; children: ReactNode }) {
-  return (
-    <button
-      id={`composer-option-${n}`}
-      role="option"
-      aria-selected={on}
-      onMouseEnter={onHover}
-      onMouseDown={(e) => {
-        e.preventDefault();
-        onPick();
-      }}
-      data-on={on}
-      className="row w-full rounded-none"
-    >
-      {children}
-    </button>
-  );
-}
-
-function Heading({ title, count }: { title: string; count: number }) {
-  return (
-    <div className="flex items-baseline gap-1.5 px-2.5 pt-2 pb-0.5 text-micro">
-      <span className="text-dim">{title}</span>
-      <span className="tabular-nums text-mute">{count}</span>
-    </div>
-  );
-}
-
-function More({ n }: { n: number }) {
-  return <p className="px-2.5 pb-1.5 text-meta text-mute">{n} more — keep typing</p>;
 }

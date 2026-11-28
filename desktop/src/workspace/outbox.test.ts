@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useBackendId } from "~/client/http";
 import { leaveDraft } from "./draft";
 import {
@@ -11,10 +11,13 @@ import {
   portsFor,
   run,
   undelivered,
+  unmentioned,
   untilReady,
   type Parcel,
+  type Picked,
   type Ports,
 } from "./outbox";
+import type { Artifact } from "~/api/generated/model";
 
 /**
  * Delivering the first message to a workspace that was still being built.
@@ -62,6 +65,7 @@ const parcel = (over: Partial<Parcel> = {}): Parcel => ({
   text: "look at this",
   images: [],
   files: [],
+  mentions: [],
   ...over,
 });
 
@@ -74,6 +78,10 @@ function working(log: string[] = []): Ports & { log: string[] } {
     place: async (_id, f) => {
       log.push(`placed ${f.name}`);
       return `.firetower/attachments/${f.name}`;
+    },
+    hand: async (_id, artifactId) => {
+      log.push(`handed ${artifactId}`);
+      return `.firetower/attachments/${artifactId}-v3.html`;
     },
     send: async (_id, text) => void log.push(`sent ${JSON.stringify(text)}`),
   };
@@ -389,5 +397,121 @@ describe("the Firetower a parcel was addressed to", () => {
     expect(trouble?.text).toBe("look at this");
     expect(trouble?.why).toContain("the window moved to another Firetower");
     expect(trouble?.why).toContain("Nothing was attached: salaries.xlsx.");
+  });
+});
+
+/**
+ * The artifact somebody mentioned before there was a workspace.
+ *
+ * This is the half of the home composer's `@` that is not on the screen. A
+ * pick there writes a handle into the sentence and nothing else can happen:
+ * `mention_artifact` puts the page in the workspace and answers with the path
+ * the block names, and there is no workspace until the bring-up is over. So
+ * the artifact waits here with the files, and the first message is the
+ * sentence, the paths and the block — the same three parts `Composer.submit`
+ * joins, built by the same function.
+ *
+ * The failure worth most of this block: a page that could not be placed. The
+ * handle has to come out of the sentence, because a handle resolving to
+ * nothing reads to the agent as a file it should go and open.
+ */
+const PRICING = {
+  id: "a_pricing",
+  slug: "pricing",
+  title: "Pricing, three tiers",
+  version: 3,
+  mine: true,
+  path: "u/kevin/pricing",
+  fromSessionId: "s_elsewhere",
+  fromWorkspaceName: "pricing rework",
+  updatedAt: "2026-10-28T10:00:00Z",
+} as unknown as Artifact;
+
+const picked: Picked = { handle: "pricing", artifact: PRICING };
+const asked = "Make it match @pricing — same weight.";
+
+describe("an artifact mentioned before the workspace existed", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse("2026-10-28T12:00:00Z"));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("waits for the agent, places the page, then names it under the message", async () => {
+    const ports = working();
+    await run("s_1", parcel({ text: asked, mentions: [picked] }), ports);
+    expect(ports.log).toEqual([
+      "waited",
+      "handed a_pricing",
+      'sent "Make it match @pricing — same weight.\\n\\nMentioned artifacts:\\n- @pricing is \\"Pricing, three tiers\\" (v3), published 2h ago from the workspace \\"pricing rework\\". Page: .firetower/attachments/a_pricing-v3.html"',
+    ]);
+  });
+
+  it("puts the block under the files, as the conversation's composer does", async () => {
+    const sent: string[] = [];
+    await run("s_1", parcel({ text: asked, files: [file("notes.md")], mentions: [picked] }), {
+      ...working(),
+      send: async (_id, text) => void sent.push(text),
+    });
+    expect(sent[0].split("\n\n")).toEqual([
+      asked,
+      ".firetower/attachments/notes.md",
+      'Mentioned artifacts:\n- @pricing is "Pricing, three tiers" (v3), published 2h ago from the workspace "pricing rework". Page: .firetower/attachments/a_pricing-v3.html',
+    ]);
+  });
+
+  it("takes the handle out of the sentence when the page would not go in", async () => {
+    const sent: string[] = [];
+    const trouble = await run("s_1", parcel({ text: asked, mentions: [picked] }), {
+      ...working(),
+      hand: async () => {
+        throw new Error("the host went away");
+      },
+      send: async (_id, text) => void sent.push(text),
+    });
+    // The message still goes — losing it because one attachment failed would
+    // be worse — but with nothing in it the agent cannot follow.
+    expect(sent).toEqual(["Make it match — same weight."]);
+    expect(trouble).toEqual({
+      why: "Pricing, three tiers could not be put in the workspace, so it is not mentioned.",
+    });
+  });
+
+  it("hands the sentence back without its handles when the workspace never came up", async () => {
+    const trouble = await run("s_1", parcel({ text: asked, mentions: [picked] }), {
+      ...working(),
+      until: async () => {
+        throw new Error("the workspace failed to start");
+      },
+    });
+    expect(trouble?.text).toBe("Make it match — same weight.");
+    expect(trouble?.why).toBe(
+      "Your first message was not sent — the workspace failed to start. Pricing, three tiers could not be put in the workspace, so it is not mentioned.",
+    );
+  });
+
+  it("never hands a page to a Firetower that did not mint the session", async () => {
+    const log: string[] = [];
+    let moved = false;
+    await run("s_1", parcel({ text: asked, files: [file("a.csv")], mentions: [picked] }), {
+      ...working(log),
+      mine: () => !moved,
+      place: async (_id, f) => {
+        moved = true;
+        log.push(`placed ${f.name}`);
+        return `.firetower/attachments/${f.name}`;
+      },
+    });
+    expect(log).toEqual(["waited", "placed a.csv"]);
+  });
+
+  it("names the ones that went nowhere, since the handle is no longer there to", () => {
+    expect(unmentioned(["Pricing, three tiers"])).toBe(
+      "Pricing, three tiers could not be put in the workspace, so it is not mentioned.",
+    );
+    expect(unmentioned(["A", "B"])).toBe(
+      "These could not be put in the workspace, so they are not mentioned: A, B.",
+    );
+    expect(unmentioned([])).toBe("");
   });
 });
