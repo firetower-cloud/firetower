@@ -64,10 +64,10 @@ export function Connect({
    * undo it, which is the state ticket 06 exists to make unreachable.
    *
    * So there is one way into that stage and this closes it: `back` below is
-   * the only binding in this file that sets it, and the four screens that
+   * the only binding in this file that sets it, and the three screens that
    * offer a way out are handed that one binding. `connect-stages.test.ts`
-   * counts both — one setter, four readers — so a fifth screen can be added
-   * but cannot quietly open a fifth door.
+   * counts both — one setter, three readers — so a fourth screen can be added
+   * but cannot quietly open a fourth door.
    *
    * **Not `installedApp()`**, which is the predicate for everything else this
    * ticket gates and is the wrong one here: a `pnpm dev` tab has no shell
