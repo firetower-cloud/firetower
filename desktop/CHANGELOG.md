@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.41.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.40.0...desktop-v0.41.0) (2026-11-29)
+
+
+### Features
+
+* **desktop:** @ mentions in the home composer ([fecc737](https://github.com/firetower-cloud/firetower/commit/fecc7376bd56567d0dae28376a27dd6c069c54cd))
+
+
+### Bug Fixes
+
+* **desktop:** ⌘⏎ while the @ list is open no longer starts a workspace ([57336b2](https://github.com/firetower-cloud/firetower/commit/57336b22333c999b7145cfedb239c92809730083))
+
 ## [0.40.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.39.0...desktop-v0.40.0) (2026-11-28)
 
 
