@@ -32,10 +32,20 @@ fighting:
 | | Plumbing | Policy |
 |---|---|---|
 | **Owner** | Operator | Administrator |
-| **Examples** | SMTP credentials, OAuth client id and secret, the public base URL | Which methods are permitted, must email be verified, minimum factors, allowed SSO domains, session lifetime |
+| **Examples** | SMTP credentials, the public base URL | Which sequences are permitted, the Google client id and secret, allowed SSO domains, session lifetime |
+
+**The OAuth client moved from plumbing to policy**, as a consequence of dropping
+the broker. While we owned one shared application a hosted tenant could never
+have reached that pane; now that each customer registers their own, they must.
+So `Single sign-on` sits beside `Sign-in` in the Organisation panes, the same
+drawing on both deployment shapes.
+
+**Mail does not move.** We still operate the mail path in cloud, so it stays
+operator-only and self-host-only. The asymmetry is the point rather than an
+inconsistency: one is ours to run, the other is theirs to own.
 | **Self-hosted** | The customer's own operator sets it | The customer's admin sets it |
 | **Cloud** | **We** set it at spin-up | The tenant's admin sets it |
-| **Surface** | `This Firetower` pane — operator only, **absent** for a hosted tenant | A new `Sign-in` Organisation pane — **present on both shapes** |
+| **Surface** | `This Firetower` pane — operator only, **absent** for a hosted tenant | `Sign-in` and `Single sign-on` Organisation panes — **present on both shapes** |
 
 This is not a new rule. `docs/which-surface.md:51` already lists *"SSO,
 password policy, trusted proxy, deployment settings"* as organisation-owned,

@@ -730,7 +730,8 @@
 
 <!-- ═══ Specification ══════════════════════════════════════════════════════ -->
 <section class="view" id="spec" data-title="Specification" data-sub="Written in parallel, folded in here">
-<section id="specification">  <div class="lead">
+<section id="specification">
+  <div class="lead">
     <h1>Specification</h1>
     <p>Written alongside the prototype and reconciled against it twice — once before either was
     shown, and once at gate review, where the scope narrowed substantially. Where the two
@@ -775,36 +776,36 @@
     within it and cannot step outside it. In cloud we set <code>code,google</code> — which is what
     makes a password impossible there.</p>
 
-    <h2>Two features called "Google sign-in", and only one is in v1</h2>
-    <p>Raised at gate review, and worth naming because two different features share a name and
-    have opposite answers.</p>
+    <h2>Two features called "Google sign-in"</h2>
+    <p>Two different features share a name and were being answered as one.</p>
     <table>
-      <thead><tr><th style="width:52px">&nbsp;</th><th style="width:290px">What it is</th><th>Who configures it</th></tr></thead>
+      <thead><tr><th style="width:52px">&nbsp;</th><th style="width:290px">What it is</th><th>Who registers the application</th></tr></thead>
       <tbody>
         <tr><td><b>1</b></td><td><b>Sign in with Google</b>, as an identity convenience. Somebody
-          has a Google account; we use it to prove who they are. The consent screen says
-          <i>Firetower</i>.</td><td class="say"><b>Nobody.</b> A cloud tenant clicks a button that
-          was always there. <b>This is v1.</b></td></tr>
-        <tr><td><b>2</b></td><td><b>Bind my company's Workspace as the identity provider.</b> Acme
-          wants every access governed by their own tenant, registration, conditional-access policy
-          and audit trail.</td><td class="say">Necessarily the tenant — the whole point is that it
-          is their registration. Same feature as bring-your-own-OIDC. <b>Out of v1.</b></td></tr>
+          has a Google account; we use it to prove who they are.</td><td class="say">Could be us,
+          could be the customer. <b>For now, the customer</b> — on both deployment shapes.</td></tr>
+        <tr><td><b>2</b></td><td><b>Bind my company's Workspace as the identity provider</b>, with
+          their own conditional-access policy and audit trail.</td><td class="say">Necessarily the
+          customer. Same feature as bring-your-own-OIDC. Out of scope.</td></tr>
       </tbody>
     </table>
-    <p><b>Windmill is the precedent</b> and runs exactly this split: Google, GitHub, GitLab and
-    Microsoft with no configuration on cloud; client id and secret in instance settings when
-    self-hosted. <b>Supabase looks like a counterexample and is not</b> — its sign-in is for
-    <i>your application's</i> end users, so the consent screen has to say <i>Acme Todo App</i>
-    rather than <i>Supabase</i>. Bring-your-own is forced by whose brand is on the door, not by
-    hosting. Firetower is the opposite case: the people signing in are the customer's employees
-    signing into Firetower.</p>
-    <p><b>Three operational consequences, none of them engineering, all with lead times.</b> A
-    Google Workspace administrator can block third-party applications — and the fix is publishing
-    our client id for them to allowlist, <i>not</i> bring-your-own. One shared client secret is a
-    fleet-wide blast radius. And the consent screen needs verifying before launch: scopes are only
-    <code>openid email profile</code> so there is no sensitive-scope review, but an unverified
-    application shows a warning to external users, and clearing it is a form and a wait rather
-    than code.</p>
+    <p><b>The customer registers their own client, on both shapes.</b> That is a change from an
+    earlier draft which had us owning one shared application for every hosted tenant — and it
+    deletes the broker, which existed solely because one OAuth application cannot list a redirect
+    URI for every tenant hostname. No shared application, nothing to broker, and the most
+    intricate and highest-blast-radius component in the design goes with it: assertion binding,
+    cross-tenant audience confusion, key rotation, replay windows, an emergency kill switch.</p>
+    <p><b>Nobody is blocked by it</b>, which is what makes it affordable: password and code work
+    from the first minute, so Google is an upgrade rather than a prerequisite. The cost is ten
+    minutes in the Google Cloud Console for a team that wants it.</p>
+    <p><b>It is deferred, not dodged.</b> The day we offer a client of our own, the
+    redirect-URI-per-tenant problem returns and a broker is the answer to it. Worth knowing before
+    anybody promises one-click Google on a sales call.</p>
+    <p><b>One consequence worth noticing:</b> <i>Single sign-on</i> moves out of the operator-only
+    <i>This Firetower</i> group and into the Organisation panes, beside <i>Sign-in</i> — the same
+    drawing on both shapes, because a hosted tenant now has to reach it. <b>Mail does not
+    move.</b> We still operate the mail path in cloud, so that pane stays operator-only. The
+    asymmetry is the point rather than an inconsistency.</p>
 
     <h2>Two blockers found before a line was written</h2>
     <table>
@@ -813,9 +814,9 @@
         <tr><td><b>A user without a password cannot exist</b></td><td class="say"><code>users.password_hash</code>
           is <code>NOT NULL</code>, and <code>must_change_password</code> can only be cleared by
           <code>set_password</code>. Such an account is <b>permanently locked out</b>: the gate
-          demands a password change and the only exit requires knowing a password. <b>This is now
-          bigger than SSO</b> — a cloud organisation has no passwords at all, so every cloud user
-          is this shape. The column becomes nullable and the gate is satisfied by having any usable
+          demands a password change and the only exit requires knowing a password. <b>Still needed</b> —
+          an account that signs in only with Google has no password and never will, which is the
+          normal shape of such a user rather than an edge case. The column becomes nullable and the gate is satisfied by having any usable
           credential.</td></tr>
         <tr><td><b><code>Policy</code> is an immutable start-up snapshot</b></td><td class="say">Read
           from the environment once at <code>lib.rs:153</code>, <i>before the database opens</i>,
@@ -882,9 +883,9 @@
         <tr><td><b>B</b></td><td><b>The throttle, and proven addresses</b></td><td class="say">Restart
           the container mid-brute-force and watch the throttle hold; sign in normally from another
           address while that run is still going.</td></tr>
-        <tr><td><b>C</b></td><td><b>Sign in with an emailed code</b></td><td class="say">Type an
-          address, read the mail, type eight digits, be signed in. Use the same code again and be
-          refused.</td></tr>
+        <tr><td><b>C</b></td><td><b>Password, then a code</b></td><td class="say">Sign in with username
+          and password, read the mail, type eight digits, be signed in. Use the same code again and
+          be refused.</td></tr>
         <tr><td><b>D</b></td><td><b>Sign-in policy and the allowlist</b></td><td class="say">Set
           <code>FIRETOWER_AUTH_METHODS=code,google</code>, restart, see password gone — then
           <code>curl</code> the endpoint to permit it and be refused.</td></tr>
@@ -940,10 +941,13 @@
       <tbody>
         <tr><td><b>Cloud sign-in</b></td><td class="say">Password plus emailed code is not two
           factors — if recovery reaches the same mailbox, inbox control hands an attacker both.
-          Use TOTP; prefer WebAuthn</td><td class="say"><b>Two factors were never the
+          Use TOTP; prefer WebAuthn</td><td class="say"><b>Corrected twice.</b> Not authenticator apps — and not code <i>instead of</i> a password. The sequence is <b>username and password, then a code</b>. Two factors were never the
           requirement.</b> What was asked for is a <b>trusted channel</b> — an emailed code or
           Google — instead of a password that can be guessed, reused or found in a breach
           list</td></tr>
+        <tr><td><b>The broker</b></td><td class="say">Accepted, with a back-channel code handoff</td>
+          <td class="say"><b>Deleted.</b> Each customer registers their own Google client, so there
+          is no shared application to broker</td></tr>
         <tr><td><b>Magic links</b></td><td class="say">May open only a restricted preliminary
           session</td><td class="say"><b>Not a way in at all.</b> No link ever signs anybody in
           — which also removed the two-state landing page, the cross-browser handoff and the
@@ -993,27 +997,29 @@
     </ul>
 
     <h2>The ticket plan</h2>
-    <p>Eight, down from ten. Still three times a single feature lane, which was flagged before
-    anything was spent. <code>T1</code> and <code>T2</code> unblock everything else and can run
-    together.</p>
+    <p><b>Shipping first: three tickets.</b> The smallest thing that puts a trusted second step in
+    front of every cloud sign-in. T1 and T2 are independent and run together; nothing demonstrates
+    until T1 lands.</p>
     <table>
-      <thead><tr><th style="width:46px">&nbsp;</th><th style="width:300px">Ticket</th><th style="width:100px">Blocked by</th><th>Note</th></tr></thead>
+      <thead><tr><th style="width:46px">&nbsp;</th><th style="width:320px">Ticket</th><th style="width:100px">Blocked by</th><th>Note</th></tr></thead>
       <tbody>
         <tr><td><b>T1</b></td><td>Mail transport, public URL, SMTP configuration</td><td>—</td>
-          <td class="say">Nothing else demos until this lands</td></tr>
+          <td class="say">A subsystem that does not exist today</td></tr>
         <tr><td><b>T2</b></td><td>Swappable <code>Policy</code>, bootstrap extension, Sign-in pane,
-          <code>panesFor</code> third tier, method allowlist, provisioning seed, <b>removal of
-          trusted proxy</b></td><td>—</td><td class="say">The structural one</td></tr>
-        <tr><td><b>T3</b></td><td>Durable throttle, enumeration-safe responses, proven-address
-          bookkeeping</td><td>T1, T2</td><td class="say">Fixes live defects as a side effect</td></tr>
-        <tr><td><b>T4</b></td><td>Emailed-code sign-in, and step-up re-authentication</td>
-          <td>T1, T2, T3</td><td class="say">The front door</td></tr>
-        <tr><td><b>T5</b></td><td>Google SSO: ID-token validation, linking, JIT provisioning,
-          nullable-password migration</td><td>T2</td><td class="say">Carries the schema change</td></tr>
-        <tr><td><b>T6</b></td><td>The browser round trip on desktop and mobile</td><td>T5</td>
-          <td class="say">Client work on two surfaces</td></tr>
-        <tr><td><b>T7</b></td><td>Invitations</td><td>T1, T3</td><td class="say">Independent of T4–T6</td></tr>
-        <tr><td><b>T8</b></td><td>The SSO broker</td><td>T5</td><td class="say">Cloud only, a service of its own</td></tr>
+          <code>panesFor</code> third tier, method allowlist, <b>removal of trusted proxy</b></td>
+          <td>—</td><td class="say">The structural one</td></tr>
+        <tr><td><b>T3</b></td><td>The password-then-code sequence, durable throttle,
+          enumeration-safe responses</td><td>T1, T2</td><td class="say">The front door</td></tr>
+      </tbody>
+    </table>
+    <p><b>Deferred, and additive when they come.</b> None needs a migration or rework of the
+    above.</p>
+    <table>
+      <thead><tr><th style="width:46px">&nbsp;</th><th>Ticket</th></tr></thead>
+      <tbody>
+        <tr><td><b>T4</b></td><td>Google SSO: ID-token validation, linking, JIT provisioning, nullable <code>password_hash</code></td></tr>
+        <tr><td><b>T5</b></td><td>The browser round trip on desktop and mobile</td></tr>
+        <tr><td><b>T6</b></td><td>Invitations — the temporary-password handoff still works until then</td></tr>
       </tbody>
     </table>
     <p><b>Four stylesheet prerequisites</b>, all pre-existing and all found by prototyping:
