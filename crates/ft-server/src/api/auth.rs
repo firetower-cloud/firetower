@@ -674,6 +674,7 @@ mod tests {
                 names,
                 key_source: "test".into(),
                 deployment: crate::SELF_HOSTED,
+                mail: Default::default(),
                 home: std::env::temp_dir(),
                 pending: Default::default(),
                 renewals: Default::default(),
