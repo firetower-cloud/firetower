@@ -36,6 +36,19 @@
 //! error, and the methods that need mail can be absent from the door instead
 //! of drawn and broken.
 //!
+//! ## And a configured relay is not an offerable one
+//!
+//! Two questions, and the difference matters to every caller. [`configured`]
+//! is *can a message be sent with this* — what the test send needs, and the
+//! weaker one. [`available`] is *may this be relied on*, which also takes a
+//! message having got through ([`proven`]): a relay with one wrong character
+//! in its host or its password looks complete and delivers nothing, and on a
+//! deployment whose sign-in needs an emailed code that is every account locked
+//! out at once rather than a degraded state.
+//!
+//! The test send therefore runs on an unproven relay — it is what does the
+//! proving — and only [`available`] is gated.
+//!
 //! ## The secret is written and never read back
 //!
 //! The password goes to the vault under [`crate::vault::MAIL`] and
