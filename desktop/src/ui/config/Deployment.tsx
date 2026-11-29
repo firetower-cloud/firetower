@@ -64,6 +64,7 @@ import { trouble, why } from "~/data";
 import { useConfirm } from "~/ui/Confirm";
 import { telemetryState } from "~/ui/config/organisation";
 import { Facts, Section, Trouble } from "~/ui/config/bits";
+import { Mail } from "~/ui/config/Mail";
 
 /**
  * The three ways in, in words.
@@ -191,6 +192,17 @@ export function Deployment() {
           server accepts because of them is above.
         </p>
       </section>
+
+      {/* **Mounted here rather than routed to, and that is temporary by
+          design.** The drawing gives `This Firetower` a sub-navigation —
+          Deployment, Mail, Single sign-on — and `Mail` is its own pane under
+          it. That sub-navigation touches `panesFor` and the pane structure,
+          which the sign-in ticket is rewriting to add a third tier, so this
+          one renders the component in place and leaves the navigation to the
+          ticket that owns it. `Mail` reads its own data and makes no
+          assumption about where it is mounted, so moving it is one line in
+          each file and nothing inside it. */}
+      <Mail />
     </Section>
   );
 }
