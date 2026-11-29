@@ -27,22 +27,24 @@ describe("the panes This Firetower holds", () => {
   });
 
   /**
-   * **An unfilled slot is not navigable.** A row that opens a blank page is a
-   * dead end somebody ships by accident, which is why the slot is left empty
-   * rather than stubbed.
+   * **Both slots are filled, so the sub-nav draws.** `ServerIndex` returns
+   * null below two, on the same argument `SettingsIndex` makes — an index of
+   * one is a tab pointing at the page under it — so this is also the
+   * assertion that the navigation exists at all.
    */
-  it("lists only the slots with something behind them", () => {
-    expect(FILLED.map((p) => p.at)).toEqual([""]);
+  it("lists both slots, so there is an index to draw", () => {
+    expect(FILLED.map((p) => p.at)).toEqual(["", "mail"]);
     expect(FILLED.every((p) => p.filled)).toBe(true);
+    expect(FILLED.length).toBeGreaterThanOrEqual(2);
   });
 
   /**
-   * And its address is still a real screen in the meantime, so a link or a
-   * bookmark written against it does not become a blank page while T1 is in
-   * flight. The same rule `paneAt` follows one level up.
+   * An address nobody recognises lands on a real screen rather than nothing,
+   * which is the rule `paneAt` follows one level up. `mail` is now one of
+   * them, so it resolves to itself.
    */
-  it("falls back to the pane itself rather than drawing nothing", () => {
-    expect(insideAt("mail")).toBe("");
+  it("resolves a filled slot and falls back for anything else", () => {
+    expect(insideAt("mail")).toBe("mail");
     expect(insideAt("single-sign-on")).toBe("");
     expect(insideAt("nonsense")).toBe("");
     expect(insideAt(undefined)).toBe("");

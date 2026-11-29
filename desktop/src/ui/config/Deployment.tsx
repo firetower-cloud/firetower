@@ -134,13 +134,14 @@ function Mono({ children }: { children: React.ReactNode }) {
  */
 export function Deployment({ open }: { open?: string | null }) {
   switch (insideAt(open)) {
-    /* **The named slot for Mail.** T1 is building it as a standalone
-       component with no routing of its own; wiring it is naming it here and
-       flipping `filled` in `server-panes.ts`. Deliberately not stubbed:
-
-         case "mail":
-           return <Mail />;
-    */
+    /* **Mail, as its own sub-pane.** The drawing gives `This Firetower` a
+       sub-navigation and makes Mail a pane under it rather than a section at
+       the foot of the deployment pane, which is where T1 had to leave it
+       while the navigation belonged to another ticket. `Mail` reads its own
+       data and makes no assumption about where it is mounted, so this is the
+       whole of the move. */
+    case "mail":
+      return <Mail />;
     default:
       return <TheDeployment />;
   }
@@ -213,17 +214,6 @@ function TheDeployment() {
           ))}
         </div>
       </section>
-
-      {/* **Mounted here rather than routed to, and that is temporary by
-          design.** The drawing gives `This Firetower` a sub-navigation —
-          Deployment, Mail, Single sign-on — and `Mail` is its own pane under
-          it. That sub-navigation touches `panesFor` and the pane structure,
-          which the sign-in ticket is rewriting to add a third tier, so this
-          one renders the component in place and leaves the navigation to the
-          ticket that owns it. `Mail` reads its own data and makes no
-          assumption about where it is mounted, so moving it is one line in
-          each file and nothing inside it. */}
-      <Mail />
     </Section>
   );
 }

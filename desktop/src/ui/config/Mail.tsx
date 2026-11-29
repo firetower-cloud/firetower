@@ -199,8 +199,34 @@ export function Mail() {
     from: lockedBy(settings, "from"),
     publicUrl: lockedBy(settings, "publicUrl"),
   };
-  const anyLocked = settings.locked.length > 0;
-  const configured = settings.host != null || settings.from != null || anyLocked;
+  /**
+   * Whether the **mail path** is the environment's, which is not the same
+   * question as whether any field is locked.
+   *
+   * `FIRETOWER_PUBLIC_URL` is locked on every stack `compose.yaml` brings up,
+   * and it is not a mail setting — it is the product's public address, used
+   * for preview hostnames and redirect URIs as well as for links in
+   * messages. Keying the banner and the state name on `locked.length > 0`
+   * therefore told every default deployment, with no mail configured at all,
+   * that the container had supplied its mail path and that editing was
+   * somewhere else. All of it false, and it collapsed three of the
+   * prototype's four named mail states into one wrong one: `pane-mail-empty`
+   * and `pane-mail-set` were unreachable on any stack with a public URL set,
+   * which is all of them.
+   *
+   * So this asks about the relay — the fields that are the mail path and
+   * nothing else. A deployment that sets only the public address draws its
+   * ordinary state with one locked field in it, which is what `da50ed88`
+   * already made look right.
+   */
+  const relayLocked =
+    locked.host != null ||
+    locked.port != null ||
+    locked.security != null ||
+    locked.username != null ||
+    locked.secret != null ||
+    locked.from != null;
+  const configured = settings.host != null || settings.from != null || relayLocked;
 
   /* **Nothing configured, and no control that cannot work.** It says what is
      unavailable and what happens instead — an invitation falls back to the
@@ -285,7 +311,7 @@ export function Mail() {
       <h2>{SAYS.title}</h2>
       <p className="note">{SAYS.note}</p>
 
-      {anyLocked && (
+      {relayLocked && (
         <WhereTo icon={<Icon of={Lock} size={16} />} className="mt-3">
           <b>{SAYS.lockedByEnvironment}</b>
         </WhereTo>
@@ -301,7 +327,7 @@ export function Mail() {
            fields somebody can actually type in would look like the ones they
            cannot. */
         className="form"
-        data-testid={anyLocked ? "pane-mail-env" : "pane-mail-set"}
+        data-testid={relayLocked ? "pane-mail-env" : "pane-mail-set"}
       >
         {/* **Host and port as one field.** 587 and 465 are the two numbers
             anybody types and they mean different encryption, so they sit
@@ -493,7 +519,7 @@ export function Mail() {
             </span>
           ) : sent ? (
             <span className="aside1">{SAYS.testOk}</span>
-          ) : anyLocked ? (
+          ) : relayLocked ? (
             <span className="aside1">{SAYS.lockedTestAside}</span>
           ) : null}
         </div>

@@ -247,27 +247,38 @@ mod refused {
 
     /// A way in the operator's allowlist does not contain.
     ///
-    /// Names the variable, because that is the one thing that tells whoever
-    /// reads it where the constraint is set and therefore where to change it.
+    /// **Leads with what would work**, then says who can change the rest.
+    /// The first draft opened with the variable name, at a reader who may have
+    /// no shell and nobody to ask; this one gives them the live permitted list
+    /// first, names the **role** as well as the variable so somebody who
+    /// cannot act knows who can, and leaves the mechanism last where a reader
+    /// who does not need it can stop early.
+    ///
+    /// The list is in `Way::EVERY`'s order, which is the order the pane,
+    /// `/bootstrap`, the start-up log and the stored row all use. One string
+    /// sorting differently would be the only place in the feature where the
+    /// ways appear in another order.
     pub fn not_permitted_here(refused: Way, permitted: &[Way]) -> ApiError {
-        let permitted = permitted
-            .iter()
-            .map(|w| w.name())
-            .collect::<Vec<_>>()
-            .join(", ");
         ApiError::new(
             ErrorCode::InvalidRequest,
             format!(
-                "{} is not permitted here. {METHODS_ENV} permits {permitted}.",
-                refused.name()
+                "{} is not permitted on this deployment. It permits {}. \
+                 An operator sets that in {METHODS_ENV}.",
+                refused.name(),
+                and_then(permitted)
             ),
         )
     }
 
+    /// A policy with nothing left standing.
+    ///
+    /// **The consequence before the remedy**, which is the entire reason this
+    /// refusal exists: the person reading it is one request away from locking
+    /// themselves out, and *including you* is what makes that land.
     pub fn no_way_in() -> ApiError {
         ApiError::new(
             ErrorCode::InvalidRequest,
-            "permit at least one way to sign in",
+            "that would leave nobody a way to sign in, including you. Permit at least one.",
         )
     }
 
@@ -533,6 +544,20 @@ pub(super) async fn change_sign_in_policy(
     Ok(Json(now))
 }
 
+/// A list, in the English the copy table uses: *a*, *a and b*, *a, b and c*.
+///
+/// Lower-case names throughout, which is deliberate across all of these
+/// refusals: they are the values a caller sent, quoted back, and that is what
+/// makes the message useful in a terminal.
+fn and_then(ways: &[Way]) -> String {
+    let said: Vec<&str> = ways.iter().map(|w| w.name()).collect();
+    match said.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// The signed-in administrator, or a refusal.
 ///
 /// The same shape as `telemetry::admin`, which is the neighbour this follows:
@@ -643,6 +668,13 @@ mod tests {
         let (db, _) = crate::db::Db::open_for_test_owned().await.unwrap();
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let user = accounts.user_by_name("admin").await.unwrap().unwrap();
+        // With an address, because a test send goes to the caller's own and
+        // `mail_works` below needs one. An administrator with no address is a
+        // real state, and `api/mail/tests.rs` covers the refusal for it.
+        let user = accounts
+            .set_email(&user.id, "dan@westlabs.com")
+            .await
+            .unwrap();
         let principal = Principal {
             subject: "admin".into(),
             via: crate::auth::Via::Session,
@@ -730,6 +762,49 @@ mod tests {
         testing::permitting(&[Way::PasswordCode, Way::Google])
     }
 
+    /// A deployment that can genuinely send mail, so a sequence needing a code
+    /// is a sequence somebody could finish.
+    ///
+    /// **Through T1's own route rather than by writing the row**, because the
+    /// proof is the point: `mail::available` is configured *and* proved by a
+    /// test send that got through, and a fixture that set `proven_at` by hand
+    /// would be asserting against a state the product cannot reach.
+    ///
+    /// Every test below that permits `password+code` needs this, and three of
+    /// them were written without it and passed anyway — because
+    /// `Reachable::of` returned `mail: true` from a literal. That is the whole
+    /// shape of the defect QA found: a test that supplies a function's input
+    /// cannot notice the production caller never asks for it. The returned
+    /// sink has to stay alive, which is what makes the dependency visible at
+    /// each call site.
+    #[must_use]
+    async fn mail_works(state: &AppState, admin: &Principal) -> crate::mail::sink::Sink {
+        let sink = crate::mail::sink::Sink::open().await;
+        let _ = crate::api::mail::set_mail_settings(
+            State(state.clone()),
+            Extension(admin.clone()),
+            Json(crate::api::mail::SetMailSettings {
+                host: Some("127.0.0.1".into()),
+                port: Some(sink.port),
+                security: Some(crate::mail::Security::None),
+                username: Some("westlabs".into()),
+                password: Some("hunter2".into()),
+                from: Some("Westlabs Firetower <no-reply@westlabs.com>".into()),
+                public_url: Some("https://ft-e1.tail9c2b.ts.net".into()),
+            }),
+        )
+        .await
+        .expect("saving a relay");
+        let _ = crate::api::mail::send_test_mail(State(state.clone()), Extension(admin.clone()))
+            .await
+            .expect("the sink takes it");
+        assert!(
+            crate::auth::policy::Reachable::of(state).await.mail,
+            "the fixture is only useful if mail really is available"
+        );
+        sink
+    }
+
     /// **D5.** A self-hoster who set no allowlist may permit password on its
     /// own, and gets today's behaviour until they say otherwise.
     #[tokio::test]
@@ -762,6 +837,7 @@ mod tests {
     #[tokio::test]
     async fn password_on_its_own_is_refused_where_the_operator_forbids_it() {
         let (state, admin) = state(hosted()).await;
+        let _mail = mail_works(&state, &admin).await;
 
         let refusal = change_sign_in_policy(
             State(state.clone()),
@@ -769,12 +845,13 @@ mod tests {
             Json(asking(&[Way::Password, Way::PasswordCode])),
         )
         .await
-        .expect_err("password alone is not permitted here");
+        .expect_err("password alone is not permitted on this deployment");
 
         assert!(matches!(refusal.code, ErrorCode::InvalidRequest));
         assert_eq!(
             refusal.message,
-            "password is not permitted here. FIRETOWER_AUTH_METHODS permits password+code, google."
+            "password is not permitted on this deployment. It permits password+code and \
+             google. An operator sets that in FIRETOWER_AUTH_METHODS."
         );
 
         // Nothing was written, so the refusal cost the deployment nothing.
@@ -856,7 +933,10 @@ mod tests {
         let refusal = change_sign_in_policy(State(state), Extension(admin), Json(asking(&[])))
             .await
             .expect_err("a locked door");
-        assert_eq!(refusal.message, "permit at least one way to sign in");
+        assert_eq!(
+            refusal.message,
+            "that would leave nobody a way to sign in, including you. Permit at least one."
+        );
     }
 
     /// Asking only for forbidden ways says which one was refused rather than
@@ -873,7 +953,7 @@ mod tests {
         .expect_err("refused");
         assert!(refusal
             .message
-            .starts_with("password is not permitted here"));
+            .starts_with("password is not permitted on this deployment."));
     }
 
     /// A member cannot read it and cannot change it. There is no reduced
@@ -920,6 +1000,7 @@ mod tests {
     #[tokio::test]
     async fn changing_one_way_does_not_disturb_a_way_the_pane_cannot_see() {
         let (state, admin) = state(hosted()).await;
+        let _mail = mail_works(&state, &admin).await;
 
         // The administrator permits all three while nothing is narrowed —
         // which is how the row gets a `password` the allowlist then hides.
@@ -991,6 +1072,7 @@ mod tests {
     #[tokio::test]
     async fn a_first_change_on_a_narrowed_deployment_does_not_record_the_floor() {
         let (state, admin) = state(hosted()).await;
+        let _mail = mail_works(&state, &admin).await;
 
         let _ = change_sign_in_policy(
             State(state.clone()),
@@ -1093,6 +1175,22 @@ mod tests {
             state.policy.modes(&Reachable::all()).await,
             vec!["password", "password+code"],
             "and `password+code` arrives as one token"
+        );
+    }
+
+    /// The English the copy table uses, at each length a refusal can hit.
+    #[test]
+    fn a_list_reads_as_a_sentence() {
+        assert_eq!(and_then(&[]), "");
+        assert_eq!(and_then(&[Way::Password]), "password");
+        assert_eq!(
+            and_then(&[Way::PasswordCode, Way::Google]),
+            "password+code and google"
+        );
+        assert_eq!(
+            and_then(Way::EVERY),
+            "password, password+code and google",
+            "`Way::EVERY`'s order, which every other surface uses too"
         );
     }
 

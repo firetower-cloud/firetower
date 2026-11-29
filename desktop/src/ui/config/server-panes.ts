@@ -31,6 +31,13 @@
  * yet. **It is not navigable**, because a row that opens a blank page is a
  * dead end somebody ships by accident; it is here so that filling it is one
  * line rather than a search, and so that a reader can see what is coming.
+ *
+ * Both slots are filled now. The mechanism stays because it is what made
+ * joining T1's pane to this navigation three one-line edits instead of a
+ * search — and because `Single sign-on` is a second-slice pane that will want
+ * it. Note that it does **not** go here: it moved to the Organisation panes
+ * beside `Sign-in` when the broker was dropped, for the reason in the table
+ * above.
  */
 export type ServerPane = {
   /** The segment after `server`. Empty for the pane itself. */
@@ -42,11 +49,12 @@ export type ServerPane = {
 
 export const INSIDE: ServerPane[] = [
   { at: "", label: "Deployment", filled: true },
-  /* **T1's.** It is being built as a standalone component with no routing of
-     its own, deliberately, so that wiring it here is mechanical: name it in
-     `Deployment.tsx`'s map and flip this to `true`. Left unfilled rather than
-     stubbed — an empty named slot is clear at integration and a stub is not. */
-  { at: "mail", label: "Mail", filled: false },
+  /* Filled at integration. It was a named empty slot while T1 built `Mail`
+     as a standalone component with no routing of its own — which is what made
+     wiring it the three one-line edits it turned out to be: this `true`, the
+     `case` in `Deployment.tsx`, and deleting the placeholder render at the
+     foot of that pane. */
+  { at: "mail", label: "Mail", filled: true },
 ];
 
 /** The slots with something behind them, in order. */

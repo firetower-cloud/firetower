@@ -725,3 +725,166 @@ async fn a_forged_host_header_changes_nothing_about_a_delivered_link() {
         "a forged header reached a delivered message"
     );
 }
+
+/* ── The seam between mail and policy ──────────────────────────────────────
+
+These are the assertions that were missing when the merged tree shipped a
+door offering a code it could never send. Both branches were tested and
+both passed: T1 proved `mail::available` answers correctly, T2 proved a way
+in that cannot be completed is not advertised — and in between,
+`Reachable::of` returned `mail: true` from a literal with T1's call sitting
+in a comment beside it.
+
+**Nothing failed, because every policy test supplied its own `Reachable`.**
+A test that hands a function its input cannot notice that the production
+caller never asks for it. So these drive the real predicate, through a real
+`AppState`, and assert on what the **door** is told. */
+
+/// The fixture's own policy is `Policy::open` — nothing is asked of anybody —
+/// which answers `["open"]` before any of this is consulted. These tests are
+/// about a deployment that *does* ask, so they put a real one on the same
+/// database.
+async fn asking(f: &Fixture) -> AppState {
+    let mut state = f.state.clone();
+    state.policy = crate::auth::policy::Policy::opened(
+        crate::auth::policy::testing::signing_in(),
+        f.state.db.pool().clone(),
+    )
+    .await
+    .unwrap();
+    state
+}
+
+/// With no relay, the sequence that needs one is not offered.
+///
+/// The harm this prevents is total rather than cosmetic: a door that asks for
+/// a password and then a code that can never arrive, with nothing else in
+/// `auth_modes`, locks every account out at once.
+#[tokio::test]
+async fn a_code_is_not_offered_on_a_deployment_that_cannot_send_one() {
+    let f = fixture().await;
+    let state = asking(&f).await;
+    let sink = Sink::open().await;
+
+    // Nothing configured: the predicate says no, and so does the door.
+    assert!(!crate::auth::policy::Reachable::of(&state).await.mail);
+
+    state
+        .policy
+        .apply(
+            &crate::auth::policy::Change {
+                permit: vec![crate::auth::Way::Password, crate::auth::Way::PasswordCode],
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let there = crate::auth::policy::Reachable::of(&state).await;
+    assert_eq!(
+        state.policy.modes(&there).await,
+        vec!["password"],
+        "both are permitted; only one of them can be finished"
+    );
+
+    // Configured but never proved is still not available — a relay that looks
+    // right and delivers nothing is the locked door this guards.
+    let _ = set_mail_settings(
+        State(state.clone()),
+        Extension(f.admin.clone()),
+        Json(draft_for(&sink)),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !crate::auth::policy::Reachable::of(&state).await.mail,
+        "configured is not proved"
+    );
+    let there = crate::auth::policy::Reachable::of(&state).await;
+    assert_eq!(state.policy.modes(&there).await, vec!["password"]);
+
+    // A test send that gets through is what opens it.
+    let _ = send_test_mail(State(state.clone()), Extension(f.admin.clone()))
+        .await
+        .expect("the sink takes it");
+    assert!(crate::auth::policy::Reachable::of(&state).await.mail);
+
+    let there = crate::auth::policy::Reachable::of(&state).await;
+    assert_eq!(
+        state.policy.modes(&there).await,
+        vec!["password", "password+code"],
+        "and now the door may offer the code"
+    );
+}
+
+/// And the write path refuses to permit it, rather than accepting a policy
+/// nobody could use.
+///
+/// QA drove exactly this: `{"ways":["password+code"]}` was accepted with no
+/// relay configured, while `{"ways":["google"]}` was refused — one arm of the
+/// same function checked and the other did not.
+#[tokio::test]
+async fn permitting_only_a_code_is_refused_while_there_is_no_way_to_send_one() {
+    let f = fixture().await;
+    let state = asking(&f).await;
+
+    let refusal = crate::api::auth::change_sign_in_policy(
+        State(state.clone()),
+        Extension(f.admin.clone()),
+        Json(crate::api::auth::ChangeSignInPolicy {
+            permit: vec![crate::auth::Way::PasswordCode],
+            forbid: vec![crate::auth::Way::Password, crate::auth::Way::Google],
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect_err("nobody could sign in");
+
+    assert_eq!(
+        refusal.message,
+        "password+code needs a way to send mail. Permit a way that works, or set that up first."
+    );
+}
+
+/// The start-up refusal, `spec.md` §2 A3.
+///
+/// A hosted deployment permits only sequences that need something it has not
+/// got, so it is a locked door and says so at boot rather than at the first
+/// sign-in attempt.
+#[tokio::test]
+async fn a_deployment_whose_every_way_needs_something_it_lacks_is_refused_at_boot() {
+    let f = fixture().await;
+    let hosted = crate::auth::policy::Policy::opened(
+        crate::auth::policy::testing::permitting(&[
+            crate::auth::Way::PasswordCode,
+            crate::auth::Way::Google,
+        ]),
+        f.state.db.pool().clone(),
+    )
+    .await
+    .unwrap();
+
+    let there = crate::auth::policy::Reachable::of(&f.state).await;
+    let blocked = hosted
+        .locked_out(&there)
+        .await
+        .expect("no mail and no Google client leaves nothing");
+    assert_eq!(
+        blocked,
+        vec![
+            (crate::auth::Way::PasswordCode, crate::auth::Step::Code),
+            (crate::auth::Way::Google, crate::auth::Step::Google),
+        ]
+    );
+
+    // A self-hoster's default is not a locked door, which is the case this
+    // check must never refuse.
+    let plain = crate::auth::policy::Policy::opened(
+        crate::auth::policy::testing::signing_in(),
+        f.state.db.pool().clone(),
+    )
+    .await
+    .unwrap();
+    assert!(plain.locked_out(&there).await.is_none());
+}

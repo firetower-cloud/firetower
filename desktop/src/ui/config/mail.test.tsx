@@ -78,6 +78,22 @@ const fromTheEnvironment: MailSettings = {
   ],
 };
 
+/**
+ * **The default `docker compose` stack**, and the state this pane got wrong.
+ *
+ * `compose.yaml` sets `FIRETOWER_PUBLIC_URL` on every stack it brings up, so
+ * one field is locked on a deployment with no mail configured at all. That is
+ * not a mail path and must not read as one: keyed on `locked.length > 0`, this
+ * pane told every such deployment that the container had supplied its mail
+ * settings and that editing was somewhere else, and `pane-mail-empty` and
+ * `pane-mail-set` became unreachable on any stack anybody actually runs.
+ */
+const onlyThePublicUrlIsSet: MailSettings = {
+  ...nothing,
+  publicUrl: "http://localhost:4400",
+  locked: [{ field: "publicUrl", by: "FIRETOWER_PUBLIC_URL" }],
+};
+
 function draw(settings?: MailSettings): string {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false } },
@@ -92,6 +108,51 @@ function draw(settings?: MailSettings): string {
     </QueryClientProvider>,
   );
 }
+
+describe("a deployment whose only locked field is the public address", () => {
+  /**
+   * **It has no mail, and says so.** The empty state is reachable on the
+   * stacks people run rather than only on one with no environment at all.
+   */
+  it("draws the empty state rather than the environment one", () => {
+    const html = draw(onlyThePublicUrlIsSet);
+    expect(html).toContain('data-testid="pane-mail-empty"');
+    expect(html).not.toContain('data-testid="pane-mail-env"');
+    expect(html).toContain("No mail configured");
+  });
+
+  /**
+   * And none of the three sentences that were false: the container supplied
+   * nothing, the values are empty, and editing works right here.
+   */
+  it("does not claim the container supplied the mail path", () => {
+    const html = draw(onlyThePublicUrlIsSet);
+    expect(html).not.toContain("This deployment sets its mail path in the environment");
+    expect(html).not.toContain("Testing still works. Only editing is somewhere else.");
+  });
+
+  /**
+   * Once a relay is configured here, it is the ordinary configured state —
+   * still not the environment one, even with the public address locked.
+   */
+  it("draws the configured state once somebody fills it in", () => {
+    const html = draw({
+      ...configured,
+      locked: [{ field: "publicUrl", by: "FIRETOWER_PUBLIC_URL" }],
+    });
+    expect(html).toContain('data-testid="pane-mail-set"');
+    expect(html).not.toContain('data-testid="pane-mail-env"');
+    // The one field that *is* locked still says where it comes from.
+    expect(html).toContain("FIRETOWER_PUBLIC_URL");
+  });
+
+  /** And a relay the container really did supply is still the env state. */
+  it("still draws the environment state when the relay is the container's", () => {
+    const html = draw(fromTheEnvironment);
+    expect(html).toContain('data-testid="pane-mail-env"');
+    expect(html).toContain("This deployment sets its mail path in the environment");
+  });
+});
 
 describe("the Mail pane", () => {
   it("says what the section is, whatever state it is in", () => {

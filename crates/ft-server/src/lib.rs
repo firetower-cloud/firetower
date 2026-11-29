@@ -350,6 +350,34 @@ pub async fn run(config: Config) -> Result<()> {
         tokio::spawn(telemetry::watch(state.clone()));
     }
 
+    // **Before the listener binds, because a door nobody can open is worse
+    // than a refusal.** `spec.md` §2 A3: a deployment whose only permitted
+    // sequence needs something it has not got fails to start rather than
+    // booting into a locked door. Said here, where an operator reads it while
+    // deploying, rather than discovered by the first person who tries to sign
+    // in — and the failure it prevents is total: every account at once, with
+    // nothing on the door that works.
+    if let Some(blocked) = state
+        .policy
+        .locked_out(&auth::policy::Reachable::of(&state).await)
+        .await
+    {
+        let missing = blocked
+            .iter()
+            .filter_map(|(way, step)| {
+                step.needs()
+                    .map(|needs| format!("  {:<16} needs {needs}", way.name()))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        anyhow::bail!(
+            "refusing to start: nobody could sign in. This deployment permits only ways \
+             it cannot complete.\n\n{missing}\n\n\
+             Configure what is missing, or permit a way that works with {}.",
+            auth::policy::METHODS_ENV,
+        );
+    }
+
     // Read before `announce`, which is not async and should not become so for
     // one string.
     let accepted = state.policy.describe().await;

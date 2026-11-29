@@ -137,29 +137,17 @@ impl Reachable {
     /// **The only place either question is answered**, so adding a provider
     /// is one arm here rather than a new check wherever ways in are listed.
     ///
-    /// The two arms are at different stages and are deliberately not
-    /// symmetrical:
-    ///
-    /// - **Google is knowably `false`.** There is no registered-client table,
-    ///   no ID-token validation and no code path that could complete a Google
-    ///   sign-in anywhere in this build. Answering anything else would
-    ///   advertise a button that does nothing, which is the defect this
-    ///   function was added to close. T4 replaces it with a real read.
-    /// - **Mail is `true` until the subsystem that owns the question can
-    ///   answer it.** `mail::available` is the predicate and it is one line
-    ///   away; until it is here, this ticket does not get to assert anything
-    ///   about a subsystem it cannot see, and `true` is the value that leaves
-    ///   today's behaviour exactly as it is. The failure it allows is visible
-    ///   and recoverable — a door that asks for a password and then cannot
-    ///   send the code says so — where `false` would empty `auth_modes` and
-    ///   leave a client with nothing to draw but a guess.
-    pub async fn of(_state: &crate::AppState) -> Self {
+    /// Each arm is its own function, and each has a test that drives the real
+    /// thing rather than the field. That is not tidiness: this function
+    /// shipped with `mail` hardcoded `true` and T1's call in a comment, and
+    /// nothing failed — because every test set the field directly, so no
+    /// assertion anywhere said the arm was *read*. QA found it by driving a
+    /// stack with no relay and watching `password+code` be advertised anyway.
+    /// A hardcoded arm is invisible to a test that supplies its own value.
+    pub async fn of(state: &crate::AppState) -> Self {
         Self {
-            // T1: `crate::mail::available(_state.db.pool(), &_state.vault,
-            // &crate::mail::Env::read()).await.unwrap_or(false)`
-            mail: true,
-            // T4: whether an `idp_client` row for Google exists.
-            google: false,
+            mail: mail_is_available(state).await,
+            google: google_client_registered(state).await,
         }
     }
 
@@ -170,6 +158,37 @@ impl Reachable {
             google: true,
         }
     }
+}
+
+/// Whether mail can be relied on: configured **and** proved by a test send.
+///
+/// `mail::available`'s own doc comment named this caller before either half
+/// existed — *"what a later ticket asks before offering a method that needs
+/// mail, so the door never draws a control that cannot work"*.
+///
+/// **An error reads as unavailable, and is said out loud.** The question is
+/// whether to offer somebody a code; offering one we cannot confirm we can
+/// send is the harm, and a database this cannot read is a database
+/// `/bootstrap` has worse problems with.
+async fn mail_is_available(state: &crate::AppState) -> bool {
+    match crate::mail::available(state.db.pool(), &state.vault, &state.mail).await {
+        Ok(yes) => yes,
+        Err(e) => {
+            tracing::warn!("could not tell whether mail works, so assuming not: {e:#}");
+            false
+        }
+    }
+}
+
+/// Whether there is a Google application registered for this installation.
+///
+/// **`false`, and knowably so.** There is no registered-client table, no
+/// ID-token validation and no code path that could complete a Google sign-in
+/// anywhere in this build, so answering anything else would advertise a button
+/// that does nothing. T4 replaces the body; the tests either side of it are
+/// what say the arm is read.
+async fn google_client_registered(_state: &crate::AppState) -> bool {
+    false
 }
 
 impl Way {
@@ -632,29 +651,74 @@ impl Policy {
             return offered.into_iter().map(Way::name).collect();
         }
 
-        // **Nothing permitted can be completed.** The write path refuses to
-        // *create* this state, so reaching it means something the policy
-        // depended on went away under a running process — a relay that
-        // stopped being proven, a client that was removed.
+        // **Nothing the administrator left standing can be completed.** The
+        // write path refuses to *create* this, so reaching it means something
+        // a policy depended on went away under a running process — a relay
+        // that stopped being proved, a client that was removed.
         //
-        // Permitted-anyway, loudly, rather than an empty list. An empty
-        // `auth_modes` is not a smaller answer, it is no answer: the clients
-        // fall through to drawing a password form, which is a guess, and
-        // guessing is the one thing this endpoint exists to stop. Offering the
-        // way and failing at the step that is missing at least puts a true
-        // sentence in front of somebody.
-        if !ways.is_empty() {
+        // Fall back to a way the **operator** permits that does work, if
+        // there is one, rather than to what is merely permitted. Advertising
+        // an unfinishable way is what QA found: a door that asks for a
+        // password and then a code that can never be sent, with nothing else
+        // offered, locks every account out at once. A way the administrator
+        // narrowed away but the operator still allows is at least a door
+        // somebody can walk through, and it is loud.
+        let ceiling: &[Way] = self.floor.allowed.as_deref().unwrap_or(Way::EVERY);
+        let works: Vec<Way> = canonical(ceiling.iter().copied())
+            .into_iter()
+            .filter(|w| w.completable(there))
+            .collect();
+        if !works.is_empty() {
             tracing::warn!(
-                permitted = %names(&ways),
-                "nothing this deployment permits can be completed; the door is being told \
-                 what is permitted anyway. Set up what is missing, or change the policy."
+                standing = %names(&ways),
+                offering = %names(&works),
+                "nothing this organisation permits can be completed. Offering what \
+                 {METHODS_ENV} permits and this deployment can finish — open Sign-in \
+                 and choose again."
             );
-            return ways.into_iter().map(Way::name).collect();
+            return works.into_iter().map(Way::name).collect();
         }
 
-        // [`effective`] cannot answer empty for a policy that is not open, so
-        // this is a belt-and-braces floor rather than a case.
-        vec![Way::Password.name()]
+        // Nothing anywhere works. Start-up refuses to boot into this, so it is
+        // only reachable by a change under a running process. An empty list is
+        // not a smaller answer, it is no answer — the clients fall through to
+        // drawing a password form, and that guess is the one thing
+        // `/bootstrap` exists to stop — so what is permitted is said, and the
+        // door will fail at the step that is missing with a true sentence.
+        tracing::error!(
+            permitted = %names(&ways),
+            "no way in to this Firetower can be completed. Nobody can sign in."
+        );
+        if ways.is_empty() {
+            return vec![Way::Password.name()];
+        }
+        ways.into_iter().map(Way::name).collect()
+    }
+
+    /// Whether anybody could sign in at all, for start-up to refuse.
+    ///
+    /// **`spec.md` §2 A3** — *a deployment whose only permitted sequence
+    /// requires mail, with no mail available, fails to start rather than
+    /// booting into a locked door.* It belongs here rather than beside the
+    /// mail subsystem because the question is about policy and only this
+    /// module can answer it; `Reachable` is the half the mail subsystem owns.
+    ///
+    /// Said at boot, where an operator reads it while deploying, rather than
+    /// discovered by the first person who tries to sign in.
+    pub async fn locked_out(&self, there: &Reachable) -> Option<Vec<(Way, Step)>> {
+        if self.floor.disabled {
+            return None;
+        }
+        let ceiling: &[Way] = self.floor.allowed.as_deref().unwrap_or(Way::EVERY);
+        // The ceiling rather than what is standing, because the fallback in
+        // `modes` will reach for the ceiling — so a deployment is only
+        // genuinely shut if nothing the operator permits can be finished
+        // either.
+        let blocked: Vec<(Way, Step)> = canonical(ceiling.iter().copied())
+            .into_iter()
+            .filter_map(|w| w.blocked_by(there).map(|s| (w, s)))
+            .collect();
+        (blocked.len() == ceiling.len()).then_some(blocked)
     }
 
     /// Which permitted ways can be completed, and which cannot.

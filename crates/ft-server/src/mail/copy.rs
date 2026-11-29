@@ -60,9 +60,14 @@ pub const UNREADABLE_SMTP_URL: &str =
 /// Named rather than implied, which is the whole of acceptance criterion A5:
 /// an operator who set a value somewhere else should be told where, not have
 /// their edit quietly dropped.
+///
+/// **And what else is needed, which the first draft left out.** An
+/// environment variable is read at boot, so somebody who edits `.env`,
+/// reloads the pane and still sees the old value files a bug against the
+/// pane. One more fact, the same length.
 pub fn set_in_the_environment(what: &str, variable: &str) -> String {
     format!(
-        "{what} is set in this deployment's environment, by {variable}. Change it where it is set."
+        "{what} is set in this deployment's environment, by {variable}. Change it there and restart."
     )
 }
 
