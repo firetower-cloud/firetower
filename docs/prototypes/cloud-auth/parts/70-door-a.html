@@ -65,7 +65,7 @@
         <div class="mid"><div class="first"><div class="card">
           <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
           <h1>Sign in to Westlabs</h1>
-          <p>Firetower Cloud asks for two factors. We&rsquo;ll ask for the second one after this.</p>
+          <p>No password here. We&rsquo;ll email you a code.</p>
           <label class="in"><i class="ic" data-i="at" data-s="16"></i>
             <input placeholder="you@westlabs.com" aria-label="Email address" spellcheck="false"></label>
           <button class="btn primary go">Continue</button>
@@ -79,7 +79,7 @@
 </section>
 
 <!-- ═══ Who you are ════════════════════════════════════════════════════════ -->
-<section class="view" id="who" data-title="Who you are" data-sub="Five variants, each driven by auth_modes">
+<section class="view" id="who" data-title="Who you are" data-sub="Four variants, each driven by auth_modes">
   <div class="lead">
     <h1>Who you are here</h1>
     <p>The door renders from <code>Bootstrap.auth_modes</code> and never guesses. Its doc comment
@@ -92,18 +92,17 @@
   <div class="plates">
     <div class="plate" data-id="door-who">
       <div class="cap"><b>Who you are</b><span class="id">door-who</span>
-        <span class="why">One component, five renderings.</span></div>
+        <span class="why">One component, four renderings.</span></div>
       <div class="seq" data-seq="who">
         <button data-step="a" aria-pressed="true">a · Password only</button>
-        <button data-step="b" aria-pressed="false">b · + mail</button>
+        <button data-step="b" aria-pressed="false">b · + emailed code</button>
         <button data-step="c" aria-pressed="false">c · + Google</button>
         <button data-step="d" aria-pressed="false">d · Cloud</button>
-        <button data-step="e" aria-pressed="false">e · Proxy, legacy</button>
       </div>
       <div class="fsheet" style="margin-top:0;margin-bottom:14px">
         <div class="row"><dt>auth_modes</dt><dd class="mono" data-modes>["password"]</dd></div>
         <div class="row"><dt>deployment</dt><dd class="mono" data-deploy>"self-hosted"</dd></div>
-        <div class="row"><dt>Minimum factors</dt><dd data-floor>One</dd></div>
+        <div class="row"><dt>Password permitted alone</dt><dd data-floor>Yes</dd></div>
       </div>
       <div class="stage" data-shell="win"><div class="fit"><div class="win">
         <div class="title drag"><span class="lights"><i></i><i></i><i></i></span></div>
@@ -139,13 +138,10 @@
               <input type="password" placeholder="Password" aria-label="Password"></label>
             <button class="btn primary go">Sign in</button>
             <div class="sep"><i></i><span>or</span><i></i></div>
-            <button class="way"><span class="g"><i class="ic" data-i="mail" data-s="18"></i></span>
-              <span class="tx"><b>Email me a sign-in link</b></span>
-              <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
             <button class="way"><span class="g"><i class="ic" data-i="hash" data-s="18"></i></span>
               <span class="tx"><b>Email me a code</b></span>
               <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
-            <p class="alt">Forgotten your password? Sign in with a link instead.</p>
+            <p class="alt">Forgotten your password? Email yourself a code instead.</p>
           </div>
 
           <!-- c · and a registered Google client -->
@@ -165,21 +161,18 @@
             <button class="way"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
               <span class="tx"><b>Continue with Google</b></span>
               <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
-            <button class="way"><span class="g"><i class="ic" data-i="mail" data-s="18"></i></span>
-              <span class="tx"><b>Email me a sign-in link</b></span>
-              <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
             <button class="way"><span class="g"><i class="ic" data-i="hash" data-s="18"></i></span>
               <span class="tx"><b>Email me a code</b></span>
               <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
-            <p class="alt">Forgotten your password? Sign in with a link instead.</p>
+            <p class="alt">Forgotten your password? Email yourself a code instead.</p>
           </div>
 
-          <!-- d · cloud: identifier first, then factors -->
+          <!-- d · cloud: an address and a code, or Google. No password anywhere. -->
           <div data-of="who" data-step="d" hidden>
             <span class="steps"><i data-on="true"></i><i></i></span>
             <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
             <h1>Sign in to Westlabs</h1>
-            <p>Firetower Cloud asks for two factors. We&rsquo;ll ask for the second one after this.</p>
+            <p>No password here. We&rsquo;ll email you a code.</p>
             <label class="in"><i class="ic" data-i="at" data-s="16"></i>
               <input placeholder="you@westlabs.com" aria-label="Email address" spellcheck="false"></label>
             <button class="btn primary go">Continue</button>
@@ -187,63 +180,52 @@
             <button class="way"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
               <span class="tx"><b>Continue with Google</b></span>
               <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
-            <button class="way"><span class="g"><i class="ic" data-i="microsoft" data-s="18"></i></span>
-              <span class="tx"><b>Continue with Microsoft</b></span>
-              <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
-            <p class="alt">No password yet? <span class="text-bone">Email me a sign-in link</span></p>
-          </div>
-
-          <!-- e · proxy, legacy -->
-          <div data-of="who" data-step="e" hidden>
-            <div class="found">
-              <span class="server-mark grid place-center" style="width:36px;height:36px" data-reach="live">WE</span>
-              <span class="tx"><b>Westlabs</b><s>ft-e1.tail9c2b.ts.net · 0.59.1</s></span>
-              <button class="gbtn" aria-label="Use a different address"><i class="ic" data-i="x" data-s="16"></i></button>
-            </div>
-            <h1 class="mt-6">Who are you here?</h1>
-            <p>Westlabs signs people in through a proxy in front of this Firetower. That needs a browser.</p>
-            <button class="btn primary go"><i class="ic" data-i="external" data-s="16"></i>Open a browser to sign in</button>
-            <p class="alt">The browser signs this app in. You can close it afterwards.</p>
           </div>
 
         </div></div></div></div>
       </div></div></div>
+      <p class="after"><b>Cloud has no password field, no password reset and no
+      <code>ReplacePassword</code>.</b> A hosted organisation has no passwords anywhere, which is
+      what makes its door two controls and a rule between them. Nothing is hidden or disabled — the
+      array came back without <code>password</code> in it.</p>
     </div>
   </div>
 
   <div class="doc">
     <h2>What each variant is, and what decided it</h2>
     <table>
-      <thead><tr><th style="width:120px">State</th><th class="m" style="width:270px">auth_modes</th><th>The design, and why</th></tr></thead>
+      <thead><tr><th style="width:120px">State</th><th class="m" style="width:250px">auth_modes</th><th>The design, and why</th></tr></thead>
       <tbody>
         <tr><td><b>a</b> <span class="id">door-who-password</span></td><td class="m">["password"]</td>
           <td class="say">Today's screen, to the pixel, with one string changed: <i>Ask an
           administrator to reset it</i> becomes the command that actually works when there is no
           mail path. The commonest deployment in the product sees no new control at all.</td></tr>
-        <tr><td><b>b</b> <span class="id">door-who-mail</span></td><td class="m">["password","link","code"]</td>
-          <td class="say">Password keeps the form and the filled button; the two email methods are
-          <code>.way</code> rows under a rule with the word <i>or</i> in it. <b>One primary
-          action</b>: three filled buttons would have made the reader choose which one is real.
-          The identifier becomes <i>Username or email</i> — the same field, two things it accepts.</td></tr>
-        <tr><td><b>c</b> <span class="id">door-who-google</span></td><td class="m">["password","link","code","google"]</td>
-          <td class="say">Google goes <b>above</b> the email rows, because somebody who has it uses
-          it and the mail methods are the fallback. Four rows is the most this card holds before
-          the password form stops reading as the primary; a fifth provider would need the
-          sequenced shape that <b>d</b> uses.</td></tr>
-        <tr><td><b>d</b> <span class="id">door-who-cloud</span></td><td class="m">["password","link","google","microsoft"]<br><span class="text-mute">deployment: "hosted"</span></td>
-          <td class="say"><b>Sequenced, not five equal buttons.</b> The identifier is asked first
-          and alone, so the second card can offer only the factors that address actually has — and
-          so the two progress rules can say this is one journey. <code>code</code> is absent from
-          the array: in cloud an emailed code is not a factor (see <i>Assumptions</i>). The link is
-          a quiet line rather than a row, because it does not finish a sign-in here — it opens a
-          restricted session.</td></tr>
-        <tr><td><b>e</b> <span class="id">door-who-proxy</span></td><td class="m">["proxy"]</td>
-          <td class="say">One sentence and a button, no password field. <b>This replaces a dead
-          end</b>: <code>Connect.tsx:483</code> currently says <i>the app cannot do it yet</i> and
-          offers nothing. In a browser tab this variant never draws — the proxy has already set the
-          header, so the tab goes straight to <i>Signing you in…</i></td></tr>
+        <tr><td><b>b</b> <span class="id">door-who-code</span></td><td class="m">["password","code"]</td>
+          <td class="say">Password keeps the form and the filled button; the code is one
+          <code>.way</code> row under a rule with the word <i>or</i> in it. <b>One primary
+          action</b>: two filled buttons would have made the reader choose which one is real. The
+          identifier becomes <i>Username or email</i> — one field, two things it accepts.</td></tr>
+        <tr><td><b>c</b> <span class="id">door-who-google</span></td><td class="m">["password","code","google"]</td>
+          <td class="say">Google goes <b>above</b> the code, because somebody who has it uses it
+          and the code is the fallback. Two rows is the most this card holds before the password
+          form stops reading as the primary.</td></tr>
+        <tr><td><b>d</b> <span class="id">door-who-cloud</span></td><td class="m">["code","google"]<br><span class="text-mute">deployment: "hosted"</span></td>
+          <td class="say"><b>Two controls and a rule.</b> An address, then a code; or Google. The
+          sentence under the heading exists because a sign-in screen with no password field is
+          genuinely surprising, and eight words is cheaper than letting somebody hunt for it. Two
+          progress rules say the code is coming, so the second card is a step rather than a second
+          sign-in.</td></tr>
       </tbody>
     </table>
+
+    <h2>A single verified channel is the posture, and it was decided rather than defaulted</h2>
+    <p>Cloud sign-in is <b>one factor</b>. What makes it acceptable is that the factor is a channel
+    nobody can guess or reuse: an emailed code, or Google. A password is neither — it can be
+    guessed, it can be reused from a breach, and it says nothing about whether the person holds the
+    address.</p>
+    <p><b>The security report recommended more than this</b>, and the product owner decided
+    otherwise. It is a deliberate, accepted posture rather than an oversight, and it is recorded in
+    <i>Assumptions</i> with the rest of what moved.</p>
 
     <h2>Two states that are the absence of a control</h2>
     <p><b><code>open</code></b> — nothing stands in front of this Firetower. The door draws no card

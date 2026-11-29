@@ -230,11 +230,10 @@ function step(group, which) {
    above re-renders from exactly this. */
 const MODES = {
   who: {
-    a: ['["password"]', '"self-hosted"', 'One'],
-    b: ['["password","link","code"]', '"self-hosted"', 'One'],
-    c: ['["password","link","code","google"]', '"self-hosted"', 'One'],
-    d: ['["password","link","google","microsoft","totp"]', '"hosted"', 'Two — operator floor, cannot be lowered'],
-    e: ['["proxy"]', '"self-hosted"', 'One'],
+    a: ['["password"]', '"self-hosted"', 'Yes'],
+    b: ['["password","code"]', '"self-hosted"', 'Yes'],
+    c: ['["password","code","google"]', '"self-hosted"', 'Yes'],
+    d: ['["code","google"]', '"hosted"', 'No password exists'],
   },
 };
 
@@ -254,9 +253,9 @@ const ANSWERS = {
   // The emailed code is eight. 41820735 is the one in the message drawn
   // under this screen, so the two agree.
   await:  { '41820735': null, '11111111': '1', '00000000': '2', '99999999': '3' },
-  // An authenticator's is six, and stays six: RFC 6238 decides that one.
-  totp:   { '123456': null },
-  stepup: { '123456': null },
+  // Step-up asks for the same eight, because there is one kind of challenge
+  // in the product rather than two.
+  step:   { '41820735': null, '11111111': '1' },
 };
 
 function wireOtp(group) {
@@ -383,45 +382,29 @@ const STATES = [
   ]],
   ['The door — who you are', [
     ['door-who-password', S('who', 'a'), 'Self-host, password only. ["password"]'],
-    ['door-who-mail', S('who', 'b'), 'Self-host with SMTP. ["password","link","code"]'],
+    ['door-who-code', S('who', 'b'), 'Self-host with SMTP. ["password","code"]'],
     ['door-who-google', S('who', 'c'), 'And a registered Google client.'],
-    ['door-who-cloud', S('who', 'd'), 'Cloud. Identifier first, alone, so the next card can offer only what this address has.'],
-    ['door-who-proxy', S('who', 'e'), 'Proxy, legacy. One sentence and a button; no password field.'],
+    ['door-who-cloud', S('who', 'd'), 'Cloud. An address and a code, or Google. No password anywhere.'],
     ['door-who-open', null, 'Nothing stands in front of this Firetower. No card is drawn at all.'],
   ]],
-  ['The door — link and code', [
-    ['door-awaiting', S('await', '0'), 'Sent. The link facts, and the eight cells under a rule.'],
-    ['door-awaiting-wrong', S('await', '1'), 'A wrong code, and how many tries are left.'],
-    ['door-awaiting-expired', S('await', '2'), 'Past 10 minutes.'],
+  ['The door — the emailed code', [
+    ['door-awaiting', S('await', '0'), 'Eight cells, one job. Two groups of four.'],
+    ['door-awaiting-wrong', S('await', '1'), 'A wrong code, and how many guesses are left.'],
+    ['door-awaiting-expired', S('await', '2'), 'Past 5 minutes.'],
     ['door-awaiting-spent', S('await', '3'), 'Already used.'],
-    ['door-awaiting-dead', S('await', '4'), 'Five guesses spent. The challenge is destroyed, not the account locked.'],
+    ['door-awaiting-dead', S('await', '4'), 'Five guesses spent. The code is destroyed, not the account locked.'],
     ['door-awaiting-resent', S('await', '5'), 'A new one issued, and the old one invalidated.'],
-    ['mail-signin', P('mail-signin'), 'The message: eight digits in the subject, the link below them.'],
-    ['door-link-same', P('door-link-same'), 'Opened in the browser that asked. One deliberate action.'],
-    ['door-link-other', P('door-link-other'), 'Opened elsewhere. Cannot complete; mints a code to carry back.'],
-    ['door-link-prefetched', null, 'A scanner got there first. Correct behaviour is that nothing is observable.'],
-  ]],
-  ['The second factor', [
-    ['factor-enrol', S('enrol', '0'), 'QR, the key in text, and a code to prove it was stored.'],
-    ['factor-enrol-wrong', S('enrol', '1'), 'Not the code this key makes — usually a clock.'],
-    ['factor-recovery-codes', S('enrol', '2'), 'Ten, shown once. Copy and download.'],
-    ['factor-enrol-done', S('enrol', '3'), 'On.'],
-    ['door-totp', P('door-totp'), 'The challenge at sign-in. Six cells, not eight. No address, nothing to resend.'],
-    ['door-totp-wrong', S('totp', '1'), 'Wrong, with tries left.'],
-    ['door-totp-locked', S('totp', '2'), 'Paused, and a recovery code still works.'],
-    ['door-recovery', S('rec', '0'), 'Redeeming one. It works once.'],
-    ['door-recovery-wrong', S('rec', '1'), 'Wrong, or already used.'],
-    ['door-recovery-last', S('rec', '2'), 'In, with one left, and the offer to re-enrol.'],
-    ['door-recovery-none', S('rec', '3'), 'Both gone. The honest dead end: a person, not an email.'],
-    ['door-stepup', P('door-stepup'), 'After a password. One journey, not a second sign-in.'],
+    ['door-awaiting-invite-expired', S('await', '6'), 'An invitation redeemed past its 7 days.'],
+    ['door-awaiting-invite-withdrawn', S('await', '7'), 'An invitation an administrator cancelled. A different sentence.'],
+    ['mail-signin', P('mail-signin'), 'The message: eight digits in the subject, and nothing to press.'],
   ]],
   ['Single sign-on', [
     ['door-sso-leaving', '[data-id="door-sso-leaving"] .pair > .stage:nth-child(1) .card', 'Going.'],
     ['door-sso-returning', '[data-id="door-sso-leaving"] .pair > .stage:nth-child(2) .card', 'Back. The existing joining stage.'],
-    ['door-sso-no-account', S('ssofail', '0'), 'The provider proved an address with no account here.'],
+    ['door-sso-no-account', S('ssofail', '0'), 'Google proved an address with no account here.'],
     ['door-sso-domain', S('ssofail', '1'), 'The domain is not on the list.'],
-    ['door-sso-refused', S('ssofail', '2'), 'The provider refused, in its own words.'],
-    ['door-sso-joined', P('door-sso-joined'), 'An allowed domain. The account is made, and lands in the restricted session.'],
+    ['door-sso-refused', S('ssofail', '2'), 'Google refused, in its own words.'],
+    ['door-sso-joined', P('door-sso-joined'), 'An allowed domain. The account is made and the person is in.'],
   ]],
   ['The browser round trip', [
     ['door-handoff-waiting', S('hand', '0'), 'Away. The app polls; nothing to copy back.'],
@@ -433,55 +416,54 @@ const STATES = [
     ['callback-expired', S('hand2', '3'), "The server's sentence, in the server's voice."],
     ['callback-used', S('hand2', '4'), 'Consumed on use, so a replay finds nothing.'],
   ]],
-  ['Restricted session and verification', [
-    ['gate-restricted', P('gate-restricted'), 'Signed in, may do nothing, one step from finished.'],
-    ['gate-verify-required', P('gate-verify-required'), 'Verification required by policy.'],
-    ['app-verify-banner', P('app-verify-banner'), 'Verification not required. Amber, never ember.'],
-    ['account-email-pending', P('account-email-pending'), 'A change waiting to be proved; the old address told.'],
-  ]],
-  ['First boot and first entry', [
+  ['First boot', [
     ['setup-sequence', P('setup-sequence'), 'All five self-hosted steps, walkable.'],
-    ['cloud-first-entry', P('cloud-first-entry'), 'All seven cloud steps, walkable. No wizard.'],
+    ['cloud-first-entry', P('cloud-first-entry'), 'All three cloud steps, walkable. No wizard, no password.'],
     ['setup-name', P('setup-name'), 'Ships today, plus progress rules.'],
-    ['setup-email', P('setup-email'), 'The one new screen in first boot.'],
+    ['setup-email', P('setup-email'), 'The one new screen in first boot. Not a verification step.'],
     ['setup-done', P('setup-done'), 'Ships today.'],
   ]],
   ['Dead ends', [
-    ['dead-link-expired', S('dead', '0'), 'Past 10 minutes.'],
-    ['dead-link-spent', S('dead', '1'), 'Used once already.'],
-    ['dead-locked', S('dead', '2'), 'Paused. No retry offered, and two things that do work.'],
+    ['dead-locked', S('dead', '2'), 'Paused. No retry offered, and the thing that does work.'],
     ['dead-no-mail', S('dead', '3'), 'No mail path, and password was the only method. The CLI is the floor.'],
     ['dead-unbootable', null, 'Start-up refuses rather than booting into a locked door.'],
   ]],
   ['The panes', [
-    ['pane-signin-self', S('sign', '0'), "A self-hosted administrator's. May permit password-only."],
-    ['pane-signin-hosted', S('sign', '1'), 'A hosted tenant\u2019s. Single-factor options absent, not greyed.'],
+    ['pane-signin-self', S('sign', '0'), "A self-hosted administrator's. Password permitted and demoted."],
+    ['pane-signin-floor', S('sign', '1'), 'The operator floor: password, but not on its own.'],
+    ['pane-signin-hosted', S('sign', '2'), "A hosted tenant's. No password row at all."],
     ['pane-mail-empty', S('mail', '0'), 'The honest empty state. No toggle that cannot work.'],
     ['pane-mail-set', S('mail', '1'), 'Configured in the UI. The secret can only say set or not set.'],
     ['pane-mail-test-failed', S('mail', '2'), "The transport's own line, verbatim."],
     ['pane-mail-env', S('mail', '3'), 'Locked by the environment, with the variable named.'],
-    ['pane-sso', S('sso', '0'), 'One client set, one not. The redirect URI to copy.'],
+    ['pane-sso', S('sso', '0'), 'Google set; Microsoft drawn and marked not in v1.'],
     ['pane-sso-env', S('sso', '1'), 'Locked by the environment.'],
   ]],
   ['Invitations', [
-    ['invite-sheet', S('inv', '0'), 'Email first. The invitation expires in 7 days.'],
+    ['invite-sheet', S('inv', '0'), 'Email first. A code goes out, good for 7 days.'],
     ['invite-sheet-no-mail', S('inv', '1'), "Today's sheet, warning on the way in."],
-    ['invite-sent', S('inv', '2'), 'Sent, with the link and what holding it means.'],
+    ['invite-sent', S('inv', '2'), 'Sent, with the code and what holding it means.'],
     ['invite-handed-over', S('inv', '3'), "Today's handover, shown once."],
-    ['mail-invite', P('mail-invite'), 'What she receives.'],
-    ['invite-accept', S('acc', '0'), 'Opening the link proved the address.'],
-    ['invite-accept-expired', S('acc', '1'), 'A clock.'],
-    ['invite-accept-withdrawn', S('acc', '2'), 'A decision. Not the same sentence.'],
+    ['mail-invite', P('mail-invite'), 'A code and a plain address. The link carries no token.'],
+    ['invite-accept', null, 'Deleted at gate review. Redeeming the code at the door is the acceptance.'],
   ]],
-  ['Account', [
-    ['account-ways-in', S('acct', '0'), 'Password, authenticator, recovery codes, sessions.'],
-    ['account-no-password', S('acct', '1'), 'An ordinary account. Nothing amber, brick or greyed.'],
-    ['account-factor-remove', S('acct', '2'), 'Removal re-challenges with the factor being removed.'],
+  ['Account and step-up', [
+    ['account-ways-in', S('acct', '0'), 'Self-hosted: password, codes, sessions.'],
+    ['account-no-password', S('acct', '1'), 'Cloud. Google and codes, and no Password row at all.'],
+    ['account-email-change', P('account-email-change'), 'A change waiting to be proved; the old address told.'],
+    ['link-verify', S('verify', '0'), 'The one surviving link. One deliberate action, any browser.'],
+    ['link-verify-done', S('verify', '1'), 'Confirmed.'],
+    ['link-verify-spent', S('verify', '2'), 'Followed twice. Says so, and is not an error.'],
+    ['link-verify-expired', S('verify', '3'), 'Past 24 hours. The address did not change.'],
+    ['link-prefetched', null, 'A scanner got there first. Correct behaviour is that nothing is observable.'],
+    ['stepup-code', S('step', '0'), 'A fresh code before a secret. Not a second factor.'],
+    ['stepup-wrong', S('step', '1'), 'Wrong, with guesses left.'],
+    ['stepup-password', S('step', '2'), 'No mail path, so the password is what can be re-proved.'],
   ]],
   ['Mobile', [
     ['m-door-where', S('mdoor', '0'), '390. Says when an address is not encrypted.'],
-    ['m-door-who', S('mdoor', '1'), 'Cloud, identifier first.'],
-    ['m-door-factors', S('mdoor', '2'), 'The code leads; the link says what it will do.'],
+    ['m-door-who', S('mdoor', '1'), 'Cloud, an address first.'],
+    ['m-door-factors', S('mdoor', '2'), 'The code, and a password where there is one.'],
     ['m-code', P('m-code'), 'Eight cells, two rows of four below 600. 64pt wrapped.'],
     ['m-sso-leaving', S('msso', '0'), 'Naming the browser that is about to appear.'],
     ['m-sso-away', S('msso', '1'), 'Away, with how long, and a way back.'],
@@ -522,7 +504,7 @@ drawIcons();
 drawQr();
 wireStates();
 wireCooldowns();
-['await', 'totp', 'stepup', 'firstentry', 'm'].forEach(wireOtp);
+['await', 'step', 'firstentry', 'm'].forEach(wireOtp);
 show((location.hash || '#first-entry').slice(1));
 addEventListener('resize', fit);
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);

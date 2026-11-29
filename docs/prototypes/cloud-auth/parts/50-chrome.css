@@ -545,3 +545,20 @@ s { text-decoration: none; }
    One line fixes it: a track that may shrink below its content. Scoped here,
    and reported — the fix belongs on `.first` in `styles.css`. */
 .first { grid-template-columns: minmax(0, auto); }
+
+/* `.lsec > .note` is a *direct child* selector, and three of this feature's
+   notes sit inside a `[data-of]` wrapper so one plate can switch between
+   deployments. They lose the 72ch cap and run the width of the sheet. Same
+   declarations, one level deeper — not a new component, and a sign that the
+   shipped rule would be better as `.lsec .note`. */
+.lsec > div > .note {
+  margin-top: 3px; max-width: 72ch;
+  font-size: 0.90625rem; line-height: 1.55; color: var(--color-dim);
+}
+
+/* A control on a lifted surface steps up to `--color-overlay`, which is what
+   `.lift .pk` and `.pop .pk` already do in `styles.css`. The code cells are
+   `--color-raise` and so is `.dlg`, so on the step-up they were exactly the
+   colour of the sheet they sit on and vanished. The door is unaffected:
+   `.first` is `--color-panel`, a step below. */
+.dlg .otp input { background: var(--color-overlay); }

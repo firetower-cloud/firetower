@@ -1,0 +1,154 @@
+<!-- ═══ Step up before a secret ════════════════════════════════════════════ -->
+<section class="view" id="stepup" data-title="Step up before a secret" data-sub="Not a second factor — a fresh code before a dangerous action">
+  <div class="lead">
+    <h1>Step up before a secret</h1>
+    <p><b>This is not a second factor and must not be labelled as one.</b> It is a fresh proof,
+    asked at the moment of a dangerous action: revealing a secret, exporting one, or privileged
+    administration. Everything else about multi-factor left this feature at gate review; this
+    stayed, and it stayed for a reason that is written down.</p>
+    <p>A confirmed High finding has <b>session tokens leaking into stream URLs and debug
+    traces</b>. A stolen session is therefore a thing that happens, and the one thing it must not
+    be able to do is hand over the vault. Re-proving at the point of use is what separates
+    <i>somebody is reading this session</i> from <i>somebody has the keys</i>.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="stepup">
+      <div class="cap"><b>Revealing a secret</b><span class="id">stepup</span>
+        <span class="why">Type <code>41820735</code> to pass. The deployment decides which proof it
+        can ask for.</span></div>
+      <div class="seq" data-seq="step">
+        <button data-step="0" aria-pressed="true">A fresh code</button>
+        <button data-step="1" aria-pressed="false">Wrong</button>
+        <button data-step="2" aria-pressed="false">No mail path · password</button>
+      </div>
+      <div class="stage" data-shell="win" data-h="700"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i><b>Westlabs</b> / dan</span></div>
+        <div class="mid">
+          <div class="rail">
+            <i><i class="ic" data-i="tower" data-s="20"></i></i>
+            <i><i class="ic" data-i="users" data-s="20"></i></i>
+            <i data-on><i class="ic" data-i="sliders" data-s="20"></i></i>
+          </div>
+          <div class="sheet" style="position:relative">
+            <div class="scroll"><div class="pg">
+              <div class="pg-head"><div><h1>Vault</h1>
+                <p class="sub">Secrets this Firetower holds for whoever can reach them.</p></div></div>
+              <div class="lrows" style="margin-top:26px">
+                <div class="r"><span class="g"><i class="ic" data-i="key" data-s="18"></i></span>
+                  <span class="tx"><b>SMTP_PASSWORD</b><s>Used by the mail path</s></span>
+                  <span class="said">12 Nov</span>
+                  <button class="btn quiet">Reveal</button></div>
+                <div class="r"><span class="g"><i class="ic" data-i="key" data-s="18"></i></span>
+                  <span class="tx"><b>ANTHROPIC_API_KEY</b><s>d/backend</s></span>
+                  <span class="said">3 Nov</span>
+                  <button class="btn quiet">Reveal</button></div>
+                <div class="r"><span class="g"><i class="ic" data-i="key" data-s="18"></i></span>
+                  <span class="tx"><b>DEPLOY_TOKEN</b><s>d/backend</s></span>
+                  <span class="said">28 Oct</span>
+                  <button class="btn quiet">Reveal</button></div>
+              </div>
+            </div></div>
+
+            <div class="sheetover">
+              <div class="dlgwrap">
+                <div class="dlg" data-of="step" data-step="0">
+                  <h2>Confirm it&rsquo;s you</h2>
+                  <div class="say">
+                    <p>Revealing <b>SMTP_PASSWORD</b> needs a fresh code. We&rsquo;ve sent eight digits
+                    to dan@westlabs.com.</p>
+                  </div>
+                  <div class="otp" data-otp="step">
+                    <span class="grp">
+                      <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+                      <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+                      <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+                      <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+                    </span>
+                    <span class="grp">
+                      <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+                      <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+                      <input inputmode="numeric" maxlength="1" aria-label="Digit 7">
+                      <input inputmode="numeric" maxlength="1" aria-label="Digit 8">
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-2" style="margin-top:20px">
+                    <span class="aside1">Good for 10 minutes of secrets.</span>
+                    <button class="btn quiet ml-auto">Cancel</button>
+                    <button class="btn primary">Reveal</button>
+                  </div>
+                </div>
+
+                <div class="dlg" data-of="step" data-step="1" hidden>
+                  <h2>Confirm it&rsquo;s you</h2>
+                  <div class="say">
+                    <p>Revealing <b>SMTP_PASSWORD</b> needs a fresh code. We&rsquo;ve sent eight digits
+                    to dan@westlabs.com.</p>
+                  </div>
+                  <div class="otp" data-bad>
+                    <span class="grp">
+                      <input inputmode="numeric" maxlength="1" value="1" aria-label="Digit 1">
+                      <input inputmode="numeric" maxlength="1" value="1" aria-label="Digit 2">
+                      <input inputmode="numeric" maxlength="1" value="1" aria-label="Digit 3">
+                      <input inputmode="numeric" maxlength="1" value="1" aria-label="Digit 4">
+                    </span>
+                    <span class="grp">
+                      <input inputmode="numeric" maxlength="1" value="1" aria-label="Digit 5">
+                      <input inputmode="numeric" maxlength="1" value="1" aria-label="Digit 6">
+                      <input inputmode="numeric" maxlength="1" value="1" aria-label="Digit 7">
+                      <input inputmode="numeric" maxlength="1" value="1" aria-label="Digit 8">
+                    </span>
+                  </div>
+                  <p class="mt-2 center text-meta text-brick">That code is wrong. Four guesses left.</p>
+                  <div class="flex items-center gap-2" style="margin-top:16px">
+                    <button class="btn quiet ml-auto">Cancel</button>
+                    <button class="btn primary">Reveal</button>
+                  </div>
+                </div>
+
+                <div class="dlg" data-of="step" data-step="2" hidden>
+                  <h2>Confirm it&rsquo;s you</h2>
+                  <div class="say">
+                    <p>Revealing <b>SMTP_PASSWORD</b> needs your password again. This Firetower
+                    cannot send email, so there is no code to send.</p>
+                  </div>
+                  <label class="in"><i class="ic" data-i="lock" data-s="16"></i>
+                    <input type="password" placeholder="Your password" aria-label="Your password"></label>
+                  <div class="flex items-center gap-2" style="margin-top:20px">
+                    <span class="aside1">Good for 10 minutes of secrets.</span>
+                    <button class="btn quiet ml-auto">Cancel</button>
+                    <button class="btn primary">Reveal</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div></div></div>
+
+      <p class="after"><b>It says <i>confirm it&rsquo;s you</i>, never <i>second factor</i>.</b> The
+      words matter: a person who is told this is a second factor will expect it every time they
+      sign in and will go looking for where to set it up. It is a fresh proof at the moment of a
+      dangerous action, and nothing else in the product asks for it.</p>
+
+      <p class="after"><b>The deployment decides which proof it can ask for.</b> With mail, a fresh
+      code — which is the same eight-cell field as the door, so there is one kind of challenge in
+      the product rather than two. With no mail path, the password, because that is the only thing
+      a password-only self-host can re-prove with. Both are drawn, because a self-hoster with no
+      SMTP is the commonest deployment there is and a step-up that cannot be satisfied is a vault
+      nobody can open.</p>
+
+      <p class="after"><b>Ten minutes, said on the control.</b> A step-up that lasts the session is
+      a step-up that a stolen session inherits, which is the thing it exists to stop. A step-up
+      that lasts one action makes exporting four secrets into four codes. Ten minutes is the
+      number, and it is on screen rather than in a document, because somebody about to export a
+      set of secrets needs to know whether they are about to do this eight times.</p>
+
+      <p class="after"><b>A sheet, not a popover</b> — the four-overlay test from
+      <code>design-handoff.md</code>: <i>does the thing the overlay is about stay on screen behind
+      it?</i> The secret is not on the page; it is what the action would reveal. So it dims, and it
+      takes <code>--color-scrim</code>.</p>
+    </div>
+  </div>
+</section>

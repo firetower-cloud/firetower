@@ -2,6 +2,9 @@
 <section class="view" id="sso" data-title="Single sign-on" data-sub="Leaving, returning, and three refusals">
   <div class="lead">
     <h1>Single sign-on</h1>
+    <p><b>Google is the only provider in v1.</b> Microsoft is drawn in the <i>Single sign-on</i>
+    pane because the journey is identical and a reviewer asked to see it; it is marked <i>not in
+    v1</i> wherever it appears.</p>
     <p>In a browser tab this is two redirects and a moment. The screens worth drawing are the three
     refusals, because each one has a different remedy and a door that guesses sends somebody to
     check the wrong thing — which is the argument <code>Connect.tsx</code>'s <code>Refused</code>
@@ -68,11 +71,11 @@
             <h1>That address cannot sign in here</h1>
             <div class="bad">
               <b>Westlabs accepts Google sign-in from westlabs.com and westlabs.dev</b>
-              <span class="block">dan@gmail.com is neither. Use your work address, or sign in with
-              a password.</span>
+              <span class="block">dan@gmail.com is neither. Use your work address, or sign in
+              with a code.</span>
             </div>
             <div class="flex gap-2" style="margin-top:20px">
-              <button class="btn plain grow justify-center">Use a password</button>
+              <button class="btn plain grow justify-center">Email me a code</button>
               <button class="btn primary grow justify-center">Try a different address</button>
             </div>
           </div>
@@ -86,7 +89,7 @@
               — the user denied the request</span>
             </div>
             <div class="flex gap-2" style="margin-top:20px">
-              <button class="btn plain grow justify-center">Use a password</button>
+              <button class="btn plain grow justify-center">Email me a code</button>
               <button class="btn primary grow justify-center">Try Google again</button>
             </div>
           </div>
@@ -107,18 +110,21 @@
     <div class="plate" data-poses="1280 951 669" data-id="door-sso-joined">
       <div class="cap"><b>Joining by SSO, where the domain is allowed</b><span class="id">door-sso-joined</span>
         <span class="why">The account is made on the spot, with the role the policy sets for a
-        domain join. Its address is verified by the provider, so no verification mail is sent.</span></div>
+        domain join — and Google has already proved the address, so there is nothing to verify and
+        nothing to enrol.</span></div>
       <div class="stage" data-shell="tab" data-h="460"><div class="fit"><div class="tab">
         <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud</span></div>
         <div class="mid"><div class="first"><div class="card">
-          <span class="mk"><i class="ic" data-i="shield" data-s="24"></i></span>
-          <h1>One step left</h1>
-          <p>You&rsquo;re in as <span class="text-bone">ana</span>, a member of Westlabs. Westlabs needs
-          a second factor before anything here opens.</p>
-          <button class="btn primary go">Add an authenticator</button>
-          <p class="alt">Sign out</p>
+          <span class="mk"><i class="ic" data-i="check" data-s="24"></i></span>
+          <h1>Welcome to Westlabs</h1>
+          <p>You&rsquo;re in as <span class="text-bone">ana</span>, a member. Google proved your address,
+          so there is nothing else to set up.</p>
+          <button class="btn primary go">Open Firetower</button>
         </div></div></div>
       </div></div></div>
+      <p class="after"><b>Joining by Google is now the shortest path into the product</b> — one
+      press and you are in a working app. No restricted session, no enrolment, no verification
+      mail, because Google already proved the one thing those screens existed to prove.</p>
       <p class="after"><b>A match is on <code>(provider, subject)</code> and never on the address
       alone.</b> Email addresses are reassigned inside companies; an identity provider's
       <code>sub</code> is not. Matching on the address is how a departing employee's replacement
@@ -179,7 +185,7 @@
                 <span class="tx"><b>Waiting for Google</b><s>Nothing back yet · 2 minutes</s></span>
               </div>
               <button class="btn plain go">Open the browser again</button>
-              <p class="alt">Cancel, and <span class="text-bone">use a password instead</span></p>
+              <p class="alt">Cancel, and <span class="text-bone">email yourself a code</span></p>
             </div>
 
             <div data-of="hand" data-step="2" hidden>
@@ -193,7 +199,7 @@
               <h1>That sign-in expired</h1>
               <p>Sign-in attempts last 5 minutes. Nothing was signed in.</p>
               <div class="flex gap-2" style="margin-top:20px">
-                <button class="btn plain grow justify-center">Use a password</button>
+                <button class="btn plain grow justify-center">Email me a code</button>
                 <button class="btn primary grow justify-center">Try Google again</button>
               </div>
             </div>

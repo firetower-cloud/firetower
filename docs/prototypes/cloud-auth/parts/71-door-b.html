@@ -1,24 +1,21 @@
-<!-- ═══ Link sent, code entry ══════════════════════════════════════════════ -->
-<section class="view" id="awaiting" data-title="Link sent, code entry" data-sub="One screen, both halves of one challenge">
+<!-- ═══ The emailed code ═══════════════════════════════════════════════════ -->
+<section class="view" id="awaiting" data-title="The emailed code" data-sub="The only thing a sign-in email carries">
   <div class="lead">
     <h1>Check your email</h1>
-    <p>The brief asked for two screens — <i>link sent</i> and <i>enter the code</i>. They are one
-    screen here, and the security report is why: a link opened in a different browser
-    <b>cannot</b> complete, and what that stranded page can do is hand back a code. The code field
-    has to be on the screen that is waiting, or the handoff has nowhere to land.</p>
-    <p>It is also what the data already says. <b>One transaction carrying two credentials</b>, not
-    two independent challenges — so one screen is the honest drawing of one row. What the two do
-    not share is a lifetime: <b>the code lasts 5 minutes and the link 10</b>, and each says its
-    own rather than averaging them into a sentence that is wrong about both.</p>
-    <p><b>Eight digits, not six.</b> Five guesses against a six-digit space is a budget somebody
-    could walk; against eight it is not. Eight cells do not fit across a phone, so below 600 the
-    two groups of four become two rows — which is drawn here rather than crammed, and is the one
-    place in this feature where a pose changes a layout rather than a measure.</p>
+    <p><b>No link ever signs anybody in.</b> A sign-in email carries eight digits and nothing else
+    — no button, no URL, nothing a mail scanner can follow and nothing a forwarded message can be
+    used for. One link survives anywhere in this feature, and it is in the Account pane for
+    changing your address.</p>
+    <p>That rule is most of why this screen is short. It was the hardest screen in the artifact
+    when a link and a code had to share it; now it is one field with one job.</p>
+    <p><b>It is also how an address gets proven.</b> A code sent to an address and typed back is
+    proof that somebody reads that mailbox — which is what a verification ceremony was for. So
+    there is no verification step anywhere: the method that signed you in is the proof.</p>
   </div>
 
   <div class="plates">
     <div class="plate" data-id="door-awaiting">
-      <div class="cap"><b>Waiting, and the code field</b><span class="id">door-awaiting</span>
+      <div class="cap"><b>Eight digits</b><span class="id">door-awaiting</span>
         <span class="why">Type into the cells. Paste eight characters into the first one.
         <code>41820735</code> is the code in the message below; <code>11111111</code> is wrong,
         <code>00000000</code> expired, <code>99999999</code> already used.</span></div>
@@ -27,21 +24,19 @@
         <button data-step="1" aria-pressed="false">Wrong code</button>
         <button data-step="2" aria-pressed="false">Expired</button>
         <button data-step="3" aria-pressed="false">Already used</button>
-        <button data-step="4" aria-pressed="false">Out of tries</button>
+        <button data-step="4" aria-pressed="false">Out of guesses</button>
         <button data-step="5" aria-pressed="false">Resent</button>
+        <button data-step="6" aria-pressed="false">Invitation expired</button>
+        <button data-step="7" aria-pressed="false">Invitation withdrawn</button>
       </div>
       <div class="stage" data-shell="win"><div class="fit"><div class="win">
         <div class="title drag"><span class="lights"><i></i><i></i><i></i></span></div>
         <div class="mid"><div class="sheet"><div class="first"><div class="card">
           <span class="mk"><i class="ic" data-i="mail" data-s="24"></i></span>
           <h1>Check your email</h1>
-          <p>A sign-in link and a code are on their way to
-          <span class="text-bone">dan@westlabs.com</span>. The code lasts 5&nbsp;minutes, the link 10.
-          Each works once.</p>
-          <p class="text-meta text-mute" style="margin-top:9px">The link signs in whichever browser
-          opens it. Open it here to come back to this window.</p>
+          <p>Eight digits, sent to <span class="text-bone">dan@westlabs.com</span>. They work once
+          and last 5&nbsp;minutes.</p>
 
-          <div class="sep"><i></i><span>or type the code</span><i></i></div>
           <div class="otp" data-otp="await">
             <span class="grp">
               <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
@@ -60,7 +55,7 @@
           <p data-of="await" data-step="0" class="alt">Send it again in <span class="text-bone" data-cool="47">0:47</span></p>
 
           <div data-of="await" data-step="1" hidden>
-            <p class="mt-2 center text-meta text-brick">That code is wrong. Four tries left.</p>
+            <p class="mt-2 center text-meta text-brick">That code is wrong. Four guesses left.</p>
             <p class="alt">Send it again in <span class="text-bone">0:31</span></p>
           </div>
 
@@ -76,29 +71,53 @@
 
           <div data-of="await" data-step="4" hidden>
             <div class="bad">
-              <b>Five wrong codes. That one is dead.</b>
-              <span class="block">Nothing is locked. Send a new code, or sign in another way.</span>
+              <b>Five wrong guesses. That code is dead.</b>
+              <span class="block">Nothing is locked. Send a new one.</span>
             </div>
             <button class="btn primary go">Send a new code</button>
-            <p class="alt">Use a password instead</p>
           </div>
 
           <div data-of="await" data-step="5" hidden>
             <p class="mt-2 center text-meta text-sage">A new code is on its way. The old one no longer works.</p>
             <p class="alt">Send it again in <span class="text-bone">0:58</span></p>
           </div>
+
+          <div data-of="await" data-step="6" hidden>
+            <div class="bad">
+              <b>That invitation has expired</b>
+              <span class="block">Invitations last 7 days. No account was made. Ask Dan Reeve to
+              send another.</span>
+            </div>
+          </div>
+
+          <div data-of="await" data-step="7" hidden>
+            <div class="bad">
+              <b>That invitation was withdrawn</b>
+              <span class="block">An administrator at Westlabs cancelled it. No account was made.
+              Ask Dan Reeve whether that was meant.</span>
+            </div>
+          </div>
         </div></div></div></div>
       </div></div></div>
-      <p class="after"><b>Out of tries destroys the challenge rather than locking the account.</b>
-      Five wrong codes is somebody typing, not somebody attacking — and a product that locks an
-      account on the fifth typo has made a typo into a support ticket. The throttle that does lock
-      is separate, durable, and keyed on the address the request came from as well as the account.</p>
+      <p class="after"><b>Out of guesses destroys the code rather than locking the account.</b>
+      Five wrong is somebody typing, not somebody attacking — and a product that locks an account
+      on the fifth typo has made a typo into a support ticket. The throttle that does lock is
+      separate, durable, and keyed on the address the request came from as well as the account.</p>
+      <p class="after"><b>Eight digits, in two groups of four.</b> Five guesses against a six-digit
+      space is a budget somebody could walk; against eight it is not. Eight cells do not fit across
+      a phone, so below 600 the two groups become two rows — drawn rather than crammed, and the one
+      place in this feature where a pose changes a layout rather than a measure.</p>
+      <p class="after"><b>The last two states are an invitation being redeemed on this screen.</b>
+      An invitation is a code sent to the address somebody was invited at, so accepting one <i>is</i>
+      signing in and needs no screen of its own. Expired and withdrawn stay two sentences rather
+      than one: a reader told only <i>that did not work</i> chases the wrong person, because one of
+      these is a clock and the other is a decision.</p>
     </div>
 
     <div class="plate" data-poses="1280 951 669" data-id="mail-signin">
       <div class="cap"><b>The message</b><span class="id">mail-signin</span>
-        <span class="why">Both halves in one message. The code is above the fold because on a phone
-        it is the half that works.</span></div>
+        <span class="why">A code in the subject line and the same code in the body. Nothing to
+        press.</span></div>
       <div class="stage" data-shell="flow"><div class="fit"><div class="mail flow">
         <div class="head">
           <div class="subj">Your Firetower sign-in code: 4182 0735</div>
@@ -108,102 +127,19 @@
           <p>Somebody asked to sign in to Westlabs as dan@westlabs.com.</p>
           <div class="code6">4182 0735</div>
           <p class="fine">Type it into the window where you asked. It works once and lasts 5 minutes.</p>
-          <p>Or sign in from the browser you asked in:</p>
-          <span class="act">Sign in to Westlabs</span>
-          <p class="fine">The link lasts 10 minutes.</p>
           <p class="fine">If you did not ask for this, nothing has happened and you can ignore it.
           Nobody can sign in without this message.</p>
         </div>
       </div></div></div>
-      <p class="after">The subject line carries the code, so a phone's lock screen is enough to read
-      it. <b>One transaction, two credentials</b> — the link and the code are the same
-      <code>auth_challenge</code>, which is why using either invalidates the other and why the
-      stranded landing page can hand a code back at all. They do <b>not</b> share a lifetime: the
-      code lasts 5 minutes and the link 10, so each says its own.</p>
-    </div>
-  </div>
-</section>
-
-<!-- ═══ Where the link lands ═══════════════════════════════════════════════ -->
-<section class="view" id="landing" data-title="Where the link lands" data-sub="Two states, decided by which browser opened it">
-  <div class="lead">
-    <h1>Where the link lands</h1>
-    <p>A sign-in link cannot be a <code>GET</code> that signs somebody in. Mail clients and
-    corporate security scanners follow links before a human does, and a naive single-use link is
-    consumed by the scanner and dead on arrival.</p>
-    <p><b>A Continue button is not enough either.</b> Scanners render pages and submit forms. So
-    completion needs a POST tied to a secret the <i>initiating browser</i> holds — which means the
-    landing page has two states, and which one you get depends on where the link was opened.</p>
-  </div>
-
-  <div class="plates">
-    <div class="plate" data-id="door-link-same">
-      <div class="cap"><b>Opened in the browser that asked</b><span class="id">door-link-same</span>
-        <span class="why">The happy path, and most people most of the time. The transaction secret
-        is here, so one deliberate action finishes it.</span></div>
-      <div class="stage" data-shell="tab"><div class="fit"><div class="tab">
-        <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud/in</span></div>
-        <div class="mid"><div class="first"><div class="card">
-          <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
-          <h1>Sign in as dan@westlabs.com?</h1>
-          <p>This link was opened in the browser that asked for it.</p>
-          <button class="btn primary go">Sign in</button>
-          <p class="alt">Not you? <span class="text-bone">Close this page</span></p>
-        </div></div></div>
-      </div></div></div>
-      <p class="after"><b>Two things on this screen are invisible and have to be built anyway.</b>
-      The token is stripped from the address bar before anything is drawn, so it is not in history,
-      not in a bookmark and not in a referrer. And the page loads nothing from anywhere — no font,
-      no image, no analytics — because a request carrying this URL in its <code>Referer</code> is
-      the credential leaving the building.</p>
-    </div>
-
-    <div class="plate" data-id="door-link-other">
-      <div class="cap"><b>Opened somewhere else</b><span class="id">door-link-other</span>
-        <span class="why">No secret here, so no button can finish it. A legible handoff, not an
-        error.</span></div>
-      <div class="stage" data-shell="tab"><div class="fit"><div class="tab">
-        <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud/in</span></div>
-        <div class="mid"><div class="first"><div class="card">
-          <span class="mk"><i class="ic" data-i="hash" data-s="24"></i></span>
-          <h1>Finish where you started</h1>
-          <p>This link was opened somewhere other than the browser that asked for it, so it cannot
-          sign you in here. Type this code into that window.</p>
-          <div class="carry">
-            <span class="six">4729 1086</span>
-            <button class="btn plain ml-auto"><i class="ic" data-i="clipboard" data-s="14"></i>Copy</button>
-          </div>
-          <button class="btn primary go">Start again in this browser</button>
-          <p class="alt">A fresh code, good for 5 minutes. Any earlier one has stopped working.</p>
-        </div></div></div>
-      </div></div></div>
-      <p class="after"><b>This is the branch every naive implementation gets wrong, and it fails
-      silently.</b> Mail apps open links in their own in-app browser constantly; on a phone this is
-      likely the common case rather than the rare one. Drawn as a handoff with the code already on
-      screen, it costs one glance. Drawn as <i>that link didn't work</i>, it costs a support ticket
-      and the sentence <i>the email is broken</i>.</p>
-      <p class="after"><b>It issues a code rather than showing the one from the message</b>, and
-      the sub-line is careful to say so. A link lasts 10 minutes and a code 5, so a link opened at
-      minute seven arrives at a page whose original code is already dead. Minting a fresh one
-      against the same transaction — inside the resend limits — is what keeps this page useful
-      across the whole of the link's life instead of only the first half of it.</p>
-      <p class="after"><i>Start again in this browser</i> is the second way out, and it is a real
-      one: it issues a fresh challenge from here, which invalidates the one in the message. The
-      person who came in on their phone and wants to stay on their phone is one press from done.</p>
-    </div>
-
-    <div class="plate" data-poses="1280 951 669" data-id="door-link-prefetched">
-      <div class="cap"><b>A scanner got there first</b><span class="id">door-link-prefetched</span>
-        <span class="why">Nothing happens, on purpose. There is no state to draw because the
-        <code>GET</code> consumed nothing — this plate records the requirement.</span></div>
-      <div class="stage" data-shell="flow"><div class="fit"><div class="flow">
-        <div class="whereto" style="margin-top:0"><span class="g"><i class="ic" data-i="shield" data-s="16"></i></span>
-          <p><b>A <code>GET</code> never consumes the challenge.</b> A scanner that fetches the link,
-          renders the page and submits the form still fails: the POST has to carry the initiating
-          browser's secret, which the scanner does not have. The person following the same link
-          afterwards signs in normally. There is no screen for this because the correct behaviour
-          is that nothing was observable.</p></div>
-      </div></div></div>
+      <p class="after"><b>The subject line carries the code</b>, so a phone's lock screen is enough
+      to read it and iOS offers it above the keyboard — which is the version of this flow with no
+      app switch in it at all.</p>
+      <p class="after"><b>There is no button in this message, and that is the design.</b> A message
+      with nothing to press cannot be consumed by a scanner, cannot be completed in the wrong
+      browser, and is worth nothing to somebody who is forwarded it without also being at the
+      window that asked. Everything the old sign-in link needed — a secret held by the initiating
+      browser, a cross-browser handoff, a code to carry back, a landing page a scanner could
+      submit — is gone with it.</p>
     </div>
   </div>
 </section>

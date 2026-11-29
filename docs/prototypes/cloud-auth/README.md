@@ -3,10 +3,26 @@
 `index.html` is the artifact. It is one self-contained file — open it.
 
 It covers the door (`Connect`, `Setup`, `ReplacePassword` and everything the
-new sign-in methods add to them), the four Organisation panes the feature
-needs, and the phone at its four real widths. Eighty-six states, each with a
+new sign-in methods add to them), the five Organisation panes the feature
+needs, and the phone at its four real widths. Seventy-three states, each with a
 stable name and a `data-testid`; the implementation tickets reference those
 names, so the *Named states* tab is a deliverable rather than a contents page.
+
+## The feature, in four sentences
+
+- **Self-hosted keeps its password.** It gains an emailed code once SMTP is
+  configured, and Google once a client is registered.
+- **Cloud has no passwords at all.** An address and an eight-digit code, or
+  Google. Single factor, but a verified channel — a deliberate, accepted
+  posture, recorded in *Assumptions*.
+- **No link ever signs anybody in.** One link survives, in Account, for
+  changing your address.
+- **There is no verification step.** A code typed back from an address proves
+  it; so does Google. The method that signed you in is the proof.
+
+The design moved twice — once on the security review, once at gate review, in
+opposite directions. *Assumptions* carries both, marked, so a reviewer can see
+what changed and why each time.
 
 The reasoning behind it is in the artifact: *Decisions*, *Assumptions* and
 *Coverage*. The specification it was built beside is `docs/cloud-auth/`.
@@ -77,11 +93,12 @@ overflow and nothing looked wrong.
 
 ## Numbers that have to agree
 
-A code is **eight digits** and lasts **5 minutes**; a link lasts **10**; five
-guesses per challenge; a 60-second resend cooldown; 7 days for an invitation;
-5 minutes for a browser round trip. They are in the copy table rather than
-only in the screens, which is how the eight-digit ruling was applied in nine
-places rather than six.
+A sign-in code is **eight digits**, lasts **5 minutes**, and allows **five
+guesses**; a 60-second resend cooldown; an invitation code lasts **7 days**;
+an address-change link **24 hours**; a browser round trip **5 minutes**; a
+step-up is good for **10 minutes of secrets**. They are in the copy table
+rather than only in the screens, which is how each ruling has been applied in
+one diff.
 
 Every name, address, code and timestamp inside is invented. **The QR code is a
 fixed bit pattern and does not scan** — an artifact that rendered a real seed

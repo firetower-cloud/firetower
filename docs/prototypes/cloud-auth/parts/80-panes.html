@@ -1,26 +1,30 @@
 <!-- ═══ Sign-in pane ═══════════════════════════════════════════════════════ -->
-<section class="view" id="signin" data-title="Sign-in" data-sub="A new Organisation pane, drawn twice">
+<section class="view" id="signin" data-title="Sign-in" data-sub="A new Organisation pane, drawn three times">
   <div class="lead">
     <h1>Sign-in</h1>
-    <p>Policy is the administrator's and plumbing is the operator's. This pane is all policy:
-    which methods are permitted, whether an address must be proved, how many factors, who may join
-    by SSO, and how long a session lasts. It is database-backed and present on <b>both</b>
-    deployment shapes.</p>
-    <p>The two drawings differ in what is <b>absent</b>, never in what is greyed. The repo's
+    <p>Policy is the administrator's and plumbing is the operator's. This pane is all policy: which
+    methods are permitted, which email domains may join by Google, and how long a session lasts. It
+    is database-backed and present on <b>both</b> deployment shapes.</p>
+    <p><b>The floor is no longer a number of factors.</b> It is which methods are permitted, and the
+    one thing an operator can forbid is password on its own. That is a shorter and clearer control
+    than counting factors, and it is the whole mechanism that lets one binary serve a password-only
+    self-host and a passwordless cloud tenant.</p>
+    <p>The three drawings differ in what is <b>absent</b>, never in what is greyed. The repo's
     convention, argued at <code>organisation.ts:742</code>: <i>a disabled pane invites a support
     question; an absent one does not.</i></p>
   </div>
 
   <div class="plates">
     <div class="plate" data-id="pane-signin">
-      <div class="cap"><b>The pane, on both shapes</b><span class="id">pane-signin</span>
-        <span class="why">Switch the deployment. Watch the panel on the left lose a row and the
-        factor control lose an option.</span></div>
+      <div class="cap"><b>The pane, three ways</b><span class="id">pane-signin</span>
+        <span class="why">Switch the deployment. Watch the panel lose a row, the method list lose
+        password, and the guidance line change.</span></div>
       <div class="seq" data-seq="sign">
-        <button data-step="0" aria-pressed="true">Self-hosted administrator</button>
-        <button data-step="1" aria-pressed="false">Hosted tenant's administrator</button>
+        <button data-step="0" aria-pressed="true">Self-hosted</button>
+        <button data-step="1" aria-pressed="false">Self-hosted · operator floor</button>
+        <button data-step="2" aria-pressed="false">Hosted tenant</button>
       </div>
-      <div class="stage" data-shell="win" data-h="900"><div class="fit"><div class="win">
+      <div class="stage" data-shell="win" data-h="820"><div class="fit"><div class="win">
         <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
           <span class="who"><i class="ic" data-i="tower" data-s="14"></i><b>Westlabs</b> / dan</span></div>
         <div class="mid">
@@ -37,7 +41,8 @@
             <button class="prow" aria-current="true"><span class="minw0 grow truncate">Sign-in</span></button>
             <button class="prow"><span class="minw0 grow truncate">Usage</span></button>
             <button class="prow" data-of="sign" data-step="0"><span class="minw0 grow truncate">This Firetower</span></button>
-            <div class="pband" data-of="sign" data-step="1" hidden><i></i></div>
+            <button class="prow" data-of="sign" data-step="1" hidden><span class="minw0 grow truncate">This Firetower</span></button>
+            <div class="pband" data-of="sign" data-step="2" hidden><i></i></div>
           </div>
           <div class="sheet"><div class="scroll"><div class="pg">
             <div class="pg-head"><div><h1>Sign-in</h1>
@@ -47,65 +52,55 @@
               <p class="note">A method nobody may use is absent from the sign-in screen, not greyed
               out on it.</p>
               <div class="lrows">
-                <div class="r"><span class="g"><i class="ic" data-i="lock" data-s="18"></i></span>
+
+                <!-- Password: present on self-host, absent in cloud, demoted in both drawings
+                     that have it. Quiet guidance, never a warning glyph and never a signal
+                     colour — nothing here has failed. -->
+                <div class="r" data-of="sign" data-step="0">
+                  <span class="g"><i class="ic" data-i="lock" data-s="18"></i></span>
                   <span class="tx"><b>Password</b><s>A username and a password, kept here.</s></span>
                   <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
-                <div class="r"><span class="g"><i class="ic" data-i="mail" data-s="18"></i></span>
-                  <span class="tx"><b>Sign-in link</b><s>A link emailed to the person.</s></span>
+                <div class="r" data-of="sign" data-step="1" hidden>
+                  <span class="g"><i class="ic" data-i="lock" data-s="18"></i></span>
+                  <span class="tx"><b>Password</b><s>A username and a password, kept here.</s></span>
+                  <span class="ttag">Not on its own</span>
                   <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
-                <div class="r" data-of="sign" data-step="0"><span class="g"><i class="ic" data-i="hash" data-s="18"></i></span>
-                  <span class="tx"><b>Emailed code</b><s>Six digits, emailed.</s></span>
-                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
-                <div class="r"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
-                  <span class="tx"><b>Google</b><s>dan registered this client on 12 November.</s></span>
-                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
-                <div class="r"><span class="g"><i class="ic" data-i="microsoft" data-s="18"></i></span>
-                  <span class="tx" data-of="sign" data-step="0"><b>Microsoft</b><s>No client registered. Register one in This Firetower &rarr; Single sign-on.</s></span>
-                  <span class="tx" data-of="sign" data-step="1" hidden><b>Microsoft</b></span>
-                  <span class="ttag" data-of="sign" data-step="0">Needs a client</span>
-                  <button class="lvl" data-of="sign" data-step="1" hidden>Not permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
-                <div class="r" data-of="sign" data-step="0"><span class="g"><i class="ic" data-i="shield" data-s="18"></i></span>
-                  <span class="tx"><b>Trusted proxy</b><s>Identity comes from whatever sits in front of this server.</s></span>
-                  <span class="ttag">Legacy</span>
-                  <button class="lvl">Not permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
-              </div>
-            </section>
 
-            <section class="lsec"><h2>How many factors</h2>
+                <div class="r"><span class="g"><i class="ic" data-i="hash" data-s="18"></i></span>
+                  <span class="tx"><b>Emailed code</b><s>Eight digits, sent to the address on the account.</s></span>
+                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+
+                <div class="r"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
+                  <span class="tx" data-of="sign" data-step="0"><b>Google</b><s>dan registered this client on 12 November.</s></span>
+                  <span class="tx" data-of="sign" data-step="1" hidden><b>Google</b><s>dan registered this client on 12 November.</s></span>
+                  <span class="tx" data-of="sign" data-step="2" hidden><b>Google</b></span>
+                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+
+                <div class="r"><span class="g"><i class="ic" data-i="microsoft" data-s="18"></i></span>
+                  <span class="tx"><b>Microsoft</b><s>Drawn, and not in v1. Google is the provider that ships.</s></span>
+                  <span class="ttag">Not in v1</span></div>
+              </div>
+
               <div data-of="sign" data-step="0">
-                <p class="note">One is enough on a deployment behind a VPN, where the network is
-                the real boundary.</p>
-                <div class="card1 flex items-center gap-3">
-                  <span class="seg" role="group" aria-label="Minimum factors">
-                    <button aria-pressed="true">One</button>
-                    <button aria-pressed="false">Two</button>
-                  </span>
-                  <span class="aside1">A second factor is an authenticator app. Nobody has one yet.</span>
-                </div>
+                <p class="note" style="margin-top:14px">Password was safe when a VPN was the real
+                boundary. On a Firetower anyone can reach it is the weakest thing here — a code or
+                Google proves the address as well as the person.</p>
               </div>
               <div data-of="sign" data-step="1" hidden>
-                <p class="note">Set by Firetower Cloud and cannot be lowered. You can require more,
-                not less.</p>
-                <div class="fsheet">
-                  <div class="row"><dt>Minimum factors</dt><dd>Two</dd></div>
-                  <div class="row"><dt>Second factor</dt><dd>An authenticator app (TOTP)</dd></div>
-                </div>
+                <div class="whereto"><span class="g"><i class="ic" data-i="lock" data-s="16"></i></span>
+                  <p><b>This deployment will not accept password on its own.</b> Keep at least one of
+                  the emailed code or Google permitted. Set in the environment, and changed where it
+                  is set.</p></div>
+              </div>
+              <div data-of="sign" data-step="2" hidden>
+                <p class="note" style="margin-top:14px">Firetower Cloud does not hold passwords.
+                Everybody here signs in with a code or with Google.</p>
               </div>
             </section>
 
-            <section class="lsec"><h2>Email addresses</h2>
-              <div class="lrows">
-                <div class="r"><span class="g"><i class="ic" data-i="at" data-s="18"></i></span>
-                  <span class="tx"><b>Must be verified before signing in</b>
-                    <s>Somebody who has not opened their verification link cannot get in at all.</s></span>
-                  <button class="lvl" data-of="sign" data-step="0">Off<i class="ic" data-i="chev" data-s="12"></i></button>
-                  <button class="lvl" data-of="sign" data-step="1" hidden>On<i class="ic" data-i="chev" data-s="12"></i></button></div>
-              </div>
-            </section>
-
-            <section class="lsec"><h2>Who may join by single sign-on<span class="n">2</span></h2>
-              <p class="note">Anybody with an address at one of these can sign in with Google or
-              Microsoft and gets an account as a member. Everybody else needs an invitation.</p>
+            <section class="lsec"><h2>Who may join by Google<span class="n">2</span></h2>
+              <p class="note">Anybody with an address at one of these can sign in with Google and
+              gets an account as a member. Everybody else needs an invitation.</p>
               <div class="lrows">
                 <div class="r"><span class="g"><i class="ic" data-i="globe" data-s="18"></i></span>
                   <span class="tx"><b>westlabs.com</b></span>
@@ -134,16 +129,33 @@
           </div></div></div>
         </div>
       </div></div></div>
-      <p class="after"><b>Three things are absent on the hosted tenant's pane rather than greyed.</b>
-      <i>This Firetower</i> leaves the panel — <code>mayOperateDeployment</code> already hides it,
-      and that is a shipped function rather than a new rule. <i>Emailed code</i> leaves the method
-      list, because in cloud it is not a sign-in method. And <i>One</i> leaves the factor control,
-      which is the whole floor mechanism in one widget: <b>there is no disabled radio to ask
-      support about.</b></p>
-      <p class="after"><b>The factor control turns into a fact sheet rather than a locked
-      segmented control</b>, which is the honest shape when the floor equals the ceiling. A
-      segmented control with one option is a control that cannot be operated; a row reading
-      <i>Minimum factors — Two</i> is the answer somebody opened the pane to get.</p>
+
+      <p class="after"><b>Password is present and demoted, not warned about.</b> No glyph, no
+      amber, no brick — nothing on this pane has failed. The sentence under the list says what
+      changed about the world rather than what is wrong with the setting: it was safe behind a VPN
+      and it is the weakest thing on the list once an instance is reachable from anywhere. An
+      administrator who reads it and keeps password has made a decision rather than missed a
+      warning.</p>
+
+      <p class="after"><b>The floor is a tag and a sentence, not a disabled control.</b> With the
+      operator floor set, the Password row keeps its menu — it may still be permitted — and gains
+      <i>Not on its own</i>. The constraint is on the <i>combination</i>, so it is said where
+      combinations are decided rather than nailed to one row as a lock. A reader can still turn
+      password off; what they cannot do is turn everything else off.</p>
+
+      <p class="after"><b>Three things are absent on the hosted tenant's pane rather than
+      greyed.</b> <i>This Firetower</i> leaves the panel — <code>mayOperateDeployment</code>
+      already hides it, and that is a shipped function rather than a new rule. <i>Password</i>
+      leaves the method list, because cloud holds none. And there is no factor count anywhere,
+      because there are no factors to count.</p>
+
+      <p class="after"><b>Two rows left this pane entirely at gate review.</b> <i>Sign-in link</i>
+      went with the link; <i>Trusted proxy</i> went with the proxy. The second is worth a line:
+      the audit confirmed two live vulnerabilities in proxy mode — a switched-off user still
+      admitted through the header, and <code>FIRETOWER_AUTH=none</code> with a proxy configured
+      admitting requests carrying no identity header at all. Deleting the mode closes both, which
+      is a deletion that pays for itself.</p>
+
       <p class="after"><b>Per-row <code>.lvl</code> menus, not switches.</b> There is no toggle
       component in this design system, and adding one to the pane that decides who can sign in
       would make it the first screen in the product with a control nothing else has.
@@ -201,13 +213,13 @@
             <!-- Nothing configured -->
             <div data-of="mail" data-step="0">
               <div class="pg-head"><div><h1>Mail</h1>
-                <p class="sub">How this Firetower sends sign-in links, codes and invitations.</p></div></div>
+                <p class="sub">How this Firetower sends sign-in codes and invitations.</p></div></div>
               <div class="blank">
                 <div class="in">
                   <span class="obj plate" aria-hidden><i class="ic" data-i="mail" data-s="20"></i></span>
                   <h2>No mail configured</h2>
-                  <p>Sign-in links, emailed codes and invitations all need a way to send. Until this
-                  is set, those methods are unavailable and an invitation falls back to a temporary
+                  <p>Sign-in codes and invitations both need a way to send. Until this is set,
+                  signing in with a code is unavailable and an invitation falls back to a temporary
                   password you hand over yourself.</p>
                   <div class="acts"><button class="btn primary">Set up mail</button></div>
                 </div>
@@ -217,7 +229,7 @@
             <!-- Configured -->
             <div data-of="mail" data-step="1" hidden>
               <div class="pg-head"><div><h1>Mail</h1>
-                <p class="sub">How this Firetower sends sign-in links, codes and invitations.</p></div>
+                <p class="sub">How this Firetower sends sign-in codes and invitations.</p></div>
                 <div class="acts"><button class="btn plain"><i class="ic" data-i="send" data-s="14"></i>Send a test</button></div></div>
               <div class="form">
                 <div class="fld"><label>Server</label>
@@ -267,7 +279,7 @@
             <!-- Test failed -->
             <div data-of="mail" data-step="2" hidden>
               <div class="pg-head"><div><h1>Mail</h1>
-                <p class="sub">How this Firetower sends sign-in links, codes and invitations.</p></div></div>
+                <p class="sub">How this Firetower sends sign-in codes and invitations.</p></div></div>
               <section class="lsec"><h2>Test it</h2>
                 <p class="note">Sends one message to you and reports exactly what the server said.</p>
                 <div class="card1 flex items-center gap-3 wrap">
@@ -277,15 +289,15 @@
                 <div class="whereto"><span class="g"><i class="ic" data-i="warn" data-s="16"></i></span>
                   <p><b>The server&rsquo;s own answer</b><br>
                   <span class="font-mono text-meta text-dim">535 5.7.8 Error: authentication failed</span></p></div>
-                <p class="note" style="margin-top:12px">Nothing was saved as working. Sign-in links
-                and codes stay unavailable until a test gets through.</p>
+                <p class="note" style="margin-top:12px">Nothing was saved as working. Signing in
+                with a code stays unavailable until a test gets through.</p>
               </section>
             </div>
 
             <!-- Set in the environment -->
             <div data-of="mail" data-step="3" hidden>
               <div class="pg-head"><div><h1>Mail</h1>
-                <p class="sub">How this Firetower sends sign-in links, codes and invitations.</p></div></div>
+                <p class="sub">How this Firetower sends sign-in codes and invitations.</p></div></div>
               <div class="whereto"><span class="g"><i class="ic" data-i="lock" data-s="16"></i></span>
                 <p><b>This deployment sets its mail path in the environment.</b> The values below are
                 what the container was started with. Change them where they are set and restart.</p></div>
@@ -328,8 +340,9 @@
 <section class="view" id="ssopane" data-title="Single sign-on" data-sub="This Firetower → Single sign-on · operator only">
   <div class="lead">
     <h1>This Firetower &rarr; Single sign-on</h1>
-    <p>A self-hoster registers their own Google or Microsoft application and pastes its client id
-    here. <b>Cut to its essential fields</b> on the lead's instruction: a client id, a secret that
+    <p>A self-hoster registers their own Google application and pastes its client id here.
+    <b>Microsoft is drawn and is not in v1</b> — it is here because the journey is identical and a
+    reviewer asked to see it. <b>Cut to its essential fields</b> on the lead's instruction: a client id, a secret that
     can only report whether it exists, the redirect URI to copy, and the three steps with the one
     that catches people out in bold. The discovery addresses are not asked for —
     <code>connectors::discover</code> already finds them, and asking for them again is three fields
@@ -364,11 +377,11 @@
                 </span></div>
             </nav>
             <div class="pg-head"><div><h1>Single sign-on</h1>
-              <p class="sub">Your own Google or Microsoft application, so people here sign in with
-              the account they already have.</p></div></div>
+              <p class="sub">Your own Google application, so people here sign in with the
+              account they already have.</p></div></div>
 
             <section class="lsec"><h2>Redirect URI</h2>
-              <p class="note">Both providers refuse an address they have not been given. Paste this
+              <p class="note">Google refuses an address it has not been given. Paste this
               one in exactly, including the scheme.</p>
               <div class="form lockfld" style="margin-top:11px">
                 <div class="fld">
@@ -397,8 +410,10 @@
                 </div>
               </section>
 
-              <section class="lsec"><h2>Microsoft<span class="n">not set</span></h2>
-                <p class="note">Three steps, and the second is the one people miss.</p>
+              <section class="lsec"><h2>Microsoft<span class="n">not in v1</span></h2>
+                <p class="note">Drawn because the journey is identical, and <b>not in v1</b> —
+                Google is the only provider that ships. Three steps, and the second is the one
+                people miss.</p>
                 <div class="lrows">
                   <div class="r"><span class="g text-mute">1</span><span class="tx">
                     <b>In Entra ID, register an application and choose <span class="text-bone">Web</span> as the platform.</b></span></div>

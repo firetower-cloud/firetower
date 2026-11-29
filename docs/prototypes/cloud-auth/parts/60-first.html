@@ -71,13 +71,13 @@
               <span class="steps"><i data-on="true"></i><i data-on="true"></i><i></i></span>
               <span class="mk"><i class="ic" data-i="at" data-s="24"></i></span>
               <h1>Your email address</h1>
-              <p>Where sign-in links and password resets go. One address, one account.</p>
+              <p>Where sign-in codes go. One address, one account.</p>
               <label class="in"><i class="ic" data-i="at" data-s="16"></i>
                 <input value="dan@westlabs.com" aria-label="Your email address" spellcheck="false"></label>
               <button class="btn primary go">Continue</button>
               <div class="whereto" style="margin-top:18px"><span class="g"><i class="ic" data-i="info" data-s="16"></i></span>
-                <p>This Firetower cannot send email yet, so nothing is sent and nothing is verified.
-                Set up mail in <b>This Firetower &rarr; Mail</b>.</p></div>
+                <p>This Firetower cannot send email yet, so codes are unavailable. Set up mail in
+                <b>This Firetower &rarr; Mail</b>.</p></div>
             </div>
 
             <div data-of="setup" data-step="4" hidden>
@@ -98,35 +98,23 @@
 
     <div class="plate" data-id="cloud-first-entry">
       <div class="cap"><b>Cloud · first entry</b><span class="id">cloud-first-entry</span>
-        <span class="why">No wizard. The instance was provisioned with the organisation's name and
-        one administrator whose address is already verified and who has no password.</span></div>
+        <span class="why">No wizard, no password, no enrolment. An address, a code, and in.</span></div>
       <div class="seq" data-seq="cloud">
         <button data-step="0" aria-pressed="true">1 · The door</button>
         <button data-step="1" aria-pressed="false">2 · Check your email</button>
-        <button data-step="2" aria-pressed="false">3 · Where the link lands</button>
-        <button data-step="3" aria-pressed="false">4 · Signed in, and may do nothing</button>
-        <button data-step="4" aria-pressed="false">5 · Add an authenticator</button>
-        <button data-step="5" aria-pressed="false">6 · Recovery codes</button>
-        <button data-step="6" aria-pressed="false">7 · In</button>
+        <button data-step="2" aria-pressed="false">3 · In</button>
       </div>
       <div class="stage" data-shell="tab">
         <div class="fit"><div class="tab">
-          <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>
-            <span data-of="cloudurl" data-step="0">westlabs.firetower.cloud</span>
-            <span data-of="cloudurl" data-step="1" hidden>westlabs.firetower.cloud</span>
-            <span data-of="cloudurl" data-step="2" hidden>westlabs.firetower.cloud/in</span>
-            <span data-of="cloudurl" data-step="3" hidden>westlabs.firetower.cloud</span>
-            <span data-of="cloudurl" data-step="4" hidden>westlabs.firetower.cloud</span>
-            <span data-of="cloudurl" data-step="5" hidden>westlabs.firetower.cloud</span>
-            <span data-of="cloudurl" data-step="6" hidden>westlabs.firetower.cloud</span>
-          </span></div>
+          <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud</span></div>
           <div class="mid">
 
             <div class="first" data-of="cloud" data-step="0">
               <div class="card">
+                <span class="steps"><i data-on="true"></i><i></i></span>
                 <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
                 <h1>Sign in to Westlabs</h1>
-                <p>Firetower Cloud asks for two factors. We&rsquo;ll ask for the second one after this.</p>
+                <p>No password here. We&rsquo;ll email you a code.</p>
                 <label class="in"><i class="ic" data-i="at" data-s="16"></i>
                   <input value="dan@westlabs.com" aria-label="Email address" spellcheck="false"></label>
                 <button class="btn primary go">Continue</button>
@@ -134,18 +122,16 @@
                 <button class="way"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
                   <span class="tx"><b>Continue with Google</b></span>
                   <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
-                <p class="alt">No password yet? <span class="text-bone">Email me a sign-in link</span></p>
               </div>
             </div>
 
             <div class="first" data-of="cloud" data-step="1" hidden>
               <div class="card">
+                <span class="steps"><i data-on="true"></i><i data-on="true"></i></span>
                 <span class="mk"><i class="ic" data-i="mail" data-s="24"></i></span>
                 <h1>Check your email</h1>
-                <p>A sign-in link and a code are on their way to
-                <span class="text-bone">dan@westlabs.com</span>. The code lasts 5&nbsp;minutes, the
-                link 10. Each works once.</p>
-                <div class="sep"><i></i><span>or type the code</span><i></i></div>
+                <p>Eight digits, sent to <span class="text-bone">dan@westlabs.com</span>. They work
+                once and last 5&nbsp;minutes.</p>
                 <div class="otp" data-otp="firstentry">
                   <span class="grp">
                     <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
@@ -166,86 +152,24 @@
 
             <div class="first" data-of="cloud" data-step="2" hidden>
               <div class="card">
-                <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
-                <h1>Sign in as dan@westlabs.com?</h1>
-                <p>This link was opened in the browser that asked for it.</p>
-                <button class="btn primary go">Sign in</button>
-                <p class="alt">Not you? <span class="text-bone">Close this page</span></p>
-              </div>
-            </div>
-
-            <div class="first" data-of="cloud" data-step="3" hidden>
-              <div class="card">
-                <span class="mk"><i class="ic" data-i="shield" data-s="24"></i></span>
-                <h1>One step left</h1>
-                <p>You&rsquo;re signed in as <span class="text-bone">dan</span>. Westlabs needs a second
-                factor before anything here opens.</p>
-                <button class="btn primary go">Add an authenticator</button>
-                <p class="alt">Sign out</p>
-              </div>
-            </div>
-
-            <div class="first" data-of="cloud" data-step="4" hidden>
-              <div class="card" style="width:460px">
-                <span class="mk"><i class="ic" data-i="qr" data-s="24"></i></span>
-                <h1>Add an authenticator</h1>
-                <p>Scan this with 1Password, Authy, Google Authenticator or any other TOTP app.</p>
-                <div class="found" style="align-items:flex-start;gap:18px">
-                  <span class="qr" data-qr></span>
-                  <span class="tx">
-                    <s class="block">Can&rsquo;t scan it? Enter this key by hand.</s>
-                    <b class="font-mono block mt-2" style="font-size:0.875rem;letter-spacing:0.04em">JBSW Y3DP EHPK 3PXP</b>
-                    <s class="block mt-2">Firetower (dan@westlabs.com)</s>
-                  </span>
-                </div>
-                <label class="in"><i class="ic" data-i="phone" data-s="16"></i>
-                  <input inputmode="numeric" maxlength="6" placeholder="The six digits it shows now"
-                         aria-label="The six digits it shows now"></label>
-                <button class="btn primary go">Turn it on</button>
-                <p class="alt">The authenticator is not in use until a code from it arrives here.</p>
-              </div>
-            </div>
-
-            <div class="first" data-of="cloud" data-step="5" hidden>
-              <div class="card" style="width:460px">
-                <span class="mk"><i class="ic" data-i="key" data-s="24"></i></span>
-                <h1>Save your recovery codes</h1>
-                <p>Each one signs you in once if you lose your authenticator. <span class="text-bone">This is
-                the only time they are shown.</span></p>
-                <div class="tencodes">
-                  <span><i>1</i>4F2K-9QMD</span><span><i>6</i>LP3C-82VH</span>
-                  <span><i>2</i>7XWN-3TBQ</span><span><i>7</i>9DKR-5MZA</span>
-                  <span><i>3</i>QV8H-6JRL</span><span><i>8</i>2BSN-7WQF</span>
-                  <span><i>4</i>M5TD-4PCK</span><span><i>9</i>HJ4V-QX3M</span>
-                  <span><i>5</i>83RG-NWYT</span><span><i>10</i>6CPL-28DK</span>
-                </div>
-                <div class="flex gap-2" style="margin-top:14px">
-                  <button class="btn plain grow justify-center"><i class="ic" data-i="clipboard" data-s="14"></i>Copy</button>
-                  <button class="btn plain grow justify-center"><i class="ic" data-i="download" data-s="14"></i>Download</button>
-                </div>
-                <button class="btn primary go">I have saved them</button>
-              </div>
-            </div>
-
-            <div class="first" data-of="cloud" data-step="6" hidden>
-              <div class="card">
                 <span class="mk"><i class="ic" data-i="check" data-s="24"></i></span>
                 <h1>Westlabs is open</h1>
-                <p>Password sign-in is off for your account until you set one. Your authenticator
-                and a recovery code are the ways in.</p>
+                <p>You&rsquo;re in as <span class="text-bone">dan</span>, an administrator. Westlabs has
+                no passwords — a code or Google is how you get back in.</p>
                 <button class="btn primary go">Open Firetower</button>
-                <p class="alt">Set a password</p>
               </div>
             </div>
 
           </div>
         </div></div>
       </div>
-      <p class="after"><b>Seven screens, and not one of them asks a question the sign-up surface
-      already answered.</b> The organisation is named, the address is verified, the administrator
-      exists. The sequence is forced rather than chosen: with no password there is nothing to type,
-      and under the cloud floor a link alone is not enough — so the link lands on a session that is
-      one step from finished, and that step is the second factor.</p>
+      <p class="after"><b>Three screens, and not one of them asks a question the sign-up surface
+      already answered.</b> The organisation is named, the address is proven, the administrator
+      exists. There is no wizard, no password to choose, no address to verify and nothing to enrol
+      — the code that let them in is the proof that the address is theirs.</p>
+      <p class="after"><b>This is the pair the whole feature argues for.</b> Five screens on the
+      left, three on the right, one bundle, and the only difference between them is what
+      <code>/bootstrap</code> said.</p>
     </div>
 
   </div>
@@ -263,6 +187,17 @@
   </div>
 
   <div class="doc">
+    <h2>The feature, in four sentences</h2>
+    <ul>
+      <li><b>Self-hosted keeps its password.</b> It gains an emailed code once SMTP is configured,
+      and Google once a client is registered. Nothing that ships today changes.</li>
+      <li><b>Cloud has no passwords at all.</b> An address and an eight-digit code, or Google.</li>
+      <li><b>No link ever signs anybody in.</b> One link survives, in Account, for changing your
+      address.</li>
+      <li><b>There is no verification step.</b> A code typed back from an address proves it; so
+      does Google. The method that signed you in is the proof.</li>
+    </ul>
+
     <h2>The four shells</h2>
     <table>
       <thead><tr><th style="width:170px">Shell</th><th>What it is</th></tr></thead>
@@ -292,9 +227,7 @@
     bundle, and a browser tab at 390 is a real way to meet them.</p>
 
     <h2>What is invented</h2>
-    <p>Every name, address, code and timestamp. <b>The QR code is a fixed bit pattern and does not
-    scan</b> — an artifact that rendered a real seed would be an artifact handing out a credential.
-    The recovery codes are not generated.</p>
+    <p>Every name, address, code and timestamp.</p>
 
     <h2>Three things this carries beyond the screens</h2>
     <ul>
@@ -302,7 +235,8 @@
       table, because the tickets will reference them.</li>
       <li><b>Copy</b> — every customer-facing string in one place, so it can be read as copy rather
       than hunted through screens.</li>
-      <li><b>Assumptions</b> — including the five the security review changed, each marked.</li>
+      <li><b>Assumptions</b> — what the security review changed, and what gate review changed,
+      marked separately. The design moved twice and a reviewer should be able to see both.</li>
     </ul>
   </div>
 </section>

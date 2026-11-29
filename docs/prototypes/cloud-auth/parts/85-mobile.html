@@ -2,13 +2,13 @@
 <section class="view" id="mobile" data-pose="390" data-title="The door on a phone" data-sub="OTP leads; the link is secondary">
   <div class="lead">
     <h1>The door on a phone</h1>
-    <p>The point here is not a resize. <b>A magic link is a poor fit for a phone</b>: it opens in
-    the system browser rather than in the app, and a mail app opens it in its own in-app browser
-    more often than not — which is the stranded landing page, on the surface where it is the common
-    case rather than the rare one.</p>
-    <p>So <b>the code leads and the link is secondary</b>, which inverts the desk. The code is not
-    a lesser fallback on a phone; it is the path that works, because six digits cross from the mail
-    app to this app and a session does not.</p>
+    <p>The point here is not a resize. <b>A link is a poor fit for a phone</b>: it opens in the
+    system browser rather than in the app, and a mail app opens it in its own in-app browser more
+    often than not. That was the hardest problem on this surface — and gate review deleted it, by
+    deleting the sign-in link.</p>
+    <p>What is left is <b>the shape the phone wanted all along</b>: eight digits cross from the
+    mail app to this app, and a session does not. The code is not a fallback here; on every surface
+    it is now the only emailed way in.</p>
     <p><b>Mobile configures nothing.</b> It signs in and that is all — no sign-in policy, no mail
     settings, no SSO client, no invitations. That is not a limitation of these drawings; it is
     <code>docs/which-surface.md</code>'s rule, and a design that needed one of those on a phone
@@ -71,21 +71,19 @@
               </button>
               <button class="pway" style="margin-top:10px"><span class="g none"><i class="ic" data-i="lock" data-s="20"></i></span>
                 <span class="tx"><b>Use my password</b></span></button>
-              <button class="pway" style="margin-top:10px"><span class="g none"><i class="ic" data-i="mail" data-s="20"></i></span>
-                <span class="tx"><b>Email me a link</b><s>Opens your browser, not this app</s></span></button>
             </div>
           </div>
         </div>
         <div class="home"><i></i></div>
       </div></div></div>
-      <p class="after"><b>The link's sub-line is the whole argument in six words.</b> <i>Opens your
-      browser, not this app</i> is the one fact that makes somebody pick the code, and it is said
-      on the control rather than in a paragraph underneath — where a person who has already pressed
-      will never read it.</p>
-      <p class="after"><b>Three rows and only one of them is filled.</b> One primary action, as on
-      every other screen in this product; the other two are the same object quiet. Three equal
-      buttons would have made the reader choose which one the product recommends, which is work the
-      design should have done.</p>
+      <p class="after"><b>Two rows and only one of them is filled.</b> One primary action, as on
+      every other screen in this product; the other is the same object quiet. Two equal buttons
+      would have made the reader choose which one the product recommends, which is work the design
+      should have done.</p>
+      <p class="after"><b>This screen used to have three rows and an argument on it.</b> The third
+      was <i>Email me a link</i>, carrying <i>opens your browser, not this app</i> — a sub-line
+      that existed to talk somebody out of pressing the control it was attached to. Deleting the
+      method deleted the sentence, which is the better fix.</p>
     </div>
 
     <div class="plate" data-poses="390 466 669 951" data-id="m-code">
@@ -116,9 +114,6 @@
               </span>
             </div>
             <p class="text-ui text-dim center" style="margin-top:16px">Send it again in 0:47</p>
-          </div>
-          <div class="none" style="padding-bottom:10px">
-            <button class="pbtn quiet">Use a sign-in link instead</button>
           </div>
         </div>
         <div class="home"><i></i></div>
