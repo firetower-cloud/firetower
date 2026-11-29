@@ -1273,16 +1273,16 @@
           }
         }
       },
-      "put": {
+      "patch": {
         "tags": [
           "auth"
         ],
-        "operationId": "set_sign_in_policy",
+        "operationId": "change_sign_in_policy",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SetSignInPolicy"
+                "$ref": "#/components/schemas/ChangeSignInPolicy"
               }
             }
           },
@@ -11778,6 +11778,42 @@
           "neverAsks"
         ]
       },
+      "ChangeSignInPolicy": {
+        "type": "object",
+        "description": "What an administrator is changing. **A change, not a replacement.**\n\nA whole-set `PUT` is what this replaces, and it was dangerous by\nconstruction rather than by accident: the pane is shown the *effective*\npolicy, so writing a whole set back folded the operator's allowlist into\nstorage. QA reproduced it — toggling Google on a narrowed deployment\ndeleted `password` from the stored row, invisibly, until the variable left\nthe container.\n\n**There is no field here for a whole set**, so a client that cannot see a\nway has no way to touch it. Correcting the pane would have fixed one\nscreen; this fixes the shape, and the next pane that filters its list for\nany other reason cannot reintroduce it.",
+        "properties": {
+          "forbid": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "Ways to forbid. Every way not named keeps the opinion it had."
+          },
+          "googleDomains": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "permit": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "Ways to permit. Every way not named keeps the opinion it had.\n\n`password+code` is one entry. A typed list rather than strings, so the\ngenerated clients cannot send a name that is not a way in and the\nsequence cannot arrive split in two."
+          },
+          "requireProvenEmail": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Absent leaves it as it was — a caller that does not draw a field must\nnot be able to clear it."
+          }
+        }
+      },
       "ChangedWhat": {
         "type": "string",
         "description": "What changed in a workspace, when the socket says something did.",
@@ -19454,31 +19490,6 @@
           }
         }
       },
-      "SetSignInPolicy": {
-        "type": "object",
-        "description": "What an administrator is asking for. A whole replacement, not a patch.",
-        "required": [
-          "ways"
-        ],
-        "properties": {
-          "googleDomains": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "requireProvenEmail": {
-            "type": "boolean"
-          },
-          "ways": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Way"
-            },
-            "description": "The ways in to permit, as whole sequences.\n\n`password+code` is one entry. A typed list rather than strings, so the\ngenerated clients cannot send a name that is not a way in and the\nsequence cannot arrive split in two."
-          }
-        }
-      },
       "SetVoiceKey": {
         "type": "object",
         "required": [
@@ -19695,14 +19706,16 @@
       },
       "SignInPolicy": {
         "type": "object",
-        "description": "How people sign in here, for the pane that changes it.",
+        "description": "How people sign in here, for the pane that changes it.\n\n**Four fields and four different questions**, and they are reported apart\nbecause the pane needs all four and conflating any two of them is how the\ndefect QA found happened. The field that used to be called `permitted` was\nthe *operator's* ceiling while `chosen` was the administrator's — one word\nfor two ideas, in a payload where telling them apart is the whole job.",
         "required": [
-          "ways",
+          "effective",
+          "permitted",
+          "forbidden",
           "requireProvenEmail",
           "googleDomains"
         ],
         "properties": {
-          "chosen": {
+          "allowlist": {
             "type": [
               "array",
               "null"
@@ -19710,7 +19723,21 @@
             "items": {
               "$ref": "#/components/schemas/Way"
             },
-            "description": "What the administrator chose, where they have chosen.\n\n`None` means they have not, which is *no narrowing* rather than\n*nothing permitted* — a freshly provisioned instance accepts whatever\nthe operator permits before anybody has opened this pane. Kept\nseparate from `ways` because the two differ on exactly the deployment\nthis feature exists for, and collapsing them would make the pane\nunable to tell \"I chose this\" from \"this is what is left\"."
+            "description": "What the operator permits, where they named anything.\n\n`None` means they named nothing, so every way is available and the pane\nsays nothing about a floor. `Some` is what makes it draw *Not on its\nown* and leave the forbidden options **out** rather than greyed —\n`docs/which-surface.md`'s convention, and the handler enforces it\neither way because that document is explicit that the surface rule is\nnot a security boundary."
+          },
+          "effective": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "What is accepted right now, and the same list `/bootstrap` reports\nbefore it drops what cannot be completed.\n\nRead, never written. The pane draws each row's state from this."
+          },
+          "forbidden": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "Ways the administrator has forbidden.\n\nA way in neither list has no opinion recorded, so the default decides.\nThe pane does not need to know which — it reads `effective` — but a\ncaller changing policy does, because that is what makes a change\nnameable one way at a time."
           },
           "googleDomains": {
             "type": "array",
@@ -19719,24 +19746,14 @@
             }
           },
           "permitted": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "$ref": "#/components/schemas/Way"
-            },
-            "description": "What the operator permits, where they named anything.\n\n`None` means they named nothing, so every way is available and the\npane says nothing about a floor. `Some` is what makes it draw *Not on\nits own* and leave the forbidden options **out** rather than greyed —\n`docs/which-surface.md`'s convention, and the handler enforces it\neither way because that document is explicit that the surface rule is\nnot a security boundary."
-          },
-          "requireProvenEmail": {
-            "type": "boolean"
-          },
-          "ways": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Way"
             },
-            "description": "What is accepted right now: the administrator's choice narrowed to the\noperator's allowlist, which is the same list `/bootstrap` reports.\n\nRead rather than written. The pane draws the state of each row from\nthis and sends `ways` back whole."
+            "description": "Ways the administrator has permitted. **Not what is in force** — a way\nhere that the allowlist forbids is still refused, and is deliberately\nkept rather than quietly dropped, so removing the allowlist restores\nit."
+          },
+          "requireProvenEmail": {
+            "type": "boolean"
           }
         }
       },

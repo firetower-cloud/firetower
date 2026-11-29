@@ -9,40 +9,49 @@ import type { Way } from './way.ts';
 
 /**
  * How people sign in here, for the pane that changes it.
+ *
+ * **Four fields and four different questions**, and they are reported apart
+ * because the pane needs all four and conflating any two of them is how the
+ * defect QA found happened. The field that used to be called `permitted` was
+ * the *operator's* ceiling while `chosen` was the administrator's — one word
+ * for two ideas, in a payload where telling them apart is the whole job.
  */
 export interface SignInPolicy {
   /**
-     * What the administrator chose, where they have chosen.
-     *
-     * `None` means they have not, which is *no narrowing* rather than
-     * *nothing permitted* — a freshly provisioned instance accepts whatever
-     * the operator permits before anybody has opened this pane. Kept
-     * separate from `ways` because the two differ on exactly the deployment
-     * this feature exists for, and collapsing them would make the pane
-     * unable to tell "I chose this" from "this is what is left".
-     * @nullable
-     */
-  chosen?: Way[] | null;
-  googleDomains: string[];
-  /**
      * What the operator permits, where they named anything.
      *
-     * `None` means they named nothing, so every way is available and the
-     * pane says nothing about a floor. `Some` is what makes it draw *Not on
-     * its own* and leave the forbidden options **out** rather than greyed —
+     * `None` means they named nothing, so every way is available and the pane
+     * says nothing about a floor. `Some` is what makes it draw *Not on its
+     * own* and leave the forbidden options **out** rather than greyed —
      * `docs/which-surface.md`'s convention, and the handler enforces it
      * either way because that document is explicit that the surface rule is
      * not a security boundary.
      * @nullable
      */
-  permitted?: Way[] | null;
-  requireProvenEmail: boolean;
+  allowlist?: Way[] | null;
   /**
-     * What is accepted right now: the administrator's choice narrowed to the
-     * operator's allowlist, which is the same list `/bootstrap` reports.
+     * What is accepted right now, and the same list `/bootstrap` reports
+     * before it drops what cannot be completed.
      *
-     * Read rather than written. The pane draws the state of each row from
-     * this and sends `ways` back whole.
+     * Read, never written. The pane draws each row's state from this.
      */
-  ways: Way[];
+  effective: Way[];
+  /**
+     * Ways the administrator has forbidden.
+     *
+     * A way in neither list has no opinion recorded, so the default decides.
+     * The pane does not need to know which — it reads `effective` — but a
+     * caller changing policy does, because that is what makes a change
+     * nameable one way at a time.
+     */
+  forbidden: Way[];
+  googleDomains: string[];
+  /**
+     * Ways the administrator has permitted. **Not what is in force** — a way
+     * here that the allowlist forbids is still refused, and is deliberately
+     * kept rather than quietly dropped, so removing the allowlist restores
+     * it.
+     */
+  permitted: Way[];
+  requireProvenEmail: boolean;
 }

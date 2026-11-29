@@ -23,13 +23,15 @@ import { getSignInPolicyQueryKey } from "~/api/generated/auth/auth";
 import { getBootstrapQueryKey } from "~/api/generated/meta/meta";
 import { Way, type SignInPolicy } from "~/api/generated/model";
 import {
+  changeForPassword,
+  changeForProvider,
   drawnAs,
   noteFor,
   passwordChoices,
   passwordState,
-  waysForPassword,
   SignIn,
 } from "./SignIn";
+import { ChangeSignInPolicyBody } from "~/api/generated/auth/auth.zod";
 
 const PASSWORD = Way.password;
 const THEN_CODE = Way["password+code"];
@@ -60,24 +62,94 @@ describe("what the password row says", () => {
   });
 });
 
-describe("what picking one of the three does", () => {
-  /** The three are mutually exclusive, which is what makes it one row. */
-  it("replaces the password sequence rather than adding to it", () => {
-    expect(waysForPassword([PASSWORD], "then-a-code")).toEqual([THEN_CODE]);
-    expect(waysForPassword([THEN_CODE], "alone")).toEqual([PASSWORD]);
-    expect(waysForPassword([PASSWORD, THEN_CODE], "alone")).toEqual([PASSWORD]);
+describe("what a row sends when somebody changes it", () => {
+  /**
+   * **The regression test for the defect QA reproduced, at the level that
+   * failed.**
+   *
+   * The server was already right: store `[password, password+code, google]`,
+   * narrow, widen, and `password` comes back. That test passed throughout,
+   * which is exactly why this reached QA — a test that proves the handler
+   * right says nothing about what the client sends it.
+   *
+   * What the client sent was a whole set built from `policy.effective`, which
+   * is **already narrowed**. On a deployment whose operator forbids a bare
+   * password, `effective` has no `password` in it, so toggling Google wrote a
+   * set with `password` missing and deleted it from storage. Invisible until
+   * the variable left the container.
+   *
+   * These assert the one property that stops it: **a row names only the ways
+   * it owns.** The wire type no longer has a field for a whole set, so this is
+   * the whole of what is left to get wrong.
+   */
+  it("names only the two password sequences, whatever is on screen", () => {
+    for (const picked of ["alone", "then-a-code", "not-permitted"] as const) {
+      const change = changeForPassword(picked);
+      const named = [...(change.permit ?? []), ...(change.forbid ?? [])];
+      expect(named).not.toContain(GOOGLE);
+      expect(new Set(named)).toEqual(new Set([PASSWORD, THEN_CODE]));
+    }
   });
 
-  /** And leaves the other ways in alone, because they are other ways in. */
-  it("does not touch Google", () => {
-    expect(waysForPassword([PASSWORD, GOOGLE], "then-a-code")).toEqual([THEN_CODE, GOOGLE]);
-    expect(waysForPassword([PASSWORD, GOOGLE], "not-permitted")).toEqual([GOOGLE]);
+  it("names only the provider, whatever is on screen", () => {
+    for (const permitted of [true, false]) {
+      const change = changeForProvider(GOOGLE, permitted);
+      const named = [...(change.permit ?? []), ...(change.forbid ?? [])];
+      expect(named).toEqual([GOOGLE]);
+    }
   });
 
-  /** Emptying it is representable here and refused by the handler, which is
-   *  the only place that refusal counts. */
-  it("can produce nothing at all, for the server to refuse", () => {
-    expect(waysForPassword([PASSWORD], "not-permitted")).toEqual([]);
+  /** The three password states are mutually exclusive, said as a delta. */
+  it("replaces one password sequence with the other", () => {
+    expect(changeForPassword("alone")).toEqual({
+      permit: [PASSWORD],
+      forbid: [THEN_CODE],
+    });
+    expect(changeForPassword("then-a-code")).toEqual({
+      permit: [THEN_CODE],
+      forbid: [PASSWORD],
+    });
+    expect(changeForPassword("not-permitted")).toEqual({
+      permit: [],
+      forbid: [PASSWORD, THEN_CODE],
+    });
+  });
+
+  it("permits and forbids a provider in one direction each", () => {
+    expect(changeForProvider(GOOGLE, true)).toEqual({ permit: [GOOGLE], forbid: [] });
+    expect(changeForProvider(GOOGLE, false)).toEqual({ permit: [], forbid: [GOOGLE] });
+  });
+
+  /**
+   * **And the shape itself, from the generated contract.**
+   *
+   * The structural half of the fix: there is no `ways` field to send, so no
+   * future pane can rebuild the dangerous write by being careless. Asserted
+   * against the generated validator rather than the hand-written type,
+   * because that is what the server's own document produced.
+   */
+  it("has no field for a whole set", () => {
+    const fields = Object.keys(ChangeSignInPolicyBody.shape);
+    expect(fields).not.toContain("ways");
+    expect(fields).toEqual(
+      expect.arrayContaining(["permit", "forbid", "requireProvenEmail", "googleDomains"]),
+    );
+  });
+
+  /**
+   * **The property, rather than one of its consequences.**
+   *
+   * Neither function is *given* the policy, so neither can build a write from
+   * the narrowed list it was drawn from. That is what makes the bug gone
+   * rather than fixed: the broken version took `ways: Way[]` and filtered it,
+   * and re-adding that parameter is what a careless change would look like.
+   *
+   * Asserted on arity, which is blunt and is exactly the thing that moves if
+   * somebody hands the effective policy back in.
+   */
+  it("is never given the policy it was drawn from", () => {
+    expect(changeForPassword).toHaveLength(1); // the picked state, and nothing else
+    expect(changeForProvider).toHaveLength(2); // the way, and whether it is on
   });
 });
 
@@ -152,9 +224,10 @@ describe("which sentence goes under the list", () => {
    the copy that belongs to it. */
 
 const policy = (over: Partial<SignInPolicy>): SignInPolicy => ({
-  ways: [PASSWORD],
-  chosen: null,
-  permitted: null,
+  effective: [PASSWORD],
+  permitted: [],
+  forbidden: [],
+  allowlist: null,
   requireProvenEmail: false,
   googleDomains: [],
   ...over,
@@ -168,7 +241,7 @@ function draw(data: SignInPolicy | undefined, deployment = "self-hosted"): strin
   cache.setQueryData(getBootstrapQueryKey(), {
     version: "0.63.0",
     eventsPath: "/api/v1/events",
-    authModes: data?.ways ?? [],
+    authModes: data?.effective ?? [],
     deployment,
   });
   return renderToStaticMarkup(
@@ -180,7 +253,7 @@ function draw(data: SignInPolicy | undefined, deployment = "self-hosted"): strin
 
 describe("the Sign-in pane", () => {
   it("draws a self-hoster's, with password permitted and demoted", () => {
-    const html = draw(policy({ ways: [PASSWORD] }));
+    const html = draw(policy({ effective: [PASSWORD] }));
 
     expect(html).toContain('data-testid="pane-signin-self"');
     expect(html).toContain("How people prove who they are on this Firetower.");
@@ -197,7 +270,7 @@ describe("the Sign-in pane", () => {
   });
 
   it("draws the operator floor, with the sequence tagged and the variable named", () => {
-    const html = draw(policy({ ways: [THEN_CODE, GOOGLE], permitted: [THEN_CODE, GOOGLE] }));
+    const html = draw(policy({ effective: [THEN_CODE, GOOGLE], allowlist: [THEN_CODE, GOOGLE] }));
 
     expect(html).toContain('data-testid="pane-signin-floor"');
     expect(html).toContain("Not on its own");
@@ -212,7 +285,7 @@ describe("the Sign-in pane", () => {
 
   it("draws a hosted tenant's, saying a code always follows", () => {
     const html = draw(
-      policy({ ways: [THEN_CODE, GOOGLE], permitted: [THEN_CODE, GOOGLE] }),
+      policy({ effective: [THEN_CODE, GOOGLE], allowlist: [THEN_CODE, GOOGLE] }),
       "hosted",
     );
 
@@ -235,7 +308,7 @@ describe("the Sign-in pane", () => {
   it("never draws a code as a way in of its own", () => {
     for (const deployment of ["self-hosted", "hosted"]) {
       for (const ways of [[PASSWORD], [THEN_CODE], [THEN_CODE, GOOGLE]]) {
-        const html = draw(policy({ ways }), deployment);
+        const html = draw(policy({ effective: ways }), deployment);
         expect(html).toContain("Each row is a sequence, not a method.");
         expect(html).not.toContain(">Emailed code<");
         expect(html).not.toContain("Eight digits, sent to the address on the account.");
@@ -245,7 +318,7 @@ describe("the Sign-in pane", () => {
 
   /** Drawn, and said to be coming rather than hidden. */
   it("lists the providers and says which one ships", () => {
-    const html = draw(policy({ ways: [PASSWORD] }));
+    const html = draw(policy({ effective: [PASSWORD] }));
     expect(html).toContain("Google");
     expect(html).toContain("One step. No code after it.");
     expect(html).toContain("Second slice");

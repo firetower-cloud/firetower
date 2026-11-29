@@ -736,7 +736,7 @@ async fn credential_on(
         ft_core::DiffSince,
         crate::auth::policy::Way,
         auth::SignInPolicy,
-        auth::SetSignInPolicy,
+        auth::ChangeSignInPolicy,
         users::OrganizationName,
         users::NewUser,
         crate::access::Team,
@@ -841,7 +841,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::me))
         .routes(routes!(auth::change_password))
         .routes(routes!(auth::change_email))
-        .routes(routes!(auth::sign_in_policy, auth::set_sign_in_policy))
+        .routes(routes!(auth::sign_in_policy, auth::change_sign_in_policy))
         .routes(routes!(setup::setup_state))
         .routes(routes!(setup::name_organization))
         .routes(routes!(setup::complete_setup))

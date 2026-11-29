@@ -27,12 +27,12 @@ import type {
 
 import type {
   ApiError,
+  ChangeSignInPolicy,
   Credentials,
   Me,
   NewEmail,
   NewPassword,
   Rotated,
-  SetSignInPolicy,
   SignInPolicy,
   SignedIn,
   User
@@ -596,7 +596,7 @@ export const useGetSignInPolicyQueryData = () => {
 }
 
 
-export const getSetSignInPolicyUrl = () => {
+export const getChangeSignInPolicyUrl = () => {
 
 
 
@@ -604,7 +604,7 @@ export const getSetSignInPolicyUrl = () => {
   return `/api/v1/auth/policy`
 }
 
-export const setSignInPolicy = async (setSignInPolicyBody: SetSignInPolicy, options?: Parameters<typeof http>[1]): Promise<SignInPolicy> => {
+export const changeSignInPolicy = async (changeSignInPolicyBody: ChangeSignInPolicy, options?: Parameters<typeof http>[1]): Promise<SignInPolicy> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -620,12 +620,12 @@ export const setSignInPolicy = async (setSignInPolicyBody: SetSignInPolicy, opti
     }
     return headers;
   };
-return http<SignInPolicy>(getSetSignInPolicyUrl(),
+return http<SignInPolicy>(getChangeSignInPolicyUrl(),
   {
     ...options,
-    method: 'PUT',
+    method: 'PATCH',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
-    body: JSON.stringify(setSignInPolicyBody)
+    body: JSON.stringify(changeSignInPolicyBody)
   }
 );}
 
@@ -633,13 +633,13 @@ return http<SignInPolicy>(getSetSignInPolicyUrl(),
 
 
 
-export const getSetSignInPolicyMutationKey = () => ['setSignInPolicy'] as const;
+export const getChangeSignInPolicyMutationKey = () => ['changeSignInPolicy'] as const;
 
-export const getSetSignInPolicyMutationOptions = <TError = ApiError,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setSignInPolicy>>, TError,SetSignInPolicyMutationVariables, TContext>, request?: SecondParameter<typeof http>}
-): UseMutationOptions<Awaited<ReturnType<typeof setSignInPolicy>>, TError,SetSignInPolicyMutationVariables, TContext> => {
+export const getChangeSignInPolicyMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof changeSignInPolicy>>, TError,ChangeSignInPolicyMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof changeSignInPolicy>>, TError,ChangeSignInPolicyMutationVariables, TContext> => {
 
-const mutationKey = getSetSignInPolicyMutationKey();
+const mutationKey = getChangeSignInPolicyMutationKey();
 const {mutation: mutationOptions, request: requestOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -649,10 +649,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof setSignInPolicy>>, SetSignInPolicyMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof changeSignInPolicy>>, ChangeSignInPolicyMutationVariables> = (props) => {
           const {data} = props ?? {};
 
-          return  setSignInPolicy(data,requestOptions)
+          return  changeSignInPolicy(data,requestOptions)
         }
 
 
@@ -662,18 +662,18 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
   return  { mutationFn, ...mutationOptions }}
 
-    export type SetSignInPolicyMutationResult = NonNullable<Awaited<ReturnType<typeof setSignInPolicy>>>
-    export type SetSignInPolicyMutationBody = SetSignInPolicy
-    export type SetSignInPolicyMutationError = ApiError
-    export type SetSignInPolicyMutationVariables = {data: SetSignInPolicy}
+    export type ChangeSignInPolicyMutationResult = NonNullable<Awaited<ReturnType<typeof changeSignInPolicy>>>
+    export type ChangeSignInPolicyMutationBody = ChangeSignInPolicy
+    export type ChangeSignInPolicyMutationError = ApiError
+    export type ChangeSignInPolicyMutationVariables = {data: ChangeSignInPolicy}
 
-    export const useSetSignInPolicy = <TError = ApiError,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setSignInPolicy>>, TError,SetSignInPolicyMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+    export const useChangeSignInPolicy = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof changeSignInPolicy>>, TError,ChangeSignInPolicyMutationVariables, TContext>, request?: SecondParameter<typeof http>}
  , queryClient?: QueryClient): UseMutationResult<
-        Awaited<ReturnType<typeof setSignInPolicy>>,
+        Awaited<ReturnType<typeof changeSignInPolicy>>,
         TError,
-        SetSignInPolicyMutationVariables,
+        ChangeSignInPolicyMutationVariables,
         TContext
       > => {
-      return useMutation(getSetSignInPolicyMutationOptions(options), queryClient);
+      return useMutation(getChangeSignInPolicyMutationOptions(options), queryClient);
     }

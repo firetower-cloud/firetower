@@ -91,11 +91,11 @@ import { Check, ChevronDown, Lock } from "lucide-react";
 import { Badge, GoogleMark, Icon, MicrosoftMark } from "~/components/ui";
 import {
   getSignInPolicyQueryKey,
-  useSetSignInPolicy,
+  useChangeSignInPolicy,
   useSignInPolicy,
 } from "~/api/generated/auth/auth";
 import { getBootstrapQueryKey, useBootstrap } from "~/api/generated/meta/meta";
-import { Way, type SignInPolicy } from "~/api/generated/model";
+import { Way, type ChangeSignInPolicy, type SignInPolicy } from "~/api/generated/model";
 import { trouble, why } from "~/data";
 import { Group, Row, Section, WhereTo } from "~/ui/config/bits";
 import { Pop } from "~/ui/Pop";
@@ -160,24 +160,44 @@ export function passwordState(ways: Way[]): PasswordState {
   return "not-permitted";
 }
 
-/** What the password row becomes when somebody picks one of the three. */
-export function waysForPassword(ways: Way[], picked: PasswordState): Way[] {
-  const others = ways.filter((w) => w !== Way.password && w !== Way["password+code"]);
+/**
+ * What the password row sends when somebody picks one of the three.
+ *
+ * **It names the two password sequences and nothing else**, which is the
+ * property that matters rather than the values. This pane is shown the
+ * *effective* policy — already narrowed by the operator's allowlist — so a
+ * write built from what is on screen would send the allowlist back as the
+ * administrator's own choice. QA reproduced that: toggling Google on a
+ * narrowed deployment deleted `password` from storage, invisibly, until the
+ * variable left the container.
+ *
+ * The wire type has no field for a whole set any more, so this cannot be
+ * written the dangerous way. What is left for a function to get wrong is
+ * naming a way the row does not own, and that is what the tests pin.
+ */
+export function changeForPassword(picked: PasswordState): ChangeSignInPolicy {
+  const alone = Way.password;
+  const thenCode = Way["password+code"];
   switch (picked) {
     case "alone":
-      return [Way.password, ...others];
+      return { permit: [alone], forbid: [thenCode] };
     case "then-a-code":
-      return [Way["password+code"], ...others];
+      return { permit: [thenCode], forbid: [alone] };
     case "not-permitted":
-      return others;
+      return { permit: [], forbid: [alone, thenCode] };
   }
+}
+
+/** What a provider row sends. One way named, in one direction. */
+export function changeForProvider(way: Way, permitted: boolean): ChangeSignInPolicy {
+  return permitted ? { permit: [way], forbid: [] } : { permit: [], forbid: [way] };
 }
 
 /**
  * Which of the three password choices this deployment offers.
  *
  * **Absent rather than greyed**, so a choice the operator forbids is not in
- * the menu to be pressed. `permitted` is `null` where the operator named
+ * the menu to be pressed. `allowlist` is `null` where the operator named
  * nothing, which is every way.
  *
  * *Not permitted* is offered whatever the allowlist says: an allowlist is a
@@ -185,8 +205,8 @@ export function waysForPassword(ways: Way[], picked: PasswordState): Way[] {
  * way in. What stops them dropping all of them is the handler, which refuses
  * a policy with no way in at all.
  */
-export function passwordChoices(permitted: Way[] | null | undefined): PasswordState[] {
-  const may = (w: Way) => !permitted || permitted.includes(w);
+export function passwordChoices(allowlist: Way[] | null | undefined): PasswordState[] {
+  const may = (w: Way) => !allowlist || allowlist.includes(w);
   return [
     ...(may(Way.password) ? (["alone"] as const) : []),
     ...(may(Way["password+code"]) ? (["then-a-code"] as const) : []),
@@ -197,10 +217,10 @@ export function passwordChoices(permitted: Way[] | null | undefined): PasswordSt
 /** Which of the three drawings this is, by the name the prototype gives it. */
 export function drawnAs(
   mode: "self-hosted" | "hosted",
-  permitted: Way[] | null | undefined,
+  allowlist: Way[] | null | undefined,
 ): string {
   if (mode === "hosted") return "pane-signin-hosted";
-  return permitted ? "pane-signin-floor" : "pane-signin-self";
+  return allowlist ? "pane-signin-floor" : "pane-signin-self";
 }
 
 /**
@@ -223,9 +243,9 @@ export function drawnAs(
  */
 export function noteFor(
   mode: "self-hosted" | "hosted",
-  permitted: Way[] | null | undefined,
+  allowlist: Way[] | null | undefined,
 ): "guidance" | "floor" | "hosted" {
-  const aloneIsAllowed = !permitted || permitted.includes(Way.password);
+  const aloneIsAllowed = !allowlist || allowlist.includes(Way.password);
   if (aloneIsAllowed) return "guidance";
   return mode === "hosted" ? "hosted" : "floor";
 }
@@ -268,20 +288,19 @@ function Ways({
   onSaid: (said: string | null) => void;
 }) {
   const cache = useQueryClient();
-  const write = useSetSignInPolicy();
-  const permitted = policy.permitted ?? null;
-  const note = noteFor(mode, permitted);
+  const write = useChangeSignInPolicy();
+  const allowlist = policy.allowlist ?? null;
+  const note = noteFor(mode, allowlist);
 
-  const save = (ways: Way[]) => {
+  /* **A change, never a replacement.** `data` is whatever the row that was
+     pressed hands over, and no row hands over more than the ways it owns —
+     see `changeForPassword`. Nothing here reads `policy.effective` to build a
+     write, because that list is narrowed and writing it back is the defect
+     this shape removes. */
+  const save = (change: ChangeSignInPolicy) => {
     onSaid(null);
     write
-      .mutateAsync({
-        data: {
-          ways,
-          requireProvenEmail: policy.requireProvenEmail,
-          googleDomains: policy.googleDomains,
-        },
-      })
+      .mutateAsync({ data: change })
       .then(() =>
         /* **Both reads, because the door is the other one.** This pane shows
            what was saved; `/bootstrap` is what every client asks to know how
@@ -299,7 +318,7 @@ function Ways({
   };
 
   return (
-    <div data-testid={drawnAs(mode, permitted)}>
+    <div data-testid={drawnAs(mode, allowlist)}>
       <Group
         title={SAYS.waysIn}
         note={SAYS.waysInNote}
@@ -334,7 +353,7 @@ function Ways({
           glyph={<Icon of={Lock} size={16} />}
           name={SAYS.password}
           sub={
-            passwordState(policy.ways) === "then-a-code"
+            passwordState(policy.effective) === "then-a-code"
               ? SAYS.passwordThenCode
               : SAYS.passwordAlone
           }
@@ -346,15 +365,15 @@ function Ways({
               password off; what they cannot do is turn everything else off. */}
           {note === "floor" && <Badge>{SAYS.floorTag}</Badge>}
           <Level
-            label={PASSWORD_LABEL[passwordState(policy.ways)]}
+            label={PASSWORD_LABEL[passwordState(policy.effective)]}
             busy={write.isPending}
-            options={passwordChoices(permitted).map((choice) => ({
+            options={passwordChoices(allowlist).map((choice) => ({
               key: choice,
               label: PASSWORD_LABEL[choice],
               says: PASSWORD_SAYS[choice],
-              on: choice === passwordState(policy.ways),
+              on: choice === passwordState(policy.effective),
             }))}
-            onPick={(key) => save(waysForPassword(policy.ways, key as PasswordState))}
+            onPick={(key) => save(changeForPassword(key as PasswordState))}
           />
         </Row>
 
@@ -365,27 +384,21 @@ function Ways({
               administrator can see what is coming. */}
           <Badge>{SAYS.secondSlice}</Badge>
           <Level
-            label={policy.ways.includes(Way.google) ? SAYS.permitted : SAYS.notPermitted}
+            label={policy.effective.includes(Way.google) ? SAYS.permitted : SAYS.notPermitted}
             busy={write.isPending}
             options={[
               {
                 key: "yes",
                 label: SAYS.permitted,
-                on: policy.ways.includes(Way.google),
+                on: policy.effective.includes(Way.google),
               },
               {
                 key: "no",
                 label: SAYS.notPermitted,
-                on: !policy.ways.includes(Way.google),
+                on: !policy.effective.includes(Way.google),
               },
             ]}
-            onPick={(key) =>
-              save(
-                key === "yes"
-                  ? [...policy.ways.filter((w) => w !== Way.google), Way.google]
-                  : policy.ways.filter((w) => w !== Way.google),
-              )
-            }
+            onPick={(key) => save(changeForProvider(Way.google, key === "yes"))}
           />
         </Row>
 
