@@ -91,11 +91,19 @@ pub struct AppState {
     /// The teams between those profiles: who may hand work to whom, and what
     /// is said to a profile only here.
     pub agent_teams: agent_teams::AgentTeams,
-    /// What this deployment will accept, so `/bootstrap` can say so.
+    /// What this deployment will accept, so `/bootstrap` can say so and the
+    /// `Sign-in` pane can change it.
     ///
-    /// A copy rather than a reference to the gate's: the gate enforces it and
-    /// this only reports it, and a client that has to guess how to sign in
-    /// guesses wrong on exactly the deployments that are hardest to debug.
+    /// **Swappable, and it was not.** This used to be a copy of the gate's,
+    /// taken from the environment before the database opened, so every way in
+    /// configured in the database was invisible to the door. It now carries
+    /// the operator's half and a cached copy of the stored half, replaced
+    /// whole on each write — see [`auth::policy`] for why that shape, and
+    /// [`providers::Connections`] for the precedent it follows.
+    ///
+    /// The gate holds only [`auth::Floor`] rather than this: by the time a
+    /// session token exists, which way in produced it is settled, so nothing
+    /// on the request path needs to read a policy that can change under it.
     pub policy: auth::Policy,
     /// Signs and checks the hostnames a preview is reached at.
     ///
@@ -149,10 +157,13 @@ pub struct Config {
 /// connect its worker, and serve.
 pub async fn run(config: Config) -> Result<()> {
     // Before the database, because this is the check that can refuse to start
-    // and it should refuse before it has done anything.
-    let policy = auth::load()?;
+    // and it should refuse before it has done anything. The operator's half
+    // only — what the administrator chose is in a table and cannot be read
+    // until there is a database to read it from, which is the whole reason
+    // `Policy` had to stop being one immutable value read here.
+    let floor = auth::load()?;
 
-    if !config.bind.is_loopback() && policy.is_open() {
+    if !config.bind.is_loopback() && floor.is_open() {
         anyhow::bail!(
             "refusing to listen on {} with authentication turned off. Anything that can reach \
              that address could read every credential in the vault.\n\n\
@@ -238,11 +249,16 @@ pub async fn run(config: Config) -> Result<()> {
     // that cannot be read at all — which is worth refusing to start over.
     let connections = providers::Connections::opened(db_pool.clone()).await?;
 
+    // The same, for the same reason, and the earliest it can happen: the
+    // stored half of the policy needs the database that `auth::load` above
+    // runs before.
+    let policy = auth::Policy::opened(floor.clone(), db_pool.clone()).await?;
+
     let state = AppState {
         db,
         fleet,
         vault,
-        policy: policy.clone(),
+        policy,
         key_source,
         home: config.home.clone(),
         pending: Default::default(),
@@ -314,9 +330,12 @@ pub async fn run(config: Config) -> Result<()> {
         tokio::spawn(telemetry::watch(state.clone()));
     }
 
-    announce(&policy, admin.as_ref(), &ssh_identity, &config);
+    // Read before `announce`, which is not async and should not become so for
+    // one string.
+    let accepted = state.policy.describe().await;
+    announce(&accepted, admin.as_ref(), &ssh_identity, &config);
 
-    let app = build_router(state, config.dev, policy, accounts);
+    let app = build_router(state, config.dev, floor, accounts);
 
     let addr = std::net::SocketAddr::new(config.bind, config.port);
     let listener = tokio::net::TcpListener::bind(addr)
@@ -497,12 +516,12 @@ fn invent_password() -> String {
 
 /// Say where it is and, on the very first start, how to get in.
 fn announce(
-    policy: &auth::Policy,
+    accepted: &str,
     admin: Option<&FirstAdmin>,
     ssh_identity: &sshkey::PublicIdentity,
     config: &Config,
 ) {
-    tracing::info!("authentication: {}", policy.describe());
+    tracing::info!("authentication: {accepted}");
 
     eprintln!();
     eprintln!("  Firetower");
@@ -561,7 +580,7 @@ fn announce(
 fn build_router(
     state: AppState,
     dev: bool,
-    policy: auth::Policy,
+    floor: auth::Floor,
     accounts: accounts::Accounts,
 ) -> axum::Router {
     let state_for_preview = state.clone();
@@ -570,7 +589,7 @@ fn build_router(
     // Only the API. Whether the machine is up is not a secret, and a health
     // check that needs a credential is a health check that stops working the
     // day the credential is rotated.
-    let gate = auth::Gate { policy, accounts };
+    let gate = auth::Gate { floor, accounts };
     let api = router.layer(axum::middleware::from_fn_with_state(gate, auth::require));
 
     let mut app = axum::Router::new()

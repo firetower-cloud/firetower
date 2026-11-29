@@ -44,6 +44,10 @@
 //! of those is why it is now enforced per request as well as at start-up: see
 //! [`admit`].
 
+pub mod policy;
+
+pub use policy::{load, Floor, Policy, Step, Way};
+
 use crate::accounts::{Accounts, User};
 use anyhow::Result;
 use axum::{
@@ -115,64 +119,17 @@ pub enum Via {
     Open,
 }
 
-/// What the deployment will accept.
-#[derive(Clone)]
-pub struct Policy {
-    /// True when `FIRETOWER_AUTH=none`. Sessions are then not consulted.
-    disabled: bool,
-}
-
-impl Policy {
-    /// Nothing is asked of anybody. Only reachable by asking for it.
-    pub fn open() -> Self {
-        Self { disabled: true }
-    }
-
-    /// Whether anything at all stands in front of the API.
-    ///
-    /// The one question start-up asks before binding an address the rest of the
-    /// world can reach.
-    pub fn is_open(&self) -> bool {
-        self.disabled
-    }
-
-    /// How a client may sign in here, for `/bootstrap`.
-    ///
-    /// Said out loud so a native client can choose its path without guessing:
-    /// a password form shown to a deployment that holds no passwords is a dead
-    /// end. The client asks before it asks *you* for anything.
-    pub fn modes(&self) -> Vec<&'static str> {
-        if self.disabled {
-            vec!["open"]
-        } else {
-            vec!["password"]
-        }
-    }
-
-    /// In words, for the log line at start-up.
-    pub fn describe(&self) -> String {
-        if self.disabled {
-            "nothing — anyone who can reach the port is in".to_string()
-        } else {
-            "signing in".to_string()
-        }
-    }
-}
-
-/// Read the policy from the environment.
-pub fn load() -> Result<Policy> {
-    let disabled = matches!(
-        std::env::var(MODE_ENV).map(|v| v.trim().to_ascii_lowercase()),
-        Ok(ref v) if v == "none" || v == "off" || v == "disabled"
-    );
-
-    Ok(Policy { disabled })
-}
-
 /// What the gate needs: the rules, and somewhere to look people up.
+///
+/// **The operator's half only.** The gate asks one question of policy — is
+/// anything asked of anybody at all — and that is fixed in the environment for
+/// the life of the process. Which *ways in* a deployment permits is settled
+/// before a session exists, so by the time a token reaches here there is
+/// nothing left to consult: this never touches the database for policy, and
+/// swapping the stored policy cannot change what an open session is worth.
 #[derive(Clone)]
 pub struct Gate {
-    pub policy: Policy,
+    pub floor: Floor,
     pub accounts: Accounts,
 }
 
@@ -291,7 +248,7 @@ async fn admit(
     query: Option<&str>,
     peer: IpAddr,
 ) -> Result<Option<Principal>> {
-    if gate.policy.disabled {
+    if gate.floor.disabled {
         // **Loopback, checked here and not only at start-up.** The bind check
         // in `run` answers "could anything but this machine reach the port",
         // and it was the only check while a trusted proxy could legitimately
@@ -401,19 +358,19 @@ fn cannot_set_a_header(headers: &HeaderMap) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderName;
     use crate::db::Db;
+    use axum::http::HeaderName;
 
-    async fn gate(policy: Policy) -> Gate {
+    async fn gate(floor: Floor) -> Gate {
         let db = Db::open_for_test().await.unwrap();
         Gate {
-            policy,
+            floor,
             accounts: Accounts::new(db.pool().clone()),
         }
     }
 
-    fn signing_in() -> Policy {
-        Policy { disabled: false }
+    fn signing_in() -> Floor {
+        policy::testing::signing_in()
     }
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
@@ -559,8 +516,8 @@ mod tests {
     /// hole unreachable even if something like it comes back.
     #[tokio::test]
     async fn an_open_policy_admits_this_machine_and_nowhere_else() {
-        let gate = gate(Policy::open()).await;
-        assert!(gate.policy.is_open());
+        let gate = gate(Floor::open()).await;
+        assert!(gate.floor.is_open());
 
         let who = admit(&gate, &HeaderMap::new(), None, LOOPBACK)
             .await
@@ -595,26 +552,11 @@ mod tests {
         // And a request that arrived with no address at all is not admitted
         // by it, which is what makes the stand-in in `require` the strict one.
         assert!(
-            admit(
-                &gate,
-                &HeaderMap::new(),
-                None,
-                IpAddr::from([0, 0, 0, 0])
-            )
-            .await
-            .unwrap()
-            .is_none(),
+            admit(&gate, &HeaderMap::new(), None, IpAddr::from([0, 0, 0, 0]))
+                .await
+                .unwrap()
+                .is_none(),
         );
-    }
-
-    /// D8, as a test rather than a grep: `proxy` is not a mode any more.
-    #[test]
-    fn nothing_is_told_about_a_proxy() {
-        assert_eq!(signing_in().modes(), vec!["password"]);
-        assert_eq!(Policy::open().modes(), vec!["open"]);
-        for policy in [signing_in(), Policy::open()] {
-            assert!(!policy.modes().contains(&"proxy"));
-        }
     }
 
     #[tokio::test]
@@ -640,5 +582,4 @@ mod tests {
 
         assert!(who.must_change_password());
     }
-
 }

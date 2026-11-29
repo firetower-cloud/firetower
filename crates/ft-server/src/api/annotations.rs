@@ -411,7 +411,7 @@ mod database_tests {
                 roles: crate::roles::Roles::new(db.pool().clone()),
                 agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
                 updates: crate::updates::Updates::new(db.pool().clone()),
-                policy: crate::auth::Policy::open(),
+                policy: crate::auth::Policy::open(db.pool().clone()),
                 access: crate::access::Access::new(db.pool().clone()),
                 connections,
                 db,

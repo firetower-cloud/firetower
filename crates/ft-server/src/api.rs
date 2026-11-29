@@ -252,7 +252,7 @@ async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
         events_path: "/api/v1/events".to_string(),
         server_id: org.as_ref().map(|o| o.id.as_str().to_string()),
         organization: org.map(|o| o.name),
-        auth_modes: state.policy.modes(),
+        auth_modes: state.policy.modes().await,
     })
 }
 
