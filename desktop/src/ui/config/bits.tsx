@@ -285,6 +285,7 @@ export function Group({
   count,
   note,
   empty,
+  under,
   children,
 }: {
   title?: string;
@@ -300,6 +301,16 @@ export function Group({
    * name is part of the answer.
    */
   empty?: React.ReactNode;
+  /**
+   * What the section says **after** its rows, inside the section.
+   *
+   * For a sentence that is about the list rather than about a row — the
+   * guidance under the ways in, which says what changed about the world
+   * rather than what is wrong with any one setting. Inside `.lsec` rather
+   * than after it so it keeps the section's 72ch cap and its own spacing,
+   * and so a reader cannot mistake it for the next section's opening line.
+   */
+  under?: React.ReactNode;
   children?: React.ReactNode;
 }) {
   return (
@@ -312,6 +323,7 @@ export function Group({
       )}
       {note && <p className="note">{note}</p>}
       {empty ?? <div className="lrows">{children}</div>}
+      {under}
     </section>
   );
 }

@@ -300,7 +300,34 @@ function Ways({
 
   return (
     <div data-testid={drawnAs(mode, permitted)}>
-      <Group title={SAYS.waysIn} note={SAYS.waysInNote}>
+      <Group
+        title={SAYS.waysIn}
+        note={SAYS.waysInNote}
+        /* **Under the list, because it is about the list** rather than about
+           any one row — and inside the section, so it keeps the 72ch cap.
+           The margin is on the wrapper rather than the note: `.lsec .note`
+           sets its own 3px for the line under a heading, and this one sits
+           below rows. */
+        under={
+          <div className="mt-3.5">
+            {note === "guidance" && (
+              <p className="note" data-testid="signin-password-guidance">
+                {SAYS.guidance}
+              </p>
+            )}
+            {note === "floor" && (
+              <WhereTo icon={<Icon of={Lock} size={16} />} testId="signin-operator-floor">
+                <b>{SAYS.floorHead}</b> {SAYS.floorBody}
+              </WhereTo>
+            )}
+            {note === "hosted" && (
+              <p className="note" data-testid="signin-hosted">
+                {SAYS.hosted}
+              </p>
+            )}
+          </div>
+        }
+      >
         {/* **One row for the password and whatever follows it.** Two rows
             would read as two doors. */}
         <Row
@@ -374,25 +401,6 @@ function Ways({
           <Badge>{SAYS.notInV1}</Badge>
         </Row>
       </Group>
-
-      {/* Under the list, because it is about the list rather than about a
-          row. A `.note` for the two that are guidance; `WhereTo` for the one
-          that points somewhere else, which is what that component is for. */}
-      {note === "guidance" && (
-        <p className="note mt-3.5" data-testid="signin-password-guidance">
-          {SAYS.guidance}
-        </p>
-      )}
-      {note === "floor" && (
-        <WhereTo icon={<Icon of={Lock} size={16} />} testId="signin-operator-floor">
-          <b>{SAYS.floorHead}</b> {SAYS.floorBody}
-        </WhereTo>
-      )}
-      {note === "hosted" && (
-        <p className="note mt-3.5" data-testid="signin-hosted">
-          {SAYS.hosted}
-        </p>
-      )}
 
       {said && <p className="mt-3 text-meta text-brick">{said}</p>}
     </div>
