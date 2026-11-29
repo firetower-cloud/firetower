@@ -20,6 +20,10 @@ never will have one, so creating them the ordinary way produces an account
 that is **permanently locked out**: the gate demands a password change, and
 the only exit requires knowing a password.
 
+**And this is now bigger than SSO.** A cloud organisation has no passwords at
+all, so *every* cloud user is an account with no password — not an edge case
+but the normal shape.
+
 Required: `password_hash` becomes nullable, and the must-change gate is
 satisfied by *having any usable credential* rather than by having set a
 password. A user with a verified external identity and no password is a valid,
@@ -67,21 +71,11 @@ purpose, intended address and authentication generation.
 > expire, consume once — and four tables would be four places to get
 > single-use enforcement subtly different.
 
-**A sign-in challenge is one transaction carrying two credentials**, not two
-independent rows: `link_token_hash` with its own expiry (256-bit, 10 minutes)
-and `code_hmac` with its own (8 digits, 5 minutes, 5 guesses, under a
-server-keyed HMAC so a database dump cannot be walked offline). **Consuming
-either consumes the transaction.**
-
-> This is what makes the stranded landing page possible. A link opened in a
-> browser that did not start the flow cannot complete it — the initiating
-> browser holds the secret — so that page hands back a code belonging to the
-> *same* transaction, to be carried to the window that is waiting. Two
-> independent challenges would have nothing to hand back.
->
-> Their expiries differ, so a link opened at minute seven finds the code
-> already dead. That page **issues a fresh code against the same transaction**,
-> within the resend limits, rather than displaying an expired one.
+**A sign-in challenge carries one credential** — the eight-digit code. Magic
+links are no longer a way in, so there is no second credential to keep in step
+and no cross-browser handoff to support. Verification and invitation links
+remain, and neither creates a session, so either may be completed from any
+browser.
 
 **`auth_policy`** — a singleton row. Permitted methods, whether verified email
 is required, minimum factors, allowed SSO domains, session lifetime,
@@ -152,55 +146,40 @@ in People; restart the container mid-brute-force and watch the throttle hold.
 
 ---
 
-## 4. Capability C — passwordless sign-in
+## 4. Capability C — sign in with an emailed code
 
-One credential, two deliveries. A magic link and a six-digit code are the same
-`auth_challenge` row reached two ways, which is what keeps single-use
-enforcement in one place.
+The only passwordless method. **Magic links are not a way in.**
 
-**In cloud these are not full sign-in.** The security review restricts them
-to verifying an address or opening a **restricted preliminary session** —
-five minutes, no application credentials, no data, no PTY. A locally enrolled
-factor (§7b) must complete before anything is reachable. On self-hosted
-deployments they remain full sign-in methods, unchanged.
+> **No link ever signs anybody in.** A link verifies an address or accepts an
+> invitation. Signing in is always a code, or Google.
 
-Lifetimes and limits, as ruled:
+Dropping the link removes the hardest problem in the earlier design. A link
+creates a session, so it had to be completed by the browser that asked for it
+— which meant a landing page with two states, a cross-browser handoff, and a
+defence against mail scanners that render pages and submit forms. A code has
+none of that: it is typed into the window that is already waiting.
 
 | | |
 |---|---|
-| Magic link | 256-bit random, **10 minutes**, stored hashed |
-| Email code | **8 decimal digits**, **5 minutes**, **5 guesses** per challenge, stored under a **server-keyed HMAC** so a database dump cannot be enumerated offline |
+| Code | **8 decimal digits**, **5 minutes**, **5 guesses**, stored under a **server-keyed HMAC** so a database dump cannot be walked offline |
 | Resend | 1/minute and 5/hour per account, 20/hour per source address |
-| Reissue | A new challenge invalidates the previous one for that purpose |
+| Reissue | A new code invalidates the previous one for that purpose |
 
-Eight digits rather than six, and HMAC rather than a plain hash, are both the
-reviewer's calls and both cheap to honour now and expensive to retrofit.
-
-**Link prefetching is a correctness problem, not a curiosity.** Mail clients
-and corporate security scanners follow links before a human does, and a naive
-single-use link is consumed by the scanner and dead on arrival. The link lands
-on a page that requires a deliberate action to complete; a `GET` never
-consumes the challenge.
-
-**Mobile leads with the code**, because a link opens in the system browser
-rather than in the app. The code is not a lesser fallback — on a phone it is
-the primary path.
+Eight digits rather than six so that a five-guess budget still leaves the space
+infeasible to walk.
 
 **Acceptance criteria**
-- C1. A link signs in once; the second use is refused and says why.
-- C2. A code signs in once; a wrong code counts an attempt; the fifth wrong
-  code destroys the challenge and says to request another.
-- C3. A `GET` from a scanner does not consume the challenge. A human following
-  the same link afterwards still signs in.
-- C4. Requesting a link for an address that is not registered produces the
-  same screen, the same body and the same timing as one that is.
-- C5. Issuing a second challenge invalidates the first.
-- C6. On mobile, the code is the primary control.
+- C1. A code signs in once; reusing it is refused and says why.
+- C2. A wrong code counts an attempt; the fifth destroys the challenge and asks
+  for another.
+- C3. Requesting a code for an address that is not registered produces the same
+  screen, the same body and the same timing as one that is.
+- C4. Issuing a second code invalidates the first.
+- C5. Verification and invitation links are not consumed by a `GET`, and may be
+  completed from any browser.
 
-**Demo line:** on the door, ask for a code, read the mail, type six digits, be
-signed in; use the same code again and be refused.
-
----
+**Demo line:** on the door, type an address, read the mail, type eight digits,
+be signed in; use the same code again and be refused.
 
 ## 5. Capability D — sign-in policy and the floor
 
@@ -209,14 +188,17 @@ from §0.2, and the two additions to `Bootstrap`: the extended `auth_modes`,
 and `deployment` — which is the product decision `organisation.ts:666-688`
 records as outstanding, read in `deploymentMode()` **and nowhere else**.
 
-Effective policy is `max(floor, stored)`, computed server-side on every
-evaluation and never folded into the stored row, so removing the floor from
-the environment removes it from behaviour.
+**The floor is an allowlist, not a count.** `FIRETOWER_AUTH_METHODS` names
+what the operator permits; the administrator chooses within it and cannot
+step outside it. In cloud we set `code,google`, which is what makes a
+password impossible there. Effective policy is the intersection, computed
+server-side on every evaluation and never folded into the stored row — so
+removing the allowlist from the environment removes it from behaviour.
 
 **Acceptance criteria**
 - D1. Changing permitted methods changes what the door draws, with no restart.
-- D2. With `FIRETOWER_AUTH_MIN_FACTORS=2`, single-factor options are **absent**
-  from the pane and an API call that sets one is refused.
+- D2. With `FIRETOWER_AUTH_METHODS=code,google`, password is **absent** from
+  the pane and an API call that permits it is refused.
 - D3. The refusal is enforced in the handler. A crafted request bypassing the
   UI is refused identically.
 - D4. With `deployment=hosted`, `This Firetower` is absent — not greyed.
@@ -236,13 +218,17 @@ rules: `:3110` `.first .steps` is a row setting no axis, `:5654` `.steps` is
 this feature, and it has to be fixed before the door's progress indicator can
 be built on it.
 
-**Demo line:** set `FIRETOWER_AUTH_MIN_FACTORS=2`, restart, open `Sign-in`,
-see the single-factor options gone; `curl` the endpoint to set one and be
-refused.
+**Demo line:** set `FIRETOWER_AUTH_METHODS=code,google`, restart, open
+`Sign-in`, see password gone; `curl` the endpoint to permit it and be refused.
 
 ---
 
-## 6. Capability E — SSO with Google and Microsoft
+## 6. Capability E — SSO with Google
+
+**Microsoft is out of v1.** It stays in the prototype as a drawn-but-not-shipped
+provider. Dropping it also drops Microsoft's issuer quirks — the `common`
+endpoint is an authorization entry point and not an issuer wildcard — which
+would have been a tenant-validation problem of its own.
 
 **Far less new than it looks.** `crates/ft-server/src/connectors.rs` is already
 a spec-compliant OAuth 2.1 client: PKCE S256 (`:453-481`), RFC 9728/8414
@@ -328,7 +314,7 @@ So provisioning seeds what setup would have asked:
 |---|---|---|
 | Organisation name | Typed in `Setup` | Seeded at spin-up |
 | First administrator | Temporary password in a file | Seeded from the proven sign-up address, **already verified** |
-| First credential | The file, then `ReplacePassword` | None. They arrive at the door and sign in by the method policy permits |
+| First credential | The file, then `ReplacePassword` | None, ever. They type their address and the code that arrives |
 | `server_id` | Set when setup completes | Set at spin-up |
 
 The consequence for the door: a hosted instance boots **already set up**, so
@@ -349,8 +335,8 @@ specification needs:
 - G2. Its first administrator's address is verified without a verification
   mail — the sign-up surface already proved it, and asking twice is asking
   twice.
-- G3. That administrator has no password, and that is not an error state
-  (§0.1).
+- G3. That administrator has no password, and neither will anybody else in a
+  cloud organisation. That is the normal state, not an error (§0.1).
 - G4. A self-hosted instance is unchanged: the wizard, the file, and
   `ReplacePassword`, exactly as today.
 - G5. Seeding is idempotent. Re-running it against a provisioned instance
@@ -358,54 +344,6 @@ specification needs:
 
 **Demo line:** start a container with the provisioning environment set, open
 it, and land on the door signed out rather than on the setup wizard.
-
-## 7b. Capability H — second factors and recovery
-
-Added by the security review. Required for cloud; available and off by default
-on self-hosted.
-
-**TOTP.** Six digits, 30-second steps, accepting the current step and at most
-one either side. Reuse of an accepted step is **atomically rejected** for that
-account. Seeds are encrypted separately from password hashes — a dump that
-yields one must not yield the other — and enrolment is not active until one
-code proves the seed was stored correctly.
-
-**Recovery codes.** Ten single-use codes of at least 128 bits, shown exactly
-once, stored hashed. Redeeming one requires **password plus code**, not the
-code alone.
-
-**The boundary that gives the feature its value.** A password reset changes
-the password and nothing else. Possession of a mailbox never enrols,
-replaces or removes a factor on an account that already has one. Adding,
-removing or replacing a factor requires fresh strong authentication. Losing
-both password and authenticator goes to a governed process — independent
-authority, at least 24 hours' delay, notification on existing channels, an
-audit trail, and no application access during it. Not a support ticket.
-
-**Shape it for a second kind of factor.** WebAuthn with user verification is
-the reviewer's preference and may be v1 or may follow. The enrolment and
-challenge surfaces should not assume there is exactly one kind of factor.
-
-**Acceptance criteria**
-- H1. Enrolment shows a QR code and the secret as text, and is inactive until
-  a code confirms it.
-- H2. An accepted code cannot be replayed within its step, under concurrent
-  requests.
-- H3. A clock one step out still works; two steps out does not.
-- H4. Recovery codes are shown once; a second viewing is impossible, not
-  merely discouraged.
-- H5. Redeeming a recovery code requires the password too, and burns the code.
-- H6. A password reset leaves factors untouched, and the next sign-in still
-  challenges.
-- H7. Removing a factor re-challenges for strong authentication first.
-- H8. In cloud, a magic-link session can reach factor enrolment **and nothing
-  else** — no secrets, no workspaces, no PTY. Tested by calling those
-  endpoints directly with a preliminary session token, not by checking the UI.
-- H9. Self-hosted with factors off behaves exactly as today.
-
-**Demo line:** sign in to a cloud instance by magic link, land in a restricted
-session, enrol an authenticator, and watch the rest of the product become
-reachable.
 
 ## 8. Testing strategy
 
@@ -420,48 +358,64 @@ reachable.
   assertion, enumeration by timing, scanner prefetch, revoked-session reuse.
   These are regression tests for findings, so each one cites its finding id.
 
-## 9. Resolved by the security review
+## 9. The security posture, decided
 
-All four are answered. See `docs/security/platform-audit.md`, section
-*Requirements for the new authentication system*.
+The review ruled that cloud must not rely on email alone and recommended TOTP,
+with WebAuthn preferred. **The product owner declined it at gate review**, and
+the requirement was clarified rather than overruled: what was asked for was
+never two factors, but a **trusted channel** — an emailed code or Google —
+instead of a password that can be guessed, reused or found in a breach list.
 
-1. **Emailed OTP is refused as a cloud second factor.** TOTP enters v1;
-   WebAuthn is preferred and follows. §7b.
-2. **SSO does not prove MFA.** Neither Google's nor Microsoft's ordinary
-   contract carries a dependable assurance signal; `amr`/`acr` availability
-   depends on account type and tenant policy. Record provider assurance for
-   diagnostics; never waive local MFA on it.
-3. **The broker is accepted**, with the handoff changed to a back-channel code
-   redemption. `architecture.md` §4.
-4. **Lifetimes and limits are ruled**, and are folded into §4 and §7b above.
+That is a coherent and honest position. It is **not** two-factor authentication
+and this specification does not call it that anywhere. Recorded as an accepted
+risk, with what is accepted stated plainly:
 
-Further requirements from the same section, which are acceptance criteria in
-their own right and belong to whichever capability touches them:
+> **In cloud, the mailbox is the account.** Anyone who controls a user's email
+> can sign in as them. There is no second factor to stop it, and Firetower
+> holds model-provider credentials and terminal access into developer
+> machines.
 
-- Session: cloud **12-hour absolute, 30-minute idle**; self-hosted the same by
-  default, overridable by an administrator to 7 days and 12 hours. Background
-  polling is not activity.
-- Step-up within five minutes for revealing a secret, changing a credential,
-  factor or email, and privileged administration.
-- Passwords: at least 15 characters where single-factor, accept 64, reject
-  breached values, no composition rules. Argon2id at 64 MiB, 3 iterations,
-  1 lane.
-- Browser transport: `__Host-ft_session`, `Secure; HttpOnly; Path=/;
-  SameSite=Lax`, no `Domain`. Lax is not the CSRF defence — mutations need a
-  session-bound token and exact `Origin` validation. Native clients use
-  Authorization headers and the OS keychain. **Never localStorage.**
-- Rate limits before Argon2 runs, not after: 30 attempts/minute per source
-  address, 5 failures/15 minutes per account-and-address pair, and **no
-  anonymous unconditional account-wide lockout** — which is what today's
-  implementation does.
-- Enumeration: absent, disabled and wrong-password share a status, a body and
-  comparable hash work via a fixed dummy hash. Public send returns `202` and
-  *"If this account can receive this message, instructions have been sent."*
-- Revocation **closes live streams and PTYs**, not just future requests.
+What offsets it, and what must therefore ship rather than being optional:
 
-## 10. Open
+- **Step-up re-authentication** — a fresh code — before revealing or exporting
+  a secret and before privileged administration. Not a second factor; a second
+  *moment*. It ships because a confirmed High finding has session tokens
+  leaking into stream URLs and debug traces, so a stolen session must not hand
+  over the vault.
+- **The durable throttle** (§3), which is what stops the one remaining
+  credential being brute-forced.
+- **Enumeration-safe responses**, since the address is now the whole username.
+- **Google SSO as the better path**, recommended in the interface rather than
+  merely offered — a customer whose Google accounts already carry MFA inherits
+  it, and that is the cheapest real improvement available.
 
-Nothing blocking. One thing to decide at the gate: whether WebAuthn joins v1
-alongside TOTP rather than following it. The reviewer prefers it, the
-enrolment screens are shaped for it either way, and it is the difference
-between a strong story and a complete one.
+**WebAuthn remains the upgrade that would close this**, and the groundwork does
+not have to be laid now: no factor model is being built, so adding one later is
+additive rather than a migration.
+
+Remaining requirements from the review that are unaffected by this decision —
+session lifetimes, Argon2 parameters for self-hosted passwords, cookie
+transport, rate-limit dimensions, revocation closing live streams and PTYs —
+are unchanged and listed in `docs/security/platform-audit.md`.
+
+## 10. The ticket plan
+
+Eight, down from ten. `T1` and `T2` unblock everything else and can run
+together.
+
+| | Ticket | Blocked by |
+|---|---|---|
+| **T1** | Mail transport, public URL, SMTP configuration | — |
+| **T2** | Swappable `Policy`, bootstrap extension, `Sign-in` pane, `panesFor` third tier, method allowlist, cloud provisioning seed | — |
+| **T3** | Verified email, durable throttle, enumeration-safe responses | T1, T2 |
+| **T4** | Emailed-code sign-in, and step-up re-authentication | T1, T2, T3 |
+| **T5** | Google SSO: ID-token validation, linking, JIT provisioning, nullable-password migration | T2 |
+| **T6** | The browser round trip on desktop and mobile | T5 |
+| **T7** | Invitations | T1, T3 |
+| **T8** | The SSO broker | T5 |
+
+**Security remediation is a separate track.** Nine platform findings and a
+confirmed cross-user event leak. Their verdict stands: public exposure is
+blocked pending abuse controls, outbound network restrictions, session
+transport and revocation fixes, and enforced worker isolation. The fifth item
+on that list was independent MFA, and it has been declined above.

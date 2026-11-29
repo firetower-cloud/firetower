@@ -230,46 +230,49 @@ their own client and the broker is not in the path.
 
 ---
 
-## 5. The ruling on two factors
+## 5. Two factors, asked for and then not
 
 The scope contract carried this as assumption 1: cloud mandates two factors,
-and the second factor was to be a code sent to the registered mailbox. The
-concern written down at the time was that if password recovery reaches the
-same mailbox, both factors collapse into control of one inbox.
+with a code to the registered mailbox as the second. The security review
+**refused it** — if password recovery reaches the same mailbox as the code,
+inbox control hands an attacker both, and *two email challenges are one
+compromised channel*. It recommended TOTP, preferring WebAuthn.
 
-**The security review refused it.** Rate limits, notifications and short
-lifetimes reduce abuse but do not restore factor independence, and Firetower
-holds model-provider credentials and terminal execution. NIST SP 800-63B-4
-excludes email as an out-of-band authenticator, which supports the decision
-without claiming Firetower seeks certification.
+**At gate review the requirement turned out to be something else.** What was
+asked for was never MFA. It was a **trusted channel**: cloud sign-in should go
+through an emailed code or Google, rather than a password that can be guessed,
+reused, or found in a breach list. Single factor — but a verified one, and not
+one the user chooses badly.
 
-So v1 changes:
+So the design lands somewhere neither draft expected, and simpler than both:
 
-| | Was | Is |
-|---|---|---|
-| **Cloud second factor** | Emailed code | **TOTP**, with WebAuthn preferred and following |
-| **Magic link / emailed code in cloud** | Full sign-in | **Verifies an address, or opens a restricted preliminary session.** Never grants API, secret, workspace or PTY access |
-| **Self-hosted** | Password single-factor permitted | Unchanged — explicitly retained |
-| **SSO as a second factor** | Assumed, on the `amr` claim | **No.** Neither Google's nor Microsoft's ordinary contract gives a dependable MFA signal. SSO establishes identity; a locally enrolled factor gates the session |
+| | |
+|---|---|
+| **Cloud** | An emailed code, or Google. **No passwords at all** — so no password reset, and no replace-password screen |
+| **Self-hosted** | Unchanged. Password works; a code once SMTP is configured; Google once a client is configured |
+| **Magic links** | **Not a way in.** A link verifies an address or accepts an invitation; it never creates a session |
+| **TOTP, recovery codes, restricted sessions** | Not built |
+| **Microsoft** | Not in v1 |
 
-> Two email challenges are one compromised channel.
+**What dropping the magic link bought.** A link creates a session, so it had to
+be completed by the browser that asked for it — which meant a landing page
+with two states, a cross-browser code handoff, and a defence against mail
+scanners that render pages and submit forms. All of that was the single most
+intricate part of the design and none of it is needed now. A code is typed
+into the window that is already waiting.
 
-**This is better than what it replaces, not merely safer.** A cloud
-organisation's first administrator has no password (§7a of the spec), so their
-first entry is: magic link → restricted session → enrol a factor → full
-access. The restricted session was forced by the ruling and turns out to be
-the cleanest onboarding the product could have — one obvious action, nothing
-else available, and no password ever typed.
+**What is being accepted, stated plainly:** in cloud, *the mailbox is the
+account*. Anyone controlling a user's email can sign in as them, and Firetower
+holds model-provider credentials and terminal access. This is a decision taken
+with the review's recommendation in hand, not an oversight — and it is
+recorded in the specification as an accepted risk rather than buried.
 
-Two consequences that must not be lost:
+What offsets it ships rather than being optional: step-up re-authentication
+before a secret is revealed or exported, the durable throttle, enumeration-safe
+responses, and recommending Google in the interface rather than merely
+offering it, since a customer whose Google accounts already carry MFA inherits
+it for free.
 
-- **A password reset changes the password and nothing else.** It never clears
-  or bypasses a factor. Losing both password and authenticator ends at ten
-  single-use recovery codes, and losing those ends at a governed human process
-  with a 24-hour delay and an audit trail — not at a mailbox and not at a
-  support ticket.
-- **Possession of a mailbox never enrols a factor** on an account that already
-  has one.
-
-The cost is one more capability in v1 and one more screen group in the
-prototype. That is the cheaper discovery to have made now.
+**WebAuthn is the upgrade that closes this**, and nothing here makes it harder
+later: no factor model is being built, so adding one is additive rather than a
+migration.
