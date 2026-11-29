@@ -23,6 +23,7 @@ mod events;
 mod forwards;
 pub(crate) mod hosts;
 mod library;
+mod mail;
 mod marketplaces;
 mod providers;
 mod repos;
@@ -654,6 +655,9 @@ async fn credential_on(
         crate::agent_teams::DraftPosition,
         crate::roles::import::ProfileDrop,
         crate::roles::import::ImportPlan,
+        crate::mail::Security,
+        crate::mail::Field,
+        crate::mail::Locked,
         crate::db::Bucket,
         crate::db::Dimension,
         crate::db::Direction,
@@ -779,6 +783,8 @@ pub fn router() -> OpenApiRouter<AppState> {
             telemetry::telemetry_settings,
             telemetry::set_telemetry_settings
         ))
+        .routes(routes!(mail::mail_settings, mail::set_mail_settings))
+        .routes(routes!(mail::send_test_mail))
         .routes(routes!(auth::login))
         .routes(routes!(auth::logout))
         .routes(routes!(auth::me))

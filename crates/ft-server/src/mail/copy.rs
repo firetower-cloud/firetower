@@ -1,0 +1,108 @@
+//! Every string a person reads out of the mail path, in one file.
+//!
+//! Here rather than beside the handler that returns it, for the reason the
+//! engineering brief gives: copy is reviewed and replaced as a set, and copy
+//! scattered through handlers is copy nobody can read as copy.
+//!
+//! **Most of these are not ours.** The `Mail` pane's labels, hints, empty
+//! state and failure line are fixed by the approved prototype's copy table and
+//! are drawn by the client, so they live in `desktop/src/ui/config/Mail.tsx`.
+//! What is here is the part the server writes: the message a test send
+//! delivers, and the refusals that reach the pane through `ApiError.message`.
+//!
+//! The transport's own failure is deliberately absent. It is passed back
+//! verbatim — see [`crate::mail::send`].
+
+use super::Origin;
+
+/// Asked to send with nothing configured.
+///
+/// The first clause is the prototype's, from `setup-email note`. What follows
+/// it there points at this pane; somebody reading this is already on it, so it
+/// says what is missing instead.
+pub const CANNOT_SEND_YET: &str =
+    "This Firetower cannot send email yet. Set a server and a From address.";
+
+/// A test send by somebody whose own account carries no address.
+///
+/// A state the prototype does not draw, because its administrator has one. It
+/// is reachable on a fresh self-hosted install, where the first administrator
+/// was created from a file and was never asked for an address.
+pub const NO_ADDRESS_OF_YOUR_OWN: &str =
+    "A test goes to your own address, and your account has none. Add one in Account.";
+
+/// A host that is only whitespace.
+pub const NEEDS_A_HOST: &str = "A mail server needs a host name.";
+
+/// A port outside what a port can be.
+pub const NEEDS_A_PORT: &str = "A port is between 1 and 65535.";
+
+/// A From line that is not an address.
+pub const NOT_A_FROM_ADDRESS: &str =
+    "That is not a From address Firetower can read. Use name@example.com, or \
+     Name <name@example.com>.";
+
+/// A public address that is not a web address.
+pub const NOT_A_PUBLIC_ADDRESS: &str =
+    "The public address needs to start with https:// or http://.";
+
+/// `FIRETOWER_SMTP_URL` that cannot be read.
+///
+/// **It never quotes the value.** The variable carries the password, and a
+/// refusal that echoed it would put a credential in an error body and in
+/// whatever reads error bodies.
+pub const UNREADABLE_SMTP_URL: &str =
+    "FIRETOWER_SMTP_URL could not be read as a mail server address. It wants \
+     smtps://user:password@host:465, or smtp://user:password@host:587.";
+
+/// A field this deployment sets in its environment.
+///
+/// Named rather than implied, which is the whole of acceptance criterion A5:
+/// an operator who set a value somewhere else should be told where, not have
+/// their edit quietly dropped.
+pub fn set_in_the_environment(what: &str, variable: &str) -> String {
+    format!(
+        "{what} is set in this deployment's environment, by {variable}. Change it where it is set."
+    )
+}
+
+/// Somebody who is not an administrator, writing.
+pub const ONLY_AN_ADMINISTRATOR_MAY_SET: &str =
+    "only an administrator can change how this Firetower sends email";
+
+/// Somebody who is not an administrator, testing.
+pub const ONLY_AN_ADMINISTRATOR_MAY_TEST: &str = "only an administrator can send a test message";
+
+/// What a test message says, as the person who pressed the button reads it.
+///
+/// **Written for the operator, because the operator is who receives it.** The
+/// two facts they are testing for are that it arrived at all and that the
+/// address every link is built from is the right one — the second is the one
+/// nothing else in the product would ever show them, and a wrong public
+/// address makes every sign-in code and every invitation land on somebody
+/// else's server.
+pub struct TestMessage {
+    pub subject: String,
+    pub body: String,
+}
+
+pub fn test_message(organization: Option<&str>, origin: &Origin) -> TestMessage {
+    let whose = match organization {
+        Some(name) => format!("{name} on Firetower"),
+        // Before the setup wizard has been finished there is no name to use,
+        // and inventing one would put a word in the subject line that appears
+        // nowhere else in the product.
+        None => "Firetower".to_string(),
+    };
+    TestMessage {
+        subject: format!("Test message from {whose}"),
+        body: format!(
+            "Somebody pressed Send a test in {whose}.\n\n\
+             Sign-in codes and invitations will reach this address.\n\n\
+             Links in Firetower email are built from this address:\n\
+             {origin}\n\n\
+             Nothing was changed and nothing else was sent.\n",
+            origin = origin.as_str(),
+        ),
+    }
+}

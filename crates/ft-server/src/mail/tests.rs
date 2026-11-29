@@ -1,0 +1,727 @@
+//! The mail path, against a real database and a real SMTP conversation.
+//!
+//! Three kinds of check, and the split is deliberate. Parsing and precedence
+//! are table-driven and need nothing — they are the rules. The configuration
+//! surface runs against Postgres, because the thing being asserted is that a
+//! secret cannot come back out of it. Delivery runs against
+//! [`super::sink::Sink`], so what is asserted is the message that reached a
+//! server rather than the arguments a mock was called with.
+
+use super::sink::Sink;
+use super::*;
+use std::sync::Arc;
+
+/// A database and a vault, for the half of this that is stored.
+async fn stored() -> (crate::db::Db, Arc<Vault>) {
+    let db = crate::db::Db::open_for_test().await.unwrap();
+    let vault = Arc::new(Vault::new(
+        db.pool().clone(),
+        crate::vault::crypto::RootKey::generate(),
+    ));
+    (db, vault)
+}
+
+/// One row of the URL table: why it is here, the URL, and what it should mean.
+type UrlCase<'a> = (
+    &'a str,
+    &'a str,
+    u16,
+    Security,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
+/// One row of the precedence table: why, the environment, and what it locks.
+type LockCase<'a> = (&'a str, Env, &'a [(Field, &'a str)]);
+
+/// A relay on the sink's port, in the clear, with a credential.
+fn written_for(sink: &Sink) -> Written {
+    Written {
+        host: Some("127.0.0.1".into()),
+        port: Some(sink.port),
+        security: Some(Security::None),
+        username: Some("westlabs".into()),
+        from: Some("Westlabs Firetower <no-reply@westlabs.com>".into()),
+        public_url: Some("https://ft-e1.tail9c2b.ts.net".into()),
+    }
+}
+
+/* ── The URL, which is the one place a password is parsed ───────────────── */
+
+#[test]
+fn the_smtp_url_is_read_the_way_a_provider_prints_it() {
+    // scheme and authority, then what it should mean.
+    let cases: &[UrlCase] = &[
+        (
+            "the form mail.md documents",
+            "smtps://user:pass@smtp.example.com:465",
+            465,
+            Security::Tls,
+            Some("user"),
+            Some("pass"),
+        ),
+        (
+            "starttls is what a bare smtp:// means",
+            "smtp://user:pass@smtp.example.com:587",
+            587,
+            Security::Starttls,
+            Some("user"),
+            Some("pass"),
+        ),
+        (
+            "no port, on smtps",
+            "smtps://user:pass@smtp.example.com",
+            465,
+            Security::Tls,
+            Some("user"),
+            Some("pass"),
+        ),
+        (
+            "no port, on smtp",
+            "smtp://smtp.example.com",
+            587,
+            Security::Starttls,
+            None,
+            None,
+        ),
+        (
+            "unencrypted has to be asked for, and moves the default port",
+            "smtp://smtp.example.com?tls=none",
+            25,
+            Security::None,
+            None,
+            None,
+        ),
+        (
+            "a relay that wants no credential",
+            "smtps://smtp.example.com:465",
+            465,
+            Security::Tls,
+            None,
+            None,
+        ),
+        (
+            "a username with no password",
+            "smtp://apikey@smtp.example.com:587",
+            587,
+            Security::Starttls,
+            Some("apikey"),
+            None,
+        ),
+        (
+            // SES and SendGrid both hand out passwords with these in.
+            "percent-encoded, because a password holds / : and @",
+            "smtps://user%40acme:p%2Fa%3As%40s@smtp.example.com:465",
+            465,
+            Security::Tls,
+            Some("user@acme"),
+            Some("p/a:s@s"),
+        ),
+        (
+            "a bare @ in the password still parses, on the last one",
+            "smtps://user:pa@ss@smtp.example.com:465",
+            465,
+            Security::Tls,
+            Some("user"),
+            Some("pa@ss"),
+        ),
+        (
+            "a trailing path is ignored rather than refused",
+            "smtps://user:pass@smtp.example.com:465/",
+            465,
+            Security::Tls,
+            Some("user"),
+            Some("pass"),
+        ),
+        (
+            "an address, bracketed",
+            "smtp://[::1]:2525?tls=none",
+            2525,
+            Security::None,
+            None,
+            None,
+        ),
+        (
+            "the scheme is not case sensitive",
+            "SMTPS://smtp.example.com",
+            465,
+            Security::Tls,
+            None,
+            None,
+        ),
+    ];
+
+    for (why, url, port, security, username, password) in cases {
+        let relay = parse_url(url).unwrap_or_else(|_| panic!("{why}: {url}"));
+        assert_eq!(relay.port, *port, "{why}");
+        assert_eq!(relay.security, *security, "{why}");
+        assert_eq!(relay.username.as_deref(), *username, "{why}");
+        assert_eq!(
+            relay.credential.as_ref().map(|c| c.to_string()).as_deref(),
+            *password,
+            "{why}"
+        );
+        assert!(
+            relay.host == "smtp.example.com" || relay.host == "::1",
+            "{why}: host was {}",
+            relay.host
+        );
+    }
+}
+
+#[test]
+fn an_smtp_url_that_cannot_be_read_is_refused_and_quotes_nothing() {
+    for url in [
+        "",
+        "smtp.example.com:587",
+        "https://smtp.example.com",
+        "smtp://",
+        "smtp://smtp.example.com:0",
+        "smtp://smtp.example.com:notaport",
+        "smtp://smtp.example.com:99999",
+        // A `tls=` nobody defined. Guessing would be guessing about encryption.
+        "smtp://smtp.example.com?tls=maybe",
+        "smtp://[::1",
+    ] {
+        // `is_err` rather than `assert_eq!`, because `Relay` has no `Debug`
+        // — it holds the password, and a type that can be formatted is a type
+        // that reaches a log line.
+        assert!(parse_url(url).is_err(), "{url:?} was read as a relay");
+    }
+}
+
+/// The refusal has nowhere to put a password, by construction.
+///
+/// A regression test for the security review's second finding: an
+/// authentication secret must not reach a log line or an error body, and a
+/// variable that holds one is exactly where that happens.
+#[test]
+fn the_refusal_cannot_carry_the_password_because_it_has_no_field() {
+    let Err(refused) = parse_url("smtp://user:hunter2@host:0") else {
+        panic!("a port of 0 was read as a relay");
+    };
+    assert_eq!(format!("{refused:?}"), "Unreadable");
+    // And the copy that reaches the pane names the variable rather than
+    // quoting it.
+    assert!(copy::UNREADABLE_SMTP_URL.contains(SMTP_URL_ENV));
+}
+
+/* ── The origin, which no request can reach ────────────────────────────── */
+
+#[test]
+fn an_origin_is_an_origin_or_it_is_nothing() {
+    for good in [
+        "https://acme.firetower.cloud",
+        "http://ft-e1.tail9c2b.ts.net",
+        "https://acme.firetower.cloud/",
+        "  https://acme.firetower.cloud  ",
+        "http://localhost:4400",
+    ] {
+        assert!(Origin::parse(good).is_some(), "{good:?}");
+    }
+    for bad in [
+        "",
+        "acme.firetower.cloud",
+        "ftp://acme.firetower.cloud",
+        "https://",
+        // A path, a query or a fragment would make `link` produce something
+        // that is not the link anybody meant.
+        "https://acme.firetower.cloud/firetower",
+        "https://acme.firetower.cloud?x=1",
+        "https://acme.firetower.cloud#x",
+    ] {
+        assert!(Origin::parse(bad).is_none(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_link_is_the_origin_and_a_path() {
+    let origin = Origin::parse("https://acme.firetower.cloud/").unwrap();
+    assert_eq!(origin.as_str(), "https://acme.firetower.cloud");
+    assert_eq!(
+        origin.link("/api/v1/auth/sso/callback"),
+        "https://acme.firetower.cloud/api/v1/auth/sso/callback"
+    );
+    // A caller that forgets the leading slash gets the same answer, rather
+    // than a link with the host and path run together.
+    assert_eq!(
+        origin.link("api/v1/auth/sso/callback"),
+        "https://acme.firetower.cloud/api/v1/auth/sso/callback"
+    );
+}
+
+/* ── Precedence, per field ─────────────────────────────────────────────── */
+
+#[test]
+fn the_environment_locks_the_fields_it_sets_and_says_which_variable() {
+    let cases: &[LockCase] = &[
+        ("nothing set locks nothing", Env::default(), &[]),
+        (
+            "the relay url locks five fields, the password among them",
+            Env {
+                smtp_url: Some("smtps://u:p@h:465".into()),
+                ..Default::default()
+            },
+            &[
+                (Field::Host, SMTP_URL_ENV),
+                (Field::Port, SMTP_URL_ENV),
+                (Field::Security, SMTP_URL_ENV),
+                (Field::Username, SMTP_URL_ENV),
+                (Field::Secret, SMTP_URL_ENV),
+            ],
+        ),
+        (
+            "the from address, on its own",
+            Env {
+                from: Some("Acme <no-reply@acme.test>".into()),
+                ..Default::default()
+            },
+            &[(Field::From, MAIL_FROM_ENV)],
+        ),
+        (
+            "the public address, on its own",
+            Env {
+                public_url: Some("https://acme.firetower.cloud".into()),
+                ..Default::default()
+            },
+            &[(Field::PublicUrl, crate::PUBLIC_URL_ENV)],
+        ),
+    ];
+
+    for (why, env, expected) in cases {
+        let locked = locks(env);
+        assert_eq!(locked.len(), expected.len(), "{why}");
+        for (field, by) in *expected {
+            assert_eq!(
+                locked_by(env, *field).as_deref(),
+                Some(*by),
+                "{why} / {field:?}"
+            );
+        }
+        // Every field the table does not name is this administrator's to set.
+        for field in [
+            Field::Host,
+            Field::Port,
+            Field::Security,
+            Field::Username,
+            Field::Secret,
+            Field::From,
+            Field::PublicUrl,
+        ] {
+            if !expected.iter().any(|(f, _)| *f == field) {
+                assert_eq!(locked_by(env, field), None, "{why} / {field:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_environment_value_outranks_the_stored_row_field_by_field() {
+    let (db, vault) = stored().await;
+    write(
+        db.pool(),
+        &vault,
+        &Written {
+            host: Some("stored.example.com".into()),
+            port: Some(2525),
+            security: Some(Security::None),
+            username: Some("stored".into()),
+            from: Some("Stored <stored@example.com>".into()),
+            public_url: Some("https://stored.example.com".into()),
+        },
+        Some("stored-password"),
+        "admin",
+    )
+    .await
+    .unwrap();
+
+    // Nothing in the environment: the row is what sends.
+    let only_stored = configured(db.pool(), &vault, &Env::default())
+        .await
+        .unwrap()
+        .expect("the stored row is a whole configuration");
+    assert_eq!(only_stored.relay.host, "stored.example.com");
+    assert_eq!(only_stored.from.email.to_string(), "stored@example.com");
+    assert_eq!(only_stored.origin.as_str(), "https://stored.example.com");
+
+    // The From address alone: the relay and the origin are still the row's.
+    let from_env = configured(
+        db.pool(),
+        &vault,
+        &Env {
+            from: Some("Deployment <no-reply@acme.test>".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(from_env.relay.host, "stored.example.com");
+    assert_eq!(from_env.from.email.to_string(), "no-reply@acme.test");
+    assert_eq!(from_env.origin.as_str(), "https://stored.example.com");
+
+    // All three: nothing stored is used.
+    let all_env = configured(
+        db.pool(),
+        &vault,
+        &Env {
+            smtp_url: Some("smtps://env:envpass@env.example.com:465".into()),
+            from: Some("Deployment <no-reply@acme.test>".into()),
+            public_url: Some("https://acme.firetower.cloud".into()),
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(all_env.relay.host, "env.example.com");
+    assert_eq!(all_env.relay.port, 465);
+    assert_eq!(all_env.relay.username.as_deref(), Some("env"));
+    assert_eq!(all_env.from.email.to_string(), "no-reply@acme.test");
+    assert_eq!(all_env.origin.as_str(), "https://acme.firetower.cloud");
+}
+
+#[tokio::test]
+async fn no_mail_configured_is_an_answer_rather_than_an_error() {
+    let (db, vault) = stored().await;
+
+    // Nothing at all.
+    assert!(read(db.pool()).await.unwrap() == Stored::default());
+    assert!(!available(db.pool(), &vault, &Env::default()).await.unwrap());
+
+    // A relay and no From address is not a configuration. There is nothing to
+    // put in the envelope, and inventing one would send as an address nobody
+    // owns.
+    write(
+        db.pool(),
+        &vault,
+        &Written {
+            host: Some("smtp.example.com".into()),
+            public_url: Some("https://acme.firetower.cloud".into()),
+            ..Default::default()
+        },
+        None,
+        "admin",
+    )
+    .await
+    .unwrap();
+    assert!(!available(db.pool(), &vault, &Env::default()).await.unwrap());
+
+    // A relay and a From address and no public address is not one either:
+    // every link in every message is built from it, and there is no fallback
+    // that is not either a guess or a request header.
+    write(
+        db.pool(),
+        &vault,
+        &Written {
+            host: Some("smtp.example.com".into()),
+            from: Some("Acme <no-reply@acme.test>".into()),
+            ..Default::default()
+        },
+        None,
+        "admin",
+    )
+    .await
+    .unwrap();
+    assert!(!available(db.pool(), &vault, &Env::default()).await.unwrap());
+
+    // And a `FIRETOWER_SMTP_URL` that cannot be read does not fall through to
+    // the row. A deployment configured by its environment must not quietly
+    // send through somebody else's relay.
+    write(
+        db.pool(),
+        &vault,
+        &Written {
+            host: Some("smtp.example.com".into()),
+            from: Some("Acme <no-reply@acme.test>".into()),
+            public_url: Some("https://acme.firetower.cloud".into()),
+            ..Default::default()
+        },
+        None,
+        "admin",
+    )
+    .await
+    .unwrap();
+    assert!(available(db.pool(), &vault, &Env::default()).await.unwrap());
+    assert!(!available(
+        db.pool(),
+        &vault,
+        &Env {
+            smtp_url: Some("not-a-url".into()),
+            ..Default::default()
+        }
+    )
+    .await
+    .unwrap());
+}
+
+/* ── The secret, which is written and never read back ──────────────────── */
+
+#[tokio::test]
+async fn the_row_says_whether_there_is_a_password_and_nothing_more() {
+    let (db, vault) = stored().await;
+    let plain = Written {
+        host: Some("smtp.example.com".into()),
+        from: Some("Acme <no-reply@acme.test>".into()),
+        public_url: Some("https://acme.firetower.cloud".into()),
+        username: Some("westlabs".into()),
+        ..Default::default()
+    };
+
+    write(db.pool(), &vault, &plain, Some("hunter2"), "admin")
+        .await
+        .unwrap();
+    let row = read(db.pool()).await.unwrap();
+    assert!(row.has_secret);
+
+    // The whole row, rendered. Nothing in it is the password, and there is no
+    // field it could be in.
+    let rendered = format!("{row:?}");
+    assert!(!rendered.contains("hunter2"), "{rendered}");
+
+    // Nor is it in the table. Asserted against the columns rather than
+    // against the reader, so a column added later without thinking is caught
+    // here rather than in a mailbox.
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_name = 'mail_settings' AND table_schema = current_schema()",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert!(columns.contains(&"has_secret".to_string()));
+    for column in &columns {
+        assert!(
+            !column.contains("password") && !column.contains("secret") || column == "has_secret",
+            "mail_settings.{column} looks like somewhere a secret could be stored"
+        );
+    }
+    let any: Option<String> = sqlx::query_scalar(
+        "SELECT host || coalesce(username,'') || coalesce(mail_from,'') || coalesce(public_url,'') \
+         FROM mail_settings WHERE singleton",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert!(!any.unwrap_or_default().contains("hunter2"));
+}
+
+#[tokio::test]
+async fn an_omitted_password_is_kept_and_an_empty_one_is_removed() {
+    let (db, vault) = stored().await;
+    let plain = Written {
+        host: Some("smtp.example.com".into()),
+        from: Some("Acme <no-reply@acme.test>".into()),
+        public_url: Some("https://acme.firetower.cloud".into()),
+        username: Some("westlabs".into()),
+        ..Default::default()
+    };
+
+    write(db.pool(), &vault, &plain, Some("first"), "admin")
+        .await
+        .unwrap();
+    assert!(read(db.pool()).await.unwrap().has_secret);
+
+    // Saving the form again without the password keeps it. The pane cannot
+    // send it back, because nothing can read it back.
+    write(db.pool(), &vault, &plain, None, "admin")
+        .await
+        .unwrap();
+    assert!(read(db.pool()).await.unwrap().has_secret);
+    let kept = configured(db.pool(), &vault, &Env::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(kept.relay.has_secret());
+
+    // *Replace* writes a new one.
+    write(db.pool(), &vault, &plain, Some("second"), "admin")
+        .await
+        .unwrap();
+    assert!(read(db.pool()).await.unwrap().has_secret);
+
+    // And an empty one takes it away, from the row and from the vault.
+    write(db.pool(), &vault, &plain, Some(""), "admin")
+        .await
+        .unwrap();
+    assert!(!read(db.pool()).await.unwrap().has_secret);
+    assert!(!vault.holds(secret_key()).await.unwrap());
+}
+
+/* ── Delivery, asserted on the message that arrived ────────────────────── */
+
+#[tokio::test]
+async fn a_test_send_delivers_the_message_a_person_would_read() {
+    let (db, vault) = stored().await;
+    let sink = Sink::open().await;
+    write(
+        db.pool(),
+        &vault,
+        &written_for(&sink),
+        Some("hunter2"),
+        "admin",
+    )
+    .await
+    .unwrap();
+
+    let config = configured(db.pool(), &vault, &Env::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let to = Mailbox::from_str("dan@westlabs.com").unwrap();
+    let message = test_message(&config, &to, Some("Westlabs")).unwrap();
+    send(&config, message).await.expect("the sink takes it");
+
+    let delivered = sink.only();
+    assert_eq!(delivered.mail_from, "no-reply@westlabs.com");
+    assert_eq!(delivered.rcpt_to, vec!["dan@westlabs.com".to_string()]);
+    assert!(
+        delivered.authenticated,
+        "the stored credential was never offered"
+    );
+    assert_eq!(
+        delivered.header("Subject").as_deref(),
+        Some("Test message from Westlabs on Firetower")
+    );
+    assert!(delivered.carries("Sign-in codes and invitations will reach this address."));
+    assert!(delivered.carries("Nothing was changed and nothing else was sent."));
+    // The password is in the session and not in the message.
+    assert!(!delivered.carries("hunter2"));
+}
+
+/// A1's second half, and the reason the pane has a *Test it* section at all.
+#[tokio::test]
+async fn a_refused_send_reports_what_the_server_actually_said() {
+    let (db, vault) = stored().await;
+    let said = "535 5.7.8 Error: authentication failed";
+    let sink = Sink::refusing(said).await;
+    write(
+        db.pool(),
+        &vault,
+        &written_for(&sink),
+        Some("wrong"),
+        "admin",
+    )
+    .await
+    .unwrap();
+
+    let config = configured(db.pool(), &vault, &Env::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let to = Mailbox::from_str("dan@westlabs.com").unwrap();
+    let message = test_message(&config, &to, Some("Westlabs")).unwrap();
+    let refused = send(&config, message)
+        .await
+        .expect_err("the sink refuses it");
+
+    let reported = format!("{refused}");
+    assert!(
+        reported.contains("authentication failed") || reported.contains("5.7.8"),
+        "the transport's own answer was lost: {reported}"
+    );
+    assert!(
+        !reported.contains("wrong"),
+        "the credential reached the error: {reported}"
+    );
+    assert!(
+        sink.delivered().is_empty(),
+        "a refused send delivered something"
+    );
+}
+
+/// A4, and the finding behind it.
+///
+/// Every link is built from configuration. There is no `Host` header anywhere
+/// in this path — the message is built from a [`Config`] and a [`Mailbox`],
+/// neither of which a request can reach — so the test that matters is that
+/// changing what a request *could* say changes nothing about what arrives.
+/// The API-level half of this, with a forged header on a real request, is in
+/// `api/mail.rs`.
+#[tokio::test]
+async fn every_link_is_built_from_the_configured_address() {
+    let (db, vault) = stored().await;
+    let sink = Sink::open().await;
+    let mut written = written_for(&sink);
+    written.public_url = Some("https://ft-e1.tail9c2b.ts.net".into());
+    write(db.pool(), &vault, &written, None, "admin")
+        .await
+        .unwrap();
+
+    let config = configured(db.pool(), &vault, &Env::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let to = Mailbox::from_str("dan@westlabs.com").unwrap();
+    send(
+        &config,
+        test_message(&config, &to, Some("Westlabs")).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let delivered = sink.only();
+    assert!(delivered.carries("https://ft-e1.tail9c2b.ts.net"));
+
+    // And with the variable set, the variable wins — which is what a hosted
+    // deployment relies on.
+    let config = configured(
+        db.pool(),
+        &vault,
+        &Env {
+            public_url: Some("https://acme.firetower.cloud".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    send(
+        &config,
+        test_message(&config, &to, Some("Westlabs")).unwrap(),
+    )
+    .await
+    .unwrap();
+    let delivered = sink.delivered();
+    assert_eq!(delivered.len(), 2);
+    assert!(delivered[1].carries("https://acme.firetower.cloud"));
+    assert!(!delivered[1].carries("ft-e1.tail9c2b.ts.net"));
+}
+
+#[tokio::test]
+async fn a_relay_that_wants_no_credential_is_sent_to_without_one() {
+    let (db, vault) = stored().await;
+    let sink = Sink::open().await;
+    let mut written = written_for(&sink);
+    written.username = None;
+    write(db.pool(), &vault, &written, None, "admin")
+        .await
+        .unwrap();
+
+    let config = configured(db.pool(), &vault, &Env::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let to = Mailbox::from_str("dan@westlabs.com").unwrap();
+    send(
+        &config,
+        test_message(&config, &to, Some("Westlabs")).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    assert!(!sink.only().authenticated);
+}
+
+#[test]
+fn the_test_message_names_the_firetower_it_came_from() {
+    let origin = Origin::parse("https://acme.firetower.cloud").unwrap();
+
+    let named = copy::test_message(Some("Westlabs"), &origin);
+    assert_eq!(named.subject, "Test message from Westlabs on Firetower");
+    assert!(named.body.contains("https://acme.firetower.cloud"));
+
+    // Before the setup wizard has been finished there is no name, and the
+    // subject says Firetower rather than an invented one.
+    let unnamed = copy::test_message(None, &origin);
+    assert_eq!(unnamed.subject, "Test message from Firetower");
+}
