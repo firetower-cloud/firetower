@@ -42,7 +42,7 @@ import {
 } from "~/api/generated/mail/mail";
 import type { Field, MailSettings, Security } from "~/api/generated/model";
 import { trouble, why } from "~/data";
-import { Blank, Trouble, WhereTo } from "~/ui/config/bits";
+import { Blank, Section, Trouble, WhereTo } from "~/ui/config/bits";
 
 /**
  * Every string on this screen, in one place.
@@ -153,6 +153,20 @@ function draftOf(settings: MailSettings): Draft {
   };
 }
 
+/**
+ * **A pane of its own, under `This Firetower`.**
+ *
+ * It was written as a section at the foot of the deployment pane, because the
+ * sub-navigation that gives it a pane belonged to another ticket. It is drawn
+ * as `Section` now, which is what the prototype draws — a page head rather
+ * than a heading — and, more to the point, is what puts `ServerIndex` above
+ * it. Without that there was no way back out: Mail rendered its own
+ * `.lsec` with no page chrome, so the index that is the only route between
+ * these two sub-panes was absent on one of them.
+ *
+ * Nothing inside changed. `Mail` still reads its own data and still makes no
+ * assumption about where it is mounted.
+ */
 export function Mail() {
   const cache = useQueryClient();
   const me = useMe();
@@ -174,9 +188,7 @@ export function Mail() {
      guess, which is `Telemetry`'s rule on the same surface. */
   if (q.isPending || q.error || !settings) {
     return (
-      <section className="lsec">
-        <h2>{SAYS.title}</h2>
-        <p className="note">{SAYS.note}</p>
+      <Section title={SAYS.title} note={SAYS.note}>
         {q.isPending ? (
           <p className="mt-2 text-ui text-mute">Reading how mail is set up…</p>
         ) : (
@@ -186,7 +198,7 @@ export function Mail() {
             onRetry={() => void q.refetch()}
           />
         )}
-      </section>
+      </Section>
     );
   }
 
@@ -234,9 +246,7 @@ export function Mail() {
      add somebody actually needs. */
   if (!configured && !started) {
     return (
-      <section className="lsec">
-        <h2>{SAYS.title}</h2>
-        <p className="note">{SAYS.note}</p>
+      <Section title={SAYS.title} note={SAYS.note}>
         {/* `plate` rather than `row`, which is `bits.tsx`'s default for an
             empty state: that shape is *one of this list's own rows*, and this
             screen is a form with no rows to draw an empty one of. It is also
@@ -254,7 +264,7 @@ export function Mail() {
         >
           {SAYS.emptyBody}
         </Blank>
-      </section>
+      </Section>
     );
   }
 
@@ -307,10 +317,7 @@ export function Mail() {
   const address = me.data?.user?.email ?? null;
 
   return (
-    <section className="lsec">
-      <h2>{SAYS.title}</h2>
-      <p className="note">{SAYS.note}</p>
-
+    <Section title={SAYS.title} note={SAYS.note}>
       {relayLocked && (
         <WhereTo icon={<Icon of={Lock} size={16} />} className="mt-3">
           <b>{SAYS.lockedByEnvironment}</b>
@@ -534,7 +541,7 @@ export function Mail() {
           </>
         )}
       </section>
-    </section>
+    </Section>
   );
 }
 

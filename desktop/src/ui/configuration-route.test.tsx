@@ -147,6 +147,46 @@ describe.each(TIERED)("opening %s, a pane not everybody is listed", (pane) => {
   });
 });
 
+/**
+ * **`This Firetower` holds two sub-panes, and the index is the only way
+ * between them.**
+ *
+ * There is no rail row for a sub-pane, so a sub-pane drawn without the index
+ * is one you can reach and cannot leave — which is the defect that took the
+ * Settings door out of the rail and put `SettingsIndex` into the page. `Mail`
+ * was written as a section at the foot of the deployment pane, so it brought
+ * no page chrome with it and rendered without the index on its own address.
+ *
+ * Asserted by driving both addresses, because the index is drawn by `Section`
+ * rather than by either pane — so a pane that forgets to be a `Section`
+ * loses it silently and nothing else fails.
+ */
+describe("the This Firetower sub-navigation", () => {
+  it.each(["server", "server/mail"])("draws the index on %s", (where) => {
+    at(where);
+    const html = draw({ role: "admin" });
+    expect(html).toContain('<nav class="snav" aria-label="This Firetower">');
+    expect(html).toContain("Deployment");
+    expect(html).toContain("Mail");
+  });
+
+  /** Each address draws its own pane, with its own head. */
+  it("opens on the deployment itself and on Mail by name", () => {
+    at("server");
+    expect(draw({ role: "admin" })).toContain("<h1>This Firetower</h1>");
+    at("server/mail");
+    expect(draw({ role: "admin" })).toContain("<h1>Mail</h1>");
+  });
+
+  /** And it is this pane's index, not something every pane carries. */
+  it("does not draw it on an Organisation pane", () => {
+    at("sign-in");
+    const html = draw({ role: "admin" });
+    expect(html).not.toContain('aria-label="This Firetower"');
+    expect(html).toContain("<h1>Sign-in</h1>");
+  });
+});
+
 describe("what each tier answers for a hosted tenant", () => {
   /**
    * **D4.** The deployment pane is the operator's, and a hosted tenant is not
