@@ -24,7 +24,7 @@
  * and the `NewSession` payload are shared with the rest of the client; only
  * the shape on screen is this one's own.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -552,17 +552,35 @@ export function StartComposer({
      workspace and send it a message with the picture missing. */
   const ready = hostReady && !!account && !create.isPending && !busy;
 
+  /* **One subscription, for the life of the page.**
+     This had no dependency array at all, so it tore itself down and
+     re-registered after *every* render — and that is what let one keystroke
+     both pick a row and start a workspace. A keydown is a discrete event:
+     the composer's own handler accepted the mention, React flushed that
+     update synchronously inside the same dispatch, this effect re-registered
+     while the event was still bubbling, and the listener that finally
+     received it was a new closure over a `panel` the keystroke had already
+     falsified. The guard read `false` and started a session.
+
+     So it subscribes once and reads the current `go` — which is rebuilt
+     every render — through a ref. And there is deliberately **no** "is the
+     list open" test here: that is the guard that failed, and any state read
+     at this point in the dispatch has had a render to go stale in. What the
+     list consumes is stopped in the composer instead, at the instant the
+     answer is still true. `go` is declared below, so the ref starts empty
+     and is filled before anything can fire: layout effects run before this
+     one subscribes. */
+  const start = useRef<() => void>(() => {});
+  useLayoutEffect(() => {
+    start.current = go;
+  });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      /* Not while the `@` list is open: Enter belongs to the row that is
-         highlighted, and starting a workspace out from under a pick is the
-         one thing this shortcut must not do. */
-      if (panel) return;
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go();
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) start.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, []);
 
   /* Whether this page is still the one on screen by the time the create
      answers. It navigates on success, and somebody who has moved on — to
@@ -924,16 +942,31 @@ export function StartComposer({
                 el.style.height = Math.min(el.scrollHeight, 240) + "px";
               }}
               onKeyDown={(e) => {
-                /* The list has the keyboard while it is open — the same four
-                   keys the conversation's composer gives it. */
-                if (panel && suggestions.length > 0) {
-                  if (e.key === "ArrowDown") { e.preventDefault(); trigger.setPick((n) => Math.min(n + 1, suggestions.length - 1)); return; }
-                  if (e.key === "ArrowUp") { e.preventDefault(); trigger.setPick((n) => Math.max(n - 1, 0)); return; }
-                  if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) { e.preventDefault(); accept(suggestions[trigger.pick]); return; }
+                /* **The list has the keyboard while it is open, and what it
+                   takes does not reach the window.** `⌘⏎` is also this
+                   page's start shortcut, on a `window` listener; stopping
+                   the event here is the only place the answer is reliable,
+                   because by the time it bubbles that far this handler has
+                   already re-rendered the screen under it. React's
+                   `stopPropagation` stops the native event too, and React's
+                   own listener sits below `window`. */
+                if (panel) {
+                  /* **Suspended, not redefined.** `⌘⏎` starts a workspace
+                     and is not the mention key, so while you are picking it
+                     does nothing at all: nothing starts, no newline is
+                     typed, and the list and the highlight stay as they were.
+                     Ahead of the branch below, which would otherwise take it
+                     as a plain Enter. */
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopPropagation(); return; }
+                  if (suggestions.length > 0) {
+                    if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); trigger.setPick((n) => Math.min(n + 1, suggestions.length - 1)); return; }
+                    if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); trigger.setPick((n) => Math.max(n - 1, 0)); return; }
+                    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) { e.preventDefault(); e.stopPropagation(); accept(suggestions[trigger.pick]); return; }
+                  }
+                  /* Leaves the sentence exactly as typed and stays away until
+                     the next trigger. */
+                  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); trigger.dismiss(); return; }
                 }
-                /* Leaves the sentence exactly as typed and stays away until
-                   the next trigger. */
-                if (panel && e.key === "Escape") { e.preventDefault(); trigger.dismiss(); return; }
                 if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
                 // Enter sends; a modifier makes a newline. Cmd/Ctrl+Enter is the
                 // one asked for; Shift+Enter keeps its native newline so it never
