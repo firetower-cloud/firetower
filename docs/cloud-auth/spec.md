@@ -266,6 +266,58 @@ the list with the role you chose.
 
 ---
 
+## 7a. Provisioning — the cloud instance must not ask the setup questions
+
+A gap in the first draft, closed here because it changes a screen.
+
+`Setup.tsx` is the first-boot wizard: it names the organisation, creates the
+first administrator from the temporary password in a file, and is what makes
+`server_id` stop being `None`. It is correct for a self-hoster, who has just
+started a container and is the only person who could answer.
+
+**A cloud tenant must never see it.** By the time their instance exists they
+have already proven an email address and named their organisation on the
+sign-up surface, and asking again — in a different interface, with a password
+from a file they have no shell to read — is the worst first thirty seconds the
+product could offer.
+
+So provisioning seeds what setup would have asked:
+
+| | Self-hosted | Cloud |
+|---|---|---|
+| Organisation name | Typed in `Setup` | Seeded at spin-up |
+| First administrator | Temporary password in a file | Seeded from the proven sign-up address, **already verified** |
+| First credential | The file, then `ReplacePassword` | None. They arrive at the door and sign in by the method policy permits |
+| `server_id` | Set when setup completes | Set at spin-up |
+
+The consequence for the door: a hosted instance boots **already set up**, so
+the first human request lands on sign-in rather than on a wizard. `Setup` is
+reachable only when `server_id` is `None`, which on a hosted instance is never
+true — meaning no new gate is needed, only the seeding.
+
+**The sign-up surface itself is out of scope.** It lives outside this
+repository. The contract between it and an instance is the whole of what this
+specification needs:
+
+> Provisioning is handed a verified email address, an organisation name, and a
+> deployment mode. It returns an instance that is set up, has one administrator
+> with that address marked verified, and has the operator floor applied.
+
+**Acceptance criteria**
+- G1. A hosted instance with seeded provisioning never renders `Setup`.
+- G2. Its first administrator's address is verified without a verification
+  mail — the sign-up surface already proved it, and asking twice is asking
+  twice.
+- G3. That administrator has no password, and that is not an error state
+  (§0.1).
+- G4. A self-hosted instance is unchanged: the wizard, the file, and
+  `ReplacePassword`, exactly as today.
+- G5. Seeding is idempotent. Re-running it against a provisioned instance
+  changes nothing and does not create a second administrator.
+
+**Demo line:** start a container with the provisioning environment set, open
+it, and land on the door signed out rather than on the setup wizard.
+
 ## 8. Testing strategy
 
 - **Unit** — policy evaluation including the floor, challenge lifecycle,
