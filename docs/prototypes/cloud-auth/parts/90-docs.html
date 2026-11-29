@@ -22,6 +22,9 @@
     through screens. All of it went through <code>human-ui-copy</code>. <b>These are lifted verbatim
     into the implementation, including into API error messages</b>, so they are a contract rather
     than a sketch.</p>
+    <p><b>Including the strings no screen carries.</b> A refusal is still customer-facing — it is
+    read in a terminal and under a control — and one with no row here is one nobody approved. QA
+    found six of those shipping. They are at the foot of this page, with what changed and why.</p>
     <p>Three places where a sentence was deliberately kept long, because the fact is load-bearing
     and cutting it is a worse failure than padding: <i>anyone holding this code can take the
     account</i> on the invitation, <i>shortening this does not end sessions that are already
@@ -258,6 +261,85 @@
         <tr><td class="m">m-sso away alt</td><td class="say">Cancel, and email yourself a code</td></tr>
       </tbody>
     </table>
+
+    <h2>API refusals, and the strings no screen carries</h2>
+    <p>These are read in two places that pull in different directions: in a terminal by somebody
+    holding a <code>curl</code>, and under a control by somebody who just clicked. <b>The bar is
+    that one string works in both</b> — which mostly means leading with what is wrong in product
+    terms, and naming the mechanism last, where it helps the reader who can act on it and is
+    skippable for the one who cannot.</p>
+    <p>They carry no <code>data-testid</code> because they are not elements, and
+    <code>check.py</code> skips this table by <code>data-offscreen</code> rather than reporting
+    them missing — a refusal is a string with no screen by construction.</p>
+    <table data-offscreen>
+      <thead><tr><th class="m" style="width:168px">Where</th><th>String</th><th style="width:96px">Status</th></tr></thead>
+      <tbody>
+        <tr><td class="m">POST policy · method not permitted</td>
+          <td class="say">password is not permitted on this deployment. It permits google and password+code. An operator sets that in FIRETOWER_AUTH_METHODS.</td>
+          <td><b>changed</b></td></tr>
+        <tr><td class="m">POST policy · empty policy</td>
+          <td class="say">that would leave nobody a way to sign in, including you. Permit at least one.</td>
+          <td><b>changed</b></td></tr>
+        <tr><td class="m">POST policy · provider not configured</td>
+          <td class="say">google needs a registered Google client. Permit a way that works, or set that up first.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">POST policy · not an administrator</td>
+          <td class="say">only an administrator can change how people sign in</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">Deployment · variable</td>
+          <td class="say">Which ways in this organisation may choose from. Unset permits all of them.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">Sign-in · password menu, <i>Not permitted</i></td>
+          <td class="say">Nobody signs in with a password here.</td>
+          <td>ratified</td></tr>
+      </tbody>
+    </table>
+    <p><b>The two that changed, and why.</b> <i>password is not permitted here</i> named an
+    environment variable at a reader who may have no shell, and gave them nobody to ask; it now
+    says what <i>would</i> work and names the role as well as the variable, so the administrator
+    who cannot act on it knows who can. <i>permit at least one way to sign in</i> gave the remedy
+    without the consequence, and the consequence — <b>you are about to lock yourself out</b> — is
+    the whole reason the refusal exists.</p>
+    <p><b>The list in the first string is the deployment's real values</b>, not those two. It is
+    the <i>what would be right</i> half of the error and it has to be the live set.</p>
+    <p><b>Lower-case method names at the start of a sentence are deliberate.</b> They are the value
+    the caller sent, quoted back — which is what makes the string useful in a terminal — and all
+    four refusals do it the same way.</p>
+    <p><b><i>only an administrator can change how people sign in</i> is ratified on a
+    precedent</b>, not just on taste: <code>api/telemetry.rs:45</code> already ships <i>only an
+    administrator can change what this install reports</i>. Same construction, same position in
+    the sentence. Diverging here would have made one of the two wrong.</p>
+
+    <h2>Mail refusals &mdash; proposed, not verified</h2>
+    <p><b>These are not in this checkout.</b> There is no <code>crates/ft-server/src/api/mail/</code>,
+    no <code>lettre</code> in <code>Cargo.lock</code> and no <code>auth_methods</code> anywhere in
+    <code>crates/</code> — T1 and T2 are on a branch this worktree does not have. So the four below
+    are <b>written from the behaviour the specification defines</b>, in the voice of the four
+    above, rather than lifted from what shipped.</p>
+    <p><b>They need reconciling against the real strings before anybody treats this table as
+    complete.</b> Where the shipped wording already says the same thing, keep the shipped wording;
+    where it differs, these are the proposal.</p>
+    <table data-offscreen>
+      <thead><tr><th class="m" style="width:168px">Where</th><th>String</th><th style="width:96px">Status</th></tr></thead>
+      <tbody>
+        <tr><td class="m">PUT mail · not an administrator</td>
+          <td class="say">only an administrator can change how mail is sent</td>
+          <td class="text-dim">proposed</td></tr>
+        <tr><td class="m">PUT mail · set in the environment</td>
+          <td class="say">this deployment sets its mail path in the environment. Change it there and restart.</td>
+          <td class="text-dim">proposed</td></tr>
+        <tr><td class="m">PUT mail · no public address</td>
+          <td class="say">mail needs a public address first. Every link in every message is built from it.</td>
+          <td class="text-dim">proposed</td></tr>
+        <tr><td class="m">any send · no test has passed</td>
+          <td class="say">mail has not sent successfully yet. Send a test from This Firetower &rarr; Mail.</td>
+          <td class="text-dim">proposed</td></tr>
+      </tbody>
+    </table>
+    <p>The fourth follows the rule the lead recorded while building T1 — <b>mail is available once
+    a test has passed, not once it is configured</b> — so the refusal names the test rather than
+    the configuration. A person told <i>mail is not configured</i> when it plainly is will go and
+    look at the settings, which are fine.</p>
 
     <h2>Strings this feature deliberately leaves alone</h2>
     <p>Each one ships today and reads correctly under the new methods, so changing it would be a

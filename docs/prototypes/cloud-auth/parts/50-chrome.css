@@ -562,3 +562,8 @@ s { text-decoration: none; }
    colour of the sheet they sit on and vanished. The door is unaffected:
    `.first` is `--color-panel`, a step below. */
 .dlg .otp input { background: var(--color-overlay); }
+
+/* The refusal tables carry a third column. Capping the string pulls the status
+   back beside the row it is about — at full width it drifts a reader's eye
+   across 900px of nothing. */
+.doc table[data-offscreen] td:nth-child(2) { max-width: 68ch; }

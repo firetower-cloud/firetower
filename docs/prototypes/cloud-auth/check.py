@@ -7,6 +7,10 @@ table that is on no screen is a table that has stopped being the contract it
 claims to be — which is the failure a hand-written copy table always eventually
 has, and the only way to not have it is to check.
 
+A table marked `data-offscreen` is skipped: an API refusal is a string with no
+screen by construction, so looking for it on one would report every row missing
+and teach the next person to switch the check off. They are counted instead.
+
 Rows that describe rather than quote — "the provider's own text, verbatim" —
 are skipped by the `<i>` they are written in. A row that joins a label to its
 sub-line, or a heading to its body, is split on the join and each half is
@@ -50,7 +54,12 @@ hay = normal(screens)
 hay_attr = H.unescape(screens).replace("\u2019", "'").lower()
 
 JOINS = re.compile(r" · | — | / |: ")
-checked = missing = skipped = 0
+checked = missing = skipped = offscreen = 0
+
+# Drop the off-screen tables before looking for anything.
+for block in re.findall(r"<table data-offscreen>.*?</table>", table, re.S):
+    offscreen += len(re.findall(r'<td class="say">', block))
+    table = table.replace(block, "")
 
 for row in re.finditer(r'<td class="say">(.*?)</td>', table, re.S):
     cell = row.group(1)
@@ -66,5 +75,9 @@ for row in re.finditer(r'<td class="say">(.*?)</td>', table, re.S):
             missing += 1
             print("NOT ON ANY SCREEN:", part)
 
-print(f"{checked} strings checked · {missing} missing · {skipped} rows describe rather than quote")
+print(
+    f"{checked} strings checked · {missing} missing · "
+    f"{skipped} rows describe rather than quote · "
+    f"{offscreen} are API refusals with no screen"
+)
 sys.exit(1 if missing else 0)
