@@ -7573,7 +7573,279 @@ Password: ••••••••••••••••  (you will be asked t
 
 <!-- ═══ Specification ══════════════════════════════════════════════════════ -->
 <section class="view" id="spec" data-title="Specification" data-sub="Written in parallel, folded in here">
-<section id="specification"><!-- SPEC:INSERT --></section>
+<section id="specification">  <div class="lead">
+    <h1>Specification</h1>
+    <p>Written alongside the prototype and reconciled against it before either was shown. Where
+    the two disagreed on <b>experience</b> the prototype won and this was amended; where they
+    disagreed on <b>behaviour or data</b> this won and the prototype was redrawn. One disagreement
+    of each kind occurred, and both are recorded below.</p>
+    <p>Each capability is self-contained and carries its own acceptance criteria and demo line, so
+    the ticket plan at the foot is extraction rather than reinterpretation.</p>
+  </div>
+  <div class="doc">
+
+    <h2>The question, and the answer</h2>
+    <p><b>Should an identity provider's client id live in an environment variable at container
+    launch, or in a setting an administrator edits in the interface?</b> Neither answer is wrong,
+    which is the clue that it is two questions wearing one coat.</p>
+    <p><b>Plumbing</b> wires this installation to the outside world — an SMTP host, an OAuth client
+    secret, the public base URL. It is the <i>operator's</i>: whoever runs the container and
+    registered the application. <b>Policy</b> is what this organisation requires of its people —
+    which methods are permitted, whether email must be verified, how many factors, which domains
+    may join, how long a session lasts. It is the <i>administrator's</i>, and they have no shell
+    and should not need one.</p>
+    <p>So there are <b>three layers and a precedence rule</b>, rather than a choice:</p>
+    <table>
+      <thead><tr><th style="width:210px">Layer</th><th>Holds</th><th style="width:190px">Changed by</th></tr></thead>
+      <tbody>
+        <tr><td><b>Environment</b></td><td class="say">What must exist before the first request is
+          answered: root key, database, bind address, first administrator — and the policy
+          <b>floor</b>.</td><td>Restarting the container</td></tr>
+        <tr><td><b>Database and vault</b></td><td class="say">SMTP settings, OAuth client
+          credentials, sign-in policy. Following <code>api/connectors.rs:946-1027</code>, already
+          shipped for an install-owned client id and secret: the secret goes to the vault and the
+          row exposes only <code>has_secret: bool</code>.</td><td>An administrator, in the
+          interface, with no restart</td></tr>
+        <tr><td><b>Defaults</b></td><td class="say">Everything unset.</td><td>Us</td></tr>
+      </tbody>
+    </table>
+    <p><b>An environment value wins and locks the field.</b> In cloud we pin the plumbing at
+    spin-up and the tenant cannot contradict it; a self-hoster who prefers <code>.env</code> works
+    exactly as today, and one who prefers the interface no longer restarts a container to change an
+    SMTP password.</p>
+    <p>A locked field is shown <b>locked, with the variable named</b> — a deliberate exception to
+    this product's absent-never-greyed convention, on a distinction worth stating because it is
+    easy to get backwards. <b>A capability somebody may not have is absent</b>: a hosted tenant
+    never sees <i>This Firetower</i> at all, and a greyed pane would invite a support question with
+    no answer. <b>A field they own but cannot edit here is shown locked and says why</b>: they are
+    the operator, they set it themselves in the other place, and hiding their own value from them
+    is the confusing outcome.</p>
+
+    <h2>The floor</h2>
+    <p>One binary serves a self-hoster who may run password-only and a cloud tenant who may not.
+    The mechanism is a minimum the operator sets, which the administrator may raise and may not
+    lower. Effective policy is <code>max(floor, stored)</code>, <b>computed server-side on every
+    evaluation and never folded into the stored row</b> — a floor written into the policy would
+    survive a restart that removed it, which is the failure this ordering exists to prevent.</p>
+    <p>And the enforcement is the handler, not the pane. <code>docs/which-surface.md</code> is
+    explicit that the surface rule <i>"is not a security boundary"</i>: a screen that does not draw
+    a control does not stop anybody calling the endpoint.</p>
+
+    <h2>Two blockers found before a line was written</h2>
+    <p>Both are small. Both stop the feature dead if they are met during implementation instead of
+    now.</p>
+    <table>
+      <thead><tr><th style="width:250px">What</th><th>Why it stops everything</th></tr></thead>
+      <tbody>
+        <tr><td><b>An SSO user cannot exist</b></td><td class="say"><code>users.password_hash</code>
+          is <code>NOT NULL</code>, and <code>must_change_password</code> can only be cleared by
+          <code>set_password</code>. A user provisioned from Google has no password and never will,
+          so creating them the ordinary way produces an account that is <b>permanently locked
+          out</b>: the gate demands a password change and the only exit requires knowing a
+          password. The column becomes nullable, and the gate is satisfied by having any usable
+          credential rather than by having set a password.</td></tr>
+        <tr><td><b><code>Policy</code> is an immutable start-up snapshot</b></td><td class="say">It
+          is read from the environment once at <code>lib.rs:153</code>, <i>before the database
+          opens</i>, and <code>/bootstrap</code>'s <code>authModes</code> is a deliberate immutable
+          copy at <code>lib.rs:94-99</code>. Every method configured in the database — which is all
+          of them except <code>password</code>, <code>proxy</code> and <code>open</code> — is
+          therefore invisible to the door. <code>Policy</code> becomes swappable, following the
+          in-house precedent of <code>providers::Connections</code>: <b>replace the whole cached
+          value, never mutate it</b>. This is the most structural change in the feature and nothing
+          else works until it lands.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>How the door learns what to draw</h2>
+    <p><code>Bootstrap</code> at <code>api.rs:199</code> is already the unauthenticated how-do-I-knock
+    endpoint, and its doc comment already names the failure this prevents: <i>"a password form shown
+    to an SSO deployment is a dead end, and a browser round trip demanded of a laptop install is
+    rude."</i> New methods extend <code>auth_modes</code> rather than inventing a parallel channel:
+    <code>password · proxy · open · link · code · google · microsoft</code>.</p>
+    <p>One field is added — <code>deployment</code>, <code>"self-hosted"</code> or
+    <code>"hosted"</code> — which is the product decision <code>organisation.ts:666-688</code>
+    records as outstanding: <i>"how a deployment declares itself hosted is a product decision
+    nobody has taken."</i> <code>deploymentMode()</code> reads it <b>there and nowhere else</b>,
+    which is what that function asks for, so switching the hosted branch on stays a one-function
+    change.</p>
+    <p><b>What bootstrap must never become.</b> It is unauthenticated and reachable by anyone who
+    finds the port. It may say which methods exist; it may never say whether a given address has an
+    account here. Every door response that varies by whether an address is known is a
+    user-enumeration oracle — survivable behind a VPN, not on the internet.</p>
+
+    <h2>Data model</h2>
+    <table>
+      <thead><tr><th style="width:190px">Table</th><th>What it holds</th></tr></thead>
+      <tbody>
+        <tr><td><code>auth_identity</code></td><td class="say">An external account bound to a user.
+          Keyed <code>UNIQUE (provider, subject)</code>. <b>The subject is the identity, not the
+          address</b> — email addresses are reassigned inside companies and <code>sub</code> is
+          not, so keying on the address is how a departing employee's replacement inherits their
+          account.</td></tr>
+        <tr><td><code>auth_challenge</code></td><td class="say">Every single-use emailed credential:
+          magic links, sign-in codes, verification, invitations. One table because the lifecycle is
+          identical — issue, send, expire, consume once — and four would be four places to get
+          single-use enforcement subtly different.</td></tr>
+        <tr><td><code>auth_policy</code></td><td class="say">A singleton row. Permitted methods,
+          verification requirement, minimum factors, allowed domains, session lifetime.</td></tr>
+        <tr><td><code>mail_settings</code>, <code>idp_client</code></td><td class="say">Plumbing,
+          following <code>connectors.rs:946-1027</code> exactly. Secret in the vault; the row
+          answers <code>has_secret</code> and never the secret.</td></tr>
+        <tr><td><code>auth_throttle</code></td><td class="say">Durable attempt counters keyed by
+          account <b>and</b> source address, replacing the in-process map at
+          <code>api/auth.rs:238-274</code>.</td></tr>
+      </tbody>
+    </table>
+    <p><b>A sign-in challenge is one transaction carrying two credentials</b>, not two independent
+    rows: a link token with its own expiry, and a code with its own. Consuming either consumes the
+    transaction. <b>This is what makes the stranded landing page possible</b> — a link opened in a
+    browser that did not start the flow cannot complete it, so that page hands back a code
+    belonging to the <i>same</i> transaction, to be carried to the window that is waiting. Two
+    independent challenges would have nothing to hand back. Their expiries differ, so a link opened
+    at minute seven finds the code already dead and that page issues a fresh one rather than
+    displaying a corpse.</p>
+
+    <h2>The capabilities</h2>
+    <table>
+      <thead><tr><th style="width:52px">&nbsp;</th><th style="width:210px">Capability</th><th>Demo line — what a person runs to see it work</th></tr></thead>
+      <tbody>
+        <tr><td><b>A</b></td><td><b>The mail path</b></td><td class="say">Configure SMTP in
+          <i>This Firetower → Mail</i>, press <i>Send a test</i>, receive it.</td></tr>
+        <tr><td><b>B</b></td><td><b>Verified email, and a throttle that holds</b></td><td class="say">Create
+          a user, follow the link, see verified in People — then restart the container mid-brute-force
+          and watch the throttle hold.</td></tr>
+        <tr><td><b>C</b></td><td><b>Passwordless sign-in</b></td><td class="say">Ask for a code,
+          read the mail, type the digits, be signed in. Use the same code again and be refused.</td></tr>
+        <tr><td><b>D</b></td><td><b>Sign-in policy and the floor</b></td><td class="say">Set
+          <code>FIRETOWER_AUTH_MIN_FACTORS=2</code>, restart, see the single-factor options gone —
+          then <code>curl</code> the endpoint to set one anyway and be refused.</td></tr>
+        <tr><td><b>E</b></td><td><b>SSO with Google and Microsoft</b></td><td class="say">From the
+          desktop app press <i>Continue with Google</i>, finish in the browser, land back in the app
+          signed in.</td></tr>
+        <tr><td><b>F</b></td><td><b>Invitations</b></td><td class="say">Invite a colleague in People,
+          accept from the mail, see them listed with the role you chose.</td></tr>
+        <tr><td><b>G</b></td><td><b>Cloud provisioning</b></td><td class="say">Start a container with
+          the provisioning environment set and land on the door, not on the setup wizard.</td></tr>
+        <tr><td><b>H</b></td><td><b>Second factors and recovery</b></td><td class="say">Sign in to a
+          cloud instance by magic link, land in a restricted session, enrol an authenticator, and
+          watch the rest of the product become reachable.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Three that are less obvious than they look</h2>
+    <p><b>A — the mail path is a subsystem, not a setting.</b> Firetower sends no email at all:
+    no <code>lettre</code>, no SMTP, nothing in <code>Cargo.lock</code> or either client. Three of
+    the four v1 features are downstream of it. <b>One SMTP transport, not a provider
+    abstraction</b> — Resend, Postmark, SES and SendGrid all speak SMTP, so a self-hoster points at
+    their own server and we point at a relay: half the code, one path to test, and the operator
+    keeps the choice. The cost, accepted and written down: no bounce webhooks, so complaints are
+    invisible to the product. And every link is built from a configured public URL and
+    <b>never from a request's <code>Host</code> header</b>, because a link built from a header an
+    attacker chose is a link delivered to an attacker's server.</p>
+    <p><b>E — SSO is mostly already written, and the part that is missing is the part that
+    matters.</b> <code>crates/ft-server/src/connectors.rs</code> is already a spec-compliant OAuth
+    2.1 client: PKCE S256, RFC 8414 discovery including the <code>openid-configuration</code> leaf,
+    dynamic registration, authorize, exchange, refresh, single-use state in a database row with the
+    verifier never leaving the server — and it <b>already special-cases Google</b>. What does not
+    exist anywhere is <b>ID token validation</b>: JWKS, signature, <code>iss</code>,
+    <code>aud</code>, <code>exp</code>, <code>nonce</code>. An OAuth client that does not validate
+    the ID token is not authentication; it is a confused deputy. Account linking matches on
+    <code>(provider, subject)</code> and <b>never on email alone</b>, because an identity provider
+    that lets a user set an unverified address would otherwise be an account-takeover path.</p>
+    <p><b>H — the restricted session is the feature, not a consolation.</b> A cloud organisation's
+    first administrator has no password at all, so their first entry is: magic link → restricted
+    session → enrol a factor → full access. One obvious action, nothing else available, no password
+    ever typed. It was forced by the security ruling and it is the cleanest onboarding the product
+    could have had. Its acceptance criterion is tested by <b>calling the secret, workspace and PTY
+    endpoints directly</b> with a preliminary token — not by checking that the interface hides
+    them.</p>
+
+    <h2>What the security review changed</h2>
+    <p>The scope contract carried this as an assumption: cloud mandates two factors, and the second
+    is a code to the registered mailbox. <b>The review refused it.</b> If password recovery reaches
+    the same mailbox as the code, inbox control hands an attacker both, and rate limits do not
+    restore independence. <i>Two email challenges are one compromised channel.</i></p>
+    <table>
+      <thead><tr><th style="width:230px">&nbsp;</th><th style="width:38%">Was</th><th>Is</th></tr></thead>
+      <tbody>
+        <tr><td><b>Cloud second factor</b></td><td class="say">Emailed code</td><td class="say"><b>TOTP</b>,
+          with WebAuthn preferred and following</td></tr>
+        <tr><td><b>Magic link and code, in cloud</b></td><td class="say">Full sign-in</td><td class="say">Verify
+          an address, or open a <b>restricted preliminary session</b>. Never API, secret, workspace
+          or terminal access</td></tr>
+        <tr><td><b>Self-hosted</b></td><td class="say">Password single-factor permitted</td><td class="say"><b>Unchanged</b>,
+          explicitly retained</td></tr>
+        <tr><td><b>SSO as a factor</b></td><td class="say">Assumed, on the <code>amr</code> claim</td>
+          <td class="say"><b>No.</b> Neither Google's nor Microsoft's ordinary contract gives a
+          dependable assurance signal. SSO establishes identity; a locally enrolled factor gates the
+          session</td></tr>
+        <tr><td><b>The broker handoff</b></td><td class="say">A signed assertion through the
+          browser</td><td class="say">A <b>256-bit single-use opaque code</b> through the browser;
+          the assertion exists only on a back-channel redemption over authenticated TLS</td></tr>
+      </tbody>
+    </table>
+    <p>Two consequences that must not be lost. <b>A password reset changes the password and nothing
+    else</b> — it never clears or bypasses a factor; losing both password and authenticator ends at
+    ten single-use recovery codes, and losing those ends at a governed human process with a delay
+    and an audit trail, not at a support ticket. And <b>possession of a mailbox never enrols a
+    factor</b> on an account that already has one.</p>
+    <p>The broker survived, on one property: <b>an assertion minted for tenant A must fail at
+    tenant B</b> even though both trust the same broker key and the email matches. Stated plainly,
+    because it is the price of a fixed callback: a compromised broker can mint any identity for
+    every tenant that trusts it. Audience checks prevent confusion and replay, not malicious signing
+    by the issuer. What bounds it is that an assertion produces only a preliminary session, and can
+    never reset, recover or link a factor.</p>
+
+    <h2>Testing</h2>
+    <ul>
+      <li><b>Unit</b> — policy evaluation including the floor, challenge lifecycle, throttle keying,
+      and ID-token validation driven as a table over every rejection case.</li>
+      <li><b>Integration against a real database</b> — every acceptance criterion. Mail is captured
+      by an in-process SMTP sink rather than mocked at the call site, so <b>the message that would
+      actually have been delivered is the thing asserted on</b>.</li>
+      <li><b>Client</b> — the door rendered against every combination of <code>auth_modes</code>,
+      including combinations the server cannot currently produce.</li>
+      <li><b>Adversarial, written from the security report</b> — replay, cross-tenant assertion,
+      enumeration by timing, scanner prefetch, revoked-session reuse. These are regression tests for
+      findings, so each one cites the finding it exists for.</li>
+    </ul>
+
+    <h2>The ticket plan</h2>
+    <p>Ten tickets, which is three or four times a single feature lane and was flagged as such
+    before anything was spent. Each cuts schema to interface for one narrow capability; none slices
+    by layer. <b>T2 blocks everything that adds a method</b>, and the schema change in T6 is a
+    prerequisite for T5.</p>
+    <table>
+      <thead><tr><th style="width:46px">&nbsp;</th><th style="width:270px">Ticket</th><th style="width:110px">Blocked by</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td><b>T1</b></td><td>Mail transport, public URL, SMTP configuration</td><td>—</td>
+          <td class="say">Nothing else demos until this lands</td></tr>
+        <tr><td><b>T2</b></td><td>Swappable <code>Policy</code>, bootstrap extension, Sign-in pane,
+          <code>panesFor</code> third tier, the floor</td><td>—</td>
+          <td class="say">The structural one. Start it alongside T1</td></tr>
+        <tr><td><b>T3</b></td><td>Verified email, durable throttle, enumeration-safe responses</td>
+          <td>T1, T2</td><td class="say">Fixes a live defect as a side effect</td></tr>
+        <tr><td><b>T4</b></td><td>Magic link and code, one transaction, landing page both states</td>
+          <td>T1, T2, T3</td><td class="say">Needs real mail-scanner testing before it is called done</td></tr>
+        <tr><td><b>T5</b></td><td>TOTP, recovery codes, restricted session, step-up</td><td>T2, T6 schema</td>
+          <td class="say">Gates cloud launch</td></tr>
+        <tr><td><b>T6</b></td><td>SSO: ID-token validation, linking, JIT provisioning</td><td>T2</td>
+          <td class="say">Carries the nullable-password migration</td></tr>
+        <tr><td><b>T7</b></td><td>Browser round trip on desktop and mobile</td><td>T6</td>
+          <td class="say">Client work on two surfaces; <code>Connect.tsx:483</code> is a dead end today</td></tr>
+        <tr><td><b>T8</b></td><td>Invitations</td><td>T1, T3</td><td class="say">Independent of T4–T7</td></tr>
+        <tr><td><b>T9</b></td><td>Cloud provisioning seeding</td><td>T2</td><td class="say">Small, and it owns first impressions</td></tr>
+        <tr><td><b>T10</b></td><td>The SSO broker</td><td>T6</td><td class="say">Cloud only, and a service of its own</td></tr>
+      </tbody>
+    </table>
+    <p><b>Security remediation is a separate track, not a ticket here.</b> The reviews returned nine
+    platform findings and a confirmed cross-user event leak, and their verdict is that <b>public
+    exposure is blocked</b> pending authentication abuse controls, outbound network restrictions,
+    session transport and revocation fixes, independent MFA, and enforced worker isolation. Only
+    the fourth of those belongs to this feature.</p>
+
+  </div>
+</section>
 </section>
 
   </div>
