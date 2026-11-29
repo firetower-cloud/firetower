@@ -194,6 +194,10 @@ async fn an_environment_value_locks_the_field_and_the_api_names_the_variable() {
     // Shown, with the values the container was started with, rather than
     // hidden — and the password still only ever says that there is one.
     assert!(read.available);
+    // **Relied on with no test having run**, and saying so. A gate here would
+    // boot a hosted instance with the code method unavailable and nobody
+    // inside the product who could ever discharge it.
+    assert_eq!(read.proven_by, Some(Proof::Environment));
     assert_eq!(read.host.as_deref(), Some("smtp.postmarkapp.com"));
     assert_eq!(read.port, Some(465));
     assert_eq!(read.security, Security::Tls);
@@ -546,7 +550,7 @@ async fn a_saved_relay_becomes_offerable_only_once_a_test_gets_through() {
     .unwrap();
     // Everything filled in, and nothing relying on it yet.
     assert_eq!(saved.host.as_deref(), Some("127.0.0.1"));
-    assert!(!saved.proven);
+    assert_eq!(saved.proven_by, None);
     assert!(!saved.available);
 
     let _sent = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
@@ -556,7 +560,9 @@ async fn a_saved_relay_becomes_offerable_only_once_a_test_gets_through() {
     let read = mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap();
-    assert!(read.proven);
+    // And it says *why*, which is what makes the state legible rather than
+    // silently true.
+    assert_eq!(read.proven_by, Some(Proof::Test));
     assert!(read.available);
 }
 
@@ -583,7 +589,7 @@ async fn a_refused_test_leaves_the_relay_unproven() {
     let read = mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap();
-    assert!(!read.proven);
+    assert_eq!(read.proven_by, None);
     assert!(!read.available);
 }
 
@@ -602,11 +608,12 @@ async fn changing_a_setting_through_the_route_clears_the_proof() {
     let _sent = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
             .await
             .unwrap()
-            .proven
+            .proven_by,
+        Some(Proof::Test)
     );
 
     let edited = set_mail_settings(
@@ -619,7 +626,10 @@ async fn changing_a_setting_through_the_route_clears_the_proof() {
     )
     .await
     .unwrap();
-    assert!(!edited.proven, "a changed From address kept the proof");
+    assert_eq!(
+        edited.proven_by, None,
+        "a changed From address kept the proof"
+    );
     assert!(!edited.available);
 }
 

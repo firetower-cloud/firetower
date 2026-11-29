@@ -14932,7 +14932,6 @@
         "description": "How this Firetower sends email, as the pane draws it.",
         "required": [
           "available",
-          "proven",
           "security",
           "hasSecret",
           "locked"
@@ -14974,9 +14973,16 @@
             "format": "int32",
             "minimum": 0
           },
-          "proven": {
-            "type": "boolean",
-            "description": "Whether a message has got through with these settings.\n\nCleared by any change to them, because a send that worked against the\nold host says nothing about the new one. True without a test on a\ndeployment whose relay comes from the environment — see `mail::proven`\nfor why gating that case would cause the harm the gate prevents.\n\n**Enablement, not health.** It does not claim the next message will\narrive, and nothing monitors or revalidates it."
+          "provenBy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Proof",
+                "description": "Why mail may be relied on here, when it may.\n\n`test` is a message that got through, recorded when it did and cleared\nby any change to the settings — a send that worked against the old host\nsays nothing about the new one. `environment` is a relay the container\nwas started with, which is not gated on a test at all: see\n`mail::proven` for why gating it would cause the harm the gate prevents.\n\n`null` is a deployment where nothing has been proven, which includes one\nconfigured a moment ago and one whose settings were just edited.\n\n**Enablement, not health.** It does not claim the next message will\narrive, and nothing monitors or revalidates it."
+              }
+            ]
           },
           "publicUrl": {
             "type": [
@@ -17322,6 +17328,14 @@
             "description": "The file."
           }
         }
+      },
+      "Proof": {
+        "type": "string",
+        "description": "Why this Firetower's relay may be relied on.\n\n**Derived rather than stored**, and that is the cheaper and the more honest\nshape. `proven_at` already records *when a test passed*, so a column beside\nit could only ever hold one value; the environment case has no row to write\nto at all, and inventing one at start-up would file configuration as stored\nstate. So the reason is computed from the two things that decide it.",
+        "enum": [
+          "test",
+          "environment"
+        ]
       },
       "Proposal": {
         "type": "object",

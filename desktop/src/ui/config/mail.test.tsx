@@ -41,18 +41,19 @@ const me = {
 
 const nothing: MailSettings = {
   available: false,
-  proven: false,
+  provenBy: null,
   hasSecret: false,
   security: "starttls",
   locked: [],
 };
 
-/* A relay somebody has configured *and* tested. `proven` is the server's
-   record that a message got through; the pane draws no control that depends on
-   it, so it is here for completeness rather than asserted on. */
+/* A relay somebody has configured *and* tested. `provenBy` is why the server
+   will rely on it — `test` here, `environment` on a deployment configured by
+   its container. The pane draws no control that depends on it, so it is here
+   for completeness rather than asserted on. */
 const configured: MailSettings = {
   available: true,
-  proven: true,
+  provenBy: "test",
   host: "smtp.postmarkapp.com",
   port: 587,
   security: "starttls",
@@ -66,6 +67,7 @@ const configured: MailSettings = {
 /** The same deployment, with its mail path set where the container starts. */
 const fromTheEnvironment: MailSettings = {
   ...configured,
+  provenBy: "environment",
   locked: [
     { field: "host", by: "FIRETOWER_SMTP_URL" },
     { field: "port", by: "FIRETOWER_SMTP_URL" },

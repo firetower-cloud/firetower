@@ -656,6 +656,7 @@ async fn credential_on(
         crate::roles::import::ProfileDrop,
         crate::roles::import::ImportPlan,
         crate::mail::Security,
+        crate::mail::Proof,
         crate::mail::Field,
         crate::mail::Locked,
         crate::db::Bucket,

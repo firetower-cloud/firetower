@@ -507,7 +507,24 @@ pub async fn mark_proven(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-/// Whether the relay has been proven, or does not have to be.
+/// Why this Firetower's relay may be relied on.
+///
+/// **Derived rather than stored**, and that is the cheaper and the more honest
+/// shape. `proven_at` already records *when a test passed*, so a column beside
+/// it could only ever hold one value; the environment case has no row to write
+/// to at all, and inventing one at start-up would file configuration as stored
+/// state. So the reason is computed from the two things that decide it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Proof {
+    /// A message got through, and the pane recorded it.
+    Test,
+    /// The deployment's environment names the relay, and the operator who set
+    /// the variable is making the claim.
+    Environment,
+}
+
+/// Whether the relay has been proven, and by what.
 ///
 /// **Two cases, and the asymmetry is the whole of the design.**
 ///
@@ -521,18 +538,29 @@ pub async fn mark_proven(pool: &PgPool) -> Result<()> {
 /// would cause the very harm the gate exists to prevent. A hosted instance is
 /// configured by the variables its container was started with, by an operator
 /// who never sees this pane — so a gate there would mean booting with the code
-/// method unavailable and **no way to enable it from inside the product**.
-/// That is a guaranteed lockout in place of a possible one. The operator who
-/// set the variable has a shell, a log and a restart; the administrator who
-/// typed into a form has a button.
+/// method unavailable and **nobody inside the product who could ever discharge
+/// it**. That is a guaranteed lockout in place of a possible one.
+///
+/// The principle underneath, because it generalises: **a gate is only worth
+/// adding where somebody is present who can discharge it.** The test-send gate
+/// works in the pane precisely because an administrator is already sitting
+/// there with a button. There is no equivalent in the environment path, so a
+/// gate there becomes a trap. An operator setting a variable is making a
+/// deliberate claim and owns the consequence.
+///
+/// > The residual risk is accepted and operational rather than coded: wrong
+/// > SMTP in a hosted deployment's own provisioning produces the lockout this
+/// > gate exists to prevent, moved from the customer to whoever provisions. The
+/// > answer is verifying the relay centrally before instances are spun against
+/// > it, not a start-up probe here.
 ///
 /// **This function is the one place that decision lives.** Making the gate
 /// unconditional is deleting the first branch.
-pub fn proven(stored: &Stored, env: &Env) -> bool {
+pub fn proven(stored: &Stored, env: &Env) -> Option<Proof> {
     if env.smtp_url.is_some() {
-        return true;
+        return Some(Proof::Environment);
     }
-    stored.proven_at.is_some()
+    stored.proven_at.map(|_| Proof::Test)
 }
 
 /// Everything a send needs, or `None` because this Firetower cannot send.
@@ -615,7 +643,7 @@ pub async fn available(pool: &PgPool, vault: &Vault, env: &Env) -> Result<bool> 
     if configured(pool, vault, env).await?.is_none() {
         return Ok(false);
     }
-    Ok(proven(&read(pool).await?, env))
+    Ok(proven(&read(pool).await?, env).is_some())
 }
 
 /// Hand one message to the relay.

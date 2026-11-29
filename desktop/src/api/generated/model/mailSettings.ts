@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0
  */
 import type { Locked } from './locked.ts';
+import type { Proof } from './proof.ts';
 import type { Security } from './security.ts';
 
 /**
@@ -54,18 +55,7 @@ export interface MailSettings {
      * @nullable
      */
   port?: number | null;
-  /**
-     * Whether a message has got through with these settings.
-     *
-     * Cleared by any change to them, because a send that worked against the
-     * old host says nothing about the new one. True without a test on a
-     * deployment whose relay comes from the environment — see `mail::proven`
-     * for why gating that case would cause the harm the gate prevents.
-     *
-     * **Enablement, not health.** It does not claim the next message will
-     * arrive, and nothing monitors or revalidates it.
-     */
-  proven: boolean;
+  provenBy?: null | Proof;
   /**
      * The address every link in every message is built from.
      * @nullable

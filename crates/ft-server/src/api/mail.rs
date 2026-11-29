@@ -29,7 +29,7 @@
 
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
-use crate::mail::{self, copy, Field, Locked, Security};
+use crate::mail::{self, copy, Field, Locked, Proof, Security};
 use crate::AppState;
 use axum::{extract::State, Extension, Json};
 use lettre::message::Mailbox;
@@ -75,16 +75,20 @@ pub struct MailSettings {
     /// whose sign-in needs an emailed code is every account locked out at
     /// once. `proven` below is that half of the answer on its own.
     pub available: bool,
-    /// Whether a message has got through with these settings.
+    /// Why mail may be relied on here, when it may.
     ///
-    /// Cleared by any change to them, because a send that worked against the
-    /// old host says nothing about the new one. True without a test on a
-    /// deployment whose relay comes from the environment — see `mail::proven`
-    /// for why gating that case would cause the harm the gate prevents.
+    /// `test` is a message that got through, recorded when it did and cleared
+    /// by any change to the settings — a send that worked against the old host
+    /// says nothing about the new one. `environment` is a relay the container
+    /// was started with, which is not gated on a test at all: see
+    /// `mail::proven` for why gating it would cause the harm the gate prevents.
+    ///
+    /// `null` is a deployment where nothing has been proven, which includes one
+    /// configured a moment ago and one whose settings were just edited.
     ///
     /// **Enablement, not health.** It does not claim the next message will
     /// arrive, and nothing monitors or revalidates it.
-    pub proven: bool,
+    pub proven_by: Option<Proof>,
     pub host: Option<String>,
     pub port: Option<u16>,
     pub security: Security,
@@ -407,7 +411,7 @@ async fn view(state: &AppState) -> ApiResult<MailSettings> {
 
     Ok(MailSettings {
         available: mail::available(state.db.pool(), &state.vault, env).await?,
-        proven: mail::proven(&stored, env),
+        proven_by: mail::proven(&stored, env),
         host: relay
             .as_ref()
             .and_then(|r| r.as_ref().ok())
