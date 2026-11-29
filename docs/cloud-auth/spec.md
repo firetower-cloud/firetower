@@ -204,8 +204,8 @@ infeasible to walk.
 - C3. Requesting a code for an address that is not registered produces the same
   screen, the same body and the same timing as one that is.
 - C4. Issuing a second code invalidates the first.
-- C5. The invitation link and the address-change link are not consumed by a
-  `GET`, and may be completed from any browser.
+- C5. The address-change link — the only tokenised link left in the product —
+  is not consumed by a `GET`, and may be completed from any browser.
 
 **Demo line:** on the door, type an address, read the mail, type eight digits,
 be signed in; use the same code again and be refused.
@@ -240,7 +240,27 @@ removing the allowlist from the environment removes it from behaviour.
   `set_telemetry_settings` are `admin` — so this closes a gap between the two
   rather than inventing a rule.
 
-**Prerequisite.** `styles.css` has a collision that breaks the door's progress
+**Prerequisites in `styles.css`, all found by prototyping and all
+pre-existing.** Four, and none of them is this feature's fault:
+
+- **`.steps` collides.** `:3110` `.first .steps` is a row setting no axis,
+  `:5654` `.steps` is `Updates.tsx`'s column, and the later wins — so the
+  door's progress rules compute to 3px by 0px.
+- **`.first .card`'s `max-width: 100%` is inert.** `.first` is a grid whose
+  implicit column is `minmax(auto, max-content)`, and the card's `420px` *is*
+  its max-content — so the track grows to 420, the max-width resolves to 420,
+  and at a 390 viewport the card lays out 420 wide inside a 354 box and is
+  silently clipped. One line: `.first { grid-template-columns: minmax(0, auto) }`.
+- **A control on a lifted surface needs `--color-overlay`.** The step-up's
+  code cells are `--color-raise` and so is `.dlg`, so they are exactly the
+  colour of the sheet they sit on and disappear. `.lift .pk` and `.pop .pk`
+  already solve this; the code field needs the same rule.
+- **`.lsec > .note` is a direct-child selector**, and notes inside a
+  `[data-of]` switching wrapper lose the 72ch cap and run the full width.
+  `.lsec .note` is the better rule.
+
+The first of these blocks the door's progress indicator. (Original note:)
+`styles.css` has a collision that breaks the door's progress
 rules: `:3110` `.first .steps` is a row setting no axis, `:5654` `.steps` is
 `Updates.tsx`'s column, and the later wins — so the rules compute to 3px by
 0px. Found while prototyping. It is a pre-existing defect rather than part of
@@ -303,25 +323,34 @@ in the browser, land back in the app signed in.
 
 ---
 
-## 7. Capability F — invitations
+## 7. Capability F — invitations, as a code
 
-Replaces the temporary-password handoff with an emailed invitation, on
-deployments that have mail. An `auth_challenge` of kind `invite`, carrying the
-role chosen at invitation. Where there is no mail, today's behaviour stays.
+**An invitation is eight digits, not a link.** Confirmed at gate review: the
+rule *no link ever signs anybody in* applies here too, and an invitation that
+creates an account is as much a way in as a sign-in.
+
+So the invitation email carries a code and a plain, untokenised address of the
+instance. The invited person goes to the ordinary door, types the address they
+were invited at and the code, and **that is the acceptance** — there is no
+separate accept screen, no tokenised link to forward, and redeeming the code
+*is* the proof of the address.
+
+The `auth_challenge` of kind `invite` binds tenant, inviter, intended address
+and the role chosen at invitation.
 
 **Acceptance criteria**
-- F1. An invitation delivers, and accepting it creates the user with the role
-  chosen. Redeeming the code **is** the proof of the address — there is no
-  verification step afterwards.
-- F2. Expired and revoked invitations say which, and do not create a user.
-- F3. An invitation cannot be redeemed twice, nor by a different address.
-- F4. On a deployment with no mail, the temporary-password handoff is still
+- F1. The invitation delivers, and redeeming it at the door creates the user
+  with the role chosen and the address already proven.
+- F2. Expired and withdrawn invitations say which, and create no user. Both
+  are states on the ordinary door rather than a screen of their own.
+- F3. An invitation cannot be redeemed twice, nor against a different address.
+- F4. Changing the role or withdrawing the invitation invalidates the code.
+- F5. On a deployment with no mail, the temporary-password handoff is still
   offered and still works.
 
-**Demo line:** invite a colleague in People, accept from the mail, see them in
-the list with the role you chose.
-
----
+**Demo line:** invite a colleague in People, read the code from the mail, type
+their address and the code at the door, and watch the account exist with the
+role you chose.
 
 ## 7a. Provisioning — the cloud instance must not ask the setup questions
 
