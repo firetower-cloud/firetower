@@ -498,7 +498,7 @@ async fn a_configured_relay_is_not_relied_on_until_a_send_gets_through() {
     )
     .await
     .unwrap();
-    mark_proven(db.pool()).await.unwrap();
+    mark_proven(db.pool(), &Env::default()).await.unwrap();
 
     assert!(available(db.pool(), &vault, &Env::default()).await.unwrap());
     assert!(read(db.pool()).await.unwrap().proven_at.is_some());
@@ -519,7 +519,7 @@ async fn editing_the_settings_clears_the_proof_and_a_no_op_save_does_not() {
     write(db.pool(), &vault, &settings, Some("hunter2"), "admin")
         .await
         .unwrap();
-    mark_proven(db.pool()).await.unwrap();
+    mark_proven(db.pool(), &Env::default()).await.unwrap();
     assert!(available(db.pool(), &vault, &Env::default()).await.unwrap());
 
     // The same values again, and no password. Nothing changed, so the proof
@@ -600,7 +600,7 @@ async fn editing_the_settings_clears_the_proof_and_a_no_op_save_does_not() {
         write(db.pool(), &vault, &settings, Some("hunter2"), "admin")
             .await
             .unwrap();
-        mark_proven(db.pool()).await.unwrap();
+        mark_proven(db.pool(), &Env::default()).await.unwrap();
 
         write(db.pool(), &vault, written, *secret, "admin")
             .await
@@ -611,6 +611,44 @@ async fn editing_the_settings_clears_the_proof_and_a_no_op_save_does_not() {
             "{why} left the proof standing"
         );
     }
+}
+
+/// A test send against the environment's relay files no proof on the stored row.
+///
+/// The send went through the environment's relay, so stamping the row would be
+/// filing a proof against settings that were never tested — and the day the
+/// variable came out of the container that row would read as proven on the
+/// strength of somebody else's relay.
+#[tokio::test]
+async fn proving_the_environments_relay_does_not_stamp_the_stored_row() {
+    let (db, vault) = stored().await;
+    let sink = Sink::open().await;
+    write(db.pool(), &vault, &written_for(&sink), None, "admin")
+        .await
+        .unwrap();
+
+    let env = Env {
+        smtp_url: Some("smtps://relay:envpass@smtp.postmarkapp.com:465".into()),
+        ..Default::default()
+    };
+    mark_proven(db.pool(), &env).await.unwrap();
+
+    assert_eq!(
+        read(db.pool()).await.unwrap().proven_at,
+        None,
+        "the stored row was stamped by a test of the environment's relay"
+    );
+    // The environment's own answer is unaffected: it never needed the row.
+    assert_eq!(
+        proven(&read(db.pool()).await.unwrap(), &env),
+        Some(Proof::Environment)
+    );
+    // And with the variable gone, the row is honest about never having been
+    // tested.
+    assert_eq!(
+        proven(&read(db.pool()).await.unwrap(), &Env::default()),
+        None
+    );
 }
 
 /// **The environment's relay is not gated, and gating it would cause the harm

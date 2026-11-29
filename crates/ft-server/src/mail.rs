@@ -510,9 +510,17 @@ pub async fn write(
 /// Called after a successful test send, and after nothing else. Enablement
 /// rather than health: see the migration for what this does not claim.
 ///
-/// A deployment whose relay is the environment's has no row to write to and
-/// needs none — [`proven`] does not ask it about one.
-pub async fn mark_proven(pool: &PgPool) -> Result<()> {
+/// **Nothing is recorded when the environment names the relay**, and that is
+/// not an optimisation. The send went through the environment's relay, so
+/// stamping the stored row would be filing a proof against settings that were
+/// never tested — and if the variable later came out of the container, that
+/// row would read as proven on the strength of somebody else's relay. The
+/// environment case needs no record anyway: [`proven`] answers it from the
+/// variable.
+pub async fn mark_proven(pool: &PgPool, env: &Env) -> Result<()> {
+    if env.smtp_url.is_some() {
+        return Ok(());
+    }
     sqlx::query("UPDATE mail_settings SET proven_at = now() WHERE singleton")
         .execute(pool)
         .await

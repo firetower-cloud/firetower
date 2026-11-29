@@ -370,7 +370,7 @@ pub async fn send_test_mail(
             //
             // Failure here is not the caller's: the message was delivered, and
             // saying it was not would be the lie in the other direction.
-            if let Err(e) = mail::mark_proven(state.db.pool()).await {
+            if let Err(e) = mail::mark_proven(state.db.pool(), &state.mail).await {
                 tracing::warn!("a test message got through, but recording it failed: {e:#}");
             }
             tracing::info!(by = %me.map(|u| u.username.as_str()).unwrap_or("nobody"), "sent a test message");
