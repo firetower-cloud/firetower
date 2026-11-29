@@ -180,166 +180,55 @@ or not.
 
 ---
 
-## 4. The cloud SSO broker — accepted, with a changed handoff
+## 4. No broker
 
-One Google OAuth application cannot enumerate a redirect URI per tenant, and
-registering an application per tenant is not operable. A central broker at one
-fixed callback host is therefore the design, and the security review
-**accepted it** — with one substantive change to how the handoff works.
+An earlier draft had a central broker: one Google application we own, a fixed
+callback host, and a short-lived signed assertion handed to each tenant
+instance. It existed to solve one problem — a single OAuth application cannot
+list a redirect URI for every tenant hostname.
 
-**The assertion does not travel through the browser.** An earlier draft had the
-broker hand the instance a signed assertion by redirect. Instead:
+**Dropped at gate review, and the problem went with it.** Each customer
+registers their own Google client, in the interface, exactly as a self-hoster
+does. There is no shared application, so there is nothing to broker.
 
-1. The tenant instance opens a **five-minute login transaction** — a 256-bit
-   nonce, browser binding, a PKCE-like redemption challenge, the expected
-   provider, its own immutable tenant and instance identity, and its registered
-   callback — and registers it at the broker with a tenant-specific credential.
-2. The broker completes the IdP exchange and returns, through the browser, a
-   **256-bit single-use opaque code** and nothing else.
-3. The instance redeems that code **back-channel, over authenticated TLS**,
-   presenting its own credential and the redemption verifier. Only then does
-   the assertion exist, and only on that channel.
+What that removes is the most intricate and highest-blast-radius component in
+the design: assertion binding, audience confusion between tenants, key
+rotation and overlap, replay windows, an emergency kill switch — and a service
+that, if compromised, could mint any identity for every tenant trusting it.
 
-The browser carries a reference, never a credential. Short expiry is not
-replay protection on its own.
+What it costs is that a customer who wants Google spends ten minutes in the
+Google Cloud Console. **They are never blocked by it**, because password and
+code work from the first minute; Google is an upgrade rather than a
+prerequisite.
 
-**The assertion binds** a dedicated type (`ft-sso-login+jwt`) and version, a
-fixed broker issuer, **exactly one tenant-specific audience**, the immutable
-tenant and instance ids, the provider issuer and stable subject, the
-transaction id and nonce, the exact registered callback, the redemption
-challenge, `iat`/`nbf`/`exp`, a unique `jti`, and the assurance actually
-established. Email is an attribute, never an instruction to link or grant.
-
-**The instance verifies** signature against its configured key source with an
-explicit algorithm allowlist — rejecting `none`, algorithm confusion and
-token-supplied `jku`/`x5u` — then the exact issuer, a **single exact local
-audience**, and its own tenant and instance ids compared against *local
-configuration rather than anything the caller supplied*. The property that
-matters: **an assertion minted for tenant A must fail at tenant B even though
-both trust the same broker key and the email matches.** Then timing, the
-pending local transaction, and atomic single consumption of code, transaction
-and `jti` in durable storage.
-
-Lifetimes: **assertion and code 60 seconds**, pending transaction **five
-minutes**, clock skew **30 seconds maximum**.
-
-**And the part worth saying plainly:** a compromised broker can mint any
-identity for every tenant that trusts it. Audience checks prevent confusion and
-replay; they do not prevent malicious signing by the issuer. That is the price
-of a fixed callback, it is accepted deliberately, and what bounds it is that an
-assertion produces only a *preliminary* session — local MFA still has to
-complete, and an assertion can never reset, recover or link a factor.
-
-Self-hosters are unaffected. They point their instance straight at Google with
-their own client and the broker is not in the path.
+**It is deferred, not dodged.** The day we offer a Google client of our own,
+the redirect-URI problem returns and a broker is the answer to it. Worth
+knowing before anybody promises one-click Google on a sales call.
 
 ---
 
-## 5. Two factors, asked for and then not
+## 5. What the sign-in sequence actually is
 
-The scope contract carried this as assumption 1: cloud mandates two factors,
-with a code to the registered mailbox as the second. The security review
-**refused it** — if password recovery reaches the same mailbox as the code,
-inbox control hands an attacker both, and *two email challenges are one
-compromised channel*. It recommended TOTP, preferring WebAuthn.
+The requirement moved twice and the final reading is narrow enough to be worth
+stating on its own line:
 
-**At gate review the requirement turned out to be something else.** What was
-asked for was never MFA. It was a **trusted channel**: cloud sign-in should go
-through an emailed code or Google, rather than a password that can be guessed,
-reused, or found in a breach list. Single factor — but a verified one, and not
-one the user chooses badly.
+> **Cloud: username and password, then an emailed code. Or Google.**
+> **Self-hosted: password alone, unchanged.**
 
-So the design lands somewhere neither draft expected, and simpler than both:
+The code is a **second step in one sequence**, not an alternative method. An
+earlier draft read the requirement as *code or Google* and removed passwords
+from cloud; that was wrong.
 
-| | |
-|---|---|
-| **Cloud** | An emailed code, or Google. **No passwords at all** — so no password reset, and no replace-password screen |
-| **Self-hosted** | Unchanged. Password works; a code once SMTP is configured; Google once a client is configured |
-| **Magic links** | **Not a way in.** A link verifies an address or accepts an invitation; it never creates a session |
-| **TOTP, recovery codes, restricted sessions** | Not built |
-| **Microsoft** | Not in v1 |
+What was never asked for, and is not built: authenticator apps, TOTP,
+recovery codes, WebAuthn. The security review recommended them and the
+recommendation is recorded as declined, with reasoning, in the specification.
 
-**What dropping the magic link bought.** A link creates a session, so it had to
-be completed by the browser that asked for it — which meant a landing page
-with two states, a cross-browser code handoff, and a defence against mail
-scanners that render pages and submit forms. All of that was the single most
-intricate part of the design and none of it is needed now. A code is typed
-into the window that is already waiting.
+**What this buys and what it does not.** It defeats credential stuffing,
+reused passwords and every breach-list attack — which is nearly all real
+attack traffic. It does not defeat somebody who controls the mailbox, because
+password recovery goes there too. The cheap mitigation ships: a reset changes
+the password only, so an intercepted reset email still faces the code step.
 
-**What is being accepted, stated plainly:** in cloud, *the mailbox is the
-account*. Anyone controlling a user's email can sign in as them, and Firetower
-holds model-provider credentials and terminal access. This is a decision taken
-with the review's recommendation in hand, not an oversight — and it is
-recorded in the specification as an accepted risk rather than buried.
-
-What offsets it ships rather than being optional: step-up re-authentication
-before a secret is revealed or exported, the durable throttle, enumeration-safe
-responses, and recommending Google in the interface rather than merely
-offering it, since a customer whose Google accounts already carry MFA inherits
-it for free.
-
-**WebAuthn is the upgrade that closes this**, and nothing here makes it harder
-later: no factor model is being built, so adding one is additive rather than a
-migration.
-
----
-
-## 6. Two features called "Google sign-in", and only one is in v1
-
-Raised at gate review: should a cloud tenant ever supply a Google client id and
-secret? **No — and the confusion is worth naming, because two different
-features share a name and they have opposite answers.**
-
-**(1) Sign in with Google, as an identity convenience.** Somebody has a Google
-account; we use it to prove who they are. The consent screen says *Firetower*.
-Zero configuration — a tenant clicks a button that was always there. This is
-v1.
-
-**(2) Bind my company's Google Workspace as the identity provider.** An
-enterprise control: Acme wants every Firetower access governed by Acme's own
-tenant, their own app registration, their own conditional-access policy, their
-own audit trail. This **requires** per-tenant configuration, because the whole
-point is that it is their registration and not ours. This is the same feature
-as bring-your-own-OIDC, and it is out of v1.
-
-Conflating them is what makes the question look hard. Firetower wants (1).
-
-### What comparable products do, and why they differ
-
-| | Hosted | Self-hosted |
-|---|---|---|
-| **Windmill** | Sign up with Google, GitHub, GitLab or Microsoft. No configuration | Instance settings → Authentication → SSO: toggle Google, enter client id and secret |
-| **Supabase** | **Bring your own** client id and secret, even hosted | Same |
-| **Grafana** | Org settings hold a client id and secret | `grafana.ini`, `[auth.google]` |
-
-**Windmill is the precedent, and it is the same split proposed here.**
-
-**Supabase looks like a counterexample and is not.** Its sign-in is for *your
-application's end users*, so the Google consent screen has to say *Acme Todo
-App* and not *Supabase*. Bring-your-own is forced by whose brand is on the
-door — nothing to do with hosting. Firetower's position is the opposite: the
-people signing in are the customer's employees signing into **Firetower**, so
-a consent screen saying Firetower is correct rather than a compromise.
-
-**Grafana Cloud also looks like one, and is feature (2).** Its org-level OAuth
-settings bind *the customer's* identity provider. Grafana's own
-`grafana.com` account sign-in offers Google directly, with nothing to
-configure — which is feature (1), and matches this.
-
-### Three operational consequences, none of them engineering
-
-Worth knowing now rather than from the first customer who hits one.
-
-1. **A Google Workspace administrator can block third-party apps.** If Acme
-   allowlists OAuth applications, *Sign in with Google* against our client is
-   refused for every Acme user. **The fix is not bring-your-own** — it is
-   publishing our client id so their administrator can allowlist it. A
-   documentation and support answer, not a feature.
-2. **One shared client secret is a fleet-wide blast radius.** If it leaks,
-   every tenant's Google sign-in is affected at once. This is the same risk
-   the broker already carries and is bounded the same way.
-3. **The consent screen needs verifying before launch.** Scopes are only
-   `openid email profile`, so no sensitive-scope review — but an unverified
-   application shows a warning screen to external users, and clearing it is a
-   form and a wait rather than code. **A launch dependency with a lead time**,
-   and the kind of thing that is discovered two days before a date.
+**WebAuthn is the upgrade that closes the remaining gap**, and nothing here
+makes it harder later: no factor model is being built, so adding one is
+additive rather than a migration.

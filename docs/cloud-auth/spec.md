@@ -175,18 +175,23 @@ behind it.
 watch the throttle hold; then sign in normally from another address while that
 run is still going.
 
-## 4. Capability C — sign in with an emailed code
+## 4. Capability C — password, then a code
 
-The only passwordless method. **Magic links are not a way in.**
+**The cloud sign-in sequence is username and password, *then* an emailed
+code.** Both, in order. Google is the alternative single-step path.
 
-> **No link ever signs anybody in.** A link verifies an address or accepts an
-> invitation. Signing in is always a code, or Google.
+Corrected at gate review: an earlier draft read the requirement as *code or
+Google* and removed passwords from cloud entirely. The requirement is
+*(password + code)* or *(Google)*. The code is a **second step in one
+sequence**, not a sign-in method of its own.
 
-Dropping the link removes the hardest problem in the earlier design. A link
-creates a session, so it had to be completed by the browser that asked for it
-— which meant a landing page with two states, a cross-browser handoff, and a
-defence against mail scanners that render pages and submit forms. A code has
-none of that: it is typed into the window that is already waiting.
+| | |
+|---|---|
+| **Cloud** | Password, then code. Or Google |
+| **Self-hosted** | Password alone, unchanged. The code is available once SMTP is configured and the administrator turns it on |
+
+> **No link ever signs anybody in.** A link accepts an invitation or confirms
+> an address change. Signing in is always password-and-code, or Google.
 
 | | |
 |---|---|
@@ -194,21 +199,27 @@ none of that: it is typed into the window that is already waiting.
 | Resend | 1/minute and 5/hour per account, 20/hour per source address |
 | Reissue | A new code invalidates the previous one for that purpose |
 
-Eight digits rather than six so that a five-guess budget still leaves the space
-infeasible to walk.
+**The reset path must not skip the code.** Password recovery also reaches the
+mailbox, so if a reset let somebody straight in, the second step would buy
+nothing. A reset changes the password; signing in afterwards still requires a
+code.
 
 **Acceptance criteria**
-- C1. A code signs in once; reusing it is refused and says why.
-- C2. A wrong code counts an attempt; the fifth destroys the challenge and asks
-  for another.
-- C3. Requesting a code for an address that is not registered produces the same
-  screen, the same body and the same timing as one that is.
-- C4. Issuing a second code invalidates the first.
-- C5. The address-change link — the only tokenised link left in the product —
-  is not consumed by a `GET`, and may be completed from any browser.
+- C1. A correct password alone does not sign in on a deployment requiring the
+  code. It advances to the code step and nothing more.
+- C2. A code signs in once; reusing it is refused and says why.
+- C3. A wrong code counts an attempt; the fifth destroys the challenge and
+  asks for another. The password step is not re-run.
+- C4. A wrong password and an unknown username produce the same response, the
+  same body and the same timing.
+- C5. Issuing a second code invalidates the first.
+- C6. A password reset changes the password only. The next sign-in still
+  requires a code.
+- C7. Abandoning the sequence at the code step leaves no usable session —
+  tested by calling an ordinary endpoint with whatever the first step returned.
 
-**Demo line:** on the door, type an address, read the mail, type eight digits,
-be signed in; use the same code again and be refused.
+**Demo line:** sign in with username and password, read the mail, type eight
+digits, be signed in; use the same code again and be refused.
 
 ## 5. Capability D — sign-in policy and the floor
 
@@ -219,15 +230,16 @@ records as outstanding, read in `deploymentMode()` **and nowhere else**.
 
 **The floor is an allowlist, not a count.** `FIRETOWER_AUTH_METHODS` names
 what the operator permits; the administrator chooses within it and cannot
-step outside it. In cloud we set `code,google`, which is what makes a
-password impossible there. Effective policy is the intersection, computed
+step outside it. In cloud we set `password+code,google` — the pair is one
+entry, because what is permitted is a *sequence* rather than a set of
+interchangeable methods. Effective policy is the intersection, computed
 server-side on every evaluation and never folded into the stored row — so
 removing the allowlist from the environment removes it from behaviour.
 
 **Acceptance criteria**
 - D1. Changing permitted methods changes what the door draws, with no restart.
-- D2. With `FIRETOWER_AUTH_METHODS=code,google`, password is **absent** from
-  the pane and an API call that permits it is refused.
+- D2. With `FIRETOWER_AUTH_METHODS=password+code,google`, password-on-its-own
+  is **absent** from the pane and an API call permitting it is refused.
 - D3. The refusal is enforced in the handler. A crafted request bypassing the
   UI is refused identically.
 - D4. With `deployment=hosted`, `This Firetower` is absent — not greyed.
@@ -267,8 +279,9 @@ rules: `:3110` `.first .steps` is a row setting no axis, `:5654` `.steps` is
 this feature, and it has to be fixed before the door's progress indicator can
 be built on it.
 
-**Demo line:** set `FIRETOWER_AUTH_METHODS=code,google`, restart, open
-`Sign-in`, see password gone; `curl` the endpoint to permit it and be refused.
+**Demo line:** set `FIRETOWER_AUTH_METHODS=password+code,google`, restart,
+open `Sign-in`, see password-alone gone; `curl` the endpoint to permit it and
+be refused.
 
 ---
 
@@ -302,8 +315,10 @@ Genuinely new, and all of it security-critical:
   says *"the app cannot do it yet."* Desktop and mobile both need to send
   somebody to a browser and get them back. This is client work on two
   surfaces, not a server change.
-- **The cloud broker** — see `architecture.md` §4. Under threat-model review;
-  unresolved until it returns.
+- **No broker.** Dropped at gate review: each customer registers their own
+  Google client, so there is no shared application whose redirect URIs would
+  need to cover every tenant hostname. Cloud and self-hosted configure Google
+  identically, in the interface.
 
 **Acceptance criteria**
 - E1. An ID token with a bad signature, wrong `aud`, wrong `iss`, expired, or
@@ -373,7 +388,7 @@ So provisioning seeds what setup would have asked:
 |---|---|---|
 | Organisation name | Typed in `Setup` | Seeded at spin-up |
 | First administrator | Temporary password in a file | Seeded from the proven sign-up address, **already verified** |
-| First credential | The file, then `ReplacePassword` | None, ever. They type their address and the code that arrives |
+| First credential | The file, then `ReplacePassword` | A password carried from sign-up, or set at first entry. Then the code, as every later sign-in does |
 | `server_id` | Set when setup completes | Set at spin-up |
 
 The consequence for the door: a hosted instance boots **already set up**, so
@@ -394,8 +409,9 @@ specification needs:
 - G2. Its first administrator's address is verified without a verification
   mail — the sign-up surface already proved it, and asking twice is asking
   twice.
-- G3. That administrator has no password, and neither will anybody else in a
-  cloud organisation. That is the normal state, not an error (§0.1).
+- G3. The administrator arrives with a usable password and is not asked the
+  setup questions again. A user with **no** password remains valid, for
+  Google-only accounts (§0.1).
 - G4. A self-hosted instance is unchanged: the wizard, the file, and
   `ReplacePassword`, exactly as today.
 - G5. Seeding is idempotent. Re-running it against a provisioned instance
@@ -485,22 +501,35 @@ are unchanged and listed in `docs/security/platform-audit.md`.
 
 ## 10. The ticket plan
 
-Eight, down from ten. `T1` and `T2` unblock everything else and can run
-together.
+**Shipping first: three tickets.** The smallest thing that puts a trusted
+second step in front of every cloud sign-in.
 
 | | Ticket | Blocked by |
 |---|---|---|
 | **T1** | Mail transport, public URL, SMTP configuration | — |
-| **T2** | Swappable `Policy`, bootstrap extension, `Sign-in` pane, `panesFor` third tier, method allowlist, cloud provisioning seed, **removal of trusted proxy** | — |
-| **T3** | Durable throttle, enumeration-safe responses, proven-address bookkeeping | T1, T2 |
-| **T4** | Emailed-code sign-in, and step-up re-authentication | T1, T2, T3 |
-| **T5** | Google SSO: ID-token validation, linking, JIT provisioning, nullable-password migration | T2 |
-| **T6** | The browser round trip on desktop and mobile | T5 |
-| **T7** | Invitations | T1, T3 |
-| **T8** | The SSO broker | T5 |
+| **T2** | Swappable `Policy`, bootstrap extension, `Sign-in` pane, `panesFor` third tier, method allowlist, removal of trusted proxy | — |
+| **T3** | The password-then-code sequence, the durable throttle, enumeration-safe responses | T1, T2 |
+
+T1 and T2 are independent and run together. Nothing demonstrates until T1
+lands.
+
+**Deferred, and additive when they come.** None requires a migration or
+rework of the above.
+
+| | Ticket |
+|---|---|
+| **T4** | Google SSO: ID-token validation, linking, JIT provisioning, nullable `password_hash` |
+| **T5** | The browser round trip on desktop and mobile |
+| **T6** | Invitations — the temporary-password handoff still works until then |
+
+**Four stylesheet prerequisites**, all pre-existing and found by prototyping:
+`.steps` collides so the door's progress rules compute to 3px by 0px;
+`.first .card`'s `max-width: 100%` is inert against a `max-content` grid
+track, so the card is clipped at 390; a control on a lifted surface needs
+`--color-overlay`; and `.lsec > .note` loses its width cap inside a switching
+wrapper. The first blocks T3.
 
 **Security remediation is a separate track.** Nine platform findings and a
-confirmed cross-user event leak. Their verdict stands: public exposure is
+confirmed cross-user event leak on `/api/v1/events/stream`. Public exposure is
 blocked pending abuse controls, outbound network restrictions, session
-transport and revocation fixes, and enforced worker isolation. The fifth item
-on that list was independent MFA, and it has been declined above.
+transport and revocation fixes, and enforced worker isolation.

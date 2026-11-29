@@ -27,10 +27,10 @@ Two things follow, and the second is this contract's subject:
 |---|---|
 | **Tenancy** | Isolated instance per organisation. Not a shared multi-tenant database. |
 | **OIDC** | Firetower becomes a native OAuth2/OIDC relying party, on both deployment shapes. The trusted-proxy-header mode is **removed**. *(Corrected at gate review — I had kept it as a legacy path; it was the reason a password was safe, not a feature.)* |
-| **v1 methods** | Verified email on every account · sign-in by emailed code · SSO with Google. *(Narrowed at gate review from: magic links as well, and Microsoft.)* |
+| **v1 methods** | Password-then-code sign-in. Google deferred to the second slice; magic links, Microsoft, TOTP and the broker all dropped. |
 | **Out of v1** | Bring-your-own OIDC, SAML, SCIM provisioning. The relying-party architecture must make these configuration rather than a rewrite. |
 | **Self-host policy** | Username + password remains acceptable as a single factor. Most self-hosters will never configure SMTP, and locking them out is not on the table. |
-| **Cloud policy** | Sign-in must use a **trusted channel** — an emailed code or Google. No passwords at all. *(Clarified at gate review: this was never a request for two factors.)* |
+| **Cloud policy** | **Username and password, then an emailed code.** Or Google as a single step. *(Clarified twice at gate review: not authenticator apps, and not code-instead-of-password.)* |
 
 ## The central question, and the answer
 
