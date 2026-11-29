@@ -24,7 +24,7 @@
  * and the `NewSession` payload are shared with the rest of the client; only
  * the shape on screen is this one's own.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -67,6 +67,9 @@ import { navigate, usePathname } from "~/shims/next-navigation";
 import { leaveDraft } from "~/workspace/draft";
 import { post, whichServer } from "~/workspace/outbox";
 import { base64, chipFor, Chips, Dropping, sift, type Chip } from "~/ui/attach";
+import { MentionRows, rows, useTrigger, type Suggestion } from "~/ui/mention";
+import { handleFor, rankArtifacts, withoutHandle } from "~/mentions";
+import { useListArtifacts } from "~/api/generated/artifacts/artifacts";
 import { folderRefusals, useFileDrop } from "~/ui/drop";
 import { openExternal } from "~/open";
 import { isMac } from "~/platform";
@@ -338,6 +341,60 @@ export function StartComposer({
   const unattach = (c: Chip) => {
     setChips((all) => all.filter((x) => x.id !== c.id));
     held.current = Math.max(0, held.current - 1);
+    /* Removing the chip removes the handle, as it does in the conversation:
+       the chip is the attachment, and a handle left behind would read as a
+       reference the agent cannot follow. */
+    const handle = c.handle;
+    if (handle) setPrompt((was) => withoutHandle(was, handle));
+  };
+
+  /* **`@` here too, and only the artifacts half of it.**
+     The list, the keys and what a pick writes into the sentence are
+     `~/ui/mention`'s, shared with the conversation's composer so the two
+     cannot drift. Files are not offered: `list_files` reads a worktree and
+     there is not one yet — which is the same reason the page itself cannot be
+     placed here. A pick only holds the artifact, and `~/workspace/outbox`
+     puts it in the workspace with the files once `create_session` has
+     answered and the worker has built one. */
+  const published = useListArtifacts();
+  const trigger = useTrigger(prompt, setPrompt, box);
+  const token = trigger.token?.kind === "@" ? trigger.token : undefined;
+  const artifacts = trigger.open && token ? rankArtifacts(published.data ?? [], token.query, "") : [];
+  const suggestions = rows(artifacts, []).suggestions;
+  /* An empty library is said once, so the feature can be found at all; the
+     line goes as soon as a query is typed. */
+  const libraryEmpty = published.isSuccess && (published.data?.length ?? 0) === 0;
+  const panel = trigger.open && !!token && (suggestions.length > 0 || token.query !== "" || libraryEmpty);
+
+  /* The box grows under what a pick just wrote into it, the way it grows
+     under typing — a frame later, because the draft is not in it yet. */
+  const grow = () => {
+    const el = box.current;
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.style.height = "auto";
+      el.style.height = Math.min(el.scrollHeight, 240) + "px";
+    });
+  };
+
+  const accept = (chosen: Suggestion | undefined) => {
+    /* Only an artifact, and only one that is still on the list: a library
+       that answered again while the keyboard was on row five leaves a number
+       with no row under it. */
+    if (chosen?.kind !== "artifact") return;
+    const artifact = chosen.artifact;
+    const mentioned = chips.flatMap((c) => (c.artifact && c.handle ? [{ artifact: c.artifact, handle: c.handle }] : []));
+    const handle = handleFor(artifact, mentioned);
+    trigger.replace(`@${handle} `);
+    grow();
+    /* The same artifact twice is one chip and one handle — `handleFor` has
+       already given back the handle it is wearing. */
+    if (chips.some((c) => c.artifact?.id === artifact.id)) return;
+    held.current += 1;
+    setChips((all) => [
+      ...all,
+      { id: nextId.current++, name: artifact.title, kind: "artifact", size: `v${artifact.version}`, artifact, handle },
+    ]);
   };
 
   /* The whole page, not the box. The composer is a strip in the middle of a
@@ -495,13 +552,35 @@ export function StartComposer({
      workspace and send it a message with the picture missing. */
   const ready = hostReady && !!account && !create.isPending && !busy;
 
+  /* **One subscription, for the life of the page.**
+     This had no dependency array at all, so it tore itself down and
+     re-registered after *every* render — and that is what let one keystroke
+     both pick a row and start a workspace. A keydown is a discrete event:
+     the composer's own handler accepted the mention, React flushed that
+     update synchronously inside the same dispatch, this effect re-registered
+     while the event was still bubbling, and the listener that finally
+     received it was a new closure over a `panel` the keystroke had already
+     falsified. The guard read `false` and started a session.
+
+     So it subscribes once and reads the current `go` — which is rebuilt
+     every render — through a ref. And there is deliberately **no** "is the
+     list open" test here: that is the guard that failed, and any state read
+     at this point in the dispatch has had a render to go stale in. What the
+     list consumes is stopped in the composer instead, at the instant the
+     answer is still true. `go` is declared below, so the ref starts empty
+     and is filled before anything can fire: layout effects run before this
+     one subscribes. */
+  const start = useRef<() => void>(() => {});
+  useLayoutEffect(() => {
+    start.current = go;
+  });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go();
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) start.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, []);
 
   /* Whether this page is still the one on screen by the time the create
      answers. It navigates on success, and somebody who has moved on — to
@@ -542,7 +621,15 @@ export function StartComposer({
        to the agent as its opening prompt. */
     const images = chips.flatMap((c) => (c.image ? [c.image] : []));
     const files = chips.flatMap((c) => (c.file ? [c.file] : []));
-    const attached = images.length > 0 || files.length > 0;
+    /* A mention is an attachment too, and the one that most needs the delay:
+       `mention_artifact` puts the page in the workspace and answers with the
+       path the block under the message names, and neither exists until the
+       worker has built one. So a mention holds the prompt back exactly as a
+       file does, and the whole first message goes through the outbox. */
+    const mentions = chips.flatMap((c) =>
+      c.kind === "artifact" && c.artifact && c.handle ? [{ handle: c.handle, artifact: c.artifact }] : [],
+    );
+    const attached = images.length > 0 || files.length > 0 || mentions.length > 0;
     /* Which Firetower this is being started on, read here rather than when the
        create answers. The client has one current backend and the sidebar can
        move it while the request is in flight, so reading it on the way back
@@ -608,7 +695,7 @@ export function StartComposer({
            in it and a trouble has to reach whichever one that is. And the
            server, which is the one thing this page knows and the delivery
            cannot work out for itself. */
-        if (attached) post({ server, sessionId: s.id, workspaceId: s.workspaceId }, { text: prompt.trim(), images, files });
+        if (attached) post({ server, sessionId: s.id, workspaceId: s.workspaceId }, { text: prompt.trim(), images, files, mentions });
         if (onScreen.current) navigate(`/sessions/${s.workspaceId ?? s.id}`);
       })
       .catch(() => {
@@ -817,10 +904,37 @@ export function StartComposer({
 
           <div className="composer">
             <Chips chips={chips} onDrop={unattach} className="pb-3" />
+
+            {/* Docked above the box rather than floated at the caret, which is
+                where the conversation's composer puts it: the card grows
+                upward and there is nothing to clip or to position. No
+                horizontal margin — this card pads itself. */}
+            {panel && token && (
+              <div id="composer-suggestions" role="listbox" aria-label="Artifacts to mention" className="mb-3 overflow-hidden rounded-lg border border-line bg-overlay">
+                <MentionRows
+                  artifacts={artifacts}
+                  files={[]}
+                  sessionId=""
+                  query={token.query}
+                  libraryEmpty={libraryEmpty}
+                  offersFiles={false}
+                  pick={trigger.pick}
+                  onHover={trigger.setPick}
+                  onPick={accept}
+                />
+              </div>
+            )}
+
             <textarea
               ref={box}
               value={prompt}
+              aria-autocomplete="list"
+              aria-expanded={panel}
+              aria-controls={panel ? "composer-suggestions" : undefined}
+              aria-activedescendant={panel && suggestions.length > 0 ? `composer-option-${trigger.pick}` : undefined}
+              onSelect={(e) => trigger.moved(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
               onChange={(e) => {
+                trigger.moved(e.target.selectionStart ?? e.target.value.length);
                 setPrompt(e.target.value);
                 voice.typed(e.target.value);
                 const el = e.target;
@@ -828,6 +942,31 @@ export function StartComposer({
                 el.style.height = Math.min(el.scrollHeight, 240) + "px";
               }}
               onKeyDown={(e) => {
+                /* **The list has the keyboard while it is open, and what it
+                   takes does not reach the window.** `⌘⏎` is also this
+                   page's start shortcut, on a `window` listener; stopping
+                   the event here is the only place the answer is reliable,
+                   because by the time it bubbles that far this handler has
+                   already re-rendered the screen under it. React's
+                   `stopPropagation` stops the native event too, and React's
+                   own listener sits below `window`. */
+                if (panel) {
+                  /* **Suspended, not redefined.** `⌘⏎` starts a workspace
+                     and is not the mention key, so while you are picking it
+                     does nothing at all: nothing starts, no newline is
+                     typed, and the list and the highlight stay as they were.
+                     Ahead of the branch below, which would otherwise take it
+                     as a plain Enter. */
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopPropagation(); return; }
+                  if (suggestions.length > 0) {
+                    if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); trigger.setPick((n) => Math.min(n + 1, suggestions.length - 1)); return; }
+                    if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); trigger.setPick((n) => Math.max(n - 1, 0)); return; }
+                    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) { e.preventDefault(); e.stopPropagation(); accept(suggestions[trigger.pick]); return; }
+                  }
+                  /* Leaves the sentence exactly as typed and stays away until
+                     the next trigger. */
+                  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); trigger.dismiss(); return; }
+                }
                 if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
                 // Enter sends; a modifier makes a newline. Cmd/Ctrl+Enter is the
                 // one asked for; Shift+Enter keeps its native newline so it never
