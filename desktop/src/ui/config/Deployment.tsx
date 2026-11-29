@@ -70,6 +70,16 @@ import { insideAt } from "~/ui/config/server-panes";
  */
 const SIGN_IN: Record<string, { label: string; says: string; loud?: boolean }> = {
   password: { label: "Password", says: "A username and a password, kept here." },
+  /* **One entry, because it is one way in.** `password+code` is a password and
+     then a code, not two things that each get you in — so it gets one row
+     here, the way it gets one row in `Sign-in`. Splitting it across two would
+     tell an operator this deployment accepts a code on its own, which nothing
+     in the product does. */
+  "password+code": {
+    label: "Password, then a code",
+    says: "A password, then an eight-digit code emailed to the address on the account.",
+  },
+  google: { label: "Google", says: "One step. No code after it." },
   open: {
     label: "Nothing",
     says: "Anyone who can reach the port is in. Start-up allows this on a loopback address only.",
@@ -80,10 +90,13 @@ const SIGN_IN: Record<string, { label: string; says: string; loud?: boolean }> =
 /**
  * The variables that decide it, and what each one does.
  *
- * **Down from three.** `FIRETOWER_TRUSTED_PROXY_HEADER` and
- * `FIRETOWER_TRUSTED_PROXY` went with the trusted-proxy mode, and so did the
- * sentence below about values not being sent to a client — there is nothing
- * left here that a client is not told.
+ * **Two, and they are not the two that were here.**
+ * `FIRETOWER_TRUSTED_PROXY_HEADER` and `FIRETOWER_TRUSTED_PROXY` went with the
+ * trusted-proxy mode, and so did the sentence below about values not being
+ * sent to a client — there is nothing left here that a client is not told.
+ * `FIRETOWER_AUTH_METHODS` is new and belongs here rather than on `Sign-in`:
+ * it is the ceiling an operator sets on what an administrator may choose, so
+ * the pane it constrains can say *where* it is set and this is where that is.
  *
  * Prose, with no markup in it: the first of these read *"Set it to `none`"*
  * and the backticks came out as backticks, because nothing on this pane runs
@@ -98,6 +111,10 @@ const DECIDED_BY: { name: string; says: React.ReactNode }[] = [
         Set it to <Mono>none</Mono> and no password is asked for. Loopback only.
       </>
     ),
+  },
+  {
+    name: "FIRETOWER_AUTH_METHODS",
+    says: "Which ways in this organisation may choose from. Unset permits all of them.",
   },
 ];
 
