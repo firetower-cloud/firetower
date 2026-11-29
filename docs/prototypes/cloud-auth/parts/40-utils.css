@@ -1,0 +1,152 @@
+/* ── The utilities the client's markup uses, and nothing more ──────────────
+   `desktop/` is Tailwind, so the production components carry utilities beside
+   their component classes: `text-meta text-dim mt-2 flex gap-2`. A
+   self-contained file has no Tailwind to generate them, so they are written
+   here — every value read out of the token set rather than chosen. Nothing in
+   this block introduces a colour, a size, a radius or a spacing step that
+   `globals.css` or `styles.css` does not already carry.
+
+   The spacing scale is Tailwind's own 0.25rem step, which is what the markup
+   was written against.
+   ───────────────────────────────────────────────────────────────────────── */
+
+/* Colour: the four text tiers, the signals, the surfaces. */
+.text-bone { color: var(--color-bone); }
+.text-text { color: var(--color-text); }
+.text-dim { color: var(--color-dim); }
+.text-mute { color: var(--color-mute); }
+.text-sage { color: var(--color-sage); }
+.text-brick { color: var(--color-brick); }
+.text-slate { color: var(--color-slate); }
+.text-amber { color: var(--color-amber); }
+.text-ember { color: var(--color-ember); }
+.text-ember-ink { color: var(--color-ember-ink); }
+.bg-ground { background: var(--color-ground); }
+.bg-panel { background: var(--color-panel); }
+.bg-raise { background: var(--color-raise); }
+.bg-overlay { background: var(--color-overlay); }
+.bg-scrim { background: var(--color-scrim); }
+.bg-sage-tint { background: var(--color-sage-tint); }
+.bg-brick-tint { background: var(--color-brick-tint); }
+.bg-amber-tint { background: var(--color-amber-tint); }
+.bg-slate-tint { background: var(--color-slate-tint); }
+.bg-transparent { background: transparent; }
+.border-line { border-color: var(--color-line); }
+.border-line-soft { border-color: var(--color-line-soft); }
+.border-dim { border-color: var(--color-dim); }
+.border-brick { border-color: var(--color-brick); }
+.border-sage { border-color: var(--color-sage); }
+
+/* Type: the six named sizes and the desk's two reading sizes. */
+.text-figure { font-size: var(--text-figure); line-height: var(--text-figure--line-height); letter-spacing: var(--text-figure--letter-spacing); }
+.text-display { font-size: var(--text-display); line-height: var(--text-display--line-height); letter-spacing: var(--text-display--letter-spacing); }
+.text-title { font-size: var(--text-title); line-height: var(--text-title--line-height); letter-spacing: var(--text-title--letter-spacing); }
+.text-lede { font-size: var(--text-lede); line-height: var(--text-lede--line-height); }
+.text-read { font-size: var(--text-read); line-height: var(--text-read--line-height); }
+.text-body { font-size: var(--text-body); line-height: var(--text-body--line-height); }
+.text-ui { font-size: var(--text-ui); line-height: var(--text-ui--line-height); }
+.text-meta { font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
+.text-micro { font-size: var(--text-micro); line-height: var(--text-micro--line-height); }
+.text-code { font-size: var(--text-code); line-height: var(--text-code--line-height); }
+.font-mono { font-family: var(--font-mono); }
+.font-narrow { font-family: var(--font-narrow); }
+.font-normal { font-weight: 400; }
+.font-medium { font-weight: 500; }
+.font-mid { font-weight: var(--font-weight-mid); }
+.italic { font-style: italic; }
+.tabular { font-variant-numeric: tabular-nums; }
+.uppercase { text-transform: uppercase; }
+
+/* Layout. */
+.flex { display: flex; }
+.iflex { display: inline-flex; }
+.grid { display: grid; }
+.block { display: block; }
+.inline { display: inline; }
+.hidden { display: none; }
+.col { flex-direction: column; }
+.wrap { flex-wrap: wrap; }
+.nowrap { white-space: nowrap; }
+.items-center { align-items: center; }
+.items-start { align-items: flex-start; }
+.items-end { align-items: flex-end; }
+.items-baseline { align-items: baseline; }
+.items-stretch { align-items: stretch; }
+.justify-center { justify-content: center; }
+.justify-between { justify-content: space-between; }
+.justify-end { justify-content: flex-end; }
+.place-center { place-items: center; }
+.grow { flex: 1; }
+.none { flex: none; }
+.minw0 { min-width: 0; }
+.minh0 { min-height: 0; }
+.ml-auto { margin-left: auto; }
+.mr-auto { margin-right: auto; }
+.mx-auto { margin-left: auto; margin-right: auto; }
+.relative { position: relative; }
+.absolute { position: absolute; }
+.fixed { position: fixed; }
+.inset0 { inset: 0; }
+.full { width: 100%; }
+.center { text-align: center; }
+.right { text-align: right; }
+.truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pre-wrap { white-space: pre-wrap; }
+.scroll-y { overflow-y: auto; }
+.scroll-x { overflow-x: auto; }
+.clip { overflow: hidden; }
+.select-all { user-select: all; }
+.select-none { user-select: none; }
+
+/* Spacing, on the 0.25rem step the markup is written against. */
+.gap-0 { gap: 0; }
+.gap-1 { gap: 0.25rem; }
+.gap-1\.5 { gap: 0.375rem; }
+.gap-2 { gap: 0.5rem; }
+.gap-2\.5 { gap: 0.625rem; }
+.gap-3 { gap: 0.75rem; }
+.gap-4 { gap: 1rem; }
+.gap-5 { gap: 1.25rem; }
+.gap-6 { gap: 1.5rem; }
+.mt-0 { margin-top: 0; }
+.mt-1 { margin-top: 0.25rem; }
+.mt-1\.5 { margin-top: 0.375rem; }
+.mt-2 { margin-top: 0.5rem; }
+.mt-2\.5 { margin-top: 0.625rem; }
+.mt-3 { margin-top: 0.75rem; }
+.mt-4 { margin-top: 1rem; }
+.mt-5 { margin-top: 1.25rem; }
+.mt-6 { margin-top: 1.5rem; }
+.mt-8 { margin-top: 2rem; }
+.mb-1 { margin-bottom: 0.25rem; }
+.mb-2 { margin-bottom: 0.5rem; }
+.mb-3 { margin-bottom: 0.75rem; }
+.mb-4 { margin-bottom: 1rem; }
+.mb-6 { margin-bottom: 1.5rem; }
+.p-2 { padding: 0.5rem; }
+.p-3 { padding: 0.75rem; }
+.p-4 { padding: 1rem; }
+.px-2 { padding-inline: 0.5rem; }
+.px-3 { padding-inline: 0.75rem; }
+.px-4 { padding-inline: 1rem; }
+.py-1 { padding-block: 0.25rem; }
+.py-2 { padding-block: 0.5rem; }
+.py-3 { padding-block: 0.75rem; }
+.pt-3 { padding-top: 0.75rem; }
+.pb-3 { padding-bottom: 0.75rem; }
+
+/* Radii and elevation, from the four the token set declares plus the pill. */
+.rounded-xs { border-radius: var(--radius-xs); }
+.rounded-sm { border-radius: var(--radius-sm); }
+.rounded-md { border-radius: var(--radius-md); }
+.rounded-lg { border-radius: var(--radius-lg); }
+.rounded-xl { border-radius: 14px; }
+.rounded-full { border-radius: 99px; }
+.ring { border: 1px solid var(--color-line); }
+.ring-t { border-top: 1px solid var(--color-line); }
+.ring-b { border-bottom: 1px solid var(--color-line); }
+.raise { box-shadow: var(--shadow-raise); }
+.float { box-shadow: var(--shadow-float); }
+
+/* Motion, on the two the token set declares. */
+.swift { transition-timing-function: var(--ease-swift); transition-duration: var(--dur-native); }

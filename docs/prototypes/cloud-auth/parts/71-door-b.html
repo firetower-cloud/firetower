@@ -1,0 +1,145 @@
+<!-- ═══ The emailed code ═══════════════════════════════════════════════════ -->
+<section class="view" id="awaiting" data-title="The emailed code" data-sub="The only thing a sign-in email carries">
+  <div class="lead">
+    <h1>Check your email</h1>
+    <p><b>No link ever signs anybody in.</b> A sign-in email carries eight digits and nothing else
+    — no button, no URL, nothing a mail scanner can follow and nothing a forwarded message can be
+    used for. One link survives anywhere in this feature, and it is in the Account pane for
+    changing your address.</p>
+    <p>That rule is most of why this screen is short. It was the hardest screen in the artifact
+    when a link and a code had to share it; now it is one field with one job.</p>
+    <p><b>It is also how an address gets proven.</b> A code sent to an address and typed back is
+    proof that somebody reads that mailbox — which is what a verification ceremony was for. So
+    there is no verification step anywhere: the method that signed you in is the proof.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="door-awaiting">
+      <div class="cap"><b>Eight digits</b><span class="id">door-awaiting</span>
+        <span class="why">Type into the cells. Paste eight characters into the first one.
+        <code>41820735</code> is the code in the message below; <code>11111111</code> is wrong,
+        <code>00000000</code> expired, <code>99999999</code> already used.</span></div>
+      <div class="seq" data-seq="await">
+        <button data-step="0" aria-pressed="true">At rest</button>
+        <button data-step="1" aria-pressed="false">Wrong code</button>
+        <button data-step="2" aria-pressed="false">Expired</button>
+        <button data-step="3" aria-pressed="false">Already used</button>
+        <button data-step="4" aria-pressed="false">Out of guesses</button>
+        <button data-step="5" aria-pressed="false">Resent</button>
+        <button data-step="6" aria-pressed="false">Invitation expired</button>
+        <button data-step="7" aria-pressed="false">Invitation withdrawn</button>
+      </div>
+      <div class="stage" data-shell="win"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+          <span class="mk"><i class="ic" data-i="mail" data-s="24"></i></span>
+          <h1>Check your email</h1>
+          <p>Eight digits, sent to <span class="text-bone">dan@westlabs.com</span>. They work once
+          and last 5&nbsp;minutes.</p>
+
+          <div class="otp" data-otp="await">
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+            </span>
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 7">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 8">
+            </span>
+          </div>
+
+          <p data-of="await" data-step="0" class="alt">Send it again in <span class="text-bone" data-cool="47">0:47</span></p>
+
+          <div data-of="await" data-step="1" hidden>
+            <p class="mt-2 center text-meta text-brick">That code is wrong. Four guesses left.</p>
+            <p class="alt">Send it again in <span class="text-bone">0:31</span></p>
+          </div>
+
+          <div data-of="await" data-step="2" hidden>
+            <p class="mt-2 center text-meta text-brick">That code expired. Codes last 5 minutes.</p>
+            <button class="btn primary go">Send a new code</button>
+          </div>
+
+          <div data-of="await" data-step="3" hidden>
+            <p class="mt-2 center text-meta text-brick">That code has already been used.</p>
+            <button class="btn primary go">Send a new code</button>
+          </div>
+
+          <div data-of="await" data-step="4" hidden>
+            <div class="bad">
+              <b>Five wrong guesses. That code is dead.</b>
+              <span class="block">Nothing is locked. Send a new one.</span>
+            </div>
+            <button class="btn primary go">Send a new code</button>
+          </div>
+
+          <div data-of="await" data-step="5" hidden>
+            <p class="mt-2 center text-meta text-sage">A new code is on its way. The old one no longer works.</p>
+            <p class="alt">Send it again in <span class="text-bone">0:58</span></p>
+          </div>
+
+          <div data-of="await" data-step="6" hidden>
+            <div class="bad">
+              <b>That invitation has expired</b>
+              <span class="block">Invitations last 7 days. No account was made. Ask Dan Reeve to
+              send another.</span>
+            </div>
+          </div>
+
+          <div data-of="await" data-step="7" hidden>
+            <div class="bad">
+              <b>That invitation was withdrawn</b>
+              <span class="block">An administrator at Westlabs cancelled it. No account was made.
+              Ask Dan Reeve whether that was meant.</span>
+            </div>
+          </div>
+        </div></div></div></div>
+      </div></div></div>
+      <p class="after"><b>Out of guesses destroys the code rather than locking the account.</b>
+      Five wrong is somebody typing, not somebody attacking — and a product that locks an account
+      on the fifth typo has made a typo into a support ticket. The throttle that does lock is
+      separate, durable, and keyed on the address the request came from as well as the account.</p>
+      <p class="after"><b>Eight digits, in two groups of four.</b> Five guesses against a six-digit
+      space is a budget somebody could walk; against eight it is not. Eight cells do not fit across
+      a phone, so below 600 the two groups become two rows — drawn rather than crammed, and the one
+      place in this feature where a pose changes a layout rather than a measure.</p>
+      <p class="after"><b>The last two states are an invitation being redeemed on this screen.</b>
+      An invitation is a code sent to the address somebody was invited at, so accepting one <i>is</i>
+      signing in and needs no screen of its own. Expired and withdrawn stay two sentences rather
+      than one: a reader told only <i>that did not work</i> chases the wrong person, because one of
+      these is a clock and the other is a decision.</p>
+    </div>
+
+    <div class="plate" data-poses="1280 951 669" data-id="mail-signin">
+      <div class="cap"><b>The message</b><span class="id">mail-signin</span>
+        <span class="why">A code in the subject line and the same code in the body. Nothing to
+        press.</span></div>
+      <div class="stage" data-shell="flow"><div class="fit"><div class="mail flow">
+        <div class="head">
+          <div class="subj">Your Firetower sign-in code: 4182 0735</div>
+          <div class="from"><b>Westlabs Firetower</b> &lt;no-reply@firetower.cloud&gt; · to dan@westlabs.com</div>
+        </div>
+        <div class="letter">
+          <p>Somebody asked to sign in to Westlabs as dan@westlabs.com.</p>
+          <div class="code6">4182 0735</div>
+          <p class="fine">Type it into the window where you asked. It works once and lasts 5 minutes.</p>
+          <p class="fine">If you did not ask for this, nothing has happened and you can ignore it.
+          Nobody can sign in without this message.</p>
+        </div>
+      </div></div></div>
+      <p class="after"><b>The subject line carries the code</b>, so a phone's lock screen is enough
+      to read it and iOS offers it above the keyboard — which is the version of this flow with no
+      app switch in it at all.</p>
+      <p class="after"><b>There is no button in this message, and that is the design.</b> A message
+      with nothing to press cannot be consumed by a scanner, cannot be completed in the wrong
+      browser, and is worth nothing to somebody who is forwarded it without also being at the
+      window that asked. Everything the old sign-in link needed — a secret held by the initiating
+      browser, a cross-browser handoff, a code to carry back, a landing page a scanner could
+      submit — is gone with it.</p>
+    </div>
+  </div>
+</section>

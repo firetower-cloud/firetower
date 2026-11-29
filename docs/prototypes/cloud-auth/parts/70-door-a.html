@@ -1,0 +1,250 @@
+<!-- ═══ Where ══════════════════════════════════════════════════════════════ -->
+<section class="view" id="where" data-title="Where" data-sub="The address question — self-host only">
+  <div class="lead">
+    <h1>Where is your Firetower?</h1>
+    <p>Unchanged, and nothing in this feature touches it. It is here because the reasoning in
+    <code>Connect.tsx</code>'s header is load-bearing and tested: the address and the identity are
+    two questions asked in sequence and never together, and there is exactly one way back to the
+    first — <code>back</code>, which <code>connect-stages.test.ts</code> counts as one setter and
+    three readers.</p>
+    <p><b>Absent on a page the control plane served.</b> <code>fixed</code> takes the whole question
+    away, not just the route to it. Nothing below adds a fourth door to it.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="door-where">
+      <div class="cap"><b>The address</b><span class="id">door-where</span>
+        <span class="why">Ships today. One field, no code — a code carries no address.</span></div>
+      <div class="stage" data-shell="win"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+          <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
+          <h1>Where is your Firetower?</h1>
+          <p>Enter the domain where your Firetower control plane has been installed.</p>
+          <label class="in"><i class="ic" data-i="server" data-s="16"></i>
+            <input placeholder="ft-e1.tail9c2b.ts.net" aria-label="The address of your Firetower" spellcheck="false"></label>
+          <button class="btn primary go">Continue<i class="ic" data-i="right" data-s="16"></i></button>
+        </div></div></div></div>
+      </div></div></div>
+    </div>
+
+    <div class="plate" data-id="door-where-unreachable">
+      <div class="cap"><b>Nothing answered there</b><span class="id">door-where-unreachable</span>
+        <span class="why">Ships today. A brick rule, not a brick box — the common case is a wrong
+        address rather than a broken app.</span></div>
+      <div class="stage" data-shell="win"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+          <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+          <h1>Nothing answered there</h1>
+          <p>The address reached nothing on https or http.</p>
+          <div class="bad">
+            <b>Could not reach ft-e1.tail9c2b.ts.net</b>
+            <span class="block">A Firetower is never on the public internet, so it is reached over your mesh VPN.</span>
+            <ul class="mt-2" style="display:flex;flex-direction:column;gap:4px">
+              <li>Is Tailscale running and signed in?</li>
+              <li>Has this machine been shared the node?</li>
+              <li>Is the address right — a name, not an IP behind a firewall?</li>
+            </ul>
+            <span class="block mt-2 font-mono text-micro text-mute">getaddrinfo ENOTFOUND</span>
+          </div>
+          <div class="flex gap-2" style="margin-top:20px">
+            <button class="btn plain grow justify-center">Try another address</button>
+            <button class="btn primary grow justify-center">Try again</button>
+          </div>
+        </div></div></div></div>
+      </div></div></div>
+    </div>
+
+    <div class="plate" data-id="door-where-fixed">
+      <div class="cap"><b>Served page, no address question</b><span class="id">door-where-fixed</span>
+        <span class="why">Not a state with a drawing — a state with none. The browser tab opens on
+        <i>who</i>, and <i>Use a different address</i> is absent rather than disabled.</span></div>
+      <div class="stage" data-shell="tab"><div class="fit"><div class="tab">
+        <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud</span></div>
+        <div class="mid"><div class="first"><div class="card">
+          <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
+          <h1>Sign in to Westlabs</h1>
+          <p>Your password, then a code we email you.</p>
+          <label class="in"><i class="ic" data-i="user" data-s="16"></i>
+            <input placeholder="Username or email" aria-label="Username or email" spellcheck="false"></label>
+          <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+            <input type="password" placeholder="Password" aria-label="Password"></label>
+          <button class="btn primary go">Continue</button>
+        </div></div></div>
+      </div></div></div>
+      <p class="after">The <code>.found</code> panel naming the organisation is absent too: the
+      origin <i>is</i> the Firetower, so there is nothing to tell apart. The heading carries the
+      name instead.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ Who you are ════════════════════════════════════════════════════════ -->
+<section class="view" id="who" data-title="Who you are" data-sub="Four variants, each driven by auth_modes">
+  <div class="lead">
+    <h1>Who you are here</h1>
+    <p>The door renders from <code>Bootstrap.auth_modes</code> and never guesses. Its doc comment
+    already names the failure: <i>a password form shown to an SSO deployment is a dead end.</i>
+    Every variant below is one array of strings, and <b>no variant draws a method this deployment
+    does not have.</b></p>
+    <p>Press a deployment below. The card re-renders the way the client will.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="door-who">
+      <div class="cap"><b>Who you are</b><span class="id">door-who</span>
+        <span class="why">One component, four renderings.</span></div>
+      <div class="seq" data-seq="who">
+        <button data-step="a" aria-pressed="true">a · Password only</button>
+        <button data-step="b" aria-pressed="false">b · + emailed code</button>
+        <button data-step="c" aria-pressed="false">c · + Google</button>
+        <button data-step="d" aria-pressed="false">d · Cloud</button>
+      </div>
+      <div class="fsheet" style="margin-top:0;margin-bottom:14px">
+        <div class="row"><dt>auth_modes</dt><dd class="mono" data-modes>["password"]</dd></div>
+        <div class="row"><dt>deployment</dt><dd class="mono" data-deploy>"self-hosted"</dd></div>
+        <div class="row"><dt>Password permitted alone</dt><dd data-floor>Yes</dd></div>
+      </div>
+      <div class="stage" data-shell="win"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+
+          <!-- a · self-hosted, password only. Almost exactly today. -->
+          <div data-of="who" data-step="a">
+            <div class="found">
+              <span class="server-mark grid place-center" style="width:36px;height:36px" data-reach="live">WE</span>
+              <span class="tx"><b>Westlabs</b><s>ft-e1.tail9c2b.ts.net · 0.59.1</s></span>
+              <button class="gbtn" aria-label="Use a different address"><i class="ic" data-i="x" data-s="16"></i></button>
+            </div>
+            <h1 class="mt-6">Who are you here?</h1>
+            <label class="in"><i class="ic" data-i="user" data-s="16"></i>
+              <input placeholder="Username" aria-label="Username" spellcheck="false"></label>
+            <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+              <input type="password" placeholder="Password" aria-label="Password"></label>
+            <button class="btn primary go">Sign in</button>
+            <p class="alt">Forgotten it? Reset it on the server with <code>firetower passwd</code>.</p>
+          </div>
+
+          <!-- b · self-hosted with SMTP -->
+          <div data-of="who" data-step="b" hidden>
+            <div class="found">
+              <span class="server-mark grid place-center" style="width:36px;height:36px" data-reach="live">WE</span>
+              <span class="tx"><b>Westlabs</b><s>ft-e1.tail9c2b.ts.net · 0.59.1</s></span>
+              <button class="gbtn" aria-label="Use a different address"><i class="ic" data-i="x" data-s="16"></i></button>
+            </div>
+            <h1 class="mt-6">Who are you here?</h1>
+            <label class="in"><i class="ic" data-i="user" data-s="16"></i>
+              <input placeholder="Username or email" aria-label="Username or email" spellcheck="false"></label>
+            <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+              <input type="password" placeholder="Password" aria-label="Password"></label>
+            <button class="btn primary go">Sign in</button>
+            <div class="sep"><i></i><span>or</span><i></i></div>
+            <button class="way"><span class="g"><i class="ic" data-i="hash" data-s="18"></i></span>
+              <span class="tx"><b>Email me a code</b></span>
+              <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
+            <p class="alt">Forgotten your password? Email yourself a code instead.</p>
+          </div>
+
+          <!-- c · and a registered Google client -->
+          <div data-of="who" data-step="c" hidden>
+            <div class="found">
+              <span class="server-mark grid place-center" style="width:36px;height:36px" data-reach="live">WE</span>
+              <span class="tx"><b>Westlabs</b><s>ft-e1.tail9c2b.ts.net · 0.59.1</s></span>
+              <button class="gbtn" aria-label="Use a different address"><i class="ic" data-i="x" data-s="16"></i></button>
+            </div>
+            <h1 class="mt-6">Who are you here?</h1>
+            <label class="in"><i class="ic" data-i="user" data-s="16"></i>
+              <input placeholder="Username or email" aria-label="Username or email" spellcheck="false"></label>
+            <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+              <input type="password" placeholder="Password" aria-label="Password"></label>
+            <button class="btn primary go">Sign in</button>
+            <div class="sep"><i></i><span>or</span><i></i></div>
+            <button class="way"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
+              <span class="tx"><b>Continue with Google</b></span>
+              <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
+            <button class="way"><span class="g"><i class="ic" data-i="hash" data-s="18"></i></span>
+              <span class="tx"><b>Email me a code</b></span>
+              <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
+            <p class="alt">Forgotten your password? Email yourself a code instead.</p>
+          </div>
+
+          <!-- d · cloud: a password, then a code. Google is the one-step alternative. -->
+          <div data-of="who" data-step="d" hidden>
+            <span class="steps"><i data-on="true"></i><i></i></span>
+            <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
+            <h1>Sign in to Westlabs</h1>
+            <p>Your password, then a code we email you.</p>
+            <label class="in"><i class="ic" data-i="user" data-s="16"></i>
+              <input placeholder="Username or email" aria-label="Username or email" spellcheck="false"></label>
+            <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+              <input type="password" placeholder="Password" aria-label="Password"></label>
+            <button class="btn primary go">Continue</button>
+            <div class="sep"><i></i><span>or</span><i></i></div>
+            <button class="way"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
+              <span class="tx"><b>Continue with Google</b><s>One step. No code after it.</s></span>
+              <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
+            <p class="alt">Forgotten your password? Reset it by email — you will still need the code.</p>
+          </div>
+
+        </div></div></div></div>
+      </div></div></div>
+      <p class="after"><b>The cloud card is a self-host's password form with a different
+      destination.</b> Same two fields, same filled button — what differs is that <i>Continue</i>
+      leads to a code rather than into the app, and the two progress rules say so before it is
+      pressed. Nothing is hidden or disabled; <code>auth_modes</code> came back with
+      <code>password+code</code> in it rather than <code>password</code>.</p>
+      <p class="after"><b>Google's sub-line is doing real work.</b> <i>One step. No code after
+      it</i> is four words against the assumption a two-step door creates — that everything here
+      takes two steps — and it is on the control rather than in a paragraph underneath, where
+      somebody who has already pressed will never read it.</p>
+    </div>
+  </div>
+
+  <div class="doc">
+    <h2>What each variant is, and what decided it</h2>
+    <table>
+      <thead><tr><th style="width:120px">State</th><th class="m" style="width:250px">auth_modes</th><th>The design, and why</th></tr></thead>
+      <tbody>
+        <tr><td><b>a</b> <span class="id">door-who-password</span></td><td class="m">["password"]</td>
+          <td class="say">Today's screen, to the pixel, with one string changed: <i>Ask an
+          administrator to reset it</i> becomes the command that actually works when there is no
+          mail path. The commonest deployment in the product sees no new control at all.</td></tr>
+        <tr><td><b>b</b> <span class="id">door-who-code</span></td><td class="m">["password","code"]</td>
+          <td class="say">Password keeps the form and the filled button; the code is one
+          <code>.way</code> row under a rule with the word <i>or</i> in it. <b>One primary
+          action</b>: two filled buttons would have made the reader choose which one is real. The
+          identifier becomes <i>Username or email</i> — one field, two things it accepts.</td></tr>
+        <tr><td><b>c</b> <span class="id">door-who-google</span></td><td class="m">["password","code","google"]</td>
+          <td class="say">Google goes <b>above</b> the code, because somebody who has it uses it
+          and the code is the fallback. Two rows is the most this card holds before the password
+          form stops reading as the primary.</td></tr>
+        <tr><td><b>d</b> <span class="id">door-who-cloud</span></td><td class="m">["password+code","google"]<br><span class="text-mute">deployment: "hosted"</span></td>
+          <td class="say"><b>One sequence, and one alternative to it.</b> The password form is
+          identical to a self-host's; what differs is that <i>Continue</i> leads to a code rather
+          than into the app, and the two progress rules say so before it is pressed. Google is the
+          one-step path beside it, and its sub-line says so — <i>no code after it</i> — because
+          otherwise a reader assumes every way in here has two steps.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>The cloud sequence is two steps, and the second one is not optional</h2>
+    <p><b>(password + code) or (Google).</b> The code is a second <i>step</i> in one sequence, not
+    a method of its own — which is why it has no row on the door and no entry of its own in the
+    <i>Sign-in</i> pane.</p>
+    <p><b>So a password reset is not a way in.</b> It changes the password and nothing else; the
+    next sign-in still takes a code. That line is on the card rather than only in this paragraph,
+    because a reader who does not see it will assume control of the mailbox is enough — which is
+    exactly the assumption the sequence exists to defeat.</p>
+    <p><b>The security report recommended independent factors</b>, and the product owner decided on
+    this instead. A deliberate, accepted posture rather than an oversight, recorded in
+    <i>Assumptions</i> with the rest of what moved.</p>
+
+    <h2>Two states that are the absence of a control</h2>
+    <p><b><code>open</code></b> — nothing stands in front of this Firetower. The door draws no card
+    at all and signs in immediately, which is what <code>Connect.tsx</code> already does. Unchanged,
+    and not drawn here, because there is nothing to draw.</p>
+    <p><b>A method the deployment lacks.</b> Not greyed, not explained — absent from the array, so
+    absent from the card. The <i>Sign-in</i> pane is where an administrator finds out why.</p>
+  </div>
+</section>
