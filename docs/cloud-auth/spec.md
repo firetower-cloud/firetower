@@ -105,13 +105,36 @@ attacker-chosen header is a link delivered to an attacker's server.
 **Acceptance criteria**
 - A1. With SMTP configured, a test send from the pane delivers, and reports the
   transport error verbatim when it does not.
-- A2. With no SMTP configured, `auth_modes` omits `password+code`, the pane
+- A2. **Mail is available only once a test send has succeeded**, not merely
+  once settings are present. On a deployment where the code step is required,
+  a single wrong character in a host or password would otherwise mean nobody
+  can sign in at all — silently, with no way back in. The gate is at
+  enablement rather than an ongoing health claim, and **changing any mail
+  setting clears it**. With mail unavailable, `auth_modes` omits
+  `password+code`, the pane
   says mail is not configured, and password sign-in is unaffected.
-- A3. A deployment whose only permitted method requires mail, with no mail
-  configured, **fails to start** rather than booting into a locked door.
+- A3. A deployment whose only permitted sequence requires mail, with no mail
+  available, **fails to start** rather than booting into a locked door.
+  **Owned by T3**, not T1 — it has to read the auth policy, so it belongs with
+  the ticket that owns the relationship between a permitted sequence and the
+  mail it depends on.
 - A4. Secrets are never read back. The row answers `has_secret: true`.
 - A5. Links in delivered mail use `FIRETOWER_PUBLIC_URL`. A forged `Host`
   header changes nothing.
+
+**Transport decisions taken during implementation, all kept:**
+
+- `smtp://` means STARTTLS **required**, not opportunistic. A relay that stops
+  offering it must fail rather than silently sending credentials in the clear.
+  `?tls=none` is the explicit opt-out.
+- A test send goes to **the caller's own account address**, never one supplied
+  in the request. A route that mails anywhere is an open relay with a password
+  on it.
+- `mail::Origin` has no constructor that can see a request, a `HeaderMap`, a
+  `Host` or a `Uri`. The guarantee that links are not built from attacker-chosen
+  headers is the type, not a convention.
+- `Relay` has no `Debug` and the SMTP URL is hand-parsed, because `from_url`'s
+  error can carry the password.
 
 **Demo line:** configure SMTP in `This Firetower → Mail`, press *Send a test*,
 receive it.
