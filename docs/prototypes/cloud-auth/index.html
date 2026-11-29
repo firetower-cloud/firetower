@@ -6582,8 +6582,10 @@ Password: ••••••••••••••••  (you will be asked t
     into the implementation, including into API error messages</b>, so they are a contract rather
     than a sketch.</p>
     <p><b>Including the strings no screen carries.</b> A refusal is still customer-facing — it is
-    read in a terminal and under a control — and one with no row here is one nobody approved. QA
-    found six of those shipping. They are at the foot of this page, with what changed and why.</p>
+    read in a terminal and under a control — and one with no row here is one nobody approved.
+    <b>Sixteen of those were shipping with no entry</b>: six from the policy ticket and ten from
+    mail. They are at the foot of this page, with a status on each and the reasoning behind the
+    three that changed.</p>
     <p>Three places where a sentence was deliberately kept long, because the fact is load-bearing
     and cutting it is a worse failure than padding: <i>anyone holding this code can take the
     account</i> on the invitation, <i>shortening this does not end sessions that are already
@@ -6869,36 +6871,108 @@ Password: ••••••••••••••••  (you will be asked t
     administrator can change what this install reports</i>. Same construction, same position in
     the sentence. Diverging here would have made one of the two wrong.</p>
 
-    <h2>Mail refusals &mdash; proposed, not verified</h2>
-    <p><b>These are not in this checkout.</b> There is no <code>crates/ft-server/src/api/mail/</code>,
-    no <code>lettre</code> in <code>Cargo.lock</code> and no <code>auth_methods</code> anywhere in
-    <code>crates/</code> — T1 and T2 are on a branch this worktree does not have. So the four below
-    are <b>written from the behaviour the specification defines</b>, in the voice of the four
-    above, rather than lifted from what shipped.</p>
-    <p><b>They need reconciling against the real strings before anybody treats this table as
-    complete.</b> Where the shipped wording already says the same thing, keep the shipped wording;
-    where it differs, these are the proposal.</p>
+    <h2>Mail refusals</h2>
+    <p>Ten, from <code>crates/ft-server/src/mail/copy.rs</code>. <b>Nine ratified, one rewritten</b>
+    — and one change outside this feature, below.</p>
     <table data-offscreen>
-      <thead><tr><th class="m" style="width:168px">Where</th><th>String</th><th style="width:96px">Status</th></tr></thead>
+      <thead><tr><th class="m" style="width:178px">Constant</th><th>String</th><th style="width:96px">Status</th></tr></thead>
       <tbody>
-        <tr><td class="m">PUT mail · not an administrator</td>
-          <td class="say">only an administrator can change how mail is sent</td>
-          <td class="text-dim">proposed</td></tr>
-        <tr><td class="m">PUT mail · set in the environment</td>
-          <td class="say">this deployment sets its mail path in the environment. Change it there and restart.</td>
-          <td class="text-dim">proposed</td></tr>
-        <tr><td class="m">PUT mail · no public address</td>
-          <td class="say">mail needs a public address first. Every link in every message is built from it.</td>
-          <td class="text-dim">proposed</td></tr>
-        <tr><td class="m">any send · no test has passed</td>
-          <td class="say">mail has not sent successfully yet. Send a test from This Firetower &rarr; Mail.</td>
-          <td class="text-dim">proposed</td></tr>
+        <tr><td class="m">CANNOT_SEND_YET</td>
+          <td class="say">This Firetower cannot send email yet. Set a server and a From address.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">NO_ADDRESS_OF_YOUR_OWN</td>
+          <td class="say">A test goes to your own address, and your account has none. Add one in Account.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">NEEDS_A_HOST</td>
+          <td class="say">A mail server needs a host name.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">NEEDS_A_PORT</td>
+          <td class="say">A port is between 1 and 65535.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">NOT_A_FROM_ADDRESS</td>
+          <td class="say">That is not a From address Firetower can read. Use name@example.com, or Name &lt;name@example.com&gt;.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">NOT_A_PUBLIC_ADDRESS</td>
+          <td class="say">The public address needs to start with https:// or http://.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">UNREADABLE_SMTP_URL</td>
+          <td class="say">FIRETOWER_SMTP_URL could not be read as a mail server address. It wants smtps://user:password@host:465, or smtp://user:password@host:587.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">set_in_the_environment</td>
+          <td class="say">{what} is set in this deployment&rsquo;s environment, by {variable}. Change it there and restart.</td>
+          <td><b>changed</b></td></tr>
+        <tr><td class="m">ONLY_AN_ADMINISTRATOR_MAY_SET</td>
+          <td class="say">only an administrator can change how this Firetower sends email</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">ONLY_AN_ADMINISTRATOR_MAY_TEST</td>
+          <td class="say">only an administrator can send a test message</td>
+          <td>ratified</td></tr>
       </tbody>
     </table>
-    <p>The fourth follows the rule the lead recorded while building T1 — <b>mail is available once
-    a test has passed, not once it is configured</b> — so the refusal names the test rather than
-    the configuration. A person told <i>mail is not configured</i> when it plainly is will go and
-    look at the settings, which are fine.</p>
+
+    <h3>The one that changed, and the one word that changes elsewhere</h3>
+    <p><b><code>set_in_the_environment</code> gains <i>and restart</i>.</b> It was <i>Change it
+    where it is set</i>, which says where and not what else is needed. An environment variable is
+    read at boot, so editing it changes nothing until the container comes back — and somebody who
+    edits <code>.env</code>, reloads the pane and sees the old value will file a bug against the
+    pane. <i>there</i> is shorter than <i>where it is set</i> and loses nothing, so the sentence is
+    the same length with one more fact in it.</p>
+    <p>It pairs with the pane-level banner, which stays as it is: that one is plural and covers the
+    whole section, this one names a single field and its variable.</p>
+
+    <h3>The administrator family reads as one, and <code>telemetry.rs:45</code> is the outlier</h3>
+    <p>Every one of these is <code>only an administrator can &lt;verb&gt; &lt;object&gt;</code>,
+    lower-case, no full stop. That part holds across all of them.</p>
+    <table data-offscreen>
+      <thead><tr><th class="m" style="width:178px">Where</th><th>String</th><th style="width:96px">Status</th></tr></thead>
+      <tbody>
+        <tr><td class="m">access.rs:54 · users.rs:32</td><td class="say">only an administrator can do that</td><td>ships</td></tr>
+        <tr><td class="m">updates.rs:35</td><td class="say">only an administrator of this Firetower can upgrade the control plane</td><td>ships</td></tr>
+        <tr><td class="m">telemetry.rs:45</td><td class="say">only an administrator can change what this <b>install</b> reports</td><td><b>change</b></td></tr>
+        <tr><td class="m">T2 · policy</td><td class="say">only an administrator can change how people sign in</td><td>ratified</td></tr>
+        <tr><td class="m">T1 · mail</td><td class="say">only an administrator can change how this Firetower sends email</td><td>ratified</td></tr>
+        <tr><td class="m">T1 · test</td><td class="say">only an administrator can send a test message</td><td>ratified</td></tr>
+      </tbody>
+    </table>
+    <p><b>Naming the installation or not is a distinction, and it is right.</b> It appears when the
+    installation <i>is</i> the thing being changed — what it reports, how it sends — and is absent
+    when the sentence already has another subject, as <i>how people sign in</i> does. Three authors
+    arrived at that independently, which is usually a sign it is the natural reading rather than a
+    convention anybody imposed.</p>
+    <p><b><i>this install</i> against <i>this Firetower</i> is drift, and the new strings are not
+    the ones that should move.</b> The product says <i>this Firetower</i> in
+    <code>accounts.rs</code> twice, <code>auth.rs</code>, <code>db.rs</code>,
+    <code>updates/channel.rs</code> and <code>updates.rs:35</code>. <i>this install</i> appears
+    three times in the whole of <code>crates/</code> and two of those are internal — an error
+    context and an updater line. The only customer-facing use is
+    <code>telemetry.rs:45</code>, <b>and it is on the pane titled <i>This Firetower</i></b>.</p>
+    <p><b>Resolution: change <code>telemetry.rs:45</code> to <i>what this Firetower reports</i>.</b>
+    One word, in shipped code, outside this feature — raised rather than done, because it is not
+    this feature's to change. The alternative is that two new strings adopt a word the product
+    does not otherwise use, which is the drift getting bigger rather than smaller.</p>
+
+    <h3>Three the engineer reasoned about, recorded so nobody &ldquo;fixes&rdquo; them</h3>
+    <p><b><code>CANNOT_SEND_YET</code> borrows a clause on purpose.</b> It opens with the
+    prototype's <code>setup-email note</code> — <i>This Firetower cannot send email yet</i> — and
+    then diverges: that one points at this pane, and somebody reading this error is already on it,
+    so it names the missing fields instead. Two strings, same opening, different second halves,
+    both correct. A reader who finds the near-duplicate and unifies them will break one of
+    them.</p>
+    <p><b><code>UNREADABLE_SMTP_URL</code> never quotes the value, and must not start.</b>
+    <code>FIRETOWER_SMTP_URL</code> carries a password; a refusal that echoed what it could not
+    parse would put a credential in an error body, in a log, and in whatever collects them. It
+    gives two well-formed examples instead, which is the more useful half anyway. <b>This is the
+    rule most likely to be undone by a well-meaning improvement</b> — <i>say what was wrong with
+    the value</i> is ordinarily good advice.</p>
+    <p><b><code>NO_ADDRESS_OF_YOUR_OWN</code> leads with the mechanism, and that is the right
+    order here.</b> The reader has just pressed <i>Send a test</i> and the question in their head
+    is <i>to whom?</i>; answering it before naming the fault is what makes the second clause land.
+    Considered against leading with the fault and kept.</p>
+    <p>It also covers <b>a state this prototype does not draw</b>: an account with no address —
+    one that predates the email field, or a first administrator created from the password file
+    before an address was ever asked for. <code>AddPerson.tsx</code> already names that population:
+    <i>required from now on, and absent on the accounts that predate it</i>. Listed in
+    <i>Coverage</i> rather than drawn, because it is a refusal rather than a screen.</p>
 
     <h2>Strings this feature deliberately leaves alone</h2>
     <p>Each one ships today and reads correctly under the new methods, so changing it would be a
@@ -7328,6 +7402,10 @@ Password: ••••••••••••••••  (you will be asked t
       <li><b>iPhone landscape (844), Android tablets, other foldables</b> — see <i>The Duo's three
       poses</i>, which says what each would have added.</li>
       <li><b>The sign-up surface</b> — outside this repository.</li>
+      <li><b>An account with no email address</b> — one that predates the email field, or a first
+      administrator created from the password file before an address was asked for. It is reachable
+      and it has a string — <code>NO_ADDRESS_OF_YOUR_OWN</code> in <i>Copy</i> — but no screen of
+      its own: the remedy is the Account pane, which is drawn.</li>
       <li><b>Light theme at every pose.</b> The switch is in the bar and every screen was checked in
       both, but the plates are captioned against dark.</li>
     </ul>
