@@ -281,3 +281,65 @@ it for free.
 **WebAuthn is the upgrade that closes this**, and nothing here makes it harder
 later: no factor model is being built, so adding one is additive rather than a
 migration.
+
+---
+
+## 6. Two features called "Google sign-in", and only one is in v1
+
+Raised at gate review: should a cloud tenant ever supply a Google client id and
+secret? **No — and the confusion is worth naming, because two different
+features share a name and they have opposite answers.**
+
+**(1) Sign in with Google, as an identity convenience.** Somebody has a Google
+account; we use it to prove who they are. The consent screen says *Firetower*.
+Zero configuration — a tenant clicks a button that was always there. This is
+v1.
+
+**(2) Bind my company's Google Workspace as the identity provider.** An
+enterprise control: Acme wants every Firetower access governed by Acme's own
+tenant, their own app registration, their own conditional-access policy, their
+own audit trail. This **requires** per-tenant configuration, because the whole
+point is that it is their registration and not ours. This is the same feature
+as bring-your-own-OIDC, and it is out of v1.
+
+Conflating them is what makes the question look hard. Firetower wants (1).
+
+### What comparable products do, and why they differ
+
+| | Hosted | Self-hosted |
+|---|---|---|
+| **Windmill** | Sign up with Google, GitHub, GitLab or Microsoft. No configuration | Instance settings → Authentication → SSO: toggle Google, enter client id and secret |
+| **Supabase** | **Bring your own** client id and secret, even hosted | Same |
+| **Grafana** | Org settings hold a client id and secret | `grafana.ini`, `[auth.google]` |
+
+**Windmill is the precedent, and it is the same split proposed here.**
+
+**Supabase looks like a counterexample and is not.** Its sign-in is for *your
+application's end users*, so the Google consent screen has to say *Acme Todo
+App* and not *Supabase*. Bring-your-own is forced by whose brand is on the
+door — nothing to do with hosting. Firetower's position is the opposite: the
+people signing in are the customer's employees signing into **Firetower**, so
+a consent screen saying Firetower is correct rather than a compromise.
+
+**Grafana Cloud also looks like one, and is feature (2).** Its org-level OAuth
+settings bind *the customer's* identity provider. Grafana's own
+`grafana.com` account sign-in offers Google directly, with nothing to
+configure — which is feature (1), and matches this.
+
+### Three operational consequences, none of them engineering
+
+Worth knowing now rather than from the first customer who hits one.
+
+1. **A Google Workspace administrator can block third-party apps.** If Acme
+   allowlists OAuth applications, *Sign in with Google* against our client is
+   refused for every Acme user. **The fix is not bring-your-own** — it is
+   publishing our client id so their administrator can allowlist it. A
+   documentation and support answer, not a feature.
+2. **One shared client secret is a fleet-wide blast radius.** If it leaks,
+   every tenant's Google sign-in is affected at once. This is the same risk
+   the broker already carries and is bounded the same way.
+3. **The consent screen needs verifying before launch.** Scopes are only
+   `openid email profile`, so no sensitive-scope review — but an unverified
+   application shows a warning screen to external users, and clearing it is a
+   form and a wait rather than code. **A launch dependency with a lead time**,
+   and the kind of thing that is discovered two days before a date.
