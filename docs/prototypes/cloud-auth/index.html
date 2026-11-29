@@ -7652,6 +7652,44 @@ Password: ••••••••••••••••  (you will be asked t
     out to a browser and bring them back, including when they never come back, come back late, or
     finish on a different machine from the one that started.</p>
 
+    <h2>What building it taught us</h2>
+    <p>Four rules the implementation produced rather than the specification. Each was found by an
+    engineer or by verification, and each is general enough that it will apply again.</p>
+    <table>
+      <thead><tr><th style="width:290px">Rule</th><th>Where it came from</th></tr></thead>
+      <tbody>
+        <tr><td><b>A way is advertised only if it can actually be completed.</b></td>
+          <td class="say"><code>auth_modes</code> must never name a sequence a person cannot
+          finish. A door that draws a Google button with no client behind it, or a code step with
+          no working relay, is worse than one that draws neither. Written as three ad-hoc checks in
+          three tickets, it ends up honest about one method and lying about another.</td></tr>
+        <tr><td><b>A gate is only worth adding where somebody is present who can discharge
+          it.</b></td><td class="say">Mail counts as working only once a test send has succeeded —
+          which works in the pane, because an administrator is already sitting there with a button.
+          The same gate on the environment path would be a trap: a hosted operator never opens that
+          pane, so the instance would boot unable to sign anybody in and with no way to fix it from
+          inside. <b>A guaranteed lockout is strictly worse than a possible one.</b></td></tr>
+        <tr><td><b>A client that cannot see the whole value must not send the whole
+          value.</b></td><td class="say">The server computes effective policy as the intersection
+          of operator allowlist and stored row, never folding one into the other — correct, tested,
+          green. The pane was then shown the <i>effective</i> list and wrote it back as the
+          <i>stored</i> one, so toggling one option silently deleted everything the allowlist was
+          hiding. <b>A test that proves the handler right says nothing about what the client sends
+          it.</b></td></tr>
+        <tr><td><b>A control can be not-ready-yet, which is neither absent nor locked.</b></td>
+          <td class="say">This product had two settled answers — absent for a capability you may
+          not have, locked for a field you own but set elsewhere. A capability you <i>may</i> have
+          but have not configured needs a third: offered, with its prerequisite named. Greying it
+          would read as <i>you may not have this</i> when the truth is <i>you may, and here is the
+          one step</i>.</td></tr>
+      </tbody>
+    </table>
+    <p><b>And one trap left for whoever builds session lifetime:</b> <code>session_user</code>
+    slides expiry forward on every request, so honouring an absolute lifetime at
+    <code>open_session</code> alone would produce a session that silently slid back to the default
+    on its first request. The columns exist; the control was deliberately not built until that is
+    decided.</p>
+
     <h2>What changed, and when</h2>
     <p>The design moved twice. Both are recorded in <i>Assumptions</i> so a reviewer can see the
     movement rather than only the destination.</p>
