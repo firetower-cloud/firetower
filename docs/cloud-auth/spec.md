@@ -443,6 +443,27 @@ specification needs:
 **Demo line:** start a container with the provisioning environment set, open
 it, and land on the door signed out rather than on the setup wizard.
 
+## 7c. Two traps found while building
+
+Both found by implementation rather than by specification, and both recorded
+so they are not rediscovered the hard way.
+
+**A way is advertised only if it can actually be completed.** `auth_modes` must
+never name a sequence a person cannot finish — a door that draws a Google
+button with no client behind it, or a code step with no working relay, is worse
+than one that draws neither. The predicate lives on `Way` and every provider
+answers it: `password+code` against mail availability, `google` against a
+configured client. Writing it as three ad-hoc checks in three tickets is how
+`auth_modes` ends up honest about one method and lying about another.
+
+**Session lifetime cannot be honoured at `open_session` alone.** `session_user`
+slides expiry forward on every request, so setting a 12-hour absolute lifetime
+when a session opens would produce a session that silently slid back to the
+default on its first request. Whoever builds session lifetime has to change
+the sliding behaviour at the same time, or the setting is decorative. The
+columns exist in `auth_policy`; the control was deliberately not built until
+this is decided.
+
 ## 8. Testing strategy
 
 - **Unit** — policy evaluation including the floor, challenge lifecycle,
