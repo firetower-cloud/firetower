@@ -88,8 +88,9 @@ is required, minimum factors, allowed SSO domains, session lifetime,
 **`auth_throttle`** — durable attempt counters, keyed by account **and** by
 source address. Replaces the in-process map at `api/auth.rs:238-274`.
 
-**Changes to `users`:** `password_hash` nullable (§0.1); `email_verified_at`
-nullable timestamp.
+**Changes to `users`:** `password_hash` nullable (§0.1); `email_proven_at` and
+`email_proven_by` — *how* an address was proven, not merely that it was, so a
+later question about whether to trust it has something to read.
 
 ---
 
@@ -117,34 +118,62 @@ receive it.
 
 ---
 
-## 3. Capability B — verified email and a throttle that holds
+## 3. Capability B — the throttle, and how an address gets proven
 
-Email verification is meaningless without a throttle, and the existing
-throttle does not survive a restart or cover any of the new methods, so they
-ship together.
+### Verification is not a step
 
-Verification is a `auth_challenge` of kind `verify`. An unverified user may
-sign in and may read; what they may not do is anything that depends on being
-reachable — and on a deployment where verification is required, they may not
-act at all until they are verified.
+Dropped at gate review, on reasoning better than the design it replaced:
+
+> If a code is sent to an address and comes back, the address is proven. That
+> is what the code *is*. If Google signs somebody in, Google proved it.
+
+Verification was ever a separate ceremony only because **password sign-in
+proves nothing about an address**. Every other method proves it as a side
+effect of working. So there is no verification screen, no unverified-account
+state, no pending badge, and no expired-verification dead end.
+
+`email_proven_at` and `email_proven_by` are written by whichever method proved
+it. An address on a self-hosted password-only account is simply unproven, and
+that is not an error — it only means nothing should be sent to it that matters.
+
+**One verification journey survives: changing your address.** A new address
+must be proven before it starts receiving codes, or an account could be
+pointed at somebody else's mailbox, or at one its owner cannot read. The old
+address stays authoritative until the new one is proven, and both are notified
+when it completes.
+
+An invitation needs no verification either. The invited person receives a code
+at the address they were invited at; redeeming it *is* the proof.
+
+### The throttle
+
+The existing lockout is held **in memory** (`api/auth.rs:238-274`), keyed per
+username, 10 attempts, 15 minutes. Behind a VPN that is adequate. On the
+internet it is two defects: it resets on every restart — and in cloud we
+restart for deploys — and it lets anyone lock out any user they can name, for
+free, indefinitely.
+
+It matters more now than when it was written, because **the emailed code is
+the only credential a cloud account has.** There is no second thing standing
+behind it.
 
 **Acceptance criteria**
-- B1. A new account receives a verification mail; following the link once
-  verifies; following it a second time says so and does not error.
-- B2. An expired link offers to send another without asking anything again.
-- B3. Changing an email address verifies the new one **and notifies the old**.
-  The change does not take effect until the new address is proven.
-- B4. The throttle survives a restart.
-- B5. The throttle is keyed on account **and** source address. Brute force
-  against a named account from one address does not lock the real owner out
-  from elsewhere.
-- B6. Sign-in, verification and reset responses are **identical in body and in
-  timing** whether or not the address is known here.
+- B1. The throttle survives a restart.
+- B2. It is keyed on account **and** source address. Brute force against a
+  named account from one address does not lock the real owner out from
+  elsewhere.
+- B3. There is **no anonymous, unconditional, account-wide lockout** — which
+  is what ships today.
+- B4. Limits are enforced **before** Argon2 runs, not after.
+- B5. Sign-in and code-request responses are **identical in body and in
+  timing** whether or not the address is known here, using a fixed dummy hash
+  at current parameters.
+- B6. Changing an address proves the new one first, keeps the old one
+  authoritative until it completes, and notifies both.
 
-**Demo line:** create a user, receive the mail, follow the link, see verified
-in People; restart the container mid-brute-force and watch the throttle hold.
-
----
+**Demo line:** restart the container in the middle of a brute-force run and
+watch the throttle hold; then sign in normally from another address while that
+run is still going.
 
 ## 4. Capability C — sign in with an emailed code
 
@@ -175,8 +204,8 @@ infeasible to walk.
 - C3. Requesting a code for an address that is not registered produces the same
   screen, the same body and the same timing as one that is.
 - C4. Issuing a second code invalidates the first.
-- C5. Verification and invitation links are not consumed by a `GET`, and may be
-  completed from any browser.
+- C5. The invitation link and the address-change link are not consumed by a
+  `GET`, and may be completed from any browser.
 
 **Demo line:** on the door, type an address, read the mail, type eight digits,
 be signed in; use the same code again and be refused.
@@ -282,7 +311,8 @@ role chosen at invitation. Where there is no mail, today's behaviour stays.
 
 **Acceptance criteria**
 - F1. An invitation delivers, and accepting it creates the user with the role
-  chosen, email already verified.
+  chosen. Redeeming the code **is** the proof of the address — there is no
+  verification step afterwards.
 - F2. Expired and revoked invitations say which, and do not create a user.
 - F3. An invitation cannot be redeemed twice, nor by a different address.
 - F4. On a deployment with no mail, the temporary-password handoff is still
@@ -393,6 +423,32 @@ What offsets it, and what must therefore ship rather than being optional:
 not have to be laid now: no factor model is being built, so adding one later is
 additive rather than a migration.
 
+### Trusted proxy is removed
+
+Not deprecated — removed, along with `FIRETOWER_TRUSTED_PROXY_HEADER` and
+`FIRETOWER_TRUSTED_PROXY`. It was never a feature in its own right: it was the
+reason a password was safe, and the reason was the network rather than the
+header.
+
+**Removing it removes two confirmed vulnerabilities**, both reproduced against
+a live container by the audit: a disabled user is still admitted through the
+header, so offboarding is incomplete; and `FIRETOWER_AUTH=none` with a proxy
+configured admits requests carrying no identity header at all.
+
+Anyone relying on it today has a better path than they had before, because
+Firetower now speaks to Google itself rather than believing something that
+does. That migration note belongs in the release, not in a footnote.
+
+`auth_modes` is therefore `password · open · code · google`. `open` survives
+as a development affordance and must be enforced as loopback-only.
+
+### Password is not an equal choice
+
+Absent in cloud. Present in self-hosted, and presented as the **weaker
+option** — a line of guidance toward the code or Google, not a warning. It was
+safe behind a VPN; it is the weakest thing on the list once an instance can be
+reached from anywhere.
+
 Remaining requirements from the review that are unaffected by this decision —
 session lifetimes, Argon2 parameters for self-hosted passwords, cookie
 transport, rate-limit dimensions, revocation closing live streams and PTYs —
@@ -406,8 +462,8 @@ together.
 | | Ticket | Blocked by |
 |---|---|---|
 | **T1** | Mail transport, public URL, SMTP configuration | — |
-| **T2** | Swappable `Policy`, bootstrap extension, `Sign-in` pane, `panesFor` third tier, method allowlist, cloud provisioning seed | — |
-| **T3** | Verified email, durable throttle, enumeration-safe responses | T1, T2 |
+| **T2** | Swappable `Policy`, bootstrap extension, `Sign-in` pane, `panesFor` third tier, method allowlist, cloud provisioning seed, **removal of trusted proxy** | — |
+| **T3** | Durable throttle, enumeration-safe responses, proven-address bookkeeping | T1, T2 |
 | **T4** | Emailed-code sign-in, and step-up re-authentication | T1, T2, T3 |
 | **T5** | Google SSO: ID-token validation, linking, JIT provisioning, nullable-password migration | T2 |
 | **T6** | The browser round trip on desktop and mobile | T5 |

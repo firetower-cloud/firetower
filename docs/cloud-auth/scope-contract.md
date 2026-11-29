@@ -26,7 +26,7 @@ Two things follow, and the second is this contract's subject:
 | | Decision |
 |---|---|
 | **Tenancy** | Isolated instance per organisation. Not a shared multi-tenant database. |
-| **OIDC** | Firetower becomes a native OAuth2/OIDC relying party, on both deployment shapes. The trusted-proxy-header mode survives as a supported legacy path, not as the answer. |
+| **OIDC** | Firetower becomes a native OAuth2/OIDC relying party, on both deployment shapes. The trusted-proxy-header mode is **removed**. *(Corrected at gate review — I had kept it as a legacy path; it was the reason a password was safe, not a feature.)* |
 | **v1 methods** | Verified email on every account · sign-in by emailed code · SSO with Google. *(Narrowed at gate review from: magic links as well, and Microsoft.)* |
 | **Out of v1** | Bring-your-own OIDC, SAML, SCIM provisioning. The relying-party architecture must make these configuration rather than a rewrite. |
 | **Self-host policy** | Username + password remains acceptable as a single factor. Most self-hosters will never configure SMTP, and locking them out is not on the table. |
@@ -77,7 +77,7 @@ Settled by `docs/which-surface.md`; not re-derived here.
 | | Where |
 |---|---|
 | Signing in, first boot, replacing a password | **The door** — `Connect`, `Setup`, `ReplacePassword`, before either side of the app |
-| Sign-in policy, SSO, password policy, trusted proxy | **Organisation panes** |
+| Sign-in policy, SSO, password policy | **Organisation panes** |
 | SMTP, OAuth client credentials, base URL | **This Firetower** pane — operator only, absent for a hosted tenant |
 | A forgotten password | **The CLI** — `firetower passwd` |
 | Mobile | Signs in. Writes no access of any kind. |

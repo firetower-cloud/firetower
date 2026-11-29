@@ -146,8 +146,13 @@ Three consequences, and the third is the one that shapes the UI:
 New methods extend that list rather than inventing a parallel channel:
 
 ```
-password | proxy | open | link | code | google | microsoft
+password | open | code | google
 ```
+
+Note what left: `proxy` is **removed**, not deprecated. It was never a feature
+in its own right — it was the reason a password was safe, and the reason was
+the network. Removing it also removes two vulnerabilities the audit confirmed
+against a live container.
 
 And one field is added, which is the product decision
 `organisation.ts:666-688` records as outstanding — *"how a deployment declares
