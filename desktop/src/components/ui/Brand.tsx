@@ -7,6 +7,25 @@ import { GitBranch } from "lucide-react";
  * else owns, not a glyph that can be redrawn at a different stroke weight. So
  * these live apart from `Icon`, filled rather than stroked, and nothing else
  * in the app is allowed to look like them.
+ *
+ * **The rule is one filled path in `currentColor`**, tinted by a
+ * `--color-host-*` token where a row wants it. GitHub, GitLab and Gitea all
+ * fit: each is a solid silhouette that reads at 12px and takes the colour of
+ * the text beside it.
+ *
+ * ## One documented exception: identity providers keep their own colours
+ *
+ * **Google and Microsoft do not fit, and are not made to.** Google's G is four
+ * fixed hues and Microsoft's is four coloured squares; there is no silhouette
+ * of either that anybody recognises, and a one-colour version of a sign-in
+ * button's mark is the version people fail to find on a door. Both owners also
+ * publish brand terms that a recolour would be outside.
+ *
+ * So `GoogleMark` and `MicrosoftMark` are multi-path and full-colour, and they
+ * ignore `currentColor`. The exception is **confined to third-party identity
+ * providers** and is not a precedent for first-party iconography: Firetower's
+ * own mark spends its one fixed hue on the beacon and nothing else, which is
+ * the rule `FiretowerMark` below states.
  */
 export function GithubMark({ size = 14, className = "" }: { size?: number; className?: string }) {
   return (
@@ -110,6 +129,74 @@ const BRAND: Record<string, string> = {
   gitlab: "text-host-gitlab",
   gitea: "text-host-gitea",
 };
+
+/**
+ * Google's G.
+ *
+ * Four paths, four fixed hues, and the documented exception at the top of this
+ * file — see there for why this one is not `currentColor`. Drawn from the
+ * official four-colour mark at its own proportions, so it is the shape
+ * somebody has already learnt to look for on a sign-in screen.
+ */
+export function GoogleMark({ size = 14, className = "" }: { size?: number; className?: string }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 48 48"
+      aria-hidden
+      className={`shrink-0 ${className}`}
+    >
+      <path
+        fill="#4285F4"
+        d="M45.12 24.5c0-1.56-.14-3.06-.4-4.5H24v8.51h11.84c-.51 2.75-2.06 5.08-4.39 6.64v5.52h7.11c4.16-3.83 6.56-9.47 6.56-16.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M24 46c5.94 0 10.92-1.97 14.56-5.33l-7.11-5.52c-1.97 1.32-4.49 2.1-7.45 2.1-5.73 0-10.58-3.87-12.3-9.07H4.34v5.73C7.96 41.14 15.4 46 24 46Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M11.7 28.18A13.5 13.5 0 0 1 11.7 19.82V14.1H4.34a21.98 21.98 0 0 0 0 19.81l7.36-5.73Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M24 10.75c3.23 0 6.13 1.11 8.41 3.29l6.31-6.31C34.91 4.18 29.93 2 24 2 15.4 2 7.96 6.86 4.34 14.1l7.36 5.72c1.72-5.2 6.57-9.07 12.3-9.07Z"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Microsoft's four squares.
+ *
+ * Drawn, and not a way in this build can be set to — see the `Sign-in` pane,
+ * which lists it and says so. Here rather than in that pane because a brand
+ * mark belongs with the other brand marks, and because the day Microsoft does
+ * ship it is a row that already has its logo.
+ */
+export function MicrosoftMark({
+  size = 14,
+  className = "",
+}: {
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      aria-hidden
+      className={`shrink-0 ${className}`}
+    >
+      <path fill="#F25022" d="M2 2h9.3v9.3H2Z" />
+      <path fill="#7FBA00" d="M12.7 2H22v9.3h-9.3Z" />
+      <path fill="#00A4EF" d="M2 12.7h9.3V22H2Z" />
+      <path fill="#FFB900" d="M12.7 12.7H22V22h-9.3Z" />
+    </svg>
+  );
+}
 
 /**
  * Linear's mark: a rounded square sliced into four diagonal bands.

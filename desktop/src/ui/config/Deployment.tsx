@@ -59,6 +59,7 @@ import { trouble, why } from "~/data";
 import { useConfirm } from "~/ui/Confirm";
 import { telemetryState } from "~/ui/config/organisation";
 import { Facts, Section, Trouble } from "~/ui/config/bits";
+import { insideAt } from "~/ui/config/server-panes";
 
 /**
  * The ways in, in words.
@@ -105,7 +106,29 @@ function Mono({ children }: { children: React.ReactNode }) {
   return <span className="font-mono text-bone">{children}</span>;
 }
 
-export function Deployment() {
+/**
+ * Whichever of this pane's sub-panes the address names.
+ *
+ * One `switch` over `server-panes.ts`, which is where the order and the
+ * labels live. `insideAt` falls back to the pane itself for an address whose
+ * slot is not filled yet, so `/configuration/server/mail` is a real screen
+ * today rather than a blank one.
+ */
+export function Deployment({ open }: { open?: string | null }) {
+  switch (insideAt(open)) {
+    /* **The named slot for Mail.** T1 is building it as a standalone
+       component with no routing of its own; wiring it is naming it here and
+       flipping `filled` in `server-panes.ts`. Deliberately not stubbed:
+
+         case "mail":
+           return <Mail />;
+    */
+    default:
+      return <TheDeployment />;
+  }
+}
+
+function TheDeployment() {
   const boot = useBootstrap({ query: { staleTime: 60_000 } });
   const modes = boot.data?.authModes ?? [];
 

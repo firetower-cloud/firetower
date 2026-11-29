@@ -650,13 +650,25 @@ export function consequenceState(loading: boolean, failed: boolean): "reading" |
   return "known";
 }
 
-/* ── The deployment, and who operates it ──────────────────────────────────
+/* ── The deployment, who operates it, and who administers it ──────────────
 
-   The Organisation destination's fourth pane is the deployment itself: what
-   this installation is called, whether it reports telemetry, what is running,
-   and how it lets people in. Unlike People it has no member-readable half —
-   there is no reduced shape of *how signing in is configured* that is safe and
-   useful — so the pane is not listed for a member at all.
+   The Organisation destination's panes come in **three tiers**, and the tier
+   is the whole of what decides whether a row is drawn:
+
+   | Tier | Panes | Who |
+   |---|---|---|
+   | everybody's | People, Teams, Directories, Usage | any signed-in member |
+   | the administrator's | Sign-in | `role === "admin"`, on both shapes |
+   | the operator's | This Firetower | `role === "admin"`, self-hosted only |
+
+   **The middle tier was the gap.** The server has always had three: `/people`
+   is a member's read, `rename_organization` and `set_telemetry_settings` are
+   `admin`, and nothing on the server has ever conflated *administers this
+   organisation* with *operates this container*. The interface had two, so a
+   pane that is an administrator's on both deployment shapes had nowhere to go
+   — `mayOperateDeployment` would have hidden it from exactly the hosted tenant
+   whose sign-in policy it is. This closes a gap between the two rather than
+   inventing a rule.
 
    **Not listed is not the same as not reachable.** The destination is never
    conditional and never changes which pane it opens on: everybody lands on
@@ -666,74 +678,117 @@ export function consequenceState(loading: boolean, failed: boolean): "reading" |
 /**
  * Whether this installation is operated by the people using it.
  *
- * **Self-hosted, always, today — and that is a placeholder with a reason
- * rather than an oversight.**
- *
- * There is no representation of hosted-versus-self-hosted anywhere in the
- * product: no `deployment_mode`, no `is_hosted`, no tenancy flag in `crates/`,
- * and `/bootstrap` carries only `authModes`, `eventsPath`, `organization`,
- * `serverId` and `version`. The approved specification contradicts itself on
- * this — §3 F3 wants these panes absent in a hosted installation, §9 puts the
- * hosted offering explicitly out of scope — and **how a deployment declares
- * itself hosted is a product decision nobody has taken**, so taking it here by
- * adding a flag to the bootstrap payload would be inventing the scope §9
- * excluded.
- *
- * So the *rule* is written and tested for both modes, and the *signal* is this
- * one function. The day there is something real to read — a bootstrap field, a
+ * **It reads `/bootstrap`'s `deployment`, and this is the only place that
+ * field is read.** That is what the function asked for while it was a
+ * constant: *"the day there is something real to read — a bootstrap field, a
  * build-time constant, an address — it is read here and nowhere else, and the
  * hosted branch of `panesFor` starts being exercised by a deployment rather
- * than only by its tests. Switching it on is a one-function change rather than
- * an archaeology exercise.
+ * than only by its tests."* The field exists now, the hosted branch is live,
+ * and switching it on was the one-function change that note promised.
+ *
+ * **Self-hosted is the answer while the field is missing**, and the two cases
+ * that produce that are both right to answer it: a server older than the
+ * field is self-hosted by construction, and a bootstrap read that has not
+ * arrived is not yet an answer. The second matters more than it looks —
+ * guessing *hosted* on a pending read would blank the operator's pane for a
+ * beat on every self-hosted install, which is the "pending is not refusal"
+ * defect `Configuration.tsx` already carries the scar of. Guessing the other
+ * way draws a row that may then go, and a row arriving late is what every
+ * other read on this panel already does.
+ *
+ * It is deliberately a function of its argument rather than a hook: every rule
+ * in this file is a function over plain data, which is what makes them
+ * testable and what keeps the decision out of the components.
  */
 export type DeploymentMode = "self-hosted" | "hosted";
 
-export function deploymentMode(): DeploymentMode {
-  return "self-hosted";
+export function deploymentMode(said?: string | null): DeploymentMode {
+  return said === "hosted" ? "hosted" : "self-hosted";
 }
 
 /** One pane of the Organisation destination, as its panel lists it. */
 export type OrganisationPane = { at: string; label: string };
 
-/**
- * The four panes that are everybody's, in the order the panel draws them.
- *
- * People first because it is where the destination opens and the only one of
- * the three about *who* somebody has a daily reason to be on; Directories last
- * of those three because it is set up once.
- *
- * **Usage is here rather than behind a role, and that is the server's
- * answer rather than a generosity.** `/consumption` has no role check at all:
- * it narrows every read by `filed_within`, the same predicate as workspaces
- * and secrets, with no administrator bypass — so a member opening it sees
- * their own work and an administrator sees whatever they were granted, from
- * one pane with one shape. Adding a gate the handler does not have would be a
- * defect rather than caution, and it would make the surface a member lands on
- * smaller for no reason anybody could point at.
- */
-const EVERYBODYS: OrganisationPane[] = [
-  { at: "people", label: "People" },
-  { at: "teams", label: "Teams" },
-  { at: "directories", label: "Directories" },
-  { at: "usage", label: "Usage" },
-];
+/** Which of the three tiers a pane belongs to. */
+type Tier = "everybody" | "administrator" | "operator";
 
-/** The deployment pane, which only an operator of the deployment is shown. */
-const DEPLOYMENT: OrganisationPane = { at: "server", label: "This Firetower" };
+/**
+ * Every pane of this destination, in the order the panel draws them, with the
+ * tier that decides who sees each.
+ *
+ * **One ordered table rather than three lists concatenated**, because the
+ * order and the tiers cut across each other: Sign-in is the administrator's
+ * and sits with the access panes, above Usage, which is everybody's. Three
+ * lists joined end to end can only produce an order that agrees with the
+ * tiers, and this one does not. Keeping both facts in one row each is also
+ * what makes the second administrator pane — Single sign-on, in the next
+ * slice — one line here rather than a restructuring.
+ *
+ * People first because it is where the destination opens and the only one
+ * about *who* somebody has a daily reason to be on; Directories last of those
+ * three because it is set up once. Sign-in after them because it is the same
+ * subject — who is here, and how they prove it — and before Usage, which is
+ * the only pane about what happened rather than about who may do what.
+ *
+ * **Usage is everybody's, and that is the server's answer rather than a
+ * generosity.** `/consumption` has no role check at all: it narrows every read
+ * by `filed_within`, the same predicate as workspaces and secrets, with no
+ * administrator bypass — so a member opening it sees their own work and an
+ * administrator sees whatever they were granted, from one pane with one shape.
+ * Adding a gate the handler does not have would be a defect rather than
+ * caution.
+ */
+const LISTED: (OrganisationPane & { tier: Tier })[] = [
+  { at: "people", label: "People", tier: "everybody" },
+  { at: "teams", label: "Teams", tier: "everybody" },
+  { at: "directories", label: "Directories", tier: "everybody" },
+  /* Policy, not plumbing: which ways in this organisation permits, and which
+     email domains may join by Google. Present on **both** deployment shapes,
+     which is the whole reason the middle tier exists — a hosted tenant's
+     administrator owns their sign-in policy even though they do not operate
+     the container it runs in. */
+  { at: "sign-in", label: "Sign-in", tier: "administrator" },
+  { at: "usage", label: "Usage", tier: "everybody" },
+  { at: "server", label: "This Firetower", tier: "operator" },
+];
 
 /**
  * Whether the deployment pane is this person's, on this deployment.
  *
  * Two conditions, and they fail for different reasons. **A member** is not
  * refused a reduced version — there is no reduced version: the organisation's
- * name is an administrator's to change and the sign-in configuration is the
- * operator's to read, and `rename_organization` and `set_telemetry_settings`
- * are both `admin` on the server. **A hosted tenant** is not the operator at
- * all: the proxy is the operator's, the deployment is the operator's, and
- * telemetry about the installation is a question for whoever runs it.
+ * name is an administrator's to change, and `rename_organization` and
+ * `set_telemetry_settings` are both `admin` on the server. **A hosted tenant**
+ * is not the operator at all: the deployment is the operator's, the mail path
+ * is the operator's, and telemetry about the installation is a question for
+ * whoever runs it.
+ *
+ * **What left this pane is as telling as what is still behind it.** The
+ * trusted proxy was the first example this comment reached for, and it is gone
+ * — removed with the two vulnerabilities it carried. Sign-in policy was the
+ * second, and it has moved to a pane of its own that a hosted tenant *does*
+ * see. What is left is genuinely the container's.
  */
 export function mayOperateDeployment(mode: DeploymentMode, me: Signed): boolean {
   return mode === "self-hosted" && mayAdminister(me);
+}
+
+/**
+ * Whether the sign-in policy is this person's to change.
+ *
+ * **Independent of the deployment shape, and that is the point.** Policy is
+ * what this organisation requires of its people; plumbing is what wires the
+ * container to the world. A hosted tenant owns the first and not the second,
+ * so this asks about the role and nothing else.
+ *
+ * Named rather than written inline as `mayAdminister` so that the pane and the
+ * panel ask the same question by the same name, and so that a later change to
+ * who may set policy is one edit here. `GET /auth/policy` is `admin` on the
+ * server too — the refusal is there, and this only decides whether a row is
+ * drawn.
+ */
+export function maySetSignInPolicy(me: Signed): boolean {
+  return mayAdminister(me);
 }
 
 /**
@@ -744,15 +799,24 @@ export function mayOperateDeployment(mode: DeploymentMode, me: Signed): boolean 
  * as the first point where the hosted and self-hosted products present visibly
  * different interfaces rather than the same interface configured differently.
  *
- * **It is never empty**, in any of the four combinations, and that is the
- * property worth protecting rather than the contents: the three panes above
- * are everybody's, and hiding a fourth must not make the destination itself
- * conditional. A member pressing ⌘8 lands on a populated read-only surface,
- * which is ticket 02's rule and the regression this function exists to not
- * cause.
+ * **It is never empty**, in any combination of role and deployment, and that
+ * is the property worth protecting rather than the contents: the four panes
+ * tiered `everybody` are everybody's, and hiding the other two must not make
+ * the destination itself conditional. A member pressing ⌘8 lands on a
+ * populated read-only surface, which is ticket 02's rule and the regression
+ * this function exists to not cause.
  */
 export function panesFor(mode: DeploymentMode, me: Signed): OrganisationPane[] {
-  return mayOperateDeployment(mode, me) ? [...EVERYBODYS, DEPLOYMENT] : [...EVERYBODYS];
+  return LISTED.filter((p) => {
+    switch (p.tier) {
+      case "everybody":
+        return true;
+      case "administrator":
+        return maySetSignInPolicy(me);
+      case "operator":
+        return mayOperateDeployment(mode, me);
+    }
+  }).map(({ at, label }) => ({ at, label }));
 }
 
 /**

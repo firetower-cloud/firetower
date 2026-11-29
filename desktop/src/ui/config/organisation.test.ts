@@ -29,6 +29,7 @@ import {
   mayAdminister,
   mayInvite,
   mayOperateDeployment,
+  maySetSignInPolicy,
   offboardingFor,
   opensOn,
   panesFor,
@@ -761,12 +762,10 @@ describe("what a delete confirmation can honestly say", () => {
    pressing ⌘8 lands on a populated read-only surface. This is where that is
    kept honest.
 
-   The hosted branch is tested against a mode nothing produces yet. That is
-   deliberate: `deploymentMode()` answers self-hosted because there is no
-   hosted signal anywhere in the product, and writing the rule for both now
-   means switching it on later is one function rather than an archaeology
-   exercise. These assertions pass today and start describing a live path the
-   day that function has something to read. */
+   **The hosted branch is live now.** It was written and tested against a mode
+   nothing produced, on the argument that switching it on later should be one
+   function rather than an archaeology exercise. `/bootstrap` carries
+   `deployment`, `deploymentMode` reads it, and that is what it cost. */
 
 const MODES: DeploymentMode[] = ["self-hosted", "hosted"];
 const WHO = [
@@ -776,14 +775,59 @@ const WHO = [
 ] as const;
 
 describe("which panes the Organisation destination lists", () => {
-  it("gives a self-hosted administrator the deployment pane", () => {
+  it("gives a self-hosted administrator every pane, in the panel's order", () => {
     expect(panesFor("self-hosted", admin).map((p) => p.at)).toEqual([
       "people",
       "teams",
       "directories",
+      "sign-in",
       "usage",
       "server",
     ]);
+  });
+
+  /**
+   * **The third tier, and the ordering that is the reason it is a table.**
+   *
+   * `sign-in` is the administrator's and sits *between* Directories and
+   * Usage — above a pane that is everybody's. Three lists concatenated by
+   * tier cannot produce that order, which is why `LISTED` carries both facts
+   * on one row each.
+   */
+  it("lists Sign-in with the access panes rather than after them", () => {
+    const at = panesFor("self-hosted", admin).map((p) => p.at);
+    expect(at.indexOf("sign-in")).toBe(at.indexOf("directories") + 1);
+    expect(at.indexOf("sign-in")).toBeLessThan(at.indexOf("usage"));
+  });
+
+  /**
+   * **Sign-in is present on both shapes, and that is the gap the third tier
+   * closed.** A hosted tenant does not operate their container and does own
+   * their sign-in policy, so a two-tier `panesFor` would have hidden it from
+   * exactly the deployment whose policy it is.
+   */
+  it("gives a hosted administrator Sign-in but not the deployment pane", () => {
+    expect(panesFor("hosted", admin).map((p) => p.at)).toEqual([
+      "people",
+      "teams",
+      "directories",
+      "sign-in",
+      "usage",
+    ]);
+  });
+
+  /** And a member gets neither, on either shape. */
+  it.each(MODES)("does not give a member either tiered pane — %s", (mode) => {
+    const at = panesFor(mode, member).map((p) => p.at);
+    expect(at).not.toContain("sign-in");
+    expect(at).not.toContain("server");
+  });
+
+  /** Nor somebody whose role has not arrived. */
+  it("does not give Sign-in to somebody whose role has not arrived", () => {
+    for (const me of [undefined, null]) {
+      expect(panesFor("self-hosted", me).map((p) => p.at)).not.toContain("sign-in");
+    }
   });
 
   /** No member-readable half to fall back to, unlike People: the name is an
@@ -804,12 +848,7 @@ describe("which panes the Organisation destination lists", () => {
    * whoever runs it — so a hosted tenant is not shown it whatever their role.
    */
   it.each(WHO)("does not give %s the deployment pane in a hosted installation", (_who, me) => {
-    expect(panesFor("hosted", me).map((p) => p.at)).toEqual([
-      "people",
-      "teams",
-      "directories",
-      "usage",
-    ]);
+    expect(panesFor("hosted", me).map((p) => p.at)).not.toContain("server");
   });
 
   /** Not until the server has said who you are, either — the same rule the
@@ -877,16 +916,48 @@ describe("who operates the deployment", () => {
     expect(mayOperateDeployment("self-hosted", undefined)).toBe(false);
   });
 
+  /** The administrator's tier asks about the role and nothing else. */
+  it("lets any administrator set the sign-in policy, on either shape", () => {
+    expect(maySetSignInPolicy(admin)).toBe(true);
+    expect(maySetSignInPolicy(member)).toBe(false);
+    expect(maySetSignInPolicy(undefined)).toBe(false);
+    expect(maySetSignInPolicy(null)).toBe(false);
+  });
+});
+
+/**
+ * **The one place the mode is decided, and it reads `/bootstrap` now.**
+ *
+ * It was a constant with a note promising this would be a one-function
+ * change. It was.
+ */
+describe("which deployment shape this is", () => {
+  it("is hosted only when the server says hosted", () => {
+    expect(deploymentMode("hosted")).toBe("hosted");
+    expect(deploymentMode("self-hosted")).toBe("self-hosted");
+  });
+
   /**
-   * **The one place the mode is decided, and today it is a constant.**
+   * **A read that has not arrived is self-hosted, and that direction is
+   * chosen rather than incidental.** Guessing *hosted* while the bootstrap
+   * read is pending would blank the operator's pane for a beat on every
+   * self-hosted install — the "pending is not refusal" defect this codebase
+   * has already paid for once. Guessing the other way draws a row that may
+   * then go, which is what every other read on that panel already does.
    *
-   * Pinned so that the day it starts reading something real, this test is
-   * what says so — and so a reader who finds the hardcoded answer finds a
-   * test agreeing it is hardcoded on purpose rather than by neglect. There is
-   * no hosted signal anywhere in the product: no `deployment_mode`, no
-   * `is_hosted`, and `/bootstrap` carries five fields, none of them this.
+   * A server older than the field is self-hosted by construction, so the same
+   * answer is right for both.
    */
-  it("answers self-hosted, because nothing in the product says otherwise yet", () => {
-    expect(deploymentMode()).toBe("self-hosted");
+  it("is self-hosted while there is nothing to read", () => {
+    expect(deploymentMode(undefined)).toBe("self-hosted");
+    expect(deploymentMode(null)).toBe("self-hosted");
+    expect(deploymentMode("")).toBe("self-hosted");
+  });
+
+  /** And anything it does not recognise is not quietly hosted. The server
+   *  refuses an unrecognised value at start-up; this is the second half. */
+  it("does not read a value it does not know as hosted", () => {
+    expect(deploymentMode("hostd")).toBe("self-hosted");
+    expect(deploymentMode("Hosted")).toBe("self-hosted");
   });
 });
