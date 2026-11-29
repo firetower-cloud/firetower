@@ -227,12 +227,40 @@ pub struct Bootstrap {
     /// What the people who run it call it. For a client that is about to ask
     /// somebody to hand over a password, and should say whose.
     pub organization: Option<String>,
-    /// How to sign in here: `password`, `proxy`, or `open`.
+    /// Which ways in this deployment accepts: `password`, `password+code`,
+    /// `google`, or `open`.
     ///
     /// A native client cannot see the deployment's configuration and must not
     /// guess: a password form shown to an SSO deployment is a dead end, and a
     /// browser round trip demanded of a laptop install is rude.
+    ///
+    /// **Each entry is a whole sequence.** `password+code` is one string
+    /// meaning *a password, then a code emailed to the address on the
+    /// account*. It is not `password` or `code`, there is no standalone
+    /// `code`, and a client that read the pair as two alternatives would
+    /// offer a way in that does not exist. `crate::auth::Way` is the only
+    /// thing that spells these.
+    ///
+    /// `proxy` is gone. It was never a way in in its own right — it was the
+    /// reason a password was safe, and the reason was the network.
+    ///
+    /// It now answers from the **current** policy rather than from a
+    /// start-up snapshot, so changing what is permitted changes what the door
+    /// draws with nothing restarted.
     pub auth_modes: Vec<&'static str>,
+    /// Who operates this installation. `"self-hosted"` or `"hosted"`.
+    ///
+    /// `hosted` means somebody else does, and the deployment panes are not
+    /// this organisation's to open. Read by `deploymentMode()` in
+    /// `desktop/src/ui/config/organisation.ts` **and nowhere else**, which is
+    /// what that function asks for: *"the day there is something real to read
+    /// … it is read here and nowhere else."*
+    ///
+    /// Said to an unauthenticated caller, like everything else here, and it
+    /// is the right side of the line this endpoint is held to: who runs the
+    /// container is not a fact about any person. See `bootstrap` for what
+    /// that line is.
+    pub deployment: &'static str,
 }
 
 #[utoipa::path(
@@ -244,6 +272,14 @@ async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
     // and how to knock. Enough for a client to tell one Firetower from another
     // before it hands anything over, and nothing that is worth reading if you
     // are not meant to be here.
+    //
+    // **The line this must not cross.** It may say *which ways in exist*; it
+    // may never say *whether a given address has an account here*. Every door
+    // response that varies by whether an email is known is a user-enumeration
+    // oracle, and on a VPN that was survivable — this endpoint is now reachable
+    // by anyone who finds the port. Nothing below takes an identifier, and
+    // nothing below should ever start to: the two fields added for cloud are
+    // facts about the installation rather than about anybody in it.
     let org = state.accounts.organization().await.ok().flatten();
 
     Json(Bootstrap {
@@ -253,6 +289,7 @@ async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
         server_id: org.as_ref().map(|o| o.id.as_str().to_string()),
         organization: org.map(|o| o.name),
         auth_modes: state.policy.modes().await,
+        deployment: state.deployment,
     })
 }
 

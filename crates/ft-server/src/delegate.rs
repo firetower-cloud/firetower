@@ -4485,6 +4485,7 @@ mod tests {
             vault,
             names,
             key_source: "test".into(),
+            deployment: crate::SELF_HOSTED,
             home: std::env::temp_dir(),
             pending: Default::default(),
             renewals: Default::default(),

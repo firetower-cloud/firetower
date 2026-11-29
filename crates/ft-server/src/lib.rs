@@ -112,6 +112,10 @@ pub struct AppState {
     pub names: preview::Names,
     /// Public UI address used to connect annotations from directly opened previews.
     pub public_url: Arc<str>,
+    /// Who operates this installation, for `/bootstrap`.
+    ///
+    /// `"self-hosted"` or `"hosted"`. See [`deployment`].
+    pub deployment: &'static str,
     /// Where **this process** answers, which is not always where a person
     /// opens Firetower.
     ///
@@ -272,6 +276,7 @@ pub async fn run(config: Config) -> Result<()> {
         forwards: Default::default(),
         previews: Default::default(),
         names,
+        deployment: deployment()?,
         public_url: public_url(&config).into(),
         api_url: api_url(&config).into(),
         updates: updates::Updates::new(db_pool),
@@ -420,6 +425,47 @@ fn api_url(config: &Config) -> String {
         }
     }
     format!("http://localhost:{}", config.port)
+}
+
+/// Whether somebody else operates this installation.
+///
+/// **The product decision `organisation.ts:666-688` records as outstanding**,
+/// taken here and as small as it can be: *"how a deployment declares itself
+/// hosted is a product decision nobody has taken"*. One variable, set at
+/// spin-up, read once. `spec.md` §7a already has provisioning handed "a
+/// verified email address, an organisation name, and a deployment mode" —
+/// this is where that third thing lands.
+///
+/// It is the operator's and nothing else's. A hosted tenant is not the
+/// operator — the deployment is somebody else's to run — so this decides
+/// whether the `This Firetower` pane exists for them at all, and an
+/// administrator must not be able to reach it. That is why it is an
+/// environment variable rather than a row: a setting in the database would
+/// be a setting a tenant could change about who runs their container.
+///
+/// **Default self-hosted, and an unrecognised value refuses to start.** Every
+/// installation that exists today is self-hosted and sets nothing, so that has
+/// to be the default. But `FIRETOWER_DEPLOYMENT=hostd` quietly meaning
+/// self-hosted would hand a hosted tenant the operator's pane, which is a
+/// failure nothing would report — so a value that is neither is refused here,
+/// where it can still be corrected.
+pub const DEPLOYMENT_ENV: &str = "FIRETOWER_DEPLOYMENT";
+
+pub const SELF_HOSTED: &str = "self-hosted";
+pub const HOSTED: &str = "hosted";
+
+fn deployment() -> Result<&'static str> {
+    match std::env::var(DEPLOYMENT_ENV) {
+        Ok(ref said) => match said.trim().to_ascii_lowercase().as_str() {
+            "" | SELF_HOSTED | "selfhosted" | "self_hosted" => Ok(SELF_HOSTED),
+            HOSTED | "cloud" => Ok(HOSTED),
+            other => anyhow::bail!(
+                "{DEPLOYMENT_ENV}: `{other}` is not a deployment. \
+                 Set `{HOSTED}`, or leave it unset for `{SELF_HOSTED}`."
+            ),
+        },
+        Err(_) => Ok(SELF_HOSTED),
+    }
 }
 
 /// The variables that seed the first administrator.
@@ -811,6 +857,34 @@ mod tests {
     async fn the_contract_is_generated_from_the_handlers() {
         let doc = serde_json::to_string(&ApiDoc::openapi()).unwrap();
         assert!(doc.contains("Firetower"));
+    }
+
+    /// Which deployment shape this is, from the one variable that says.
+    ///
+    /// **Not run in parallel with anything that reads the environment**, which
+    /// is why every case is one test: `std::env::set_var` is process-wide.
+    #[test]
+    fn a_deployment_says_which_shape_it_is_or_refuses_to_start() {
+        // Every installation that exists today sets nothing.
+        std::env::remove_var(DEPLOYMENT_ENV);
+        assert_eq!(deployment().unwrap(), SELF_HOSTED);
+
+        for said in ["hosted", "HOSTED", " hosted ", "cloud"] {
+            std::env::set_var(DEPLOYMENT_ENV, said);
+            assert_eq!(deployment().unwrap(), HOSTED, "{said}");
+        }
+
+        for said in ["self-hosted", "self_hosted", "selfhosted", ""] {
+            std::env::set_var(DEPLOYMENT_ENV, said);
+            assert_eq!(deployment().unwrap(), SELF_HOSTED, "{said}");
+        }
+
+        // A typo must not quietly hand a hosted tenant the operator's pane.
+        std::env::set_var(DEPLOYMENT_ENV, "hostd");
+        let refusal = deployment().expect_err("a typo is refused, not guessed");
+        assert!(format!("{refusal:#}").contains("hostd"));
+
+        std::env::remove_var(DEPLOYMENT_ENV);
     }
 
     /// One route that reads its whole body, under `limit`; returns the status

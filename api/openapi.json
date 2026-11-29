@@ -1244,6 +1244,84 @@
         }
       }
     },
+    "/api/v1/auth/policy": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "sign_in_policy",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInPolicy"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "set_sign_in_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSignInPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInPolicy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No way in, or one the operator forbids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/bootstrap": {
       "get": {
         "tags": [
@@ -11180,7 +11258,8 @@
         "required": [
           "version",
           "eventsPath",
-          "authModes"
+          "authModes",
+          "deployment"
         ],
         "properties": {
           "authModes": {
@@ -11188,7 +11267,7 @@
             "items": {
               "type": "string"
             },
-            "description": "How to sign in here: `password`, `proxy`, or `open`.\n\nA native client cannot see the deployment's configuration and must not\nguess: a password form shown to an SSO deployment is a dead end, and a\nbrowser round trip demanded of a laptop install is rude."
+            "description": "Which ways in this deployment accepts: `password`, `password+code`,\n`google`, or `open`.\n\nA native client cannot see the deployment's configuration and must not\nguess: a password form shown to an SSO deployment is a dead end, and a\nbrowser round trip demanded of a laptop install is rude.\n\n**Each entry is a whole sequence.** `password+code` is one string\nmeaning *a password, then a code emailed to the address on the\naccount*. It is not `password` or `code`, there is no standalone\n`code`, and a client that read the pair as two alternatives would\noffer a way in that does not exist. `crate::auth::Way` is the only\nthing that spells these.\n\n`proxy` is gone. It was never a way in in its own right — it was the\nreason a password was safe, and the reason was the network.\n\nIt now answers from the **current** policy rather than from a\nstart-up snapshot, so changing what is permitted changes what the door\ndraws with nothing restarted."
           },
           "build": {
             "type": [
@@ -11196,6 +11275,10 @@
               "null"
             ],
             "description": "Which build of the interface this binary carries, when it carries one.\n\n`version` names the last release, so it is the same string on every\nimage built from `main` between two of them — including every `edge`\nimage, which is rebuilt on each push. That makes it unable to answer\nthe question the deployment screen is read for: whether what was\ndeployed is what is running. This changes whenever the interface does.\n\n`None` for a binary built without the bundles, which is every test run\nand every `cargo run` that skipped `just build`. See\n[`crate::web::interface_build`]."
+          },
+          "deployment": {
+            "type": "string",
+            "description": "Who operates this installation. `\"self-hosted\"` or `\"hosted\"`.\n\n`hosted` means somebody else does, and the deployment panes are not\nthis organisation's to open. Read by `deploymentMode()` in\n`desktop/src/ui/config/organisation.ts` **and nowhere else**, which is\nwhat that function asks for: *\"the day there is something real to read\n… it is read here and nowhere else.\"*\n\nSaid to an unauthenticated caller, like everything else here, and it\nis the right side of the line this endpoint is held to: who runs the\ncontainer is not a fact about any person. See `bootstrap` for what\nthat line is."
           },
           "eventsPath": {
             "type": "string",
@@ -19064,6 +19147,31 @@
           }
         }
       },
+      "SetSignInPolicy": {
+        "type": "object",
+        "description": "What an administrator is asking for. A whole replacement, not a patch.",
+        "required": [
+          "ways"
+        ],
+        "properties": {
+          "googleDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "requireProvenEmail": {
+            "type": "boolean"
+          },
+          "ways": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "The ways in to permit, as whole sequences.\n\n`password+code` is one entry. A typed list rather than strings, so the\ngenerated clients cannot send a name that is not a way in and the\nsequence cannot arrive split in two."
+          }
+        }
+      },
       "SetVoiceKey": {
         "type": "object",
         "required": [
@@ -19275,6 +19383,53 @@
               "null"
             ],
             "description": "Which Kimi the account lives on: `global` for kimi.ai, `mainland-cn`\nfor kimi.com. Omit for the default, and for every other agent.\n\nThey are separate account namespaces rather than mirrors, so picking\nthe wrong one signs a different person in and reports success."
+          }
+        }
+      },
+      "SignInPolicy": {
+        "type": "object",
+        "description": "How people sign in here, for the pane that changes it.",
+        "required": [
+          "ways",
+          "requireProvenEmail",
+          "googleDomains"
+        ],
+        "properties": {
+          "chosen": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "What the administrator chose, where they have chosen.\n\n`None` means they have not, which is *no narrowing* rather than\n*nothing permitted* — a freshly provisioned instance accepts whatever\nthe operator permits before anybody has opened this pane. Kept\nseparate from `ways` because the two differ on exactly the deployment\nthis feature exists for, and collapsing them would make the pane\nunable to tell \"I chose this\" from \"this is what is left\"."
+          },
+          "googleDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "permitted": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "What the operator permits, where they named anything.\n\n`None` means they named nothing, so every way is available and the\npane says nothing about a floor. `Some` is what makes it draw *Not on\nits own* and leave the forbidden options **out** rather than greyed —\n`docs/which-surface.md`'s convention, and the handler enforces it\neither way because that document is explicit that the surface rule is\nnot a security boundary."
+          },
+          "requireProvenEmail": {
+            "type": "boolean"
+          },
+          "ways": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "What is accepted right now: the administrator's choice narrowed to the\noperator's allowlist, which is the same list `/bootstrap` reports.\n\nRead rather than written. The pane draws the state of each row from\nthis and sends `ways` back whole."
           }
         }
       },
@@ -21517,6 +21672,15 @@
             "description": "The ephemeral client secret, `ek_…`. Not the key, and not a secret this\ninstall stores: it is minted, handed over and forgotten."
           }
         }
+      },
+      "Way": {
+        "type": "string",
+        "description": "One way in, from first step to last.\n\n**A way is a sequence, not a method, and that distinction is the feature.**\n[`Way::PasswordCode`] is a single way meaning *a password, then a code\nemailed to the address on the account*. It is not \"password or code\". A set\nof interchangeable methods cannot say the difference, and reading it as one\nis the mistake that has already been made once in this feature's history —\nso there is no type here that can hold `password` and `code` as peers and\nno name on the wire that splits in two. The whole sequence travels as one\ntoken, in storage, in `/bootstrap` and in the interface.\n\nWhat a way is made of is [`Way::steps`], which is ordered. Nothing asks\n\"is a password permitted\" — that question has no answer worth having. It\nasks which ways are permitted, and each answer carries its own order.",
+        "enum": [
+          "password",
+          "password+code",
+          "google"
+        ]
       },
       "Weekday": {
         "type": "string",
