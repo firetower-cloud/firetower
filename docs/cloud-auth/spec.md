@@ -464,6 +464,34 @@ the sliding behaviour at the same time, or the setting is decorative. The
 columns exist in `auth_policy`; the control was deliberately not built until
 this is decided.
 
+## 7d. A third state for a control: not absent, not locked — not ready yet
+
+Decided at integration, after T2 found the gap.
+
+On a deployment with no mail, an administrator can pick *Then a code* in the
+`Sign-in` pane and receive a refusal under the control. The write path is
+right to refuse it. The pane is wrong to have offered it without warning.
+
+This product already has two settled answers and needed a third:
+
+| Situation | How it draws |
+|---|---|
+| A capability **this person may not have** | **Absent.** *"A disabled pane invites a support question; an absent one does not."* |
+| A field **they own but set elsewhere** | **Locked**, naming the variable that took it |
+| A capability **they may have but have not set up** | **Offered, with what it needs** |
+
+The third is not greying and must not look like it. The option stays
+selectable and the row carries a prerequisite line naming what is missing and
+where to go — the same shape as the Mail pane's own empty state, which
+already says a thing is unavailable and where it is configured.
+
+Greying it would be wrong for the reason the convention exists: it would read
+as *you may not have this*, when the truth is *you may, and here is the one
+step*. Hiding it would be worse — a self-hoster would have no way to discover
+that the sequence exists.
+
+**Not a blocker for the slice.** The refusal is honest and says what to do.
+This is the polish that makes it unnecessary.
 ## 8. Testing strategy
 
 - **Unit** — policy evaluation including the floor, challenge lifecycle,
