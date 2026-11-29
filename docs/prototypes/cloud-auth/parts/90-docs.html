@@ -674,5 +674,303 @@
 
 <!-- ═══ Specification ══════════════════════════════════════════════════════ -->
 <section class="view" id="spec" data-title="Specification" data-sub="Written in parallel, folded in here">
-<section id="specification"><!-- SPEC:INSERT --></section>
+<section id="specification">  <div class="lead">
+    <h1>Specification</h1>
+    <p>Written alongside the prototype and reconciled against it twice — once before either was
+    shown, and once at gate review, where the scope narrowed substantially. Where the two
+    disagreed on <b>experience</b> the prototype won and this was amended; where they disagreed on
+    <b>behaviour or data</b> this won and the prototype was redrawn.</p>
+    <p>Each capability carries its own acceptance criteria and demo line, so the ticket plan at the
+    foot is extraction rather than reinterpretation.</p>
+  </div>
+  <div class="doc">
+
+    <h2>The question, and the answer</h2>
+    <p><b>Should an identity provider's client id live in an environment variable at container
+    launch, or in a setting an administrator edits in the interface?</b> Neither answer is wrong,
+    which is the clue that it is two questions wearing one coat.</p>
+    <p><b>Plumbing</b> wires this installation to the outside world — an SMTP host, an OAuth client
+    secret, the public base URL. It is the <i>operator's</i>. <b>Policy</b> is what this
+    organisation requires of its people — which methods are permitted, which domains may join, how
+    long a session lasts. It is the <i>administrator's</i>, and they have no shell and should not
+    need one.</p>
+    <table>
+      <thead><tr><th style="width:200px">Layer</th><th>Holds</th><th style="width:180px">Changed by</th></tr></thead>
+      <tbody>
+        <tr><td><b>Environment</b></td><td class="say">What must exist before the first request is
+          answered: root key, database, bind address, first administrator — and the <b>method
+          allowlist</b>.</td><td>Restarting the container</td></tr>
+        <tr><td><b>Database and vault</b></td><td class="say">SMTP settings, OAuth client
+          credentials, sign-in policy. Following <code>api/connectors.rs:946-1027</code>, already
+          shipped for an install-owned client id and secret: the secret goes to the vault and the
+          row exposes only <code>has_secret: bool</code>.</td><td>An administrator, in the
+          interface, with no restart</td></tr>
+        <tr><td><b>Defaults</b></td><td class="say">Everything unset.</td><td>Us</td></tr>
+      </tbody>
+    </table>
+    <p><b>An environment value wins and locks the field</b>, shown locked with the variable named.
+    A deliberate exception to this product's absent-never-greyed convention, on a distinction worth
+    stating: <b>a capability somebody may not have is absent</b> — a hosted tenant never sees
+    <i>This Firetower</i> at all. <b>A field they own but cannot edit here is shown locked and says
+    why</b> — they are the operator, they set it themselves in the other place, and hiding their
+    own value from them is the confusing outcome.</p>
+    <p><b>The allowlist replaces the old idea of a factor count.</b>
+    <code>FIRETOWER_AUTH_METHODS</code> names what the operator permits; the administrator chooses
+    within it and cannot step outside it. In cloud we set <code>code,google</code> — which is what
+    makes a password impossible there.</p>
+
+    <h2>Two features called "Google sign-in", and only one is in v1</h2>
+    <p>Raised at gate review, and worth naming because two different features share a name and
+    have opposite answers.</p>
+    <table>
+      <thead><tr><th style="width:52px">&nbsp;</th><th style="width:290px">What it is</th><th>Who configures it</th></tr></thead>
+      <tbody>
+        <tr><td><b>1</b></td><td><b>Sign in with Google</b>, as an identity convenience. Somebody
+          has a Google account; we use it to prove who they are. The consent screen says
+          <i>Firetower</i>.</td><td class="say"><b>Nobody.</b> A cloud tenant clicks a button that
+          was always there. <b>This is v1.</b></td></tr>
+        <tr><td><b>2</b></td><td><b>Bind my company's Workspace as the identity provider.</b> Acme
+          wants every access governed by their own tenant, registration, conditional-access policy
+          and audit trail.</td><td class="say">Necessarily the tenant — the whole point is that it
+          is their registration. Same feature as bring-your-own-OIDC. <b>Out of v1.</b></td></tr>
+      </tbody>
+    </table>
+    <p><b>Windmill is the precedent</b> and runs exactly this split: Google, GitHub, GitLab and
+    Microsoft with no configuration on cloud; client id and secret in instance settings when
+    self-hosted. <b>Supabase looks like a counterexample and is not</b> — its sign-in is for
+    <i>your application's</i> end users, so the consent screen has to say <i>Acme Todo App</i>
+    rather than <i>Supabase</i>. Bring-your-own is forced by whose brand is on the door, not by
+    hosting. Firetower is the opposite case: the people signing in are the customer's employees
+    signing into Firetower.</p>
+    <p><b>Three operational consequences, none of them engineering, all with lead times.</b> A
+    Google Workspace administrator can block third-party applications — and the fix is publishing
+    our client id for them to allowlist, <i>not</i> bring-your-own. One shared client secret is a
+    fleet-wide blast radius. And the consent screen needs verifying before launch: scopes are only
+    <code>openid email profile</code> so there is no sensitive-scope review, but an unverified
+    application shows a warning to external users, and clearing it is a form and a wait rather
+    than code.</p>
+
+    <h2>Two blockers found before a line was written</h2>
+    <table>
+      <thead><tr><th style="width:250px">What</th><th>Why it stops everything</th></tr></thead>
+      <tbody>
+        <tr><td><b>A user without a password cannot exist</b></td><td class="say"><code>users.password_hash</code>
+          is <code>NOT NULL</code>, and <code>must_change_password</code> can only be cleared by
+          <code>set_password</code>. Such an account is <b>permanently locked out</b>: the gate
+          demands a password change and the only exit requires knowing a password. <b>This is now
+          bigger than SSO</b> — a cloud organisation has no passwords at all, so every cloud user
+          is this shape. The column becomes nullable and the gate is satisfied by having any usable
+          credential.</td></tr>
+        <tr><td><b><code>Policy</code> is an immutable start-up snapshot</b></td><td class="say">Read
+          from the environment once at <code>lib.rs:153</code>, <i>before the database opens</i>,
+          and <code>/bootstrap</code>'s <code>authModes</code> is a deliberate immutable copy at
+          <code>lib.rs:94-99</code>. Every method configured in the database is therefore invisible
+          to the door. <code>Policy</code> becomes swappable following the in-house precedent of
+          <code>providers::Connections</code>: <b>replace the whole cached value, never mutate
+          it</b>. The most structural change in the feature; nothing else works until it
+          lands.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>How the door learns what to draw</h2>
+    <p><code>Bootstrap</code> at <code>api.rs:199</code> is already the unauthenticated
+    how-do-I-knock endpoint, and its doc comment already names the failure this prevents: <i>"a
+    password form shown to an SSO deployment is a dead end."</i> <code>auth_modes</code> becomes
+    <code>password · open · code · google</code>. Note what left: <b><code>proxy</code> is removed,
+    not deprecated.</b></p>
+    <p>One field is added — <code>deployment</code> — which is the product decision
+    <code>organisation.ts:666-688</code> records as outstanding: <i>"how a deployment declares
+    itself hosted is a product decision nobody has taken."</i> <code>deploymentMode()</code> reads
+    it <b>there and nowhere else</b>, so switching the hosted branch on stays a one-function
+    change.</p>
+    <p><b>What bootstrap must never become.</b> It may say which methods exist; it may never say
+    whether a given address has an account here. Every door response that varies by whether an
+    address is known is a user-enumeration oracle — survivable behind a VPN, not on the internet,
+    and the address is now the whole username.</p>
+
+    <h2>Data model</h2>
+    <table>
+      <thead><tr><th style="width:190px">Table</th><th>What it holds</th></tr></thead>
+      <tbody>
+        <tr><td><code>auth_identity</code></td><td class="say">An external account bound to a user,
+          keyed <code>UNIQUE (provider, subject)</code>. <b>The subject is the identity, not the
+          address</b> — email addresses are reassigned inside companies and <code>sub</code> is
+          not, so keying on the address is how a departing employee's replacement inherits their
+          account.</td></tr>
+        <tr><td><code>auth_challenge</code></td><td class="say">Every single-use emailed credential:
+          sign-in codes, invitations, address changes. One table because the lifecycle is identical
+          — issue, send, expire, consume once — and separate ones would be separate places to get
+          single-use enforcement subtly different. <b>One credential per challenge</b>, now that
+          links are not a way in.</td></tr>
+        <tr><td><code>auth_policy</code></td><td class="say">A singleton row: permitted methods,
+          allowed domains, session lifetime.</td></tr>
+        <tr><td><code>mail_settings</code>, <code>idp_client</code></td><td class="say">Plumbing,
+          following <code>connectors.rs:946-1027</code>. Secret in the vault; the row answers
+          <code>has_secret</code> and never the secret.</td></tr>
+        <tr><td><code>auth_throttle</code></td><td class="say">Durable attempt counters keyed by
+          account <b>and</b> source address, replacing the in-process map at
+          <code>api/auth.rs:238-274</code>.</td></tr>
+      </tbody>
+    </table>
+    <p><code>users</code> gains a nullable <code>password_hash</code>, and
+    <code>email_proven_at</code> with <code>email_proven_by</code> — <i>how</i> an address was
+    proven rather than merely that it was, so a later question about whether to trust it has
+    something to read.</p>
+
+    <h2>The capabilities</h2>
+    <table>
+      <thead><tr><th style="width:52px">&nbsp;</th><th style="width:230px">Capability</th><th>Demo line — what a person runs to see it work</th></tr></thead>
+      <tbody>
+        <tr><td><b>A</b></td><td><b>The mail path</b></td><td class="say">Configure SMTP in
+          <i>This Firetower → Mail</i>, press <i>Send a test</i>, receive it.</td></tr>
+        <tr><td><b>B</b></td><td><b>The throttle, and proven addresses</b></td><td class="say">Restart
+          the container mid-brute-force and watch the throttle hold; sign in normally from another
+          address while that run is still going.</td></tr>
+        <tr><td><b>C</b></td><td><b>Sign in with an emailed code</b></td><td class="say">Type an
+          address, read the mail, type eight digits, be signed in. Use the same code again and be
+          refused.</td></tr>
+        <tr><td><b>D</b></td><td><b>Sign-in policy and the allowlist</b></td><td class="say">Set
+          <code>FIRETOWER_AUTH_METHODS=code,google</code>, restart, see password gone — then
+          <code>curl</code> the endpoint to permit it and be refused.</td></tr>
+        <tr><td><b>E</b></td><td><b>SSO with Google</b></td><td class="say">From the desktop app
+          press <i>Continue with Google</i>, finish in the browser, land back in the app signed
+          in.</td></tr>
+        <tr><td><b>F</b></td><td><b>Invitations, as a code</b></td><td class="say">Invite a
+          colleague, read the code from the mail, type their address and the code at the door, and
+          watch the account exist with the role you chose.</td></tr>
+        <tr><td><b>G</b></td><td><b>Cloud provisioning</b></td><td class="say">Start a container
+          with the provisioning environment set and land on the door, not on the setup
+          wizard.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Four that are less obvious than they look</h2>
+    <p><b>A — the mail path is a subsystem, not a setting.</b> Firetower sends no email at all: no
+    <code>lettre</code>, no SMTP, nothing in <code>Cargo.lock</code> or either client. Everything
+    else is downstream of it. <b>One SMTP transport, not a provider abstraction</b> — Resend,
+    Postmark, SES and SendGrid all speak SMTP, so a self-hoster points at their own server and we
+    point at a relay: half the code, one path to test, and the operator keeps the choice. The cost,
+    accepted: no bounce webhooks, so complaints are invisible to the product. Every link is built
+    from a configured public URL and <b>never from a request's <code>Host</code> header</b>,
+    because a link built from a header an attacker chose is a link delivered to an attacker's
+    server.</p>
+    <p><b>B — verification stopped being a step, and that is the deletion that pays most.</b> If a
+    code is sent to an address and comes back, the address is proven — that is what the code
+    <i>is</i>. If Google signs somebody in, Google proved it. Verification was ever a separate
+    ceremony only because <b>password sign-in proves nothing about an address</b>. One journey
+    survives, for <i>changing</i> an address, which is the one case that cannot prove itself: the
+    account must keep working at the old address while the new one is proven, so the credential
+    goes to the new mailbox and the notice to the old one.</p>
+    <p><b>E — SSO is mostly already written, and the missing part is the part that matters.</b>
+    <code>crates/ft-server/src/connectors.rs</code> is already a spec-compliant OAuth 2.1 client:
+    PKCE S256, RFC 8414 discovery including the <code>openid-configuration</code> leaf, dynamic
+    registration, authorize, exchange, refresh, single-use state in a database row with the
+    verifier never leaving the server — and it <b>already special-cases Google</b>. What does not
+    exist anywhere is <b>ID token validation</b>: JWKS, signature, <code>iss</code>,
+    <code>aud</code>, <code>exp</code>, <code>nonce</code>. An OAuth client that does not validate
+    the ID token is not authentication; it is a confused deputy. Linking matches on
+    <code>(provider, subject)</code> and <b>never on email alone</b>.</p>
+    <p><b>The browser round trip is client work on two surfaces.</b>
+    <code>desktop/src/ui/Connect.tsx:483</code> renders a dead end today — the literal copy is
+    <i>"the app cannot do it yet."</i> A native desktop app and a phone both have to send somebody
+    out to a browser and bring them back, including when they never come back, come back late, or
+    finish on a different machine from the one that started.</p>
+
+    <h2>What changed, and when</h2>
+    <p>The design moved twice. Both are recorded in <i>Assumptions</i> so a reviewer can see the
+    movement rather than only the destination.</p>
+    <table>
+      <thead><tr><th style="width:170px">&nbsp;</th><th style="width:34%">Security review said</th><th>Gate review decided</th></tr></thead>
+      <tbody>
+        <tr><td><b>Cloud sign-in</b></td><td class="say">Password plus emailed code is not two
+          factors — if recovery reaches the same mailbox, inbox control hands an attacker both.
+          Use TOTP; prefer WebAuthn</td><td class="say"><b>Two factors were never the
+          requirement.</b> What was asked for is a <b>trusted channel</b> — an emailed code or
+          Google — instead of a password that can be guessed, reused or found in a breach
+          list</td></tr>
+        <tr><td><b>Magic links</b></td><td class="say">May open only a restricted preliminary
+          session</td><td class="say"><b>Not a way in at all.</b> No link ever signs anybody in
+          — which also removed the two-state landing page, the cross-browser handoff and the
+          scanner-prefetch defence</td></tr>
+        <tr><td><b>Trusted proxy</b></td><td class="say">Two confirmed vulnerabilities, both
+          reproduced live</td><td class="say"><b>Removed, not deprecated.</b> It was never a
+          feature in its own right — it was the reason a password was safe, and the reason was the
+          network</td></tr>
+        <tr><td><b>Email verification</b></td><td class="say">A step before an account may
+          act</td><td class="say"><b>Not a step.</b> The method that signed you in proved the
+          address</td></tr>
+        <tr><td><b>Microsoft, TOTP, recovery codes</b></td><td class="say">Required</td>
+          <td class="say"><b>Out of v1.</b> Microsoft stays drawn and unshipped</td></tr>
+      </tbody>
+    </table>
+
+    <h2>The posture, decided and written down</h2>
+    <p>This is <b>not</b> two-factor authentication and nothing here calls it that. Recorded as an
+    accepted risk, with what is accepted stated plainly:</p>
+    <p><b>In cloud, the mailbox is the account.</b> Anyone who controls a user's email can sign in
+    as them. There is no second factor to stop it, and Firetower holds model-provider credentials
+    and terminal access into developer machines.</p>
+    <p>What offsets it therefore ships rather than being optional. <b>Step-up re-authentication</b>
+    — a fresh code — before revealing or exporting a secret and before privileged administration;
+    not a second factor but a second <i>moment</i>, and it ships because a confirmed High finding
+    has session tokens leaking into stream URLs and debug traces, so a stolen session must not hand
+    over the vault. <b>The durable throttle</b>, which is what stops the one remaining credential
+    being brute-forced. <b>Enumeration-safe responses</b>, since the address is now the whole
+    username. And <b>Google recommended in the interface rather than merely offered</b> — a
+    customer whose Google accounts already carry MFA inherits it, which is the cheapest real
+    improvement available.</p>
+    <p><b>WebAuthn is the upgrade that closes this</b>, and nothing here makes it harder later: no
+    factor model is being built, so adding one is additive rather than a migration.</p>
+
+    <h2>Testing</h2>
+    <ul>
+      <li><b>Unit</b> — policy evaluation including the allowlist, challenge lifecycle, throttle
+      keying, and ID-token validation driven as a table over every rejection case.</li>
+      <li><b>Integration against a real database</b> — every acceptance criterion. Mail is captured
+      by an in-process SMTP sink rather than mocked at the call site, so <b>the message that would
+      actually have been delivered is the thing asserted on</b>.</li>
+      <li><b>Client</b> — the door rendered against every combination of <code>auth_modes</code>,
+      including combinations the server cannot currently produce.</li>
+      <li><b>Adversarial, written from the security report</b> — replay, cross-tenant assertion,
+      enumeration by timing, revoked-session reuse. Regression tests for findings, each citing the
+      finding it exists for.</li>
+    </ul>
+
+    <h2>The ticket plan</h2>
+    <p>Eight, down from ten. Still three times a single feature lane, which was flagged before
+    anything was spent. <code>T1</code> and <code>T2</code> unblock everything else and can run
+    together.</p>
+    <table>
+      <thead><tr><th style="width:46px">&nbsp;</th><th style="width:300px">Ticket</th><th style="width:100px">Blocked by</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td><b>T1</b></td><td>Mail transport, public URL, SMTP configuration</td><td>—</td>
+          <td class="say">Nothing else demos until this lands</td></tr>
+        <tr><td><b>T2</b></td><td>Swappable <code>Policy</code>, bootstrap extension, Sign-in pane,
+          <code>panesFor</code> third tier, method allowlist, provisioning seed, <b>removal of
+          trusted proxy</b></td><td>—</td><td class="say">The structural one</td></tr>
+        <tr><td><b>T3</b></td><td>Durable throttle, enumeration-safe responses, proven-address
+          bookkeeping</td><td>T1, T2</td><td class="say">Fixes live defects as a side effect</td></tr>
+        <tr><td><b>T4</b></td><td>Emailed-code sign-in, and step-up re-authentication</td>
+          <td>T1, T2, T3</td><td class="say">The front door</td></tr>
+        <tr><td><b>T5</b></td><td>Google SSO: ID-token validation, linking, JIT provisioning,
+          nullable-password migration</td><td>T2</td><td class="say">Carries the schema change</td></tr>
+        <tr><td><b>T6</b></td><td>The browser round trip on desktop and mobile</td><td>T5</td>
+          <td class="say">Client work on two surfaces</td></tr>
+        <tr><td><b>T7</b></td><td>Invitations</td><td>T1, T3</td><td class="say">Independent of T4–T6</td></tr>
+        <tr><td><b>T8</b></td><td>The SSO broker</td><td>T5</td><td class="say">Cloud only, a service of its own</td></tr>
+      </tbody>
+    </table>
+    <p><b>Four stylesheet prerequisites</b>, all pre-existing and all found by prototyping:
+    <code>.steps</code> collides so the door's progress rules compute to 3px by 0px;
+    <code>.first .card</code>'s <code>max-width: 100%</code> is inert against a
+    <code>max-content</code> grid track, so the card is silently clipped at 390; a control on a
+    lifted surface needs <code>--color-overlay</code> or it is the colour of the sheet beneath it;
+    and <code>.lsec &gt; .note</code> loses its width cap inside a switching wrapper.</p>
+    <p><b>Security remediation is a separate track.</b> Nine platform findings and a confirmed
+    cross-user event leak. Their verdict stands: <b>public exposure is blocked</b> pending abuse
+    controls, outbound network restrictions, session transport and revocation fixes, and enforced
+    worker isolation. A fifth item was independent MFA, and it has been declined above.</p>
+
+  </div>
+</section>
 </section>
