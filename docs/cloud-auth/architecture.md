@@ -156,8 +156,14 @@ Three consequences, and the third is the one that shapes the UI:
 New methods extend that list rather than inventing a parallel channel:
 
 ```
-password | open | code | google
+password | password+code | google | open
 ```
+
+**There is no standalone `code`.** The vocabulary names *sequences a person can
+complete*, not credentials the server understands, and a code on its own is
+not a way in on either deployment shape — that was the superseded reading.
+`password+code` is one entry. Modelling it as two would re-admit the
+misreading this whole correction exists to remove.
 
 Note what left: `proxy` is **removed**, not deprecated. It was never a feature
 in its own right — it was the reason a password was safe, and the reason was

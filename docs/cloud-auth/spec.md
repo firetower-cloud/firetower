@@ -105,7 +105,7 @@ attacker-chosen header is a link delivered to an attacker's server.
 **Acceptance criteria**
 - A1. With SMTP configured, a test send from the pane delivers, and reports the
   transport error verbatim when it does not.
-- A2. With no SMTP configured, `auth_modes` omits `link` and `code`, the pane
+- A2. With no SMTP configured, `auth_modes` omits `password+code`, the pane
   says mail is not configured, and password sign-in is unaffected.
 - A3. A deployment whose only permitted method requires mail, with no mail
   configured, **fails to start** rather than booting into a locked door.
@@ -484,7 +484,9 @@ Anyone relying on it today has a better path than they had before, because
 Firetower now speaks to Google itself rather than believing something that
 does. That migration note belongs in the release, not in a footnote.
 
-`auth_modes` is therefore `password · open · code · google`. `open` survives
+`auth_modes` is therefore `password · password+code · google · open`, and
+**there is no standalone `code`** — the vocabulary names sequences a person
+can complete, not credentials the server understands. `open` survives
 as a development affordance and must be enforced as loopback-only.
 
 ### Password is not an equal choice
