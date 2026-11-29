@@ -173,6 +173,8 @@ pub async fn set_mail_settings(
 ) -> ApiResult<Json<MailSettings>> {
     let me = admin(&principal, copy::ONLY_AN_ADMINISTRATOR_MAY_SET)?;
 
+    let taken = |field: Field| mail::locked_by(&state.mail, field);
+
     // **Refused rather than stored and ignored.** Enforced here and not in the
     // pane, so a request that went round the interface is answered the same
     // way — and the refusal names the variable, which is the only thing that
@@ -189,13 +191,20 @@ pub async fn set_mail_settings(
         if !given {
             continue;
         }
-        if let Some(variable) = mail::locked_by(&state.mail, field) {
+        if let Some(variable) = taken(field) {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,
                 copy::set_in_the_environment(field.label(), &variable),
             ));
         }
     }
+
+    let locked_host = taken(Field::Host).is_some();
+    let locked_port = taken(Field::Port).is_some();
+    let locked_security = taken(Field::Security).is_some();
+    let locked_username = taken(Field::Username).is_some();
+    let locked_from = taken(Field::From).is_some();
+    let locked_public_url = taken(Field::PublicUrl).is_some();
 
     let tidy = |value: Option<String>| {
         value
@@ -233,17 +242,41 @@ pub async fn set_mail_settings(
         }
     }
 
+    // **A field the environment has taken keeps whatever is stored.**
+    //
+    // This is a form, so a save writes the whole row — and the pane cannot
+    // send a locked field, because it does not draw one as editable. Without
+    // this, saving the one field an operator *can* change would quietly
+    // overwrite every locked column with a default, and the day the variable
+    // came out of the environment the deployment would fall back to values
+    // nobody chose. Harmless while the variable is set, which is exactly what
+    // makes it worth writing down.
+    let kept = mail::read(state.db.pool()).await?;
+    let written = mail::Written {
+        host: if locked_host { kept.host } else { host },
+        port: if locked_port { kept.port } else { body.port },
+        security: if locked_security {
+            kept.security
+        } else {
+            body.security
+        },
+        username: if locked_username {
+            kept.username
+        } else {
+            username
+        },
+        from: if locked_from { kept.from } else { from },
+        public_url: if locked_public_url {
+            kept.public_url
+        } else {
+            public_url
+        },
+    };
+
     mail::write(
         state.db.pool(),
         &state.vault,
-        &mail::Written {
-            host,
-            port: body.port,
-            security: body.security,
-            username,
-            from,
-            public_url,
-        },
+        &written,
         body.password.as_deref(),
         me.map(|u| u.username.as_str()).unwrap_or("the environment"),
     )

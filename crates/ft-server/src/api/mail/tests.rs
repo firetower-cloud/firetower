@@ -313,6 +313,62 @@ async fn a_write_to_a_locked_field_is_refused_and_says_where_to_change_it() {
     );
 }
 
+/// Saving an unlocked field leaves the locked ones' stored values alone.
+///
+/// **The case that is invisible while the variable is set.** A save writes the
+/// whole row and the pane cannot send a locked field, so without the merge in
+/// `set_mail_settings` every locked column would be overwritten with a default
+/// — and the deployment would fall back to values nobody chose on the day the
+/// variable came out of the environment.
+#[tokio::test]
+async fn saving_one_field_does_not_overwrite_what_the_environment_has_taken() {
+    let mut f = fixture().await;
+
+    // Configured in the pane first, with no environment in the way.
+    let sink = Sink::open().await;
+    let _saved = set_mail_settings(
+        State(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(draft_for(&sink)),
+    )
+    .await
+    .unwrap();
+    let before = crate::mail::read(f.state.db.pool()).await.unwrap();
+
+    // Then the container is restarted with the relay in its environment, and
+    // somebody changes the one field that is still theirs.
+    f.state.mail = crate::mail::Env {
+        smtp_url: Some("smtps://relay:envpass@smtp.postmarkapp.com:465".into()),
+        ..Default::default()
+    };
+    let _saved = set_mail_settings(
+        State(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(SetMailSettings {
+            from: Some("Westlabs <hello@westlabs.com>".into()),
+            public_url: Some("https://ft-e1.tail9c2b.ts.net".into()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+
+    let after = crate::mail::read(f.state.db.pool()).await.unwrap();
+    assert_eq!(after.host, before.host, "the stored host was overwritten");
+    assert_eq!(after.port, before.port, "the stored port was overwritten");
+    assert_eq!(
+        after.security, before.security,
+        "the stored encryption was overwritten"
+    );
+    assert_eq!(
+        after.username, before.username,
+        "the stored username was overwritten"
+    );
+    assert!(after.has_secret, "the stored password was dropped");
+    // And the field that was theirs did change.
+    assert_eq!(after.from.as_deref(), Some("Westlabs <hello@westlabs.com>"));
+}
+
 /// A relay url that is set and unreadable sends nothing, and says so.
 #[tokio::test]
 async fn an_unreadable_relay_url_is_reported_without_quoting_it() {
