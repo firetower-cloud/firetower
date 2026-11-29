@@ -490,8 +490,35 @@ as *you may not have this*, when the truth is *you may, and here is the one
 step*. Hiding it would be worse — a self-hoster would have no way to discover
 that the sequence exists.
 
-**Not a blocker for the slice.** The refusal is honest and says what to do.
-This is the polish that makes it unnecessary.
+**Correction, from QA.** There is currently **no refusal at all** — because
+`Reachable::of` still hardcodes `mail: true` pending the T1 merge, the API
+accepts `password+code` on a deployment with no mail *and advertises it*. So
+the gap is not "the pane fails to pre-empt an honest refusal"; it is that a
+deployment can be put into the lockout state the gate exists to prevent. The
+merge connects the wire. Until it does, this is a defect rather than polish.
+
+**Once the wire is connected**, the refusal is honest and says what to do, and
+the prerequisite line above becomes the polish that makes it unnecessary.
+## 7e. A client that cannot see the whole value must not send the whole value
+
+Found by QA in the `Sign-in` pane, and general enough to be worth keeping.
+
+The server computes effective policy as the intersection of the operator
+allowlist and the stored row, on every read, **never folding the allowlist
+into storage** — §5, tested and green. The pane then defeated it: shown the
+*effective* list, it wrote that back as the new *stored* row, so toggling one
+option on a narrowed deployment silently deleted every entry the allowlist was
+hiding. Removing the allowlist afterwards did not bring them back.
+
+The server-side test passed throughout, which is the lesson: **a test that
+proves the handler right says nothing about what the client sends it.** The
+regression test has to drive the write the pane actually makes.
+
+The durable fix is to make it unrepresentable — a delta on the wire, or a
+`GET` that returns stored and effective separately so the pane edits the one
+and displays the other. Correcting the pane alone leaves the next filtered
+pane free to do it again.
+
 ## 8. Testing strategy
 
 - **Unit** — policy evaluation including the floor, challenge lifecycle,
