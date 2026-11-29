@@ -5,10 +5,10 @@
     <p>Policy is the administrator's and plumbing is the operator's. This pane is all policy: which
     methods are permitted, which email domains may join by Google, and how long a session lasts. It
     is database-backed and present on <b>both</b> deployment shapes.</p>
-    <p><b>The floor is no longer a number of factors.</b> It is which methods are permitted, and the
-    one thing an operator can forbid is password on its own. That is a shorter and clearer control
-    than counting factors, and it is the whole mechanism that lets one binary serve a password-only
-    self-host and a passwordless cloud tenant.</p>
+    <p><b>The floor is no longer a number of factors.</b> It is which sequences are permitted, and
+    the one thing an operator can forbid is a password on its own. That is a shorter and clearer
+    control than counting factors, and it is the whole mechanism that lets one binary serve a
+    password-only self-host and a password-then-code cloud tenant.</p>
     <p>The three drawings differ in what is <b>absent</b>, never in what is greyed. The repo's
     convention, argued at <code>organisation.ts:742</code>: <i>a disabled pane invites a support
     question; an absent one does not.</i></p>
@@ -39,6 +39,7 @@
             <button class="prow"><span class="minw0 grow truncate">Teams</span></button>
             <button class="prow"><span class="minw0 grow truncate">Directories</span></button>
             <button class="prow" aria-current="true"><span class="minw0 grow truncate">Sign-in</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Single sign-on</span></button>
             <button class="prow"><span class="minw0 grow truncate">Usage</span></button>
             <button class="prow" data-of="sign" data-step="0"><span class="minw0 grow truncate">This Firetower</span></button>
             <button class="prow" data-of="sign" data-step="1" hidden><span class="minw0 grow truncate">This Firetower</span></button>
@@ -49,31 +50,33 @@
               <p class="sub">How people prove who they are on this Firetower.</p></div></div>
 
             <section class="lsec"><h2>Ways in</h2>
-              <p class="note">A method nobody may use is absent from the sign-in screen, not greyed
-              out on it.</p>
+              <p class="note">Each row is a <b>sequence</b>, not a method. The password row says
+              what follows it, so <i>password, then a code</i> is one way in rather than two. A
+              sequence nobody may use is absent from the sign-in screen, not greyed out on it.</p>
               <div class="lrows">
 
-                <!-- Password: present on self-host, absent in cloud, demoted in both drawings
-                     that have it. Quiet guidance, never a warning glyph and never a signal
-                     colour — nothing here has failed. -->
+                <!-- Password, and what follows it. One row, because the code is a
+                     second step rather than an independent way in — two rows would
+                     read as two doors. -->
                 <div class="r" data-of="sign" data-step="0">
                   <span class="g"><i class="ic" data-i="lock" data-s="18"></i></span>
                   <span class="tx"><b>Password</b><s>A username and a password, kept here.</s></span>
-                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                  <button class="lvl">Alone<i class="ic" data-i="chev" data-s="12"></i></button></div>
                 <div class="r" data-of="sign" data-step="1" hidden>
                   <span class="g"><i class="ic" data-i="lock" data-s="18"></i></span>
-                  <span class="tx"><b>Password</b><s>A username and a password, kept here.</s></span>
+                  <span class="tx"><b>Password</b><s>Then an eight-digit code, emailed to the address on the account.</s></span>
                   <span class="ttag">Not on its own</span>
-                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
-
-                <div class="r"><span class="g"><i class="ic" data-i="hash" data-s="18"></i></span>
-                  <span class="tx"><b>Emailed code</b><s>Eight digits, sent to the address on the account.</s></span>
-                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                  <button class="lvl">Then a code<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                <div class="r" data-of="sign" data-step="2" hidden>
+                  <span class="g"><i class="ic" data-i="lock" data-s="18"></i></span>
+                  <span class="tx"><b>Password</b><s>Then an eight-digit code, emailed to the address on the account.</s></span>
+                  <button class="lvl">Then a code<i class="ic" data-i="chev" data-s="12"></i></button></div>
 
                 <div class="r"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
-                  <span class="tx" data-of="sign" data-step="0"><b>Google</b><s>dan registered this client on 12 November.</s></span>
-                  <span class="tx" data-of="sign" data-step="1" hidden><b>Google</b><s>dan registered this client on 12 November.</s></span>
-                  <span class="tx" data-of="sign" data-step="2" hidden><b>Google</b></span>
+                  <span class="tx" data-of="sign" data-step="0"><b>Google</b><s>One step. dan registered this client on 12 November.</s></span>
+                  <span class="tx" data-of="sign" data-step="1" hidden><b>Google</b><s>One step. dan registered this client on 12 November.</s></span>
+                  <span class="tx" data-of="sign" data-step="2" hidden><b>Google</b><s>One step. No code after it.</s></span>
+                  <span class="ttag">Second slice</span>
                   <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
 
                 <div class="r"><span class="g"><i class="ic" data-i="microsoft" data-s="18"></i></span>
@@ -82,19 +85,20 @@
               </div>
 
               <div data-of="sign" data-step="0">
-                <p class="note" style="margin-top:14px">Password was safe when a VPN was the real
-                boundary. On a Firetower anyone can reach it is the weakest thing here — a code or
-                Google proves the address as well as the person.</p>
+                <p class="note" style="margin-top:14px">Password alone was safe when a VPN was the
+                real boundary. On a Firetower anyone can reach it is the weakest sequence here —
+                adding a code proves the address as well as the person.</p>
               </div>
               <div data-of="sign" data-step="1" hidden>
                 <div class="whereto"><span class="g"><i class="ic" data-i="lock" data-s="16"></i></span>
-                  <p><b>This deployment will not accept password on its own.</b> Keep at least one of
-                  the emailed code or Google permitted. Set in the environment, and changed where it
-                  is set.</p></div>
+                  <p><b>This deployment will not accept a password on its own.</b> It has to be
+                  followed by a code, or replaced by Google. Set in the environment, and changed
+                  where it is set.</p></div>
               </div>
               <div data-of="sign" data-step="2" hidden>
-                <p class="note" style="margin-top:14px">Firetower Cloud does not hold passwords.
-                Everybody here signs in with a code or with Google.</p>
+                <p class="note" style="margin-top:14px">Firetower Cloud always asks for a code after
+                a password. A password reset changes the password only — the next sign-in still
+                takes a code.</p>
               </div>
             </section>
 
@@ -130,37 +134,44 @@
         </div>
       </div></div></div>
 
-      <p class="after"><b>Password is present and demoted, not warned about.</b> No glyph, no
-      amber, no brick — nothing on this pane has failed. The sentence under the list says what
-      changed about the world rather than what is wrong with the setting: it was safe behind a VPN
-      and it is the weakest thing on the list once an instance is reachable from anywhere. An
-      administrator who reads it and keeps password has made a decision rather than missed a
-      warning.</p>
+      <p class="after"><b>One password row, not two.</b> The pill says what <i>follows</i> the
+      password — <i>Alone</i> or <i>Then a code</i> — rather than the code getting a row of its
+      own. Two rows would read as two independent doors, which is the one misreading this control
+      has to prevent: enabling the code does not add a way in, it lengthens the one that exists.</p>
+      <p class="after"><b>Password is demoted, not warned about.</b> No glyph, no amber, no brick —
+      nothing on this pane has failed. The sentence under the list says what changed about the
+      world rather than what is wrong with the setting: password alone was safe behind a VPN, and
+      it is the weakest sequence here once an instance is reachable from anywhere. An administrator
+      who reads it and keeps it has made a decision rather than missed a warning.</p>
 
       <p class="after"><b>The floor is a tag and a sentence, not a disabled control.</b> With the
-      operator floor set, the Password row keeps its menu — it may still be permitted — and gains
-      <i>Not on its own</i>. The constraint is on the <i>combination</i>, so it is said where
-      combinations are decided rather than nailed to one row as a lock. A reader can still turn
-      password off; what they cannot do is turn everything else off.</p>
+      operator floor set, the Password row keeps its menu and gains <i>Not on its own</i> — the
+      value it cannot take is simply not in the menu, which is absent rather than greyed. A reader
+      can still turn password off entirely; what they cannot do is leave it standing alone.</p>
 
-      <p class="after"><b>Three things are absent on the hosted tenant's pane rather than
-      greyed.</b> <i>This Firetower</i> leaves the panel — <code>mayOperateDeployment</code>
-      already hides it, and that is a shipped function rather than a new rule. <i>Password</i>
-      leaves the method list, because cloud holds none. And there is no factor count anywhere,
-      because there are no factors to count.</p>
+      <p class="after"><b>What is absent on the hosted tenant's pane is absent, not greyed.</b>
+      <i>This Firetower</i> leaves the panel — <code>mayOperateDeployment</code> already hides it,
+      and that is a shipped function rather than a new rule. <i>Alone</i> leaves the password
+      menu. And there is no factor count anywhere, because the pane counts sequences rather than
+      factors.</p>
+      <p class="after"><b><i>Single sign-on</i> is in this panel on both shapes</b>, and it did not
+      used to be. Deleting the broker means every customer registers their own Google client, so
+      the pane that does it had to leave the operator-only <i>This Firetower</i> group — where a
+      hosted tenant could never have reached it — and join the Organisation panes beside this one.
+      The server already gates it on <code>admin</code>, so nothing moves but the pane.</p>
 
-      <p class="after"><b>Two rows left this pane entirely at gate review.</b> <i>Sign-in link</i>
-      went with the link; <i>Trusted proxy</i> went with the proxy. The second is worth a line:
+      <p class="after"><b>Three rows left this pane at gate review.</b> <i>Sign-in link</i> went
+      with the link; <i>Emailed code</i> stopped being a row of its own and became what a password
+      is followed by; <i>Trusted proxy</i> went with the proxy. The last is worth a line:
       the audit confirmed two live vulnerabilities in proxy mode — a switched-off user still
       admitted through the header, and <code>FIRETOWER_AUTH=none</code> with a proxy configured
       admitting requests carrying no identity header at all. Deleting the mode closes both, which
       is a deletion that pays for itself.</p>
 
-      <p class="after"><b>Per-row <code>.lvl</code> menus, not switches.</b> There is no toggle
-      component in this design system, and adding one to the pane that decides who can sign in
-      would make it the first screen in the product with a control nothing else has.
-      <code>.lvl</code> is what People already uses for a per-row choice, and the pill says the
-      state in a word.</p>
+      <p class="after"><b>Per-row <code>.lvl</code> menus, not switches — and now the choice is
+      three-valued.</b> A switch could only have said on or off, which is exactly the shape that
+      cannot express a sequence. <code>.lvl</code> is what People already uses for a per-row choice,
+      it takes as many values as the row needs, and the pill says the state in a word or two.</p>
     </div>
   </div>
 </section>
@@ -353,7 +364,8 @@
   <div class="plates">
     <div class="plate" data-id="pane-sso">
       <div class="cap"><b>Register a client</b><span class="id">pane-sso</span>
-        <span class="why">Set, not set, and set in the environment.</span></div>
+        <span class="why">Set, not set, and set in the environment. <b>The same drawing on both
+        deployment shapes.</b></span></div>
       <div class="seq" data-seq="sso">
         <button data-step="0" aria-pressed="true">Google set, Microsoft not</button>
         <button data-step="1" aria-pressed="false">Set in the environment</button>
@@ -367,15 +379,16 @@
             <i data-on><i class="ic" data-i="users" data-s="20"></i></i>
             <i><i class="ic" data-i="sliders" data-s="20"></i></i>
           </div>
+          <div class="opanel">
+            <div class="ohead">Organisation</div>
+            <button class="prow"><span class="minw0 grow truncate">People</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Teams</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Directories</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Sign-in</span></button>
+            <button class="prow" aria-current="true"><span class="minw0 grow truncate">Single sign-on</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Usage</span></button>
+          </div>
           <div class="sheet"><div class="scroll"><div class="pg">
-            <nav class="snav" aria-label="This Firetower">
-              <div class="sgroup"><span class="slabel">This Firetower</span>
-                <span class="sitems">
-                  <button class="sitem">Deployment</button>
-                  <button class="sitem">Mail</button>
-                  <button class="sitem" aria-current="page">Single sign-on<span class="ul"></span></button>
-                </span></div>
-            </nav>
             <div class="pg-head"><div><h1>Single sign-on</h1>
               <p class="sub">Your own Google application, so people here sign in with the
               account they already have.</p></div></div>
@@ -455,6 +468,16 @@
           </div></div></div>
         </div>
       </div></div></div>
+      <p class="after"><b>This pane changed group, and that is a real consequence rather than
+      tidying.</b> Client credentials are plumbing, and plumbing lives in the operator-only
+      <i>This Firetower</i> — which was right while we were going to register one application for
+      everybody. With the broker gone, a hosted tenant registers their own, so the pane has to be
+      somewhere a hosted tenant can reach. The server already gates it on <code>admin</code>, so
+      only the pane moves.</p>
+      <p class="after"><b>Mail did not move with it</b>, and the asymmetry is the point: we operate
+      the mail path in cloud and the customer never touches it, so <i>Mail</i> stays operator-only
+      and self-host-only. One pane went because the customer now owns the thing; the other stayed
+      because they still do not.</p>
       <p class="after"><b>The family resemblance is deliberate.</b>
       <code>config/ConnectAccount.tsx</code> is the closest shipped journey — register something
       elsewhere, bring a credential back — and the steps list uses the same

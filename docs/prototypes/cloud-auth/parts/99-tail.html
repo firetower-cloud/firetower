@@ -231,9 +231,9 @@ function step(group, which) {
 const MODES = {
   who: {
     a: ['["password"]', '"self-hosted"', 'Yes'],
-    b: ['["password","code"]', '"self-hosted"', 'Yes'],
-    c: ['["password","code","google"]', '"self-hosted"', 'Yes'],
-    d: ['["code","google"]', '"hosted"', 'No password exists'],
+    b: ['["password","password+code"]', '"self-hosted"', 'Yes'],
+    c: ['["password","password+code","google"]', '"self-hosted"', 'Yes'],
+    d: ['["password+code","google"]', '"hosted"', 'No — a code always follows'],
   },
 };
 
@@ -384,7 +384,7 @@ const STATES = [
     ['door-who-password', S('who', 'a'), 'Self-host, password only. ["password"]'],
     ['door-who-code', S('who', 'b'), 'Self-host with SMTP. ["password","code"]'],
     ['door-who-google', S('who', 'c'), 'And a registered Google client.'],
-    ['door-who-cloud', S('who', 'd'), 'Cloud. An address and a code, or Google. No password anywhere.'],
+    ['door-who-cloud', S('who', 'd'), 'Cloud. A password then a code, or Google in one step.'],
     ['door-who-open', null, 'Nothing stands in front of this Firetower. No card is drawn at all.'],
   ]],
   ['The door — the emailed code', [
@@ -418,7 +418,7 @@ const STATES = [
   ]],
   ['First boot', [
     ['setup-sequence', P('setup-sequence'), 'All five self-hosted steps, walkable.'],
-    ['cloud-first-entry', P('cloud-first-entry'), 'All three cloud steps, walkable. No wizard, no password.'],
+    ['cloud-first-entry', P('cloud-first-entry'), 'All three cloud steps, walkable. No wizard; a password carried from sign-up.'],
     ['setup-name', P('setup-name'), 'Ships today, plus progress rules.'],
     ['setup-email', P('setup-email'), 'The one new screen in first boot. Not a verification step.'],
     ['setup-done', P('setup-done'), 'Ships today.'],
@@ -430,13 +430,13 @@ const STATES = [
   ]],
   ['The panes', [
     ['pane-signin-self', S('sign', '0'), "A self-hosted administrator's. Password permitted and demoted."],
-    ['pane-signin-floor', S('sign', '1'), 'The operator floor: password, but not on its own.'],
-    ['pane-signin-hosted', S('sign', '2'), "A hosted tenant's. No password row at all."],
+    ['pane-signin-floor', S('sign', '1'), 'The operator floor: a password, but never on its own.'],
+    ['pane-signin-hosted', S('sign', '2'), "A hosted tenant's. The password row says: then a code."],
     ['pane-mail-empty', S('mail', '0'), 'The honest empty state. No toggle that cannot work.'],
     ['pane-mail-set', S('mail', '1'), 'Configured in the UI. The secret can only say set or not set.'],
     ['pane-mail-test-failed', S('mail', '2'), "The transport's own line, verbatim."],
     ['pane-mail-env', S('mail', '3'), 'Locked by the environment, with the variable named.'],
-    ['pane-sso', S('sso', '0'), 'Google set; Microsoft drawn and marked not in v1.'],
+    ['pane-sso', S('sso', '0'), 'Google set; Microsoft drawn and not in v1. Same on both shapes.'],
     ['pane-sso-env', S('sso', '1'), 'Locked by the environment.'],
   ]],
   ['Invitations', [
@@ -448,8 +448,8 @@ const STATES = [
     ['invite-accept', null, 'Deleted at gate review. Redeeming the code at the door is the acceptance.'],
   ]],
   ['Account and step-up', [
-    ['account-ways-in', S('acct', '0'), 'Self-hosted: password, codes, sessions.'],
-    ['account-no-password', S('acct', '1'), 'Cloud. Google and codes, and no Password row at all.'],
+    ['account-ways-in', S('acct', '0'), 'Password, emailed codes, the address, and sessions.'],
+    ['account-no-password', S('acct', '1'), 'Joined by Google. No Password row at all, and nothing wrong.'],
     ['account-email-change', P('account-email-change'), 'A change waiting to be proved; the old address told.'],
     ['link-verify', S('verify', '0'), 'The one surviving link. One deliberate action, any browser.'],
     ['link-verify-done', S('verify', '1'), 'Confirmed.'],
@@ -462,8 +462,8 @@ const STATES = [
   ]],
   ['Mobile', [
     ['m-door-where', S('mdoor', '0'), '390. Says when an address is not encrypted.'],
-    ['m-door-who', S('mdoor', '1'), 'Cloud, an address first.'],
-    ['m-door-factors', S('mdoor', '2'), 'The code, and a password where there is one.'],
+    ['m-door-who', S('mdoor', '1'), 'Cloud: a password, then the code step.'],
+    ['m-door-factors', S('mdoor', '2'), 'Self-hosted: the code, and the password beside it.'],
     ['m-code', P('m-code'), 'Eight cells, two rows of four below 600. 64pt wrapped.'],
     ['m-sso-leaving', S('msso', '0'), 'Naming the browser that is about to appear.'],
     ['m-sso-away', S('msso', '1'), 'Away, with how long, and a way back.'],

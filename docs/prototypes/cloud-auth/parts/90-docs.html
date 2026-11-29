@@ -42,10 +42,11 @@
         <tr><td class="m">door-where action</td><td class="say">Continue</td></tr>
         <tr><td class="m">door-who h1 · self-host</td><td class="say">Who are you here?</td></tr>
         <tr><td class="m">door-who h1 · cloud</td><td class="say">Sign in to Westlabs</td></tr>
-        <tr><td class="m">door-who p · cloud</td><td class="say">No password here. We&rsquo;ll email you a code.</td></tr>
+        <tr><td class="m">door-who p · cloud</td><td class="say">Your password, then a code we email you.</td></tr>
         <tr><td class="m">identifier · password only</td><td class="say">Username</td></tr>
         <tr><td class="m">identifier · with mail</td><td class="say">Username or email</td></tr>
-        <tr><td class="m">identifier · cloud</td><td class="say">you@westlabs.com <span class="text-mute">(placeholder)</span></td></tr>
+        <tr><td class="m">way · google sub</td><td class="say">One step. No code after it.</td></tr>
+        <tr><td class="m">alt · cloud</td><td class="say">Forgotten your password? Reset it by email — you will still need the code.</td></tr>
         <tr><td class="m">action · self-host</td><td class="say">Sign in</td></tr>
         <tr><td class="m">action · cloud</td><td class="say">Continue</td></tr>
         <tr><td class="m">separator</td><td class="say">or</td></tr>
@@ -129,7 +130,7 @@
         <tr><td class="m">setup-done h1</td><td class="say">Westlabs is set up</td></tr>
         <tr><td class="m">setup-done action</td><td class="say">Open Firetower</td></tr>
         <tr><td class="m">cloud entry · done h1</td><td class="say">Westlabs is open</td></tr>
-        <tr><td class="m">cloud entry · done p</td><td class="say">You&rsquo;re in as <b>dan</b>, an administrator. Westlabs has no passwords — a code or Google is how you get back in.</td></tr>
+        <tr><td class="m">cloud entry · done p</td><td class="say">You&rsquo;re in as <b>dan</b>, an administrator. Every sign-in here takes your password and then a code.</td></tr>
         <tr><td class="m">replace password h1</td><td class="say">Choose your own password</td></tr>
         <tr><td class="m">replace password p</td><td class="say"><b>dan</b>&rsquo;s password was set by an administrator, who has seen it. Choose your own to carry on.</td></tr>
         <tr><td class="m">locked h1</td><td class="say">Too many attempts</td></tr>
@@ -150,15 +151,17 @@
       <tbody>
         <tr><td class="m">pane-signin title</td><td class="say">Sign-in</td></tr>
         <tr><td class="m">pane-signin note</td><td class="say">How people prove who they are on this Firetower.</td></tr>
-        <tr><td class="m">Ways in · note</td><td class="say">A method nobody may use is absent from the sign-in screen, not greyed out on it.</td></tr>
-        <tr><td class="m">method states</td><td class="say">Permitted · Not permitted</td></tr>
+        <tr><td class="m">Ways in · note</td><td class="say">Each row is a <b>sequence</b>, not a method. The password row says what follows it, so <i>password, then a code</i> is one way in rather than two. A sequence nobody may use is absent from the sign-in screen, not greyed out on it.</td></tr>
+        <tr><td class="m">password sequence states</td><td class="say">Alone · Then a code · Not permitted</td></tr>
+        <tr><td class="m">provider states</td><td class="say">Permitted · Not permitted</td></tr>
         <tr><td class="m">method · password</td><td class="say">A username and a password, kept here.</td></tr>
-        <tr><td class="m">method · code</td><td class="say">Eight digits, sent to the address on the account.</td></tr>
+        <tr><td class="m">method · password then code</td><td class="say">Then an eight-digit code, emailed to the address on the account.</td></tr>
+        <tr><td class="m">method · google</td><td class="say">One step. No code after it.</td></tr>
         <tr><td class="m">method · microsoft</td><td class="say">Drawn, and not in v1. Google is the provider that ships.</td></tr>
-        <tr><td class="m">password guidance</td><td class="say">Password was safe when a VPN was the real boundary. On a Firetower anyone can reach it is the weakest thing here — a code or Google proves the address as well as the person.</td></tr>
+        <tr><td class="m">password guidance</td><td class="say">Password alone was safe when a VPN was the real boundary. On a Firetower anyone can reach it is the weakest sequence here — adding a code proves the address as well as the person.</td></tr>
         <tr><td class="m">operator floor tag</td><td class="say">Not on its own</td></tr>
-        <tr><td class="m">operator floor note</td><td class="say"><b>This deployment will not accept password on its own.</b> Keep at least one of the emailed code or Google permitted. Set in the environment, and changed where it is set.</td></tr>
-        <tr><td class="m">hosted note</td><td class="say">Firetower Cloud does not hold passwords. Everybody here signs in with a code or with Google.</td></tr>
+        <tr><td class="m">operator floor note</td><td class="say"><b>This deployment will not accept a password on its own.</b> It has to be followed by a code, or replaced by Google. Set in the environment, and changed where it is set.</td></tr>
+        <tr><td class="m">hosted note</td><td class="say">Firetower Cloud always asks for a code after a password. A password reset changes the password only — the next sign-in still takes a code.</td></tr>
         <tr><td class="m">domains heading</td><td class="say">Who may join by Google</td></tr>
         <tr><td class="m">domains note</td><td class="say">Anybody with an address at one of these can sign in with Google and gets an account as a member. Everybody else needs an invitation.</td></tr>
         <tr><td class="m">domains aside</td><td class="say">Removing one does not remove the accounts that joined with it.</td></tr>
@@ -210,7 +213,7 @@
         <tr><td class="m">mail-invite footer</td><td class="say">If you were not expecting this, ignore it. Nothing happens until the code is used.</td></tr>
         <tr><td class="m">account section</td><td class="say">How you sign in</td></tr>
         <tr><td class="m">account · code row</td><td class="say">Emailed code — Eight digits, sent to jo@westlabs.com.</td></tr>
-        <tr><td class="m">account · no password note</td><td class="say">Westlabs is hosted and holds no passwords. A code or Google is how you get in.</td></tr>
+        <tr><td class="m">account · no password note</td><td class="say">jo joined with Google and never set a password. Setting one adds a second way in; it does not take Google away.</td></tr>
         <tr><td class="m">account · email note</td><td class="say">Where codes are sent. One address, one account.</td></tr>
         <tr><td class="m">account · change aside</td><td class="say">A new address has to be proven before codes go to it.</td></tr>
         <tr><td class="m">account · change action</td><td class="say">Change it</td></tr>
@@ -234,6 +237,7 @@
         <tr><td class="m">row tag · invited</td><td class="say">Invited</td></tr>
         <tr><td class="m">row tag · no password</td><td class="say">No password</td></tr>
         <tr><td class="m">row tag · not in v1</td><td class="say">Not in v1</td></tr>
+        <tr><td class="m">row tag · second slice</td><td class="say">Second slice</td></tr>
       </tbody>
     </table>
 
@@ -243,6 +247,7 @@
       <tbody>
         <tr><td class="m">m-door · cleartext</td><td class="say">That address is not encrypted. On a mesh VPN that is a normal way to run this.</td></tr>
         <tr><td class="m">m-door · factors h1</td><td class="say">How to sign in</td></tr>
+        <tr><td class="m">m-door · factors sub</td><td class="say">Westlabs, self-hosted</td></tr>
         <tr><td class="m">m-door · code</td><td class="say">Email me a code — Eight digits, typed here</td></tr>
         <tr><td class="m">m-door · password</td><td class="say">Use my password</td></tr>
         <tr><td class="m">m-code p</td><td class="say">Eight digits, sent to <b>dan@westlabs.com</b>. They last 5 minutes.</td></tr>
@@ -408,6 +413,24 @@
       four codes.</li>
     </ul>
 
+    <h3>There is no broker, because there is no shared application</h3>
+    <p><b>Decided:</b> every customer registers their own Google client, in the interface, exactly
+    as a self-hoster does. A hosted tenant and a self-host do the same thing on the same pane.</p>
+    <p><b>Why there was going to be one:</b> one Google application cannot list every tenant's
+    redirect URI, so a fixed callback host would have completed the exchange and handed each
+    instance a signed assertion. That is a service that can mint any identity for every tenant
+    trusting it — plus assertion binding, cross-tenant audience confusion, and key rotation.
+    Registering per customer removes the problem rather than defending against it.</p>
+    <p><b>Deferred rather than dodged.</b> The day we offer a Google client of our own — so a
+    customer does not have to make one — the redirect-URI-per-tenant problem comes straight back,
+    and a broker is the answer to it. What is recorded here is that we are not paying for it while
+    nobody is asking for it.</p>
+    <p><b>It moved a pane.</b> <i>Single sign-on</i> was in the operator-only <i>This Firetower</i>
+    group, which was right while we were going to register one application for everybody. A hosted
+    tenant could never have reached it, so it joins the Organisation panes beside <i>Sign-in</i>.
+    <b>Mail did not move</b>, and the asymmetry is the point: we still operate the mail path in
+    cloud, so that pane stays operator-only and self-host-only.</p>
+
     <h2>Deleting the trusted proxy closed two live vulnerabilities</h2>
     <p>The mode went because it is <i>why password is currently safe</i> rather than a feature in
     its own right. Removing it also removes two findings the audit confirmed in exactly that code
@@ -483,6 +506,19 @@
     <table>
       <thead><tr><th style="width:230px">What</th><th>Was, and now</th></tr></thead>
       <tbody>
+        <tr><td><b>The cloud sequence</b> <span class="text-mute">corrected</span></td>
+          <td class="say"><b>An earlier draft read the requirement as <i>code or Google</i></b> and
+          removed passwords from cloud entirely. Wrong. It is <b>(password + code) or
+          (Google)</b> — the code is a second <i>step</i> in one sequence, not a method of its own.
+          Cloud has passwords, and a password reset changes the password only.</td></tr>
+        <tr><td><b>The SSO broker</b> <span class="text-mute">corrected</span></td>
+          <td class="say"><b>Deleted.</b> Every customer registers their own Google client, so
+          there is no shared application and nothing to broker. It also moved the <i>Single
+          sign-on</i> pane out of the operator-only group — see <i>Decisions</i>.</td></tr>
+        <tr><td><b>Slices</b> <span class="text-mute">corrected</span></td>
+          <td class="say"><b>The first slice is three tickets:</b> mail, policy, and the
+          password-then-code sequence. <b>Google, the browser round trip and invitations are a
+          second slice</b> — drawn, marked, and deferred rather than cut.</td></tr>
         <tr><td><b>Magic links</b></td>
           <td class="say"><b>Gone entirely as a sign-in method.</b> With them went the link-sent
           screen, the landing page's two states, the stranded cross-browser handoff and the
@@ -508,9 +544,10 @@
           <td class="say"><b>Was</b> a minimum number of factors. <b>Now</b> which methods are
           permitted, with the operator able to forbid password on its own. Shorter, and it is the
           whole mechanism that lets one binary serve both shapes.</td></tr>
-        <tr><td><b>Cloud passwords</b></td>
-          <td class="say"><b>None, anywhere.</b> Not a first step, not a fallback — so no password
-          reset and no <code>ReplacePassword</code> in that shape.</td></tr>
+        <tr><td><b>The floor, again</b></td>
+          <td class="say">A list of <b>sequences</b>, not methods. The password row says what
+          follows it — <i>Alone</i> or <i>Then a code</i> — so a reader cannot mistake enabling the
+          code for adding a second independent way in.</td></tr>
         <tr><td><b>Step-up</b></td>
           <td class="say"><b>Kept, re-homed, renamed.</b> Not a second factor and never labelled
           one. A fresh code before revealing a secret, exporting one, or privileged
@@ -518,11 +555,14 @@
       </tbody>
     </table>
 
-    <h2>A single verified channel is a deliberate, accepted posture</h2>
-    <p>Cloud sign-in is <b>one factor</b>. What makes it acceptable is that the factor is a channel
-    nobody can guess or reuse. <b>The security report recommended more than this, and the product
-    owner decided otherwise.</b> It is recorded here so that it reads as a decision rather than an
-    oversight, and so that whoever revisits it can find both halves of the argument.</p>
+    <h2>The cloud posture is deliberate and accepted</h2>
+    <p>Cloud sign-in is a password followed by an emailed code. <b>The security review's objection
+    stands and is not answered by this</b>: if password recovery reaches the same mailbox as the
+    code, control of one inbox gets both, so the two steps are not independent factors. They are
+    one sequence that is harder to walk than a password alone.</p>
+    <p><b>The report recommended independent factors and the product owner decided on this
+    instead.</b> Recorded here so it reads as a decision rather than an oversight, and so whoever
+    revisits it finds both halves of the argument.</p>
 
     <h2>Changed by the security review <span class="text-mute">— superseded, kept for the record</span></h2>
     <p>The review rejected password-plus-emailed-code as a two-factor policy, on the grounds that
@@ -543,16 +583,16 @@
           while an earlier note said to keep invitation links. The code reading is drawn because it
           is simpler and removes the last tokenised link from that path. If an invitation stays a
           link, an accept screen comes back.</td></tr>
-        <tr><td><b>A central SSO broker</b></td>
-          <td class="say">One Google app cannot list every tenant's redirect URI, so a fixed
-          callback host completes the exchange. <b>Under threat-model review.</b> Nothing in these
-          drawings depends on which way it goes: the cloud tenant never sees a redirect URI, and
-          the self-hoster's is their own instance's.</td></tr>
         <tr><td><b>Lifetimes and limits</b></td>
           <td class="say">A sign-in code <b>8 digits, 5 minutes, 5 guesses</b>, single use, a
           60-second resend cooldown. An invitation code <b>7 days</b>. An address-change link
           <b>24 hours</b> — the one number here that no ruling has set, and the one to confirm.
           A browser round trip 5 minutes. A step-up good for 10 minutes.</td></tr>
+        <tr><td><b>Where the cloud password comes from</b></td>
+          <td class="say">Drawn as <b>carried from sign-up</b>, so the first administrator arrives
+          with one. The alternative — setting it at first entry — adds a screen to the sequence the
+          owner described as <i>arrives with a password</i>, so it is not drawn. If sign-up does
+          not collect one, first entry needs a <i>Choose a password</i> step before the code.</td></tr>
         <tr><td><b>Cloud sign-up is elsewhere</b></td>
           <td class="say">Outside this repository, handing provisioning a proven address, an
           organisation name and a deployment mode. <b>Not drawn, and the boundary is visible</b>:
@@ -614,6 +654,22 @@
           only report whether it exists, the redirect URI to copy, and three steps. The discovery
           addresses are not asked for — <code>connectors::discover</code> finds them, and asking
           again is three fields that can only be got wrong.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Deferred, not cut</h2>
+    <table>
+      <thead><tr><th style="width:230px">What</th><th>When</th></tr></thead>
+      <tbody>
+        <tr><td><b>Mail</b>, <b>policy and the <i>Sign-in</i> pane</b>, <b>password then code</b></td>
+          <td class="say"><b>First slice — three tickets.</b> Everything drawn without a marker.</td></tr>
+        <tr><td><b>Google</b>, <b>the browser round trip</b>, <b>invitations</b></td>
+          <td class="say"><b>Second slice.</b> Drawn and marked <span class="ttag">Second
+          slice</span> in the nav and at the top of each view. Additive — nothing in the first
+          slice has to change to make room.</td></tr>
+        <tr><td><b>Microsoft</b></td>
+          <td class="say">Further out, marked <span class="ttag">Not in v1</span>. The journey is
+          identical to Google's, which is why it is drawn at all.</td></tr>
       </tbody>
     </table>
 

@@ -4065,8 +4065,8 @@ s { text-decoration: none; }
     <a href="#where" data-go="where">Where<span class="ct">3</span></a>
     <a href="#who" data-go="who">Who you are<span class="ct">4</span></a>
     <a href="#awaiting" data-go="awaiting">The emailed code<span class="ct">9</span></a>
-    <a href="#sso" data-go="sso">Single sign-on<span class="ct">6</span></a>
-    <a href="#handoff" data-go="handoff">The browser round trip<span class="ct">8</span></a>
+    <a href="#sso" data-go="sso">Single sign-on<span class="ct">slice 2</span></a>
+    <a href="#handoff" data-go="handoff">The browser round trip<span class="ct">slice 2</span></a>
     <a href="#setup" data-go="setup">First boot<span class="ct">4</span></a>
     <a href="#deadends" data-go="deadends">Dead ends<span class="ct">3</span></a>
   </div>
@@ -4074,8 +4074,8 @@ s { text-decoration: none; }
   <div class="grp"><span>B · The panes</span>
     <a href="#signin" data-go="signin">Sign-in<span class="ct">3</span></a>
     <a href="#mailpane" data-go="mailpane">Mail<span class="ct">4</span></a>
-    <a href="#ssopane" data-go="ssopane">Single sign-on<span class="ct">2</span></a>
-    <a href="#invite" data-go="invite">Invite a person<span class="ct">5</span></a>
+    <a href="#ssopane" data-go="ssopane">Single sign-on<span class="ct">slice 2</span></a>
+    <a href="#invite" data-go="invite">Invite a person<span class="ct">slice 2</span></a>
     <a href="#account" data-go="account">Account<span class="ct">7</span></a>
     <a href="#stepup" data-go="stepup">Step up before a secret<span class="ct">3</span></a>
   </div>
@@ -4125,7 +4125,8 @@ s { text-decoration: none; }
     <h1>First entry, both shapes</h1>
     <p>One binary, one bundle, two first thirty seconds. On the left a self-hoster who has just
     started a container and read a password out of a file. On the right an organisation whose
-    instance was provisioned with a proven address and <b>no password at all</b>.</p>
+    instance was provisioned with a proven address and a password carried from sign-up — and which
+    <b>takes a code after it, every time</b>.</p>
     <p>Neither sequence has a screen the other does not need. What differs is which
     <code>auth_modes</code> came back and whether <code>server_id</code> was already set — and
     that is the whole of the fork.</p>
@@ -4219,7 +4220,8 @@ s { text-decoration: none; }
 
     <div class="plate" data-id="cloud-first-entry">
       <div class="cap"><b>Cloud · first entry</b><span class="id">cloud-first-entry</span>
-        <span class="why">No wizard, no password, no enrolment. An address, a code, and in.</span></div>
+        <span class="why">No wizard and nothing to set up. A password, a code, and in — the same
+        sequence as every later sign-in.</span></div>
       <div class="seq" data-seq="cloud">
         <button data-step="0" aria-pressed="true">1 · The door</button>
         <button data-step="1" aria-pressed="false">2 · Check your email</button>
@@ -4235,13 +4237,15 @@ s { text-decoration: none; }
                 <span class="steps"><i data-on="true"></i><i></i></span>
                 <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
                 <h1>Sign in to Westlabs</h1>
-                <p>No password here. We&rsquo;ll email you a code.</p>
-                <label class="in"><i class="ic" data-i="at" data-s="16"></i>
-                  <input value="dan@westlabs.com" aria-label="Email address" spellcheck="false"></label>
+                <p>Your password, then a code we email you.</p>
+                <label class="in"><i class="ic" data-i="user" data-s="16"></i>
+                  <input value="dan@westlabs.com" aria-label="Username or email" spellcheck="false"></label>
+                <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+                  <input type="password" value="aaaaaaaaaaaa" aria-label="Password"></label>
                 <button class="btn primary go">Continue</button>
                 <div class="sep"><i></i><span>or</span><i></i></div>
                 <button class="way"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
-                  <span class="tx"><b>Continue with Google</b></span>
+                  <span class="tx"><b>Continue with Google</b><s>One step. No code after it.</s></span>
                   <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
               </div>
             </div>
@@ -4275,8 +4279,8 @@ s { text-decoration: none; }
               <div class="card">
                 <span class="mk"><i class="ic" data-i="check" data-s="24"></i></span>
                 <h1>Westlabs is open</h1>
-                <p>You&rsquo;re in as <span class="text-bone">dan</span>, an administrator. Westlabs has
-                no passwords — a code or Google is how you get back in.</p>
+                <p>You&rsquo;re in as <span class="text-bone">dan</span>, an administrator. Every
+                sign-in here takes your password and then a code.</p>
                 <button class="btn primary go">Open Firetower</button>
               </div>
             </div>
@@ -4286,8 +4290,12 @@ s { text-decoration: none; }
       </div>
       <p class="after"><b>Three screens, and not one of them asks a question the sign-up surface
       already answered.</b> The organisation is named, the address is proven, the administrator
-      exists. There is no wizard, no password to choose, no address to verify and nothing to enrol
-      — the code that let them in is the proof that the address is theirs.</p>
+      exists with a password. There is no wizard, no address to verify and nothing to enrol — the
+      code that let them in is the proof that the address is theirs.</p>
+      <p class="after"><b>The sequence is stated on the way out, not on the way in.</b> <i>Every
+      sign-in here takes your password and then a code</i> lands on the one screen where somebody
+      has just done it once and will recognise what is being described. On the door it would be a
+      sentence about a step they had not reached.</p>
       <p class="after"><b>This is the pair the whole feature argues for.</b> Five screens on the
       left, three on the right, one bundle, and the only difference between them is what
       <code>/bootstrap</code> said.</p>
@@ -4310,14 +4318,26 @@ s { text-decoration: none; }
   <div class="doc">
     <h2>The feature, in four sentences</h2>
     <ul>
-      <li><b>Self-hosted keeps its password.</b> It gains an emailed code once SMTP is configured,
-      and Google once a client is registered. Nothing that ships today changes.</li>
-      <li><b>Cloud has no passwords at all.</b> An address and an eight-digit code, or Google.</li>
+      <li><b>Self-hosted keeps its password, alone.</b> It gains an emailed code after the
+      password once SMTP is configured and an administrator turns it on. Nothing that ships today
+      changes.</li>
+      <li><b>Cloud adds a step rather than replacing one.</b> A password, then an eight-digit
+      code — one sequence, both parts. Or Google, in one step.</li>
       <li><b>No link ever signs anybody in.</b> One link survives, in Account, for changing your
       address.</li>
       <li><b>There is no verification step.</b> A code typed back from an address proves it; so
       does Google. The method that signed you in is the proof.</li>
     </ul>
+
+    <h2>What is being built now</h2>
+    <p><b>The first slice is three tickets:</b> the mail path, the policy and the
+    <code>Sign-in</code> pane, and the password-then-code sequence. Everything in those is drawn
+    here without a marker.</p>
+    <p><b>A second slice is deferred and additive:</b> Google, the browser round trip, and
+    invitations. Those screens are drawn — they are good and they are coming — and are marked
+    <span class="ttag">Second slice</span> in the nav and at the top of each view, so a reader can
+    see what is in front of them now. <b>Microsoft is further out still</b> and is marked
+    <span class="ttag">Not in v1</span>.</p>
 
     <h2>The four shells</h2>
     <table>
@@ -4429,9 +4449,11 @@ s { text-decoration: none; }
         <div class="mid"><div class="first"><div class="card">
           <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
           <h1>Sign in to Westlabs</h1>
-          <p>No password here. We&rsquo;ll email you a code.</p>
-          <label class="in"><i class="ic" data-i="at" data-s="16"></i>
-            <input placeholder="you@westlabs.com" aria-label="Email address" spellcheck="false"></label>
+          <p>Your password, then a code we email you.</p>
+          <label class="in"><i class="ic" data-i="user" data-s="16"></i>
+            <input placeholder="Username or email" aria-label="Username or email" spellcheck="false"></label>
+          <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+            <input type="password" placeholder="Password" aria-label="Password"></label>
           <button class="btn primary go">Continue</button>
         </div></div></div>
       </div></div></div>
@@ -4531,27 +4553,35 @@ s { text-decoration: none; }
             <p class="alt">Forgotten your password? Email yourself a code instead.</p>
           </div>
 
-          <!-- d · cloud: an address and a code, or Google. No password anywhere. -->
+          <!-- d · cloud: a password, then a code. Google is the one-step alternative. -->
           <div data-of="who" data-step="d" hidden>
             <span class="steps"><i data-on="true"></i><i></i></span>
             <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
             <h1>Sign in to Westlabs</h1>
-            <p>No password here. We&rsquo;ll email you a code.</p>
-            <label class="in"><i class="ic" data-i="at" data-s="16"></i>
-              <input placeholder="you@westlabs.com" aria-label="Email address" spellcheck="false"></label>
+            <p>Your password, then a code we email you.</p>
+            <label class="in"><i class="ic" data-i="user" data-s="16"></i>
+              <input placeholder="Username or email" aria-label="Username or email" spellcheck="false"></label>
+            <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+              <input type="password" placeholder="Password" aria-label="Password"></label>
             <button class="btn primary go">Continue</button>
             <div class="sep"><i></i><span>or</span><i></i></div>
             <button class="way"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
-              <span class="tx"><b>Continue with Google</b></span>
+              <span class="tx"><b>Continue with Google</b><s>One step. No code after it.</s></span>
               <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
+            <p class="alt">Forgotten your password? Reset it by email — you will still need the code.</p>
           </div>
 
         </div></div></div></div>
       </div></div></div>
-      <p class="after"><b>Cloud has no password field, no password reset and no
-      <code>ReplacePassword</code>.</b> A hosted organisation has no passwords anywhere, which is
-      what makes its door two controls and a rule between them. Nothing is hidden or disabled — the
-      array came back without <code>password</code> in it.</p>
+      <p class="after"><b>The cloud card is a self-host's password form with a different
+      destination.</b> Same two fields, same filled button — what differs is that <i>Continue</i>
+      leads to a code rather than into the app, and the two progress rules say so before it is
+      pressed. Nothing is hidden or disabled; <code>auth_modes</code> came back with
+      <code>password+code</code> in it rather than <code>password</code>.</p>
+      <p class="after"><b>Google's sub-line is doing real work.</b> <i>One step. No code after
+      it</i> is four words against the assumption a two-step door creates — that everything here
+      takes two steps — and it is on the control rather than in a paragraph underneath, where
+      somebody who has already pressed will never read it.</p>
     </div>
   </div>
 
@@ -4573,22 +4603,25 @@ s { text-decoration: none; }
           <td class="say">Google goes <b>above</b> the code, because somebody who has it uses it
           and the code is the fallback. Two rows is the most this card holds before the password
           form stops reading as the primary.</td></tr>
-        <tr><td><b>d</b> <span class="id">door-who-cloud</span></td><td class="m">["code","google"]<br><span class="text-mute">deployment: "hosted"</span></td>
-          <td class="say"><b>Two controls and a rule.</b> An address, then a code; or Google. The
-          sentence under the heading exists because a sign-in screen with no password field is
-          genuinely surprising, and eight words is cheaper than letting somebody hunt for it. Two
-          progress rules say the code is coming, so the second card is a step rather than a second
-          sign-in.</td></tr>
+        <tr><td><b>d</b> <span class="id">door-who-cloud</span></td><td class="m">["password+code","google"]<br><span class="text-mute">deployment: "hosted"</span></td>
+          <td class="say"><b>One sequence, and one alternative to it.</b> The password form is
+          identical to a self-host's; what differs is that <i>Continue</i> leads to a code rather
+          than into the app, and the two progress rules say so before it is pressed. Google is the
+          one-step path beside it, and its sub-line says so — <i>no code after it</i> — because
+          otherwise a reader assumes every way in here has two steps.</td></tr>
       </tbody>
     </table>
 
-    <h2>A single verified channel is the posture, and it was decided rather than defaulted</h2>
-    <p>Cloud sign-in is <b>one factor</b>. What makes it acceptable is that the factor is a channel
-    nobody can guess or reuse: an emailed code, or Google. A password is neither — it can be
-    guessed, it can be reused from a breach, and it says nothing about whether the person holds the
-    address.</p>
-    <p><b>The security report recommended more than this</b>, and the product owner decided
-    otherwise. It is a deliberate, accepted posture rather than an oversight, and it is recorded in
+    <h2>The cloud sequence is two steps, and the second one is not optional</h2>
+    <p><b>(password + code) or (Google).</b> The code is a second <i>step</i> in one sequence, not
+    a method of its own — which is why it has no row on the door and no entry of its own in the
+    <i>Sign-in</i> pane.</p>
+    <p><b>So a password reset is not a way in.</b> It changes the password and nothing else; the
+    next sign-in still takes a code. That line is on the card rather than only in this paragraph,
+    because a reader who does not see it will assume control of the mailbox is enough — which is
+    exactly the assumption the sequence exists to defeat.</p>
+    <p><b>The security report recommended independent factors</b>, and the product owner decided on
+    this instead. A deliberate, accepted posture rather than an oversight, recorded in
     <i>Assumptions</i> with the rest of what moved.</p>
 
     <h2>Two states that are the absence of a control</h2>
@@ -4750,7 +4783,8 @@ s { text-decoration: none; }
 <section class="view" id="sso" data-title="Single sign-on" data-sub="Leaving, returning, and three refusals">
   <div class="lead">
     <h1>Single sign-on</h1>
-    <p><b>Google is the only provider in v1.</b> Microsoft is drawn in the <i>Single sign-on</i>
+    <p><span class="ttag">Second slice</span> &nbsp;Deferred and additive. Drawn because it is coming, and because the first slice has to leave room for it.</p>
+    <p><b>Google is the only provider when this lands.</b> Microsoft is drawn in the <i>Single sign-on</i>
     pane because the journey is identical and a reviewer asked to see it; it is marked <i>not in
     v1</i> wherever it appears.</p>
     <p>In a browser tab this is two redirects and a moment. The screens worth drawing are the three
@@ -4885,6 +4919,7 @@ s { text-decoration: none; }
 <section class="view" id="handoff" data-title="The browser round trip" data-sub="A new screen, on two native surfaces">
   <div class="lead">
     <h1>The browser round trip</h1>
+    <p><span class="ttag">Second slice</span> &nbsp;Deferred and additive. Drawn because it is coming, and because the first slice has to leave room for it.</p>
     <p>A desktop app and a phone cannot run an OAuth consent screen inside themselves. They have to
     send somebody out to a browser, get them through Google, and bring them back —
     and today neither can: <code>Connect.tsx:483</code> renders <i>the app cannot do it yet</i> and
@@ -5186,10 +5221,10 @@ s { text-decoration: none; }
     <p>Policy is the administrator's and plumbing is the operator's. This pane is all policy: which
     methods are permitted, which email domains may join by Google, and how long a session lasts. It
     is database-backed and present on <b>both</b> deployment shapes.</p>
-    <p><b>The floor is no longer a number of factors.</b> It is which methods are permitted, and the
-    one thing an operator can forbid is password on its own. That is a shorter and clearer control
-    than counting factors, and it is the whole mechanism that lets one binary serve a password-only
-    self-host and a passwordless cloud tenant.</p>
+    <p><b>The floor is no longer a number of factors.</b> It is which sequences are permitted, and
+    the one thing an operator can forbid is a password on its own. That is a shorter and clearer
+    control than counting factors, and it is the whole mechanism that lets one binary serve a
+    password-only self-host and a password-then-code cloud tenant.</p>
     <p>The three drawings differ in what is <b>absent</b>, never in what is greyed. The repo's
     convention, argued at <code>organisation.ts:742</code>: <i>a disabled pane invites a support
     question; an absent one does not.</i></p>
@@ -5220,6 +5255,7 @@ s { text-decoration: none; }
             <button class="prow"><span class="minw0 grow truncate">Teams</span></button>
             <button class="prow"><span class="minw0 grow truncate">Directories</span></button>
             <button class="prow" aria-current="true"><span class="minw0 grow truncate">Sign-in</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Single sign-on</span></button>
             <button class="prow"><span class="minw0 grow truncate">Usage</span></button>
             <button class="prow" data-of="sign" data-step="0"><span class="minw0 grow truncate">This Firetower</span></button>
             <button class="prow" data-of="sign" data-step="1" hidden><span class="minw0 grow truncate">This Firetower</span></button>
@@ -5230,31 +5266,33 @@ s { text-decoration: none; }
               <p class="sub">How people prove who they are on this Firetower.</p></div></div>
 
             <section class="lsec"><h2>Ways in</h2>
-              <p class="note">A method nobody may use is absent from the sign-in screen, not greyed
-              out on it.</p>
+              <p class="note">Each row is a <b>sequence</b>, not a method. The password row says
+              what follows it, so <i>password, then a code</i> is one way in rather than two. A
+              sequence nobody may use is absent from the sign-in screen, not greyed out on it.</p>
               <div class="lrows">
 
-                <!-- Password: present on self-host, absent in cloud, demoted in both drawings
-                     that have it. Quiet guidance, never a warning glyph and never a signal
-                     colour — nothing here has failed. -->
+                <!-- Password, and what follows it. One row, because the code is a
+                     second step rather than an independent way in — two rows would
+                     read as two doors. -->
                 <div class="r" data-of="sign" data-step="0">
                   <span class="g"><i class="ic" data-i="lock" data-s="18"></i></span>
                   <span class="tx"><b>Password</b><s>A username and a password, kept here.</s></span>
-                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                  <button class="lvl">Alone<i class="ic" data-i="chev" data-s="12"></i></button></div>
                 <div class="r" data-of="sign" data-step="1" hidden>
                   <span class="g"><i class="ic" data-i="lock" data-s="18"></i></span>
-                  <span class="tx"><b>Password</b><s>A username and a password, kept here.</s></span>
+                  <span class="tx"><b>Password</b><s>Then an eight-digit code, emailed to the address on the account.</s></span>
                   <span class="ttag">Not on its own</span>
-                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
-
-                <div class="r"><span class="g"><i class="ic" data-i="hash" data-s="18"></i></span>
-                  <span class="tx"><b>Emailed code</b><s>Eight digits, sent to the address on the account.</s></span>
-                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                  <button class="lvl">Then a code<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                <div class="r" data-of="sign" data-step="2" hidden>
+                  <span class="g"><i class="ic" data-i="lock" data-s="18"></i></span>
+                  <span class="tx"><b>Password</b><s>Then an eight-digit code, emailed to the address on the account.</s></span>
+                  <button class="lvl">Then a code<i class="ic" data-i="chev" data-s="12"></i></button></div>
 
                 <div class="r"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
-                  <span class="tx" data-of="sign" data-step="0"><b>Google</b><s>dan registered this client on 12 November.</s></span>
-                  <span class="tx" data-of="sign" data-step="1" hidden><b>Google</b><s>dan registered this client on 12 November.</s></span>
-                  <span class="tx" data-of="sign" data-step="2" hidden><b>Google</b></span>
+                  <span class="tx" data-of="sign" data-step="0"><b>Google</b><s>One step. dan registered this client on 12 November.</s></span>
+                  <span class="tx" data-of="sign" data-step="1" hidden><b>Google</b><s>One step. dan registered this client on 12 November.</s></span>
+                  <span class="tx" data-of="sign" data-step="2" hidden><b>Google</b><s>One step. No code after it.</s></span>
+                  <span class="ttag">Second slice</span>
                   <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
 
                 <div class="r"><span class="g"><i class="ic" data-i="microsoft" data-s="18"></i></span>
@@ -5263,19 +5301,20 @@ s { text-decoration: none; }
               </div>
 
               <div data-of="sign" data-step="0">
-                <p class="note" style="margin-top:14px">Password was safe when a VPN was the real
-                boundary. On a Firetower anyone can reach it is the weakest thing here — a code or
-                Google proves the address as well as the person.</p>
+                <p class="note" style="margin-top:14px">Password alone was safe when a VPN was the
+                real boundary. On a Firetower anyone can reach it is the weakest sequence here —
+                adding a code proves the address as well as the person.</p>
               </div>
               <div data-of="sign" data-step="1" hidden>
                 <div class="whereto"><span class="g"><i class="ic" data-i="lock" data-s="16"></i></span>
-                  <p><b>This deployment will not accept password on its own.</b> Keep at least one of
-                  the emailed code or Google permitted. Set in the environment, and changed where it
-                  is set.</p></div>
+                  <p><b>This deployment will not accept a password on its own.</b> It has to be
+                  followed by a code, or replaced by Google. Set in the environment, and changed
+                  where it is set.</p></div>
               </div>
               <div data-of="sign" data-step="2" hidden>
-                <p class="note" style="margin-top:14px">Firetower Cloud does not hold passwords.
-                Everybody here signs in with a code or with Google.</p>
+                <p class="note" style="margin-top:14px">Firetower Cloud always asks for a code after
+                a password. A password reset changes the password only — the next sign-in still
+                takes a code.</p>
               </div>
             </section>
 
@@ -5311,37 +5350,44 @@ s { text-decoration: none; }
         </div>
       </div></div></div>
 
-      <p class="after"><b>Password is present and demoted, not warned about.</b> No glyph, no
-      amber, no brick — nothing on this pane has failed. The sentence under the list says what
-      changed about the world rather than what is wrong with the setting: it was safe behind a VPN
-      and it is the weakest thing on the list once an instance is reachable from anywhere. An
-      administrator who reads it and keeps password has made a decision rather than missed a
-      warning.</p>
+      <p class="after"><b>One password row, not two.</b> The pill says what <i>follows</i> the
+      password — <i>Alone</i> or <i>Then a code</i> — rather than the code getting a row of its
+      own. Two rows would read as two independent doors, which is the one misreading this control
+      has to prevent: enabling the code does not add a way in, it lengthens the one that exists.</p>
+      <p class="after"><b>Password is demoted, not warned about.</b> No glyph, no amber, no brick —
+      nothing on this pane has failed. The sentence under the list says what changed about the
+      world rather than what is wrong with the setting: password alone was safe behind a VPN, and
+      it is the weakest sequence here once an instance is reachable from anywhere. An administrator
+      who reads it and keeps it has made a decision rather than missed a warning.</p>
 
       <p class="after"><b>The floor is a tag and a sentence, not a disabled control.</b> With the
-      operator floor set, the Password row keeps its menu — it may still be permitted — and gains
-      <i>Not on its own</i>. The constraint is on the <i>combination</i>, so it is said where
-      combinations are decided rather than nailed to one row as a lock. A reader can still turn
-      password off; what they cannot do is turn everything else off.</p>
+      operator floor set, the Password row keeps its menu and gains <i>Not on its own</i> — the
+      value it cannot take is simply not in the menu, which is absent rather than greyed. A reader
+      can still turn password off entirely; what they cannot do is leave it standing alone.</p>
 
-      <p class="after"><b>Three things are absent on the hosted tenant's pane rather than
-      greyed.</b> <i>This Firetower</i> leaves the panel — <code>mayOperateDeployment</code>
-      already hides it, and that is a shipped function rather than a new rule. <i>Password</i>
-      leaves the method list, because cloud holds none. And there is no factor count anywhere,
-      because there are no factors to count.</p>
+      <p class="after"><b>What is absent on the hosted tenant's pane is absent, not greyed.</b>
+      <i>This Firetower</i> leaves the panel — <code>mayOperateDeployment</code> already hides it,
+      and that is a shipped function rather than a new rule. <i>Alone</i> leaves the password
+      menu. And there is no factor count anywhere, because the pane counts sequences rather than
+      factors.</p>
+      <p class="after"><b><i>Single sign-on</i> is in this panel on both shapes</b>, and it did not
+      used to be. Deleting the broker means every customer registers their own Google client, so
+      the pane that does it had to leave the operator-only <i>This Firetower</i> group — where a
+      hosted tenant could never have reached it — and join the Organisation panes beside this one.
+      The server already gates it on <code>admin</code>, so nothing moves but the pane.</p>
 
-      <p class="after"><b>Two rows left this pane entirely at gate review.</b> <i>Sign-in link</i>
-      went with the link; <i>Trusted proxy</i> went with the proxy. The second is worth a line:
+      <p class="after"><b>Three rows left this pane at gate review.</b> <i>Sign-in link</i> went
+      with the link; <i>Emailed code</i> stopped being a row of its own and became what a password
+      is followed by; <i>Trusted proxy</i> went with the proxy. The last is worth a line:
       the audit confirmed two live vulnerabilities in proxy mode — a switched-off user still
       admitted through the header, and <code>FIRETOWER_AUTH=none</code> with a proxy configured
       admitting requests carrying no identity header at all. Deleting the mode closes both, which
       is a deletion that pays for itself.</p>
 
-      <p class="after"><b>Per-row <code>.lvl</code> menus, not switches.</b> There is no toggle
-      component in this design system, and adding one to the pane that decides who can sign in
-      would make it the first screen in the product with a control nothing else has.
-      <code>.lvl</code> is what People already uses for a per-row choice, and the pill says the
-      state in a word.</p>
+      <p class="after"><b>Per-row <code>.lvl</code> menus, not switches — and now the choice is
+      three-valued.</b> A switch could only have said on or off, which is exactly the shape that
+      cannot express a sequence. <code>.lvl</code> is what People already uses for a per-row choice,
+      it takes as many values as the row needs, and the pill says the state in a word or two.</p>
     </div>
   </div>
 </section>
@@ -5534,7 +5580,8 @@ s { text-decoration: none; }
   <div class="plates">
     <div class="plate" data-id="pane-sso">
       <div class="cap"><b>Register a client</b><span class="id">pane-sso</span>
-        <span class="why">Set, not set, and set in the environment.</span></div>
+        <span class="why">Set, not set, and set in the environment. <b>The same drawing on both
+        deployment shapes.</b></span></div>
       <div class="seq" data-seq="sso">
         <button data-step="0" aria-pressed="true">Google set, Microsoft not</button>
         <button data-step="1" aria-pressed="false">Set in the environment</button>
@@ -5548,15 +5595,16 @@ s { text-decoration: none; }
             <i data-on><i class="ic" data-i="users" data-s="20"></i></i>
             <i><i class="ic" data-i="sliders" data-s="20"></i></i>
           </div>
+          <div class="opanel">
+            <div class="ohead">Organisation</div>
+            <button class="prow"><span class="minw0 grow truncate">People</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Teams</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Directories</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Sign-in</span></button>
+            <button class="prow" aria-current="true"><span class="minw0 grow truncate">Single sign-on</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Usage</span></button>
+          </div>
           <div class="sheet"><div class="scroll"><div class="pg">
-            <nav class="snav" aria-label="This Firetower">
-              <div class="sgroup"><span class="slabel">This Firetower</span>
-                <span class="sitems">
-                  <button class="sitem">Deployment</button>
-                  <button class="sitem">Mail</button>
-                  <button class="sitem" aria-current="page">Single sign-on<span class="ul"></span></button>
-                </span></div>
-            </nav>
             <div class="pg-head"><div><h1>Single sign-on</h1>
               <p class="sub">Your own Google application, so people here sign in with the
               account they already have.</p></div></div>
@@ -5636,6 +5684,16 @@ s { text-decoration: none; }
           </div></div></div>
         </div>
       </div></div></div>
+      <p class="after"><b>This pane changed group, and that is a real consequence rather than
+      tidying.</b> Client credentials are plumbing, and plumbing lives in the operator-only
+      <i>This Firetower</i> — which was right while we were going to register one application for
+      everybody. With the broker gone, a hosted tenant registers their own, so the pane has to be
+      somewhere a hosted tenant can reach. The server already gates it on <code>admin</code>, so
+      only the pane moves.</p>
+      <p class="after"><b>Mail did not move with it</b>, and the asymmetry is the point: we operate
+      the mail path in cloud and the customer never touches it, so <i>Mail</i> stays operator-only
+      and self-host-only. One pane went because the customer now owns the thing; the other stayed
+      because they still do not.</p>
       <p class="after"><b>The family resemblance is deliberate.</b>
       <code>config/ConnectAccount.tsx</code> is the closest shipped journey — register something
       elsewhere, bring a credential back — and the steps list uses the same
@@ -5650,6 +5708,7 @@ s { text-decoration: none; }
 <section class="view" id="invite" data-title="Invite a person" data-sub="In People, and the invited person's side">
   <div class="lead">
     <h1>Invite a person</h1>
+    <p><span class="ttag">Second slice</span> &nbsp;Deferred and additive. Drawn because it is coming, and because the first slice has to leave room for it.</p>
     <p>An emailed invitation replaces the temporary-password handoff — <b>on deployments that have
     mail</b>. Where there is none, today's behaviour stays exactly as it is, and the sheet says so
     before anybody presses anything.</p>
@@ -5873,9 +5932,8 @@ Password: ••••••••••••••••  (you will be asked t
     <h1>Your way in</h1>
     <p>What is left after gate review: the methods this account can use, the sessions it holds, and
     the address everything is sent to. No second factor, no authenticator, no recovery codes.</p>
-    <p><b>No password is a normal state.</b> An account in cloud, or one that joined by Google, has
-    no password the way a file has no extension. Nothing here draws it as missing, broken or
-    outstanding.</p>
+    <p><b>No password is a normal state.</b> An account that joined by Google has no password
+    the way a file has no extension. Nothing here draws it as missing, broken or outstanding.</p>
     <p><b>Changing your address is the one journey in this feature that still uses a link</b>, and
     it is the one that has to: a new address must be proven before it starts receiving codes, or
     you could point an account at somebody else's mailbox — or at one you cannot read.</p>
@@ -5884,11 +5942,11 @@ Password: ••••••••••••••••  (you will be asked t
   <div class="plates">
     <div class="plate" data-id="account-ways-in">
       <div class="cap"><b>Account</b><span class="id">account-ways-in</span>
-        <span class="why">Two people: one self-hosted with a password, one in cloud with none and
-        nothing wrong.</span></div>
+        <span class="why">Two people: one who signs in with a password, one who joined by
+        Google and has none — and nothing wrong.</span></div>
       <div class="seq" data-seq="acct">
-        <button data-step="0" aria-pressed="true">Self-hosted · has a password</button>
-        <button data-step="1" aria-pressed="false">Cloud · no password</button>
+        <button data-step="0" aria-pressed="true">Has a password</button>
+        <button data-step="1" aria-pressed="false">Joined by Google · no password</button>
       </div>
       <div class="stage" data-shell="win" data-h="760"><div class="fit"><div class="win">
         <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
@@ -5929,8 +5987,8 @@ Password: ••••••••••••••••  (you will be asked t
                   <span class="ttag">On</span></div>
               </div>
               <div data-of="acct" data-step="1" hidden>
-                <p class="note" style="margin-top:12px">Westlabs is hosted and holds no passwords.
-                A code or Google is how you get in.</p>
+                <p class="note" style="margin-top:12px">jo joined with Google and never set a
+                password. Setting one adds a second way in; it does not take Google away.</p>
               </div>
             </section>
 
@@ -5967,9 +6025,12 @@ Password: ••••••••••••••••  (you will be asked t
         </div>
       </div></div></div>
       <p class="after"><b>Nothing in jo&rsquo;s drawing is amber, brick or greyed.</b> There is no
-      <i>Password</i> row at all, because cloud holds none — absent rather than empty — and the
-      line under the list says so once. An account with no password is not an account missing
-      one.</p>
+      <i>Password</i> row at all — absent rather than empty — and the line under the list says why
+      once. An account that joined by Google is not an account missing a password.</p>
+      <p class="after"><b>This state survives the correction, with a different owner.</b> It used
+      to be every cloud account, back when cloud held no passwords; cloud has them again, so it is
+      now anybody who joined by Google, on either shape. The drawing is the same and the sentence
+      under it is not.</p>
       <p class="after"><b>Sessions survive the cut because they are the answer to a confirmed
       finding</b>, not because they were nice to have. Session tokens leak into stream URLs and
       debug traces; <i>sign out everywhere else</i> is what somebody does about that, and it has to
@@ -6246,7 +6307,7 @@ Password: ••••••••••••••••  (you will be asked t
       <div class="seq" data-seq="mdoor">
         <button data-step="0" aria-pressed="true">Where</button>
         <button data-step="1" aria-pressed="false">Who · cloud</button>
-        <button data-step="2" aria-pressed="false">Factors</button>
+        <button data-step="2" aria-pressed="false">Who · self-hosted</button>
       </div>
       <div class="stage" data-shell="ph"><div class="fit"><div class="ph">
         <div class="status"><span>9:41</span><span class="dots"><i></i><i></i><i></i></span></div>
@@ -6270,19 +6331,21 @@ Password: ••••••••••••••••  (you will be asked t
               <span class="tx"><b>Westlabs</b><s>westlabs.firetower.cloud</s></span>
             </div>
             <h1>Sign in to Westlabs</h1>
-            <p style="margin-top:10px">Firetower Cloud asks for two factors.</p>
-            <label class="pin" style="margin-top:22px"><i class="ic" data-i="at" data-s="18"></i>
-              <input placeholder="you@westlabs.com" aria-label="Email address" spellcheck="false"></label>
+            <p style="margin-top:10px">Your password, then a code we email you.</p>
+            <label class="pin" style="margin-top:22px"><i class="ic" data-i="user" data-s="18"></i>
+              <input placeholder="Username or email" aria-label="Username or email" spellcheck="false"></label>
+            <label class="pin" style="margin-top:10px"><i class="ic" data-i="lock" data-s="18"></i>
+              <input type="password" placeholder="Password" aria-label="Password"></label>
             <button class="pbtn" style="margin-top:12px">Continue</button>
             <div class="sep"><i></i><span>or</span><i></i></div>
             <button class="pway"><span class="g none"><i class="ic" data-i="google" data-s="20"></i></span>
-              <span class="tx"><b>Continue with Google</b></span>
+              <span class="tx"><b>Continue with Google</b><s>One step. No code after it.</s></span>
               <span class="none text-mute"><i class="ic" data-i="right" data-s="18"></i></span></button>
           </div>
 
           <div class="grow flex col justify-center pread" data-of="mdoor" data-step="2" hidden>
             <h1>How to sign in</h1>
-            <p style="margin-top:10px">dan@westlabs.com</p>
+            <p style="margin-top:10px">Westlabs, self-hosted</p>
             <div style="margin-top:22px">
               <button class="pway" style="background:var(--color-bone)">
                 <span class="g none" style="color:var(--color-panel)"><i class="ic" data-i="hash" data-s="20"></i></span>
@@ -6300,6 +6363,9 @@ Password: ••••••••••••••••  (you will be asked t
       every other screen in this product; the other is the same object quiet. Two equal buttons
       would have made the reader choose which one the product recommends, which is work the design
       should have done.</p>
+      <p class="after"><b>Cloud does not get this screen at all.</b> There is one sequence there
+      and Google beside it, so the door asks for a password and moves straight on. A chooser would
+      be a screen offering a choice that has already been made.</p>
       <p class="after"><b>This screen used to have three rows and an argument on it.</b> The third
       was <i>Email me a link</i>, carrying <i>opens your browser, not this app</i> — a sub-line
       that existed to talk somebody out of pressing the control it was attached to. Deleting the
@@ -6530,10 +6596,11 @@ Password: ••••••••••••••••  (you will be asked t
         <tr><td class="m">door-where action</td><td class="say">Continue</td></tr>
         <tr><td class="m">door-who h1 · self-host</td><td class="say">Who are you here?</td></tr>
         <tr><td class="m">door-who h1 · cloud</td><td class="say">Sign in to Westlabs</td></tr>
-        <tr><td class="m">door-who p · cloud</td><td class="say">No password here. We&rsquo;ll email you a code.</td></tr>
+        <tr><td class="m">door-who p · cloud</td><td class="say">Your password, then a code we email you.</td></tr>
         <tr><td class="m">identifier · password only</td><td class="say">Username</td></tr>
         <tr><td class="m">identifier · with mail</td><td class="say">Username or email</td></tr>
-        <tr><td class="m">identifier · cloud</td><td class="say">you@westlabs.com <span class="text-mute">(placeholder)</span></td></tr>
+        <tr><td class="m">way · google sub</td><td class="say">One step. No code after it.</td></tr>
+        <tr><td class="m">alt · cloud</td><td class="say">Forgotten your password? Reset it by email — you will still need the code.</td></tr>
         <tr><td class="m">action · self-host</td><td class="say">Sign in</td></tr>
         <tr><td class="m">action · cloud</td><td class="say">Continue</td></tr>
         <tr><td class="m">separator</td><td class="say">or</td></tr>
@@ -6617,7 +6684,7 @@ Password: ••••••••••••••••  (you will be asked t
         <tr><td class="m">setup-done h1</td><td class="say">Westlabs is set up</td></tr>
         <tr><td class="m">setup-done action</td><td class="say">Open Firetower</td></tr>
         <tr><td class="m">cloud entry · done h1</td><td class="say">Westlabs is open</td></tr>
-        <tr><td class="m">cloud entry · done p</td><td class="say">You&rsquo;re in as <b>dan</b>, an administrator. Westlabs has no passwords — a code or Google is how you get back in.</td></tr>
+        <tr><td class="m">cloud entry · done p</td><td class="say">You&rsquo;re in as <b>dan</b>, an administrator. Every sign-in here takes your password and then a code.</td></tr>
         <tr><td class="m">replace password h1</td><td class="say">Choose your own password</td></tr>
         <tr><td class="m">replace password p</td><td class="say"><b>dan</b>&rsquo;s password was set by an administrator, who has seen it. Choose your own to carry on.</td></tr>
         <tr><td class="m">locked h1</td><td class="say">Too many attempts</td></tr>
@@ -6638,15 +6705,17 @@ Password: ••••••••••••••••  (you will be asked t
       <tbody>
         <tr><td class="m">pane-signin title</td><td class="say">Sign-in</td></tr>
         <tr><td class="m">pane-signin note</td><td class="say">How people prove who they are on this Firetower.</td></tr>
-        <tr><td class="m">Ways in · note</td><td class="say">A method nobody may use is absent from the sign-in screen, not greyed out on it.</td></tr>
-        <tr><td class="m">method states</td><td class="say">Permitted · Not permitted</td></tr>
+        <tr><td class="m">Ways in · note</td><td class="say">Each row is a <b>sequence</b>, not a method. The password row says what follows it, so <i>password, then a code</i> is one way in rather than two. A sequence nobody may use is absent from the sign-in screen, not greyed out on it.</td></tr>
+        <tr><td class="m">password sequence states</td><td class="say">Alone · Then a code · Not permitted</td></tr>
+        <tr><td class="m">provider states</td><td class="say">Permitted · Not permitted</td></tr>
         <tr><td class="m">method · password</td><td class="say">A username and a password, kept here.</td></tr>
-        <tr><td class="m">method · code</td><td class="say">Eight digits, sent to the address on the account.</td></tr>
+        <tr><td class="m">method · password then code</td><td class="say">Then an eight-digit code, emailed to the address on the account.</td></tr>
+        <tr><td class="m">method · google</td><td class="say">One step. No code after it.</td></tr>
         <tr><td class="m">method · microsoft</td><td class="say">Drawn, and not in v1. Google is the provider that ships.</td></tr>
-        <tr><td class="m">password guidance</td><td class="say">Password was safe when a VPN was the real boundary. On a Firetower anyone can reach it is the weakest thing here — a code or Google proves the address as well as the person.</td></tr>
+        <tr><td class="m">password guidance</td><td class="say">Password alone was safe when a VPN was the real boundary. On a Firetower anyone can reach it is the weakest sequence here — adding a code proves the address as well as the person.</td></tr>
         <tr><td class="m">operator floor tag</td><td class="say">Not on its own</td></tr>
-        <tr><td class="m">operator floor note</td><td class="say"><b>This deployment will not accept password on its own.</b> Keep at least one of the emailed code or Google permitted. Set in the environment, and changed where it is set.</td></tr>
-        <tr><td class="m">hosted note</td><td class="say">Firetower Cloud does not hold passwords. Everybody here signs in with a code or with Google.</td></tr>
+        <tr><td class="m">operator floor note</td><td class="say"><b>This deployment will not accept a password on its own.</b> It has to be followed by a code, or replaced by Google. Set in the environment, and changed where it is set.</td></tr>
+        <tr><td class="m">hosted note</td><td class="say">Firetower Cloud always asks for a code after a password. A password reset changes the password only — the next sign-in still takes a code.</td></tr>
         <tr><td class="m">domains heading</td><td class="say">Who may join by Google</td></tr>
         <tr><td class="m">domains note</td><td class="say">Anybody with an address at one of these can sign in with Google and gets an account as a member. Everybody else needs an invitation.</td></tr>
         <tr><td class="m">domains aside</td><td class="say">Removing one does not remove the accounts that joined with it.</td></tr>
@@ -6698,7 +6767,7 @@ Password: ••••••••••••••••  (you will be asked t
         <tr><td class="m">mail-invite footer</td><td class="say">If you were not expecting this, ignore it. Nothing happens until the code is used.</td></tr>
         <tr><td class="m">account section</td><td class="say">How you sign in</td></tr>
         <tr><td class="m">account · code row</td><td class="say">Emailed code — Eight digits, sent to jo@westlabs.com.</td></tr>
-        <tr><td class="m">account · no password note</td><td class="say">Westlabs is hosted and holds no passwords. A code or Google is how you get in.</td></tr>
+        <tr><td class="m">account · no password note</td><td class="say">jo joined with Google and never set a password. Setting one adds a second way in; it does not take Google away.</td></tr>
         <tr><td class="m">account · email note</td><td class="say">Where codes are sent. One address, one account.</td></tr>
         <tr><td class="m">account · change aside</td><td class="say">A new address has to be proven before codes go to it.</td></tr>
         <tr><td class="m">account · change action</td><td class="say">Change it</td></tr>
@@ -6722,6 +6791,7 @@ Password: ••••••••••••••••  (you will be asked t
         <tr><td class="m">row tag · invited</td><td class="say">Invited</td></tr>
         <tr><td class="m">row tag · no password</td><td class="say">No password</td></tr>
         <tr><td class="m">row tag · not in v1</td><td class="say">Not in v1</td></tr>
+        <tr><td class="m">row tag · second slice</td><td class="say">Second slice</td></tr>
       </tbody>
     </table>
 
@@ -6731,6 +6801,7 @@ Password: ••••••••••••••••  (you will be asked t
       <tbody>
         <tr><td class="m">m-door · cleartext</td><td class="say">That address is not encrypted. On a mesh VPN that is a normal way to run this.</td></tr>
         <tr><td class="m">m-door · factors h1</td><td class="say">How to sign in</td></tr>
+        <tr><td class="m">m-door · factors sub</td><td class="say">Westlabs, self-hosted</td></tr>
         <tr><td class="m">m-door · code</td><td class="say">Email me a code — Eight digits, typed here</td></tr>
         <tr><td class="m">m-door · password</td><td class="say">Use my password</td></tr>
         <tr><td class="m">m-code p</td><td class="say">Eight digits, sent to <b>dan@westlabs.com</b>. They last 5 minutes.</td></tr>
@@ -6896,6 +6967,24 @@ Password: ••••••••••••••••  (you will be asked t
       four codes.</li>
     </ul>
 
+    <h3>There is no broker, because there is no shared application</h3>
+    <p><b>Decided:</b> every customer registers their own Google client, in the interface, exactly
+    as a self-hoster does. A hosted tenant and a self-host do the same thing on the same pane.</p>
+    <p><b>Why there was going to be one:</b> one Google application cannot list every tenant's
+    redirect URI, so a fixed callback host would have completed the exchange and handed each
+    instance a signed assertion. That is a service that can mint any identity for every tenant
+    trusting it — plus assertion binding, cross-tenant audience confusion, and key rotation.
+    Registering per customer removes the problem rather than defending against it.</p>
+    <p><b>Deferred rather than dodged.</b> The day we offer a Google client of our own — so a
+    customer does not have to make one — the redirect-URI-per-tenant problem comes straight back,
+    and a broker is the answer to it. What is recorded here is that we are not paying for it while
+    nobody is asking for it.</p>
+    <p><b>It moved a pane.</b> <i>Single sign-on</i> was in the operator-only <i>This Firetower</i>
+    group, which was right while we were going to register one application for everybody. A hosted
+    tenant could never have reached it, so it joins the Organisation panes beside <i>Sign-in</i>.
+    <b>Mail did not move</b>, and the asymmetry is the point: we still operate the mail path in
+    cloud, so that pane stays operator-only and self-host-only.</p>
+
     <h2>Deleting the trusted proxy closed two live vulnerabilities</h2>
     <p>The mode went because it is <i>why password is currently safe</i> rather than a feature in
     its own right. Removing it also removes two findings the audit confirmed in exactly that code
@@ -6971,6 +7060,19 @@ Password: ••••••••••••••••  (you will be asked t
     <table>
       <thead><tr><th style="width:230px">What</th><th>Was, and now</th></tr></thead>
       <tbody>
+        <tr><td><b>The cloud sequence</b> <span class="text-mute">corrected</span></td>
+          <td class="say"><b>An earlier draft read the requirement as <i>code or Google</i></b> and
+          removed passwords from cloud entirely. Wrong. It is <b>(password + code) or
+          (Google)</b> — the code is a second <i>step</i> in one sequence, not a method of its own.
+          Cloud has passwords, and a password reset changes the password only.</td></tr>
+        <tr><td><b>The SSO broker</b> <span class="text-mute">corrected</span></td>
+          <td class="say"><b>Deleted.</b> Every customer registers their own Google client, so
+          there is no shared application and nothing to broker. It also moved the <i>Single
+          sign-on</i> pane out of the operator-only group — see <i>Decisions</i>.</td></tr>
+        <tr><td><b>Slices</b> <span class="text-mute">corrected</span></td>
+          <td class="say"><b>The first slice is three tickets:</b> mail, policy, and the
+          password-then-code sequence. <b>Google, the browser round trip and invitations are a
+          second slice</b> — drawn, marked, and deferred rather than cut.</td></tr>
         <tr><td><b>Magic links</b></td>
           <td class="say"><b>Gone entirely as a sign-in method.</b> With them went the link-sent
           screen, the landing page's two states, the stranded cross-browser handoff and the
@@ -6996,9 +7098,10 @@ Password: ••••••••••••••••  (you will be asked t
           <td class="say"><b>Was</b> a minimum number of factors. <b>Now</b> which methods are
           permitted, with the operator able to forbid password on its own. Shorter, and it is the
           whole mechanism that lets one binary serve both shapes.</td></tr>
-        <tr><td><b>Cloud passwords</b></td>
-          <td class="say"><b>None, anywhere.</b> Not a first step, not a fallback — so no password
-          reset and no <code>ReplacePassword</code> in that shape.</td></tr>
+        <tr><td><b>The floor, again</b></td>
+          <td class="say">A list of <b>sequences</b>, not methods. The password row says what
+          follows it — <i>Alone</i> or <i>Then a code</i> — so a reader cannot mistake enabling the
+          code for adding a second independent way in.</td></tr>
         <tr><td><b>Step-up</b></td>
           <td class="say"><b>Kept, re-homed, renamed.</b> Not a second factor and never labelled
           one. A fresh code before revealing a secret, exporting one, or privileged
@@ -7006,11 +7109,14 @@ Password: ••••••••••••••••  (you will be asked t
       </tbody>
     </table>
 
-    <h2>A single verified channel is a deliberate, accepted posture</h2>
-    <p>Cloud sign-in is <b>one factor</b>. What makes it acceptable is that the factor is a channel
-    nobody can guess or reuse. <b>The security report recommended more than this, and the product
-    owner decided otherwise.</b> It is recorded here so that it reads as a decision rather than an
-    oversight, and so that whoever revisits it can find both halves of the argument.</p>
+    <h2>The cloud posture is deliberate and accepted</h2>
+    <p>Cloud sign-in is a password followed by an emailed code. <b>The security review's objection
+    stands and is not answered by this</b>: if password recovery reaches the same mailbox as the
+    code, control of one inbox gets both, so the two steps are not independent factors. They are
+    one sequence that is harder to walk than a password alone.</p>
+    <p><b>The report recommended independent factors and the product owner decided on this
+    instead.</b> Recorded here so it reads as a decision rather than an oversight, and so whoever
+    revisits it finds both halves of the argument.</p>
 
     <h2>Changed by the security review <span class="text-mute">— superseded, kept for the record</span></h2>
     <p>The review rejected password-plus-emailed-code as a two-factor policy, on the grounds that
@@ -7031,16 +7137,16 @@ Password: ••••••••••••••••  (you will be asked t
           while an earlier note said to keep invitation links. The code reading is drawn because it
           is simpler and removes the last tokenised link from that path. If an invitation stays a
           link, an accept screen comes back.</td></tr>
-        <tr><td><b>A central SSO broker</b></td>
-          <td class="say">One Google app cannot list every tenant's redirect URI, so a fixed
-          callback host completes the exchange. <b>Under threat-model review.</b> Nothing in these
-          drawings depends on which way it goes: the cloud tenant never sees a redirect URI, and
-          the self-hoster's is their own instance's.</td></tr>
         <tr><td><b>Lifetimes and limits</b></td>
           <td class="say">A sign-in code <b>8 digits, 5 minutes, 5 guesses</b>, single use, a
           60-second resend cooldown. An invitation code <b>7 days</b>. An address-change link
           <b>24 hours</b> — the one number here that no ruling has set, and the one to confirm.
           A browser round trip 5 minutes. A step-up good for 10 minutes.</td></tr>
+        <tr><td><b>Where the cloud password comes from</b></td>
+          <td class="say">Drawn as <b>carried from sign-up</b>, so the first administrator arrives
+          with one. The alternative — setting it at first entry — adds a screen to the sequence the
+          owner described as <i>arrives with a password</i>, so it is not drawn. If sign-up does
+          not collect one, first entry needs a <i>Choose a password</i> step before the code.</td></tr>
         <tr><td><b>Cloud sign-up is elsewhere</b></td>
           <td class="say">Outside this repository, handing provisioning a proven address, an
           organisation name and a deployment mode. <b>Not drawn, and the boundary is visible</b>:
@@ -7102,6 +7208,22 @@ Password: ••••••••••••••••  (you will be asked t
           only report whether it exists, the redirect URI to copy, and three steps. The discovery
           addresses are not asked for — <code>connectors::discover</code> finds them, and asking
           again is three fields that can only be got wrong.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Deferred, not cut</h2>
+    <table>
+      <thead><tr><th style="width:230px">What</th><th>When</th></tr></thead>
+      <tbody>
+        <tr><td><b>Mail</b>, <b>policy and the <i>Sign-in</i> pane</b>, <b>password then code</b></td>
+          <td class="say"><b>First slice — three tickets.</b> Everything drawn without a marker.</td></tr>
+        <tr><td><b>Google</b>, <b>the browser round trip</b>, <b>invitations</b></td>
+          <td class="say"><b>Second slice.</b> Drawn and marked <span class="ttag">Second
+          slice</span> in the nav and at the top of each view. Additive — nothing in the first
+          slice has to change to make room.</td></tr>
+        <tr><td><b>Microsoft</b></td>
+          <td class="say">Further out, marked <span class="ttag">Not in v1</span>. The journey is
+          identical to Google's, which is why it is drawn at all.</td></tr>
       </tbody>
     </table>
 
@@ -7696,9 +7818,9 @@ function step(group, which) {
 const MODES = {
   who: {
     a: ['["password"]', '"self-hosted"', 'Yes'],
-    b: ['["password","code"]', '"self-hosted"', 'Yes'],
-    c: ['["password","code","google"]', '"self-hosted"', 'Yes'],
-    d: ['["code","google"]', '"hosted"', 'No password exists'],
+    b: ['["password","password+code"]', '"self-hosted"', 'Yes'],
+    c: ['["password","password+code","google"]', '"self-hosted"', 'Yes'],
+    d: ['["password+code","google"]', '"hosted"', 'No — a code always follows'],
   },
 };
 
@@ -7849,7 +7971,7 @@ const STATES = [
     ['door-who-password', S('who', 'a'), 'Self-host, password only. ["password"]'],
     ['door-who-code', S('who', 'b'), 'Self-host with SMTP. ["password","code"]'],
     ['door-who-google', S('who', 'c'), 'And a registered Google client.'],
-    ['door-who-cloud', S('who', 'd'), 'Cloud. An address and a code, or Google. No password anywhere.'],
+    ['door-who-cloud', S('who', 'd'), 'Cloud. A password then a code, or Google in one step.'],
     ['door-who-open', null, 'Nothing stands in front of this Firetower. No card is drawn at all.'],
   ]],
   ['The door — the emailed code', [
@@ -7883,7 +8005,7 @@ const STATES = [
   ]],
   ['First boot', [
     ['setup-sequence', P('setup-sequence'), 'All five self-hosted steps, walkable.'],
-    ['cloud-first-entry', P('cloud-first-entry'), 'All three cloud steps, walkable. No wizard, no password.'],
+    ['cloud-first-entry', P('cloud-first-entry'), 'All three cloud steps, walkable. No wizard; a password carried from sign-up.'],
     ['setup-name', P('setup-name'), 'Ships today, plus progress rules.'],
     ['setup-email', P('setup-email'), 'The one new screen in first boot. Not a verification step.'],
     ['setup-done', P('setup-done'), 'Ships today.'],
@@ -7895,13 +8017,13 @@ const STATES = [
   ]],
   ['The panes', [
     ['pane-signin-self', S('sign', '0'), "A self-hosted administrator's. Password permitted and demoted."],
-    ['pane-signin-floor', S('sign', '1'), 'The operator floor: password, but not on its own.'],
-    ['pane-signin-hosted', S('sign', '2'), "A hosted tenant's. No password row at all."],
+    ['pane-signin-floor', S('sign', '1'), 'The operator floor: a password, but never on its own.'],
+    ['pane-signin-hosted', S('sign', '2'), "A hosted tenant's. The password row says: then a code."],
     ['pane-mail-empty', S('mail', '0'), 'The honest empty state. No toggle that cannot work.'],
     ['pane-mail-set', S('mail', '1'), 'Configured in the UI. The secret can only say set or not set.'],
     ['pane-mail-test-failed', S('mail', '2'), "The transport's own line, verbatim."],
     ['pane-mail-env', S('mail', '3'), 'Locked by the environment, with the variable named.'],
-    ['pane-sso', S('sso', '0'), 'Google set; Microsoft drawn and marked not in v1.'],
+    ['pane-sso', S('sso', '0'), 'Google set; Microsoft drawn and not in v1. Same on both shapes.'],
     ['pane-sso-env', S('sso', '1'), 'Locked by the environment.'],
   ]],
   ['Invitations', [
@@ -7913,8 +8035,8 @@ const STATES = [
     ['invite-accept', null, 'Deleted at gate review. Redeeming the code at the door is the acceptance.'],
   ]],
   ['Account and step-up', [
-    ['account-ways-in', S('acct', '0'), 'Self-hosted: password, codes, sessions.'],
-    ['account-no-password', S('acct', '1'), 'Cloud. Google and codes, and no Password row at all.'],
+    ['account-ways-in', S('acct', '0'), 'Password, emailed codes, the address, and sessions.'],
+    ['account-no-password', S('acct', '1'), 'Joined by Google. No Password row at all, and nothing wrong.'],
     ['account-email-change', P('account-email-change'), 'A change waiting to be proved; the old address told.'],
     ['link-verify', S('verify', '0'), 'The one surviving link. One deliberate action, any browser.'],
     ['link-verify-done', S('verify', '1'), 'Confirmed.'],
@@ -7927,8 +8049,8 @@ const STATES = [
   ]],
   ['Mobile', [
     ['m-door-where', S('mdoor', '0'), '390. Says when an address is not encrypted.'],
-    ['m-door-who', S('mdoor', '1'), 'Cloud, an address first.'],
-    ['m-door-factors', S('mdoor', '2'), 'The code, and a password where there is one.'],
+    ['m-door-who', S('mdoor', '1'), 'Cloud: a password, then the code step.'],
+    ['m-door-factors', S('mdoor', '2'), 'Self-hosted: the code, and the password beside it.'],
     ['m-code', P('m-code'), 'Eight cells, two rows of four below 600. 64pt wrapped.'],
     ['m-sso-leaving', S('msso', '0'), 'Naming the browser that is about to appear.'],
     ['m-sso-away', S('msso', '1'), 'Away, with how long, and a way back.'],

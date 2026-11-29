@@ -4,7 +4,8 @@
     <h1>First entry, both shapes</h1>
     <p>One binary, one bundle, two first thirty seconds. On the left a self-hoster who has just
     started a container and read a password out of a file. On the right an organisation whose
-    instance was provisioned with a proven address and <b>no password at all</b>.</p>
+    instance was provisioned with a proven address and a password carried from sign-up — and which
+    <b>takes a code after it, every time</b>.</p>
     <p>Neither sequence has a screen the other does not need. What differs is which
     <code>auth_modes</code> came back and whether <code>server_id</code> was already set — and
     that is the whole of the fork.</p>
@@ -98,7 +99,8 @@
 
     <div class="plate" data-id="cloud-first-entry">
       <div class="cap"><b>Cloud · first entry</b><span class="id">cloud-first-entry</span>
-        <span class="why">No wizard, no password, no enrolment. An address, a code, and in.</span></div>
+        <span class="why">No wizard and nothing to set up. A password, a code, and in — the same
+        sequence as every later sign-in.</span></div>
       <div class="seq" data-seq="cloud">
         <button data-step="0" aria-pressed="true">1 · The door</button>
         <button data-step="1" aria-pressed="false">2 · Check your email</button>
@@ -114,13 +116,15 @@
                 <span class="steps"><i data-on="true"></i><i></i></span>
                 <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
                 <h1>Sign in to Westlabs</h1>
-                <p>No password here. We&rsquo;ll email you a code.</p>
-                <label class="in"><i class="ic" data-i="at" data-s="16"></i>
-                  <input value="dan@westlabs.com" aria-label="Email address" spellcheck="false"></label>
+                <p>Your password, then a code we email you.</p>
+                <label class="in"><i class="ic" data-i="user" data-s="16"></i>
+                  <input value="dan@westlabs.com" aria-label="Username or email" spellcheck="false"></label>
+                <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+                  <input type="password" value="aaaaaaaaaaaa" aria-label="Password"></label>
                 <button class="btn primary go">Continue</button>
                 <div class="sep"><i></i><span>or</span><i></i></div>
                 <button class="way"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
-                  <span class="tx"><b>Continue with Google</b></span>
+                  <span class="tx"><b>Continue with Google</b><s>One step. No code after it.</s></span>
                   <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
               </div>
             </div>
@@ -154,8 +158,8 @@
               <div class="card">
                 <span class="mk"><i class="ic" data-i="check" data-s="24"></i></span>
                 <h1>Westlabs is open</h1>
-                <p>You&rsquo;re in as <span class="text-bone">dan</span>, an administrator. Westlabs has
-                no passwords — a code or Google is how you get back in.</p>
+                <p>You&rsquo;re in as <span class="text-bone">dan</span>, an administrator. Every
+                sign-in here takes your password and then a code.</p>
                 <button class="btn primary go">Open Firetower</button>
               </div>
             </div>
@@ -165,8 +169,12 @@
       </div>
       <p class="after"><b>Three screens, and not one of them asks a question the sign-up surface
       already answered.</b> The organisation is named, the address is proven, the administrator
-      exists. There is no wizard, no password to choose, no address to verify and nothing to enrol
-      — the code that let them in is the proof that the address is theirs.</p>
+      exists with a password. There is no wizard, no address to verify and nothing to enrol — the
+      code that let them in is the proof that the address is theirs.</p>
+      <p class="after"><b>The sequence is stated on the way out, not on the way in.</b> <i>Every
+      sign-in here takes your password and then a code</i> lands on the one screen where somebody
+      has just done it once and will recognise what is being described. On the door it would be a
+      sentence about a step they had not reached.</p>
       <p class="after"><b>This is the pair the whole feature argues for.</b> Five screens on the
       left, three on the right, one bundle, and the only difference between them is what
       <code>/bootstrap</code> said.</p>
@@ -189,14 +197,26 @@
   <div class="doc">
     <h2>The feature, in four sentences</h2>
     <ul>
-      <li><b>Self-hosted keeps its password.</b> It gains an emailed code once SMTP is configured,
-      and Google once a client is registered. Nothing that ships today changes.</li>
-      <li><b>Cloud has no passwords at all.</b> An address and an eight-digit code, or Google.</li>
+      <li><b>Self-hosted keeps its password, alone.</b> It gains an emailed code after the
+      password once SMTP is configured and an administrator turns it on. Nothing that ships today
+      changes.</li>
+      <li><b>Cloud adds a step rather than replacing one.</b> A password, then an eight-digit
+      code — one sequence, both parts. Or Google, in one step.</li>
       <li><b>No link ever signs anybody in.</b> One link survives, in Account, for changing your
       address.</li>
       <li><b>There is no verification step.</b> A code typed back from an address proves it; so
       does Google. The method that signed you in is the proof.</li>
     </ul>
+
+    <h2>What is being built now</h2>
+    <p><b>The first slice is three tickets:</b> the mail path, the policy and the
+    <code>Sign-in</code> pane, and the password-then-code sequence. Everything in those is drawn
+    here without a marker.</p>
+    <p><b>A second slice is deferred and additive:</b> Google, the browser round trip, and
+    invitations. Those screens are drawn — they are good and they are coming — and are marked
+    <span class="ttag">Second slice</span> in the nav and at the top of each view, so a reader can
+    see what is in front of them now. <b>Microsoft is further out still</b> and is marked
+    <span class="ttag">Not in v1</span>.</p>
 
     <h2>The four shells</h2>
     <table>

@@ -26,7 +26,7 @@
       <div class="seq" data-seq="mdoor">
         <button data-step="0" aria-pressed="true">Where</button>
         <button data-step="1" aria-pressed="false">Who · cloud</button>
-        <button data-step="2" aria-pressed="false">Factors</button>
+        <button data-step="2" aria-pressed="false">Who · self-hosted</button>
       </div>
       <div class="stage" data-shell="ph"><div class="fit"><div class="ph">
         <div class="status"><span>9:41</span><span class="dots"><i></i><i></i><i></i></span></div>
@@ -50,19 +50,21 @@
               <span class="tx"><b>Westlabs</b><s>westlabs.firetower.cloud</s></span>
             </div>
             <h1>Sign in to Westlabs</h1>
-            <p style="margin-top:10px">Firetower Cloud asks for two factors.</p>
-            <label class="pin" style="margin-top:22px"><i class="ic" data-i="at" data-s="18"></i>
-              <input placeholder="you@westlabs.com" aria-label="Email address" spellcheck="false"></label>
+            <p style="margin-top:10px">Your password, then a code we email you.</p>
+            <label class="pin" style="margin-top:22px"><i class="ic" data-i="user" data-s="18"></i>
+              <input placeholder="Username or email" aria-label="Username or email" spellcheck="false"></label>
+            <label class="pin" style="margin-top:10px"><i class="ic" data-i="lock" data-s="18"></i>
+              <input type="password" placeholder="Password" aria-label="Password"></label>
             <button class="pbtn" style="margin-top:12px">Continue</button>
             <div class="sep"><i></i><span>or</span><i></i></div>
             <button class="pway"><span class="g none"><i class="ic" data-i="google" data-s="20"></i></span>
-              <span class="tx"><b>Continue with Google</b></span>
+              <span class="tx"><b>Continue with Google</b><s>One step. No code after it.</s></span>
               <span class="none text-mute"><i class="ic" data-i="right" data-s="18"></i></span></button>
           </div>
 
           <div class="grow flex col justify-center pread" data-of="mdoor" data-step="2" hidden>
             <h1>How to sign in</h1>
-            <p style="margin-top:10px">dan@westlabs.com</p>
+            <p style="margin-top:10px">Westlabs, self-hosted</p>
             <div style="margin-top:22px">
               <button class="pway" style="background:var(--color-bone)">
                 <span class="g none" style="color:var(--color-panel)"><i class="ic" data-i="hash" data-s="20"></i></span>
@@ -80,6 +82,9 @@
       every other screen in this product; the other is the same object quiet. Two equal buttons
       would have made the reader choose which one the product recommends, which is work the design
       should have done.</p>
+      <p class="after"><b>Cloud does not get this screen at all.</b> There is one sequence there
+      and Google beside it, so the door asks for a password and moves straight on. A chooser would
+      be a screen offering a choice that has already been made.</p>
       <p class="after"><b>This screen used to have three rows and an argument on it.</b> The third
       was <i>Email me a link</i>, carrying <i>opens your browser, not this app</i> — a sub-line
       that existed to talk somebody out of pressing the control it was attached to. Deleting the

@@ -2,6 +2,7 @@
 <section class="view" id="invite" data-title="Invite a person" data-sub="In People, and the invited person's side">
   <div class="lead">
     <h1>Invite a person</h1>
+    <p><span class="ttag">Second slice</span> &nbsp;Deferred and additive. Drawn because it is coming, and because the first slice has to leave room for it.</p>
     <p>An emailed invitation replaces the temporary-password handoff — <b>on deployments that have
     mail</b>. Where there is none, today's behaviour stays exactly as it is, and the sheet says so
     before anybody presses anything.</p>
@@ -225,9 +226,8 @@ Password: ••••••••••••••••  (you will be asked t
     <h1>Your way in</h1>
     <p>What is left after gate review: the methods this account can use, the sessions it holds, and
     the address everything is sent to. No second factor, no authenticator, no recovery codes.</p>
-    <p><b>No password is a normal state.</b> An account in cloud, or one that joined by Google, has
-    no password the way a file has no extension. Nothing here draws it as missing, broken or
-    outstanding.</p>
+    <p><b>No password is a normal state.</b> An account that joined by Google has no password
+    the way a file has no extension. Nothing here draws it as missing, broken or outstanding.</p>
     <p><b>Changing your address is the one journey in this feature that still uses a link</b>, and
     it is the one that has to: a new address must be proven before it starts receiving codes, or
     you could point an account at somebody else's mailbox — or at one you cannot read.</p>
@@ -236,11 +236,11 @@ Password: ••••••••••••••••  (you will be asked t
   <div class="plates">
     <div class="plate" data-id="account-ways-in">
       <div class="cap"><b>Account</b><span class="id">account-ways-in</span>
-        <span class="why">Two people: one self-hosted with a password, one in cloud with none and
-        nothing wrong.</span></div>
+        <span class="why">Two people: one who signs in with a password, one who joined by
+        Google and has none — and nothing wrong.</span></div>
       <div class="seq" data-seq="acct">
-        <button data-step="0" aria-pressed="true">Self-hosted · has a password</button>
-        <button data-step="1" aria-pressed="false">Cloud · no password</button>
+        <button data-step="0" aria-pressed="true">Has a password</button>
+        <button data-step="1" aria-pressed="false">Joined by Google · no password</button>
       </div>
       <div class="stage" data-shell="win" data-h="760"><div class="fit"><div class="win">
         <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
@@ -281,8 +281,8 @@ Password: ••••••••••••••••  (you will be asked t
                   <span class="ttag">On</span></div>
               </div>
               <div data-of="acct" data-step="1" hidden>
-                <p class="note" style="margin-top:12px">Westlabs is hosted and holds no passwords.
-                A code or Google is how you get in.</p>
+                <p class="note" style="margin-top:12px">jo joined with Google and never set a
+                password. Setting one adds a second way in; it does not take Google away.</p>
               </div>
             </section>
 
@@ -319,9 +319,12 @@ Password: ••••••••••••••••  (you will be asked t
         </div>
       </div></div></div>
       <p class="after"><b>Nothing in jo&rsquo;s drawing is amber, brick or greyed.</b> There is no
-      <i>Password</i> row at all, because cloud holds none — absent rather than empty — and the
-      line under the list says so once. An account with no password is not an account missing
-      one.</p>
+      <i>Password</i> row at all — absent rather than empty — and the line under the list says why
+      once. An account that joined by Google is not an account missing a password.</p>
+      <p class="after"><b>This state survives the correction, with a different owner.</b> It used
+      to be every cloud account, back when cloud held no passwords; cloud has them again, so it is
+      now anybody who joined by Google, on either shape. The drawing is the same and the sentence
+      under it is not.</p>
       <p class="after"><b>Sessions survive the cut because they are the answer to a confirmed
       finding</b>, not because they were nice to have. Session tokens leak into stream URLs and
       debug traces; <i>sign out everywhere else</i> is what somebody does about that, and it has to

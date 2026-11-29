@@ -10,15 +10,18 @@ names, so the *Named states* tab is a deliverable rather than a contents page.
 
 ## The feature, in four sentences
 
-- **Self-hosted keeps its password.** It gains an emailed code once SMTP is
-  configured, and Google once a client is registered.
-- **Cloud has no passwords at all.** An address and an eight-digit code, or
-  Google. Single factor, but a verified channel — a deliberate, accepted
-  posture, recorded in *Assumptions*.
+- **Self-hosted keeps its password, alone.** It gains an emailed code after the
+  password once SMTP is configured and an administrator turns it on.
+- **Cloud adds a step rather than replacing one.** A password, then an
+  eight-digit code — one sequence, both parts. Or Google, in one step.
 - **No link ever signs anybody in.** One link survives, in Account, for
   changing your address.
 - **There is no verification step.** A code typed back from an address proves
   it; so does Google. The method that signed you in is the proof.
+
+**The first slice is three tickets:** mail, policy, and the password-then-code
+sequence. Google, the browser round trip and invitations are a second slice —
+drawn, marked, deferred rather than cut. Microsoft is further out still.
 
 The design moved twice — once on the security review, once at gate review, in
 opposite directions. *Assumptions* carries both, marked, so a reviewer can see
