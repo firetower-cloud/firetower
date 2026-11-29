@@ -76,6 +76,7 @@ pub enum Way {
 /// both meanings would be the set-of-methods model again under a new name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
+    /// A username and a password, kept here. Needs nothing to exist first.
     Password,
     /// Eight digits, emailed to the address on the account.
     ///
@@ -84,6 +85,91 @@ pub enum Step {
     /// Google — so there is no `Way` whose first step is this one.
     Code,
     Google,
+}
+
+impl Step {
+    /// What has to exist before this step can be completed.
+    ///
+    /// `None` for a password, which is kept here and asks nothing of the
+    /// outside world. The other two are the whole of why [`Way::completable`]
+    /// exists: a code needs something to send it with, and Google needs an
+    /// application registered with Google.
+    pub const fn needs(self) -> Option<&'static str> {
+        match self {
+            Step::Password => None,
+            Step::Code => Some("a way to send mail"),
+            Step::Google => Some("a registered Google client"),
+        }
+    }
+
+    /// Whether what this step needs is here.
+    fn reached(self, there: &Reachable) -> bool {
+        match self {
+            Step::Password => true,
+            Step::Code => there.mail,
+            Step::Google => there.google,
+        }
+    }
+}
+
+/// What this deployment has, for deciding which ways in can be completed.
+///
+/// **One struct and one rule, rather than a check per ticket.** T1 gates the
+/// emailed code on a mail path, T4 will gate Google on a registered client,
+/// and both are the same question — *can somebody actually finish this?* —
+/// asked of a different step. Written separately they would be three ad-hoc
+/// checks in three tickets, which is how `auth_modes` ends up honest about one
+/// way in and lying about another.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Reachable {
+    /// Whether mail can be relied on: configured **and** proven by a test
+    /// send that got through. A relay that looks right and delivers nothing
+    /// is a locked door on a deployment whose sequence needs a code.
+    pub mail: bool,
+    /// Whether there is a Google application registered for this
+    /// installation.
+    pub google: bool,
+}
+
+impl Reachable {
+    /// What this deployment can complete, right now.
+    ///
+    /// **The only place either question is answered**, so adding a provider
+    /// is one arm here rather than a new check wherever ways in are listed.
+    ///
+    /// The two arms are at different stages and are deliberately not
+    /// symmetrical:
+    ///
+    /// - **Google is knowably `false`.** There is no registered-client table,
+    ///   no ID-token validation and no code path that could complete a Google
+    ///   sign-in anywhere in this build. Answering anything else would
+    ///   advertise a button that does nothing, which is the defect this
+    ///   function was added to close. T4 replaces it with a real read.
+    /// - **Mail is `true` until the subsystem that owns the question can
+    ///   answer it.** `mail::available` is the predicate and it is one line
+    ///   away; until it is here, this ticket does not get to assert anything
+    ///   about a subsystem it cannot see, and `true` is the value that leaves
+    ///   today's behaviour exactly as it is. The failure it allows is visible
+    ///   and recoverable — a door that asks for a password and then cannot
+    ///   send the code says so — where `false` would empty `auth_modes` and
+    ///   leave a client with nothing to draw but a guess.
+    pub async fn of(_state: &crate::AppState) -> Self {
+        Self {
+            // T1: `crate::mail::available(_state.db.pool(), &_state.vault,
+            // &crate::mail::Env::read()).await.unwrap_or(false)`
+            mail: true,
+            // T4: whether an `idp_client` row for Google exists.
+            google: false,
+        }
+    }
+
+    /// Everything is here. For tests, and for the day both arms are real.
+    pub fn all() -> Self {
+        Self {
+            mail: true,
+            google: true,
+        }
+    }
 }
 
 impl Way {
@@ -132,12 +218,31 @@ impl Way {
         self.steps().first() == Some(&Step::Password)
     }
 
-    /// Whether this way needs a way of sending mail before it can work.
+    /// Whether somebody could actually finish this way in.
     ///
-    /// For the mail subsystem to ask, so that a deployment with no transport
-    /// does not offer a door nobody can walk through.
-    pub fn needs_mail(self) -> bool {
-        self.steps().contains(&Step::Code)
+    /// **A way is advertised only if it can be completed**, and a way is
+    /// completable only if every one of its steps is. That is the whole rule,
+    /// and expressing it over [`Step`] rather than over `Way` is what makes it
+    /// general: `password+code` is gated on a mail path without this function
+    /// ever naming mail, and a provider added later is one arm of
+    /// [`Step::reached`].
+    ///
+    /// Deliberately **not** `needs_mail`, which this replaces. That spelling
+    /// answered "is this one of mine" for the mail subsystem and invited a
+    /// `needs_google` beside it — two predicates that between them would have
+    /// to agree with this one.
+    pub fn completable(self, there: &Reachable) -> bool {
+        self.steps().iter().all(|s| s.reached(there))
+    }
+
+    /// The first step of this way that cannot be completed, if any.
+    ///
+    /// For a refusal that has to say *what* is missing rather than that
+    /// something is. The first rather than all of them because a way is
+    /// walked in order, and the first thing somebody would hit is the thing
+    /// to fix.
+    pub fn blocked_by(self, there: &Reachable) -> Option<Step> {
+        self.steps().iter().copied().find(|s| !s.reached(there))
     }
 }
 
@@ -431,20 +536,63 @@ impl Policy {
     ///
     /// Each entry is a whole way, so `password+code` arrives as one string and
     /// a client cannot read the sequence as two choices.
-    pub async fn modes(&self) -> Vec<&'static str> {
+    ///
+    /// **Only what can actually be completed.** A way that is permitted and
+    /// cannot be finished — Google with no registered client, a code with no
+    /// mail path — is left out, because a door that draws a control nobody can
+    /// use is worse than one that draws fewer. This is the difference between
+    /// `modes` and [`Policy::ways`]: `ways` is what policy permits, and the
+    /// pane shows that so an administrator sees their own decision; this is
+    /// what the door can offer, and it is what the clients render.
+    pub async fn modes(&self, there: &Reachable) -> Vec<&'static str> {
         if self.floor.disabled {
             return vec!["open"];
         }
         let ways = self.ways().await;
-        // [`effective`] cannot answer empty for a policy that is not open, so
-        // this is a belt-and-braces floor rather than a case: a door told
-        // nothing at all would draw a password form on a deployment that
-        // refuses passwords, which is the dead end this endpoint exists to
-        // prevent.
-        if ways.is_empty() {
-            return vec![Way::Password.name()];
+        let offered: Vec<Way> = ways
+            .iter()
+            .copied()
+            .filter(|w| w.completable(there))
+            .collect();
+
+        if !offered.is_empty() {
+            return offered.into_iter().map(Way::name).collect();
         }
-        ways.into_iter().map(Way::name).collect()
+
+        // **Nothing permitted can be completed.** The write path refuses to
+        // *create* this state, so reaching it means something the policy
+        // depended on went away under a running process — a relay that
+        // stopped being proven, a client that was removed.
+        //
+        // Permitted-anyway, loudly, rather than an empty list. An empty
+        // `auth_modes` is not a smaller answer, it is no answer: the clients
+        // fall through to drawing a password form, which is a guess, and
+        // guessing is the one thing this endpoint exists to stop. Offering the
+        // way and failing at the step that is missing at least puts a true
+        // sentence in front of somebody.
+        if !ways.is_empty() {
+            tracing::warn!(
+                permitted = %names(&ways),
+                "nothing this deployment permits can be completed; the door is being told \
+                 what is permitted anyway. Set up what is missing, or change the policy."
+            );
+            return ways.into_iter().map(Way::name).collect();
+        }
+
+        // [`effective`] cannot answer empty for a policy that is not open, so
+        // this is a belt-and-braces floor rather than a case.
+        vec![Way::Password.name()]
+    }
+
+    /// Which permitted ways can be completed, and which cannot.
+    ///
+    /// For the write path, which refuses a policy nobody could use.
+    pub async fn unusable(&self, there: &Reachable) -> Vec<(Way, Step)> {
+        self.ways()
+            .await
+            .into_iter()
+            .filter_map(|w| w.blocked_by(there).map(|s| (w, s)))
+            .collect()
     }
 
     /// In words, for the log line at start-up.
@@ -597,9 +745,6 @@ mod tests {
             "a password, and then a code"
         );
         assert!(Way::PasswordCode.starts_with_password());
-        assert!(Way::PasswordCode.needs_mail());
-        assert!(!Way::Password.needs_mail());
-        assert!(!Way::Google.needs_mail());
         assert!(!Way::Google.starts_with_password());
     }
 
@@ -737,6 +882,140 @@ mod tests {
         }
     }
 
+    // ── A way is advertised only if it can be completed ───────────────
+
+    /// **The rule, and it is over steps rather than over ways.** That is what
+    /// makes `password+code` gated on mail without the rule naming mail, and
+    /// what makes a provider added later one arm rather than a fourth check.
+    #[test]
+    fn a_way_is_completable_only_if_every_step_of_it_is() {
+        let nothing = Reachable::default();
+        let mail_only = Reachable {
+            mail: true,
+            google: false,
+        };
+
+        // A password is kept here and needs nothing, on any deployment.
+        for there in [nothing, mail_only, Reachable::all()] {
+            assert!(Way::Password.completable(&there));
+            assert_eq!(Way::Password.blocked_by(&there), None);
+        }
+
+        // The second step is what gates the sequence.
+        assert!(!Way::PasswordCode.completable(&nothing));
+        assert_eq!(Way::PasswordCode.blocked_by(&nothing), Some(Step::Code));
+        assert!(Way::PasswordCode.completable(&mail_only));
+
+        assert!(!Way::Google.completable(&mail_only));
+        assert_eq!(Way::Google.blocked_by(&mail_only), Some(Step::Google));
+        assert!(Way::Google.completable(&Reachable::all()));
+    }
+
+    /// And the blocked step says what is missing, because a refusal that does
+    /// not is one somebody can only guess their way out of.
+    #[test]
+    fn a_blocked_step_says_what_it_needs() {
+        assert_eq!(Step::Password.needs(), None);
+        assert_eq!(Step::Code.needs(), Some("a way to send mail"));
+        assert_eq!(Step::Google.needs(), Some("a registered Google client"));
+    }
+
+    /// **The defect this closes.** A hosted instance permits Google from its
+    /// first boot, because that is what the operator allowlist says — and
+    /// until there is a client to sign in with, advertising it would draw a
+    /// button that does nothing.
+    #[tokio::test]
+    async fn a_permitted_way_that_cannot_be_finished_is_not_advertised() {
+        let hosted = testing::permitting(&[Way::PasswordCode, Way::Google]);
+        let (_db, policy) = opened(hosted).await;
+
+        assert_eq!(
+            policy.ways().await,
+            vec![Way::PasswordCode, Way::Google],
+            "both are permitted, which is the administrator's half"
+        );
+
+        assert_eq!(
+            policy
+                .modes(&Reachable {
+                    mail: true,
+                    google: false
+                })
+                .await,
+            vec!["password+code"],
+            "and only one of them can be walked through"
+        );
+
+        // Both, once there is a client.
+        assert_eq!(
+            policy.modes(&Reachable::all()).await,
+            vec!["password+code", "google"]
+        );
+    }
+
+    /// **Permitted is a larger question than advertised, and the two are
+    /// reported separately on purpose.** The pane shows what the
+    /// administrator chose; the door shows what it can offer. Collapsing them
+    /// would leave a pane unable to say *you permitted this and it needs
+    /// mail*.
+    #[tokio::test]
+    async fn what_is_permitted_is_not_narrowed_by_what_is_reachable() {
+        let (_db, policy) = opened(testing::signing_in()).await;
+        policy
+            .choose(
+                &Chosen {
+                    ways: vec![Way::Password, Way::PasswordCode],
+                    require_proven_email: false,
+                    google_domains: Vec::new(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let no_mail = Reachable::default();
+        assert_eq!(
+            policy.ways().await,
+            vec![Way::Password, Way::PasswordCode],
+            "both are still policy"
+        );
+        assert_eq!(
+            policy.modes(&no_mail).await,
+            vec!["password"],
+            "and the door offers the one that works"
+        );
+        assert_eq!(
+            policy.unusable(&no_mail).await,
+            vec![(Way::PasswordCode, Step::Code)]
+        );
+    }
+
+    /// Nothing completable is reported rather than hidden, and the door is
+    /// told what is permitted anyway.
+    ///
+    /// An empty `auth_modes` is not a smaller answer, it is no answer: the
+    /// clients fall through to drawing a password form, and that guess is the
+    /// one thing `/bootstrap` exists to stop. The write path refuses to
+    /// *create* this state, so it only happens when something a policy
+    /// depended on went away under a running process.
+    #[tokio::test]
+    async fn a_policy_nothing_can_complete_still_tells_the_door_something() {
+        let (_db, policy) = opened(testing::permitting(&[Way::Google])).await;
+        assert_eq!(policy.ways().await, vec![Way::Google]);
+        assert_eq!(
+            policy.modes(&Reachable::default()).await,
+            vec!["google"],
+            "offering a way that fails beats offering nothing to draw"
+        );
+    }
+
+    /// Open is answered before any of this: there is no way in to complete.
+    #[tokio::test]
+    async fn an_open_deployment_is_not_asked_what_it_can_complete() {
+        let (_db, policy) = opened(Floor::open()).await;
+        assert_eq!(policy.modes(&Reachable::default()).await, vec!["open"]);
+    }
+
     /// An open deployment describes no way in: there is nothing to ask for.
     #[test]
     fn open_asks_for_nothing() {
@@ -764,7 +1043,11 @@ mod tests {
     async fn a_write_changes_what_the_door_is_told_with_no_restart() {
         let (_db, policy) = opened(testing::signing_in()).await;
 
-        assert_eq!(policy.modes().await, vec!["password"], "the seeded row");
+        assert_eq!(
+            policy.modes(&Reachable::all()).await,
+            vec!["password"],
+            "the seeded row"
+        );
 
         // A real id, because `updated_by` is a foreign key: who changed the
         // way everybody signs in is not a string somebody can make up.
@@ -785,7 +1068,10 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(policy.modes().await, vec!["password+code", "google"]);
+        assert_eq!(
+            policy.modes(&Reachable::all()).await,
+            vec!["password+code", "google"]
+        );
         let stored = policy.stored().await;
         assert!(stored.require_proven_email);
         assert_eq!(&*stored.google_domains, ["westlabs.com".to_string()]);

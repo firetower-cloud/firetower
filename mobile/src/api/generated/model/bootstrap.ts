@@ -31,6 +31,13 @@ export interface Bootstrap {
      * It now answers from the **current** policy rather than from a
      * start-up snapshot, so changing what is permitted changes what the door
      * draws with nothing restarted.
+     *
+     * **And only ways that can be completed.** A way that is permitted and
+     * unfinishable — Google with no registered client, a code with no mail
+     * path — is left out rather than offered, because a client that drew it
+     * would put a control in front of somebody that cannot work. What is
+     * *permitted* is a different and larger question, answered to an
+     * administrator by `/auth/policy`.
      */
   authModes: string[];
   /**

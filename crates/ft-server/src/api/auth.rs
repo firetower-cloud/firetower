@@ -6,7 +6,7 @@
 
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::accounts::User;
-use crate::auth::policy::{Chosen, Way, METHODS_ENV};
+use crate::auth::policy::{Chosen, Reachable, Step, Way, METHODS_ENV};
 use crate::auth::Principal;
 use crate::AppState;
 use axum::{extract::State, http::StatusCode, Extension, Json};
@@ -271,6 +271,27 @@ mod refused {
         )
     }
 
+    /// Everything permitted needs something this deployment has not got.
+    ///
+    /// Names the way and the missing thing, because "that will not work" with
+    /// neither is a refusal somebody can only guess their way out of. The
+    /// first blocked step rather than all of them: a way is walked in order,
+    /// so the first thing they would hit is the thing to fix.
+    pub fn nothing_usable(blocked: &[(Way, Step)]) -> ApiError {
+        let said = blocked
+            .iter()
+            .filter_map(|(way, step)| {
+                step.needs()
+                    .map(|needs| format!("{} needs {needs}", way.name()))
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        ApiError::new(
+            ErrorCode::InvalidRequest,
+            format!("{said}. Permit a way that works, or set that up first."),
+        )
+    }
+
     pub fn not_a_domain(value: &str) -> ApiError {
         ApiError::new(
             ErrorCode::InvalidRequest,
@@ -394,6 +415,32 @@ pub(super) async fn set_sign_in_policy(
     // and undo it.
     if body.ways.is_empty() {
         return Err(refused::no_way_in());
+    }
+
+    // **D6's other half, and the word the criterion uses is "usable".** A
+    // policy whose every way needs something this deployment has not got is
+    // as locked a door as an empty one: permitting only Google on a build with
+    // no Google client shuts everybody out, including whoever just did it.
+    //
+    // **Before the write, not after.** Checked against what the write would
+    // produce rather than against what it did, so a refusal leaves the old
+    // policy in place without anything having to be undone. That is sound
+    // because the ways checked above are already all within the allowlist, so
+    // the effective policy after this write is exactly what was asked for.
+    //
+    // **Every way, not any.** A self-hoster who permits a password *and*
+    // turns the code on before configuring mail is not refused — the password
+    // still works, and the code becomes available when mail does. That is
+    // `spec.md` §4's self-hosted row, and refusing it would make turning the
+    // sequence on a thing you can only do in the right order.
+    let there = Reachable::of(&state).await;
+    let blocked: Vec<(Way, Step)> = body
+        .ways
+        .iter()
+        .filter_map(|w| w.blocked_by(&there).map(|s| (*w, s)))
+        .collect();
+    if blocked.len() == body.ways.len() {
+        return Err(refused::nothing_usable(&blocked));
     }
 
     let google_domains = domains(&body.google_domains)?;
@@ -675,6 +722,55 @@ mod tests {
         assert_eq!(after.permitted, Some(vec![Way::PasswordCode, Way::Google]));
     }
 
+    /// **D6, and the criterion's word is "usable".** A policy whose every way
+    /// needs something this deployment has not got is as locked a door as an
+    /// empty one — and this is the case that exists today, because Google is
+    /// permitted on a hosted instance from its first boot and there is no
+    /// client to sign in with yet.
+    #[tokio::test]
+    async fn a_policy_nothing_could_complete_is_refused() {
+        let (state, admin) = state(testing::permitting(&[Way::PasswordCode, Way::Google])).await;
+
+        let refusal = set_sign_in_policy(
+            State(state.clone()),
+            Extension(admin.clone()),
+            Json(asking(&[Way::Google])),
+        )
+        .await
+        .expect_err("nobody could sign in");
+
+        assert_eq!(
+            refusal.message,
+            "google needs a registered Google client. Permit a way that works, or set that up first."
+        );
+
+        // And nothing was written, so the refusal cost the deployment nothing.
+        let now = sign_in_policy(State(state), Extension(admin))
+            .await
+            .unwrap()
+            .0;
+        assert!(now.chosen.is_none());
+    }
+
+    /// **Every way, not any.** A self-hoster who permits a password *and*
+    /// turns the code on before configuring mail is not refused: the password
+    /// still works and the code becomes available when mail does. That is
+    /// `spec.md` §4's self-hosted row, and refusing it would make turning the
+    /// sequence on a thing you can only do in the right order.
+    #[tokio::test]
+    async fn one_way_that_works_is_enough_to_permit_one_that_does_not_yet() {
+        let (state, admin) = state(testing::signing_in()).await;
+        let after = set_sign_in_policy(
+            State(state),
+            Extension(admin),
+            Json(asking(&[Way::Password, Way::PasswordCode])),
+        )
+        .await
+        .expect("a password still works, so this is not a locked door")
+        .0;
+        assert_eq!(after.ways, vec![Way::Password, Way::PasswordCode]);
+    }
+
     /// **D6.** The policy cannot be set to a state with no way in.
     #[tokio::test]
     async fn a_policy_with_no_way_in_is_refused() {
@@ -737,7 +833,10 @@ mod tests {
     #[tokio::test]
     async fn the_door_is_told_the_new_policy_with_no_restart() {
         let (state, admin) = state(testing::signing_in()).await;
-        assert_eq!(state.policy.modes().await, vec!["password"]);
+        assert_eq!(
+            state.policy.modes(&Reachable::all()).await,
+            vec!["password"]
+        );
 
         let written = set_sign_in_policy(
             State(state.clone()),
@@ -750,7 +849,7 @@ mod tests {
         assert_eq!(written.ways, vec![Way::Password, Way::PasswordCode]);
 
         assert_eq!(
-            state.policy.modes().await,
+            state.policy.modes(&Reachable::all()).await,
             vec!["password", "password+code"],
             "and `password+code` arrives as one token"
         );

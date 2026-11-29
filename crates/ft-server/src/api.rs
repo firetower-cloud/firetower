@@ -247,6 +247,13 @@ pub struct Bootstrap {
     /// It now answers from the **current** policy rather than from a
     /// start-up snapshot, so changing what is permitted changes what the door
     /// draws with nothing restarted.
+    ///
+    /// **And only ways that can be completed.** A way that is permitted and
+    /// unfinishable — Google with no registered client, a code with no mail
+    /// path — is left out rather than offered, because a client that drew it
+    /// would put a control in front of somebody that cannot work. What is
+    /// *permitted* is a different and larger question, answered to an
+    /// administrator by `/auth/policy`.
     pub auth_modes: Vec<&'static str>,
     /// Who operates this installation. `"self-hosted"` or `"hosted"`.
     ///
@@ -288,7 +295,10 @@ async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
         events_path: "/api/v1/events".to_string(),
         server_id: org.as_ref().map(|o| o.id.as_str().to_string()),
         organization: org.map(|o| o.name),
-        auth_modes: state.policy.modes().await,
+        auth_modes: state
+            .policy
+            .modes(&crate::auth::policy::Reachable::of(&state).await)
+            .await,
         deployment: state.deployment,
     })
 }
