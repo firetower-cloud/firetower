@@ -4,32 +4,51 @@
 //! holds was that it listened on loopback. That is a defence on a laptop and
 //! none at all on a server.
 //!
-//! Two ways to satisfy this, and a deployment picks one:
+//! **Signing in is the way in.** A username and a password produce a session,
+//! and the session's token is what every later request carries. What a
+//! deployment asks for before it opens a session is [`policy`]'s — a password,
+//! a password and then an emailed code, or Google — and the gate does not care
+//! which: by the time a token exists, somebody has satisfied whatever this
+//! organisation requires.
 //!
-//! 1. **Signing in.** A username and password produce a session, and the
-//!    session's token is what every later request carries. This is the normal
-//!    path and the one the interface uses.
-//! 2. **A header a proxy sets.** `FIRETOWER_TRUSTED_PROXY_HEADER=X-Forwarded-Email`
-//!    hands identity to whatever is already in front — Cloudflare Access,
-//!    Authelia, oauth2-proxy, Caddy's `forward_auth`. Firetower does not learn
-//!    to speak OIDC; it learns to believe something that already does. The
-//!    header still has to name somebody who exists here.
-//!
-//! Both produce a [`Principal`] carrying the **user**, not a yes. A password
+//! It produces a [`Principal`] carrying the **user**, not a yes. A password
 //! that only answered "somebody" would make every later question about who did
 //! what unanswerable.
 //!
-//! **The trap this file exists to avoid.** A trusted header is only worth the
-//! network in front of it. If a request can reach Firetower without passing the
-//! proxy, anyone can set that header and be anyone — so it is believed only
-//! from an address in `FIRETOWER_TRUSTED_PROXY`, and configuring the header
-//! without that list stops start-up rather than quietly trusting the internet.
+//! ## There was a second way in, and it is gone
+//!
+//! `FIRETOWER_TRUSTED_PROXY_HEADER` named a header that something in front —
+//! Cloudflare Access, Authelia, oauth2-proxy, Caddy's `forward_auth` — set to
+//! say who a request was from, believed only from an address in
+//! `FIRETOWER_TRUSTED_PROXY`. Firetower did not learn to speak OIDC; it
+//! learned to believe something that already did.
+//!
+//! **It was never a feature in its own right.** It was the reason a password
+//! was safe, and the reason was the network rather than the header. Firetower
+//! speaks to Google itself now, so anybody who relied on it has a better path
+//! than they had before — and deleting it closed two vulnerabilities a security
+//! review reproduced against a live container:
+//!
+//! 1. **A switched-off user was still admitted through the header.** The proxy
+//!    path looked people up with `accounts::user_by_name`, which has no
+//!    `disabled` filter — unlike `session_user`, which has had one since
+//!    offboarding was built. So offboarding was incomplete on exactly the
+//!    deployments that had delegated identity to something else.
+//! 2. **`FIRETOWER_AUTH=none` with a proxy configured admitted requests
+//!    carrying no identity header at all.** The header branch fell through and
+//!    the `disabled` branch below it admitted anyone, from anywhere, because
+//!    the open mode's loopback restriction was a start-up check on the *bind
+//!    address* and a proxy makes the bind address irrelevant.
+//!
+//! `FIRETOWER_AUTH=none` survives as a development affordance, and the second
+//! of those is why it is now enforced per request as well as at start-up: see
+//! [`admit`].
 
 use crate::accounts::{Accounts, User};
-use anyhow::{bail, Context, Result};
+use anyhow::Result;
 use axum::{
     extract::{ConnectInfo, Request, State},
-    http::{header, HeaderMap, HeaderName},
+    http::{header, HeaderMap},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
@@ -37,16 +56,15 @@ use axum::{
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-/// Set to `none` to serve with no authentication at all. Only honoured on
-/// loopback, or behind a proxy that authenticates instead.
+/// Set to `none` to serve with no authentication at all.
+///
+/// **Loopback only, and enforced in two places.** Start-up refuses to bind
+/// anything else with it set, and [`admit`] refuses a request whose peer is
+/// not loopback. One check would have been enough while a trusted proxy could
+/// legitimately sit in front of an open deployment; that mode is gone, so
+/// there is no longer any such thing as a non-loopback request this mode
+/// should answer.
 pub const MODE_ENV: &str = "FIRETOWER_AUTH";
-
-/// The header a trusted proxy sets to say who the request is from.
-pub const HEADER_ENV: &str = "FIRETOWER_TRUSTED_PROXY_HEADER";
-
-/// Which addresses that header is believed from. Addresses or CIDR blocks,
-/// comma separated.
-pub const UPSTREAM_ENV: &str = "FIRETOWER_TRUSTED_PROXY";
 
 /// Who made a request, once something has vouched for them.
 ///
@@ -90,10 +108,8 @@ impl Principal {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Via {
-    /// Signed in with a password.
+    /// Signed in, by whichever way in this deployment permits.
     Session,
-    /// Named by a proxy we believe.
-    Proxy,
     /// Authentication is off. Recorded rather than represented by an absent
     /// principal, so handlers never have to care which it was.
     Open,
@@ -104,18 +120,12 @@ pub enum Via {
 pub struct Policy {
     /// True when `FIRETOWER_AUTH=none`. Sessions are then not consulted.
     disabled: bool,
-    header: Option<HeaderName>,
-    upstreams: Arc<[Cidr]>,
 }
 
 impl Policy {
     /// Nothing is asked of anybody. Only reachable by asking for it.
     pub fn open() -> Self {
-        Self {
-            disabled: true,
-            header: None,
-            upstreams: Arc::from(Vec::new()),
-        }
+        Self { disabled: true }
     }
 
     /// Whether anything at all stands in front of the API.
@@ -123,82 +133,40 @@ impl Policy {
     /// The one question start-up asks before binding an address the rest of the
     /// world can reach.
     pub fn is_open(&self) -> bool {
-        self.disabled && self.header.is_none()
+        self.disabled
     }
 
     /// How a client may sign in here, for `/bootstrap`.
     ///
     /// Said out loud so a native client can choose its path without guessing:
-    /// a password form in the app when that is all there is, and a browser
-    /// round trip when identity comes from something in front of us. The
-    /// client asks before it asks *you* for anything.
+    /// a password form shown to a deployment that holds no passwords is a dead
+    /// end. The client asks before it asks *you* for anything.
     pub fn modes(&self) -> Vec<&'static str> {
-        let mut modes = Vec::new();
-        if !self.disabled {
-            modes.push("password");
+        if self.disabled {
+            vec!["open"]
+        } else {
+            vec!["password"]
         }
-        if self.header.is_some() {
-            modes.push("proxy");
-        }
-        if modes.is_empty() {
-            modes.push("open");
-        }
-        modes
     }
 
     /// In words, for the log line at start-up.
     pub fn describe(&self) -> String {
-        match (self.disabled, &self.header) {
-            (false, Some(h)) => format!("signing in, or {} from a trusted proxy", h.as_str()),
-            (false, None) => "signing in".to_string(),
-            (true, Some(h)) => format!("{} from a trusted proxy", h.as_str()),
-            (true, None) => "nothing — anyone who can reach the port is in".to_string(),
+        if self.disabled {
+            "nothing — anyone who can reach the port is in".to_string()
+        } else {
+            "signing in".to_string()
         }
     }
 }
 
 /// Read the policy from the environment.
 pub fn load() -> Result<Policy> {
-    let header = match std::env::var(HEADER_ENV) {
-        Ok(name) if !name.trim().is_empty() => Some(
-            HeaderName::try_from(name.trim().to_ascii_lowercase())
-                .with_context(|| format!("{HEADER_ENV} is not a valid header name"))?,
-        ),
-        _ => None,
-    };
-
-    let upstreams: Vec<Cidr> = match std::env::var(UPSTREAM_ENV) {
-        Ok(list) if !list.trim().is_empty() => list
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(Cidr::parse)
-            .collect::<Result<_>>()
-            .with_context(|| format!("reading {UPSTREAM_ENV}"))?,
-        _ => Vec::new(),
-    };
-
-    // Fail closed. A header configured with nothing to believe it from is a
-    // deployment that thinks it is authenticated and is not — and it would work
-    // perfectly in testing, because the tester also sets the header.
-    if header.is_some() && upstreams.is_empty() {
-        bail!(
-            "{HEADER_ENV} is set but {UPSTREAM_ENV} is empty, so anything able to reach this \
-             port could set that header and be anyone. Name the proxy: {UPSTREAM_ENV}=172.16.0.0/12 \
-             for a container network, or the proxy's address."
-        );
-    }
-
     let disabled = matches!(
         std::env::var(MODE_ENV).map(|v| v.trim().to_ascii_lowercase()),
         Ok(ref v) if v == "none" || v == "off" || v == "disabled"
     );
 
-    Ok(Policy {
-        disabled,
-        header,
-        upstreams: Arc::from(upstreams),
-    })
+    Ok(Policy { disabled })
 }
 
 /// What the gate needs: the rules, and somewhere to look people up.
@@ -212,8 +180,10 @@ pub struct Gate {
 pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next) -> Response {
     // Read out of the extensions rather than extracted, so a request that
     // arrived without connection information is a stricter check instead of a
-    // 500. Nobody asks for one only in tests — and there, an address that
-    // matches no trusted block is the safe stand-in.
+    // 500. The stand-in is unspecified rather than loopback, which is what
+    // makes it stricter: `admit` only treats a peer as loopback when it can
+    // see that it is, so a request with no address is never admitted by the
+    // open mode.
     let address = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -321,31 +291,23 @@ async fn admit(
     query: Option<&str>,
     peer: IpAddr,
 ) -> Result<Option<Principal>> {
-    // The proxy first: it knows a name, and a session only knows that whoever
-    // holds the token signed in at some point.
-    if let Some(name) = &gate.policy.header {
-        if gate.policy.upstreams.iter().any(|c| c.contains(peer)) {
-            if let Some(who) = headers.get(name).and_then(|v| v.to_str().ok()) {
-                let who = who.trim();
-                if !who.is_empty() {
-                    // The header names somebody. They still have to be
-                    // somebody here — otherwise a misconfigured proxy admits
-                    // strangers as themselves.
-                    return Ok(gate
-                        .accounts
-                        .user_by_name(who)
-                        .await?
-                        .map(|user| Principal {
-                            subject: user.username.clone().into(),
-                            via: Via::Proxy,
-                            user: Some(user),
-                        }));
-                }
-            }
-        }
-    }
-
     if gate.policy.disabled {
+        // **Loopback, checked here and not only at start-up.** The bind check
+        // in `run` answers "could anything but this machine reach the port",
+        // and it was the only check while a trusted proxy could legitimately
+        // forward to an open deployment — which is precisely the hole the
+        // audit walked through: a proxy in front made the bind address
+        // irrelevant and the mode admitted the internet. There is no longer
+        // any such arrangement, so a request from anywhere else is refused
+        // rather than explained.
+        if !peer.is_loopback() && !is_mapped_loopback(peer) {
+            tracing::warn!(
+                %peer,
+                "refusing a request from off this machine with {MODE_ENV} set. \
+                 This mode is for a laptop; put a password in front of anything else."
+            );
+            return Ok(None);
+        }
         return Ok(Some(Principal {
             subject: "anyone".into(),
             via: Via::Open,
@@ -366,6 +328,22 @@ async fn admit(
             via: Via::Session,
             user: Some(user),
         }))
+}
+
+/// Whether a v4 loopback address arrived wearing a v6 coat.
+///
+/// A container's listener is dual-stack, so `127.0.0.1` reaches it as
+/// `::ffff:127.0.0.1` — which `IpAddr::is_loopback` answers `false` for. The
+/// trusted-proxy blocks used to carry this correction and it outlived them:
+/// without it, `FIRETOWER_AUTH=none` would stop working on exactly the setup
+/// it is most used on, in a way that looks like "it works on my machine".
+fn is_mapped_loopback(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .is_some_and(|v4| IpAddr::V4(v4).is_loopback()),
+        IpAddr::V4(_) => false,
+    }
 }
 
 /// The session token, from wherever it can be.
@@ -420,79 +398,10 @@ fn cannot_set_a_header(headers: &HeaderMap) -> bool {
     upgrading || streaming
 }
 
-/// An address or a block of them.
-///
-/// Small enough to own rather than take a dependency for, and the only thing
-/// asked of it is "is this address inside".
-#[derive(Debug, Clone, Copy)]
-pub struct Cidr {
-    base: IpAddr,
-    bits: u8,
-}
-
-impl Cidr {
-    fn parse(text: &str) -> Result<Self> {
-        let (address, bits) = match text.split_once('/') {
-            Some((a, b)) => (
-                a,
-                Some(
-                    b.parse::<u8>()
-                        .with_context(|| format!("{text}: the part after / must be a number"))?,
-                ),
-            ),
-            None => (text, None),
-        };
-
-        let base: IpAddr = address
-            .parse()
-            .with_context(|| format!("{text} is not an address"))?;
-
-        let full = if base.is_ipv4() { 32 } else { 128 };
-        let bits = bits.unwrap_or(full);
-        if bits > full {
-            bail!("{text}: /{bits} is wider than the address");
-        }
-
-        Ok(Self { base, bits })
-    }
-
-    fn contains(&self, address: IpAddr) -> bool {
-        // A v4 address arriving on a dual-stack socket wears a v6 coat
-        // (`::ffff:10.0.0.1`), and it has to be undressed or every v4 block
-        // stops matching the moment the listener is `::`.
-        let address = match address {
-            IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(address),
-            other => other,
-        };
-
-        match (self.base, address) {
-            (IpAddr::V4(base), IpAddr::V4(other)) => {
-                prefix_matches(&base.octets(), &other.octets(), self.bits)
-            }
-            (IpAddr::V6(base), IpAddr::V6(other)) => {
-                prefix_matches(&base.octets(), &other.octets(), self.bits)
-            }
-            _ => false,
-        }
-    }
-}
-
-fn prefix_matches(base: &[u8], other: &[u8], bits: u8) -> bool {
-    let whole = (bits / 8) as usize;
-    if base[..whole] != other[..whole] {
-        return false;
-    }
-    let leftover = bits % 8;
-    if leftover == 0 {
-        return true;
-    }
-    let mask = 0xffu8 << (8 - leftover);
-    base[whole] & mask == other[whole] & mask
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderName;
     use crate::db::Db;
 
     async fn gate(policy: Policy) -> Gate {
@@ -504,11 +413,7 @@ mod tests {
     }
 
     fn signing_in() -> Policy {
-        Policy {
-            disabled: false,
-            header: None,
-            upstreams: Arc::from(Vec::new()),
-        }
+        Policy { disabled: false }
     }
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
@@ -523,6 +428,7 @@ mod tests {
     }
 
     const SOMEWHERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 7));
+    const LOOPBACK: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
     #[tokio::test]
     async fn a_session_token_gets_in_and_anything_else_does_not() {
@@ -643,61 +549,72 @@ mod tests {
         );
     }
 
+    /// `FIRETOWER_AUTH=none` is for the machine it runs on, and the gate says
+    /// so rather than trusting the bind address to have said it.
+    ///
+    /// **The regression this replaces a start-up check with.** The audit
+    /// reproduced an open deployment admitting the internet, because the only
+    /// loopback restriction was on the *bind address* and a trusted proxy in
+    /// front made that irrelevant. The proxy is gone; this is what makes the
+    /// hole unreachable even if something like it comes back.
     #[tokio::test]
-    async fn a_proxy_header_is_believed_only_from_the_proxy_and_only_for_someone_real() {
-        let policy = Policy {
-            disabled: false,
-            header: Some(HeaderName::from_static("x-forwarded-email")),
-            upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
-        };
-        let gate = gate(policy).await;
-        gate.accounts
-            .create_first_admin("kevin", "a long enough password")
-            .await
-            .unwrap();
+    async fn an_open_policy_admits_this_machine_and_nowhere_else() {
+        let gate = gate(Policy::open()).await;
+        assert!(gate.policy.is_open());
 
-        let claim = headers(&[("x-forwarded-email", "kevin")]);
-        let inside: IpAddr = "172.18.0.5".parse().unwrap();
-
-        let who = admit(&gate, &claim, None, inside)
+        let who = admit(&gate, &HeaderMap::new(), None, LOOPBACK)
             .await
             .unwrap()
-            .expect("the proxy is inside the trusted block");
-        assert_eq!(who.via, Via::Proxy);
-        assert_eq!(&*who.subject, "kevin");
+            .expect("the machine it runs on");
+        assert_eq!(who.via, Via::Open);
+        assert!(who.user.is_none());
 
         assert!(
-            admit(&gate, &claim, None, SOMEWHERE)
+            admit(&gate, &HeaderMap::new(), None, SOMEWHERE)
                 .await
                 .unwrap()
                 .is_none(),
-            "the same header from anywhere else is a forgery"
+            "an open Firetower must not answer anything but the machine it runs on"
         );
 
+        // A container's listener is dual-stack, so this is what loopback
+        // actually looks like there.
         assert!(
             admit(
                 &gate,
-                &headers(&[("x-forwarded-email", "somebody-else")]),
+                &HeaderMap::new(),
                 None,
-                inside
+                "::ffff:127.0.0.1".parse().unwrap()
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "a v4 loopback in a v6 coat is still this machine"
+        );
+
+        // And a request that arrived with no address at all is not admitted
+        // by it, which is what makes the stand-in in `require` the strict one.
+        assert!(
+            admit(
+                &gate,
+                &HeaderMap::new(),
+                None,
+                IpAddr::from([0, 0, 0, 0])
             )
             .await
             .unwrap()
             .is_none(),
-            "a header naming nobody here must not admit a stranger"
         );
     }
 
-    #[tokio::test]
-    async fn an_open_policy_admits_everyone_and_says_so() {
-        let gate = gate(Policy::open()).await;
-        assert!(gate.policy.is_open());
-        let who = admit(&gate, &HeaderMap::new(), None, SOMEWHERE)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(who.via, Via::Open);
-        assert!(who.user.is_none());
+    /// D8, as a test rather than a grep: `proxy` is not a mode any more.
+    #[test]
+    fn nothing_is_told_about_a_proxy() {
+        assert_eq!(signing_in().modes(), vec!["password"]);
+        assert_eq!(Policy::open().modes(), vec!["open"]);
+        for policy in [signing_in(), Policy::open()] {
+            assert!(!policy.modes().contains(&"proxy"));
+        }
     }
 
     #[tokio::test]
@@ -724,31 +641,4 @@ mod tests {
         assert!(who.must_change_password());
     }
 
-    #[test]
-    fn blocks_contain_what_they_should() {
-        let block = Cidr::parse("172.16.0.0/12").unwrap();
-        assert!(block.contains("172.16.0.1".parse().unwrap()));
-        assert!(block.contains("172.31.255.254".parse().unwrap()));
-        assert!(!block.contains("172.32.0.1".parse().unwrap()));
-        assert!(!block.contains("10.0.0.1".parse().unwrap()));
-
-        let one = Cidr::parse("10.1.2.3").unwrap();
-        assert!(one.contains("10.1.2.3".parse().unwrap()));
-        assert!(!one.contains("10.1.2.4".parse().unwrap()));
-    }
-
-    /// The failure that would otherwise arrive as "it works on my machine and
-    /// not in the container", because the container's listener is dual-stack.
-    #[test]
-    fn a_v4_address_inside_a_v6_coat_still_matches_a_v4_block() {
-        let block = Cidr::parse("172.16.0.0/12").unwrap();
-        assert!(block.contains("::ffff:172.18.0.5".parse().unwrap()));
-    }
-
-    #[test]
-    fn nonsense_blocks_are_refused_rather_than_ignored() {
-        assert!(Cidr::parse("172.16.0.0/33").is_err());
-        assert!(Cidr::parse("not an address").is_err());
-        assert!(Cidr::parse("172.16.0.0/wide").is_err());
-    }
 }

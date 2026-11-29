@@ -156,10 +156,9 @@ pub async fn run(config: Config) -> Result<()> {
         anyhow::bail!(
             "refusing to listen on {} with authentication turned off. Anything that can reach \
              that address could read every credential in the vault.\n\n\
-             Unset {}, or put a proxy in front that authenticates and name its header in {}.",
+             Unset {} and sign in instead.",
             config.bind,
             auth::MODE_ENV,
-            auth::HEADER_ENV,
         );
     }
 
@@ -326,9 +325,9 @@ pub async fn run(config: Config) -> Result<()> {
 
     tracing::info!("listening on http://{addr}");
 
-    // `into_make_service_with_connect_info` rather than the plain router: the
-    // trusted-proxy header is only believed from certain addresses, and without
-    // this there is no address to check it against.
+    // `into_make_service_with_connect_info` rather than the plain router:
+    // `FIRETOWER_AUTH=none` is answered for this machine only, and without
+    // this there is no peer address to check that against.
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),

@@ -13,37 +13,32 @@
  *
  * ## Three of this ticket's four named capabilities did not exist
  *
- * The approved specification's F3 names single sign-on configuration, password
+ * The approved specification's F3 named single sign-on configuration, password
  * policy, trusted-proxy configuration and deployment settings. Established by
- * enumerating every write endpoint in the API: **only the last exists.** The
- * password minimum is `const MINIMUM_PASSWORD: usize = 5`, compiled in. Single
- * sign-on and the trusted proxy are `FIRETOWER_AUTH`,
- * `FIRETOWER_TRUSTED_PROXY_HEADER` and `FIRETOWER_TRUSTED_PROXY` — environment
- * variables read once by `auth::load()` at boot into an immutable policy. There
- * is no settings table in any migration, and the administration site had no
- * screen for any of the three either.
+ * enumerating every write endpoint in the API: **only the last existed**, so
+ * this pane moved what existed — the name and telemetry — and **read back** the
+ * sign-in configuration rather than pretending to set it.
  *
- * So this moves what exists — the name and telemetry — and **reads back** the
- * sign-in configuration rather than pretending to set it. Making those three
- * editable is not an endpoint: it needs somewhere to store them, a way to apply
- * them without a restart, and for the proxy pair an interface that can lock
- * every administrator out of the control plane. That is authentication work,
- * which this run is fenced off from.
+ * **Two of the four have since been answered elsewhere.** The trusted proxy is
+ * gone — not editable, removed, with the two vulnerabilities it carried — and
+ * which ways in are permitted is the `Sign-in` pane's, backed by `auth_policy`
+ * and applied with no restart. What is left here is `FIRETOWER_AUTH`, which is
+ * genuinely the operator's: it switches authentication off altogether, on
+ * loopback only, and nothing an administrator can reach should be able to do
+ * that.
  *
  * ## What the sign-in panel may say, and what it may not
  *
- * **The client is never told the values**, and that settles most of it:
- * `/bootstrap` carries `authModes` — the *result* of the policy — and not the
- * header name or the trusted address list. Printing those would need an API
- * change, which is the thing this pane exists to avoid inventing. So it names
- * the three variables so an operator knows where to look, says which modes the
- * server actually accepts, and says plainly that the two proxy values are not
- * sent here rather than leaving a blank somebody reads as *unset*.
+ * `/bootstrap` carries `authModes` — the *result* of the policy — so this says
+ * which ways in the server actually accepts and names the one variable an
+ * operator changes. There is no longer a value it is withholding: the pair it
+ * used to say were *not sent here* went with the proxy.
  *
- * **The fail-closed case is not drawn**, deliberately: `auth::load()` refuses
- * to start when a header is trusted from nowhere, so a server a client can
- * reach is by construction not in that state. A panel that drew it would be
- * drawing a state it can never observe.
+ * **The fail-closed case is not drawn**, deliberately: start-up refuses rather
+ * than booting into a door nobody can open, so a server a client can reach is
+ * by construction not in that state. A panel that drew it would be drawing a
+ * state it can never observe. That rule outlived the case it was written for —
+ * a header trusted from nowhere — and now guards the mail path instead.
  *
  * **`open` is the one state worth saying loudly**, and it is said in brick
  * rather than ember — ember means an agent is waiting on you. It is also
@@ -66,7 +61,7 @@ import { telemetryState } from "~/ui/config/organisation";
 import { Facts, Section, Trouble } from "~/ui/config/bits";
 
 /**
- * The three ways in, in words.
+ * The ways in, in words.
  *
  * `open` reads in brick because it is not a setting so much as a warning:
  * anything that can reach the port is in, and an installation that got there
@@ -74,10 +69,6 @@ import { Facts, Section, Trouble } from "~/ui/config/bits";
  */
 const SIGN_IN: Record<string, { label: string; says: string; loud?: boolean }> = {
   password: { label: "Password", says: "A username and a password, kept here." },
-  proxy: {
-    label: "Trusted proxy",
-    says: "Identity comes from whatever sits in front of this server.",
-  },
   open: {
     label: "Nothing",
     says: "Anyone who can reach the port is in. Start-up allows this on a loopback address only.",
@@ -86,7 +77,12 @@ const SIGN_IN: Record<string, { label: string; says: string; loud?: boolean }> =
 };
 
 /**
- * The three variables that decide it, and what each one does.
+ * The variables that decide it, and what each one does.
+ *
+ * **Down from three.** `FIRETOWER_TRUSTED_PROXY_HEADER` and
+ * `FIRETOWER_TRUSTED_PROXY` went with the trusted-proxy mode, and so did the
+ * sentence below about values not being sent to a client — there is nothing
+ * left here that a client is not told.
  *
  * Prose, with no markup in it: the first of these read *"Set it to `none`"*
  * and the backticks came out as backticks, because nothing on this pane runs
@@ -98,17 +94,9 @@ const DECIDED_BY: { name: string; says: React.ReactNode }[] = [
     name: "FIRETOWER_AUTH",
     says: (
       <>
-        Set it to <Mono>none</Mono> and no password is asked for.
+        Set it to <Mono>none</Mono> and no password is asked for. Loopback only.
       </>
     ),
-  },
-  {
-    name: "FIRETOWER_TRUSTED_PROXY_HEADER",
-    says: "The header a proxy in front sets to say who the request is from.",
-  },
-  {
-    name: "FIRETOWER_TRUSTED_PROXY",
-    says: "Which addresses that header is believed from. Addresses or CIDR blocks.",
   },
 ];
 
@@ -152,8 +140,8 @@ export function Deployment() {
       <section className="lsec">
         <h2>How signing in works here</h2>
         <p className="note">
-          Read here and set where the server starts. These are not stored, so there is nothing on
-          this screen to change — the three names below are where an operator changes them.
+          Read here and set in Sign-in, which is the organisation's. What is left below is the one
+          variable that is still the operator's, read where the server starts.
         </p>
         <Facts
           of={[
@@ -183,13 +171,6 @@ export function Deployment() {
             </div>
           ))}
         </div>
-        {/* Said rather than left blank. An empty value here reads as *unset*,
-            which is a different and much worse thing to believe about a proxy
-            than *not told*. */}
-        <p className="mt-2 text-meta text-mute">
-          The last two are never sent to a client, so their values are not shown here. What the
-          server accepts because of them is above.
-        </p>
       </section>
     </Section>
   );

@@ -48,7 +48,7 @@ Two corollaries, both of which have been got wrong:
 | Teams — who is in one | read | **own** |
 | People — who exists | read | **own** |
 | Invite, roles, disable, delete | — | **own** |
-| SSO, password policy, trusted proxy, deployment settings | — | **own** |
+| SSO, which ways in are permitted, deployment settings | — | **own** |
 | First boot, sign in, replacing a password somebody else set | — | — (the door, before either: `Connect`, `Setup`, `ReplacePassword`) |
 | A forgotten password | — | — (the CLI: `firetower passwd`) |
 
