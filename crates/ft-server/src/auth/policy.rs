@@ -347,13 +347,23 @@ pub fn load() -> Result<Floor> {
 /// The `auth_policy` row, as the administrator last wrote it.
 ///
 /// Held behind one `Arc` and replaced whole — see [`Policy`].
+///
+/// **An opinion per way, not one exclusive set.** A way in neither list has no
+/// opinion recorded, and the default decides. That third state is what lets a
+/// write name one way without disturbing another, which is what makes the
+/// whole-set write QA found unrepresentable rather than merely corrected — see
+/// the migration `20261129160000_auth_policy_per_way`.
 #[derive(Debug, Clone, Default)]
 pub struct Stored {
-    /// What the administrator chose, or `None` where they have not chosen.
+    /// Ways the administrator has permitted.
+    pub permitted: Arc<[Way]>,
+    /// Ways the administrator has forbidden.
     ///
-    /// `None` means *no narrowing* rather than *nothing permitted*. See the
-    /// column's own comment in the migration.
-    pub ways: Option<Arc<[Way]>>,
+    /// Kept apart from `permitted` rather than inferred from its absence,
+    /// because *absent* has to keep meaning **no opinion**: a deployment whose
+    /// administrator has said nothing is signed into by whatever the operator
+    /// permits, and that default must never be written down here.
+    pub forbidden: Arc<[Way]>,
     pub require_proven_email: bool,
     pub google_domains: Arc<[String]>,
     /// In hours. `None` is the built-in lifetime. Stored and not yet read —
@@ -363,32 +373,112 @@ pub struct Stored {
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+impl Stored {
+    /// What this row becomes once a change is applied.
+    ///
+    /// **The one place a change is turned into a row**, used both to preview
+    /// it for the handler's refusals and to write it — so what is validated
+    /// and what is stored cannot drift apart.
+    pub fn with(&self, change: &Change) -> Stored {
+        let keep = |held: &[Way], added: &[Way], removed: &[Way]| -> Arc<[Way]> {
+            Arc::from(canonical(
+                held.iter()
+                    .chain(added)
+                    .copied()
+                    .filter(|w| !removed.contains(w)),
+            ))
+        };
+        Stored {
+            permitted: keep(&self.permitted, &change.permit, &change.forbid),
+            forbidden: keep(&self.forbidden, &change.forbid, &change.permit),
+            require_proven_email: change
+                .require_proven_email
+                .unwrap_or(self.require_proven_email),
+            google_domains: match &change.google_domains {
+                Some(domains) => Arc::from(domains.clone()),
+                None => self.google_domains.clone(),
+            },
+            session_hours: self.session_hours,
+            updated_by: self.updated_by.clone(),
+            updated_at: self.updated_at,
+        }
+    }
+
+    /// What the administrator has said about this way, if anything.
+    pub fn opinion(&self, way: Way) -> Option<bool> {
+        if self.forbidden.contains(&way) {
+            Some(false)
+        } else if self.permitted.contains(&way) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+}
+
 /// What is actually accepted: the operator's allowlist and the
-/// administrator's choice, in that order.
+/// administrator's opinions, in that order.
 ///
 /// A free function over plain values, so the rule can be read and tested
 /// without a database — which is what it is for. Every question about what
 /// this deployment accepts comes through here.
 ///
-/// Three cases, and the third is the one worth reading twice:
+/// **The allowlist is the ceiling.** Nothing outside it is ever accepted,
+/// whatever the row says, and the row is never rewritten to match — so
+/// removing the allowlist from the environment removes it from behaviour, with
+/// the same row in place. That ordering is the whole reason this is computed
+/// rather than stored.
 ///
-/// 1. **The administrator has chosen.** The answer is their choice narrowed to
-///    what the operator permits. A choice containing a way the operator
-///    forbids is not an error here, because the handler already refuses to
-///    *write* one — this is the ordering that makes the stored row safe to
-///    keep when the environment changes under it.
-/// 2. **They have not.** The answer is what the operator permits, or — where
-///    the operator permits nothing in particular — `password`, which is every
-///    installation's behaviour before any of this existed.
-/// 3. **Their choice and the allowlist no longer overlap.** Reachable only by
-///    an operator tightening `FIRETOWER_AUTH_METHODS` after a write, and it
-///    falls back to the allowlist with a line in the log. The alternative was
-///    refusing to start, and that would mean tightening the allowlist bricks
-///    the container — punishing the operator for making the deployment safer,
-///    at the moment they are least able to get in and undo it. Being as
-///    permissive as the operator has *already said they permit* is the
-///    smaller wrong of the two, and it is loud.
+/// **Inside the ceiling, each way is decided on its own**, which is what makes
+/// a one-row change in the pane a one-way change here:
+///
+/// | The administrator | |
+/// |---|---|
+/// | forbade it | no |
+/// | permitted it | yes |
+/// | said nothing | the default below |
+///
+/// **And the default turns on whether an allowlist exists at all**, which is
+/// what makes both deployment shapes work from a cold start:
+///
+/// - **No allowlist** — `password` and nothing else, which is exactly what
+///   every installation did before any of this existed.
+/// - **An allowlist** — everything it permits. A freshly provisioned hosted
+///   container is signed into before its administrator has opened a screen,
+///   and the default is never written into the row to achieve it. An operator
+///   who names a list has already made the choice an administrator would
+///   otherwise have to repeat.
+///
+/// If that leaves nothing, the allowlist wins and says so. Reachable only by
+/// an operator changing `FIRETOWER_AUTH_METHODS` under a running deployment —
+/// the write path refuses to *create* it — and the alternative was refusing to
+/// start, which would brick the container at the moment the operator is least
+/// able to get in and undo it.
 pub fn effective(floor: &Floor, stored: &Stored) -> Vec<Way> {
+    let standing = standing(floor, stored);
+    if !standing.is_empty() || floor.disabled {
+        return standing;
+    }
+
+    let ceiling: &[Way] = floor.allowed.as_deref().unwrap_or(Way::EVERY);
+    tracing::warn!(
+        permitted = %names(ceiling),
+        forbidden = %names(&stored.forbidden),
+        "nothing this deployment permits is left standing. Falling back to what \
+         {METHODS_ENV} permits — open Sign-in and choose again.",
+    );
+    canonical(ceiling.iter().copied())
+}
+
+/// The same answer, **without the last-resort fallback**.
+///
+/// What the write path checks, and it has to be this rather than
+/// [`effective`]: the fallback exists so a deployment cannot be bricked from
+/// outside, and validating against it would let an administrator forbid every
+/// way in, be told it was fine, and have the fallback quietly un-forbid them.
+/// A locked door has to be refused where it is created, where somebody can
+/// still choose otherwise.
+pub fn standing(floor: &Floor, stored: &Stored) -> Vec<Way> {
     // Nothing stands in front of this Firetower, so there is no way in to
     // describe. `modes` answers `open` for this and the gate admits from
     // loopback alone.
@@ -397,28 +487,13 @@ pub fn effective(floor: &Floor, stored: &Stored) -> Vec<Way> {
     }
 
     let ceiling: &[Way] = floor.allowed.as_deref().unwrap_or(Way::EVERY);
+    let narrowed = floor.allowed.is_some();
 
-    let Some(chosen) = stored.ways.as_deref() else {
-        return match floor.allowed.as_deref() {
-            Some(allowed) => canonical(allowed.iter().copied()),
-            None => vec![Way::Password],
-        };
-    };
-
-    let both = canonical(chosen.iter().copied().filter(|w| ceiling.contains(w)));
-    if !both.is_empty() {
-        return both;
-    }
-
-    // Case 3. Only possible with an allowlist, because without one the
-    // ceiling is every way and any non-empty choice overlaps it.
-    tracing::warn!(
-        stored = %names(chosen),
-        permitted = %names(ceiling),
-        "{METHODS_ENV} no longer permits any way in this organisation had chosen. \
-         Falling back to what it permits — open Sign-in and choose again.",
-    );
-    canonical(ceiling.iter().copied())
+    canonical(ceiling.iter().copied().filter(|w| {
+        stored
+            .opinion(*w)
+            .unwrap_or(if narrowed { true } else { *w == Way::Password })
+    }))
 }
 
 fn names(ways: &[Way]) -> String {
@@ -482,8 +557,8 @@ impl Policy {
         use sqlx::Row;
 
         let row = sqlx::query(
-            "SELECT ways, require_proven_email, google_domains, session_hours,
-                    updated_by, updated_at
+            "SELECT ways, ways_forbidden, require_proven_email, google_domains,
+                    session_hours, updated_by, updated_at
                FROM auth_policy
               WHERE singleton",
         )
@@ -491,18 +566,16 @@ impl Policy {
         .await
         .context("reading the sign-in policy")?;
 
-        // No row is the same answer as a row nobody has written: no narrowing.
-        // The migration seeds one, so this is a database somebody has edited.
+        // No row is the same answer as a row nobody has written: no opinion
+        // about anything. The migration seeds one, so this is a database
+        // somebody has edited.
         let Some(row) = row else {
             return Ok(Stored::default());
         };
 
-        let ways = row
-            .get::<Option<Vec<String>>, _>("ways")
-            .map(|names| parse_stored(&names));
-
         Ok(Stored {
-            ways: ways.map(Arc::from),
+            permitted: Arc::from(parse_stored(&row.get::<Vec<String>, _>("ways"))),
+            forbidden: Arc::from(parse_stored(&row.get::<Vec<String>, _>("ways_forbidden"))),
             require_proven_email: row.get("require_proven_email"),
             google_domains: Arc::from(row.get::<Vec<String>, _>("google_domains")),
             session_hours: row.get("session_hours"),
@@ -607,55 +680,107 @@ impl Policy {
         }
     }
 
-    /// Write the administrator's choice, and replace the cached policy.
+    /// Apply a change, and replace the cached policy.
     ///
     /// The writer refreshes, rather than every caller remembering to — which
     /// is `Connections::create`'s shape and the reason a stale cache is not a
     /// thing anybody can cause from a handler.
     ///
-    /// **Not where the allowlist is enforced.** That is the handler's, because
-    /// a refusal needs an `ApiError` with a code the interface can switch on,
-    /// and because `docs/which-surface.md` is explicit that the surface rule
-    /// is not a security boundary. See `api::auth::set_sign_in_policy`.
-    pub async fn choose(&self, chosen: &Chosen, by: Option<&str>) -> Result<()> {
-        let ways: Vec<String> = canonical(chosen.ways.iter().copied())
-            .into_iter()
-            .map(|w| w.name().to_string())
-            .collect();
+    /// **Read, modify and write in one transaction**, with the row locked.
+    /// A change names only the ways it means, so two administrators editing
+    /// different rows of the pane at the same time both land rather than one
+    /// silently overwriting the other — which the whole-set write it replaces
+    /// could not offer.
+    ///
+    /// **Not where the allowlist is enforced.** That is the handler's,
+    /// because a refusal needs an `ApiError` with a code the interface can
+    /// switch on, and because `docs/which-surface.md` is explicit that the
+    /// surface rule is not a security boundary. See
+    /// `api::auth::change_sign_in_policy`.
+    pub async fn apply(&self, change: &Change, by: Option<&str>) -> Result<()> {
+        use sqlx::Row;
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("saving the sign-in policy")?;
+
+        let row = sqlx::query(
+            "SELECT ways, ways_forbidden, require_proven_email, google_domains
+               FROM auth_policy
+              WHERE singleton
+                FOR UPDATE",
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .context("reading the sign-in policy to change it")?;
+
+        let held = match row {
+            Some(row) => Stored {
+                permitted: Arc::from(parse_stored(&row.get::<Vec<String>, _>("ways"))),
+                forbidden: Arc::from(parse_stored(&row.get::<Vec<String>, _>("ways_forbidden"))),
+                require_proven_email: row.get("require_proven_email"),
+                google_domains: Arc::from(row.get::<Vec<String>, _>("google_domains")),
+                ..Default::default()
+            },
+            None => Stored::default(),
+        };
+
+        // **The same function the handler validated with.** What is checked
+        // and what is stored cannot drift apart because there is one of them.
+        let next = held.with(change);
+        let names =
+            |ways: &[Way]| -> Vec<String> { ways.iter().map(|w| w.name().to_string()).collect() };
 
         sqlx::query(
             "INSERT INTO auth_policy
-                 (singleton, ways, require_proven_email, google_domains, updated_by, updated_at)
-             VALUES (true, $1, $2, $3, $4, now())
+                 (singleton, ways, ways_forbidden, require_proven_email,
+                  google_domains, updated_by, updated_at)
+             VALUES (true, $1, $2, $3, $4, $5, now())
              ON CONFLICT (singleton) DO UPDATE
                 SET ways = $1,
-                    require_proven_email = $2,
-                    google_domains = $3,
-                    updated_by = $4,
+                    ways_forbidden = $2,
+                    require_proven_email = $3,
+                    google_domains = $4,
+                    updated_by = $5,
                     updated_at = now()",
         )
-        .bind(&ways)
-        .bind(chosen.require_proven_email)
-        .bind(&chosen.google_domains)
+        .bind(names(&next.permitted))
+        .bind(names(&next.forbidden))
+        .bind(next.require_proven_email)
+        .bind(&*next.google_domains)
         .bind(by)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .context("saving the sign-in policy")?;
+
+        tx.commit().await.context("saving the sign-in policy")?;
 
         self.refresh().await
     }
 }
 
-/// What an administrator asked for.
+/// What an administrator is changing about the ways in.
 ///
-/// Its own type rather than [`Stored`]: what is written is a decision, and
-/// `updated_by` and `updated_at` are facts about the writing rather than part
-/// of it.
-#[derive(Debug, Clone)]
-pub struct Chosen {
-    pub ways: Vec<Way>,
-    pub require_proven_email: bool,
-    pub google_domains: Vec<String>,
+/// **A change, not a replacement, and that is the whole fix for a defect QA
+/// reproduced.** The pane is shown the *effective* policy — already narrowed
+/// by the operator's allowlist — so a whole-set write from it folded the
+/// allowlist into storage: toggling Google on a narrowed deployment deleted
+/// `password` from the row, invisibly, until the variable left the container.
+///
+/// There is no field here for a whole set. A caller names the ways it means,
+/// every other way keeps whatever opinion it had, and **a client that cannot
+/// see a way cannot touch it** — which is a property of the type rather than
+/// of any particular screen being careful.
+#[derive(Debug, Clone, Default)]
+pub struct Change {
+    pub permit: Vec<Way>,
+    pub forbid: Vec<Way>,
+    /// `None` leaves it as it was, for the same reason: a caller that does not
+    /// show a field must not be able to clear it.
+    pub require_proven_email: Option<bool>,
+    pub google_domains: Option<Vec<String>>,
 }
 
 /// Stored names, with anything this build does not know skipped and said.
@@ -711,11 +836,18 @@ mod tests {
         }
     }
 
+    /// An administrator who has said yes to these and no to the rest, which
+    /// is what the old exclusive-set row meant.
     fn chose(ways: &[Way]) -> Stored {
-        Stored {
-            ways: Some(Arc::from(canonical(ways.iter().copied()))),
+        Stored::default().with(&Change {
+            permit: ways.to_vec(),
+            forbid: Way::EVERY
+                .iter()
+                .copied()
+                .filter(|w| !ways.contains(w))
+                .collect(),
             ..Default::default()
-        }
+        })
     }
 
     /// **The whole point of the type.** A way is one token however it travels,
@@ -823,7 +955,7 @@ mod tests {
     /// what stops the door drawing a form for a way nobody may use.
     #[test]
     fn there_is_always_a_way_in() {
-        let choices = [
+        let choices: [Option<Vec<Way>>; 6] = [
             None,
             Some(vec![Way::Password]),
             Some(vec![Way::PasswordCode]),
@@ -839,9 +971,9 @@ mod tests {
         ];
         for f in &floors {
             for c in &choices {
-                let stored = Stored {
-                    ways: c.as_ref().map(|w| Arc::from(canonical(w.iter().copied()))),
-                    ..Default::default()
+                let stored = match c.as_deref() {
+                    Some(ways) => chose(ways),
+                    None => Stored::default(),
                 };
                 assert!(
                     !effective(&floor(f.as_deref()), &stored).is_empty(),
@@ -872,12 +1004,13 @@ mod tests {
         }
         for f in [None, Some(&[Way::PasswordCode][..])] {
             for c in [None, Some(&[Way::Password][..])] {
-                let stored = Stored {
-                    ways: c.map(|w| Arc::from(canonical(w.iter().copied()))),
-                    ..Default::default()
+                let stored = match c {
+                    Some(ways) => chose(ways),
+                    None => Stored::default(),
                 };
-                let said = effective(&floor(f), &stored);
-                assert!(!said.iter().any(|w| w.name() == "proxy"));
+                assert!(!effective(&floor(f), &stored)
+                    .iter()
+                    .any(|w| w.name() == "proxy"));
             }
         }
     }
@@ -962,11 +1095,11 @@ mod tests {
     async fn what_is_permitted_is_not_narrowed_by_what_is_reachable() {
         let (_db, policy) = opened(testing::signing_in()).await;
         policy
-            .choose(
-                &Chosen {
-                    ways: vec![Way::Password, Way::PasswordCode],
-                    require_proven_email: false,
-                    google_domains: Vec::new(),
+            .apply(
+                &Change {
+                    permit: vec![Way::Password, Way::PasswordCode],
+                    forbid: vec![Way::Google],
+                    ..Default::default()
                 },
                 None,
             )
@@ -1057,11 +1190,12 @@ mod tests {
             .unwrap();
 
         policy
-            .choose(
-                &Chosen {
-                    ways: vec![Way::PasswordCode, Way::Google],
-                    require_proven_email: true,
-                    google_domains: vec!["westlabs.com".to_string()],
+            .apply(
+                &Change {
+                    permit: vec![Way::PasswordCode, Way::Google],
+                    forbid: vec![Way::Password],
+                    require_proven_email: Some(true),
+                    google_domains: Some(vec!["westlabs.com".to_string()]),
                 },
                 Some(admin.id.as_str()),
             )
@@ -1091,18 +1225,21 @@ mod tests {
         let before = policy.stored().await;
 
         policy
-            .choose(
-                &Chosen {
-                    ways: vec![Way::Google],
-                    require_proven_email: false,
-                    google_domains: Vec::new(),
+            .apply(
+                &Change {
+                    permit: vec![Way::Google],
+                    forbid: vec![Way::Password, Way::PasswordCode],
+                    ..Default::default()
                 },
                 None,
             )
             .await
             .unwrap();
 
-        assert!(before.ways.is_none(), "the copy taken first is untouched");
+        assert!(
+            before.permitted.is_empty(),
+            "the copy taken first is untouched"
+        );
         assert_eq!(policy.ways().await, vec![Way::Google]);
         assert!(!Arc::ptr_eq(&before, &policy.stored().await));
     }
@@ -1117,11 +1254,11 @@ mod tests {
         let (db, policy) = opened(testing::permitting(&allowed)).await;
 
         policy
-            .choose(
-                &Chosen {
-                    ways: vec![Way::Password, Way::PasswordCode],
-                    require_proven_email: false,
-                    google_domains: Vec::new(),
+            .apply(
+                &Change {
+                    permit: vec![Way::Password, Way::PasswordCode],
+                    forbid: vec![Way::Google],
+                    ..Default::default()
                 },
                 None,
             )
@@ -1132,8 +1269,8 @@ mod tests {
         assert_eq!(policy.ways().await, vec![Way::PasswordCode]);
         // And whole in the row.
         assert_eq!(
-            policy.stored().await.ways.as_deref(),
-            Some(&[Way::Password, Way::PasswordCode][..]),
+            &*policy.stored().await.permitted,
+            &[Way::Password, Way::PasswordCode][..],
         );
 
         // So the same row, read by a process the operator has untightened,
