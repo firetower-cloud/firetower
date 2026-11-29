@@ -1,0 +1,261 @@
+<!-- ═══ Mobile ═════════════════════════════════════════════════════════════ -->
+<section class="view" id="mobile" data-pose="390" data-title="The door on a phone" data-sub="OTP leads; the link is secondary">
+  <div class="lead">
+    <h1>The door on a phone</h1>
+    <p>The point here is not a resize. <b>A magic link is a poor fit for a phone</b>: it opens in
+    the system browser rather than in the app, and a mail app opens it in its own in-app browser
+    more often than not — which is the stranded landing page, on the surface where it is the common
+    case rather than the rare one.</p>
+    <p>So <b>the code leads and the link is secondary</b>, which inverts the desk. The code is not
+    a lesser fallback on a phone; it is the path that works, because six digits cross from the mail
+    app to this app and a session does not.</p>
+    <p><b>Mobile configures nothing.</b> It signs in and that is all — no sign-in policy, no mail
+    settings, no SSO client, no invitations. That is not a limitation of these drawings; it is
+    <code>docs/which-surface.md</code>'s rule, and a design that needed one of those on a phone
+    would be the wrong design rather than the rule being wrong.</p>
+    <p class="text-meta text-mute">Android at 390 is the same drawing. Nothing in it depends on a
+    platform control, a gesture or a safe area that differs between the two. The status bar and the
+    home indicator are drawn because they take real height; everything above them is identical.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-poses="390 466 669 951" data-id="m-door">
+      <div class="cap"><b>Where, then who</b><span class="id">m-door</span>
+        <span class="why">Two questions in order, as on the desk. The phone adds one thing: it says
+        when an address is not encrypted, in <code>--color-dim</code> and never as an error.</span></div>
+      <div class="seq" data-seq="mdoor">
+        <button data-step="0" aria-pressed="true">Where</button>
+        <button data-step="1" aria-pressed="false">Who · cloud</button>
+        <button data-step="2" aria-pressed="false">Factors</button>
+      </div>
+      <div class="stage" data-shell="ph"><div class="fit"><div class="ph">
+        <div class="status"><span>9:41</span><span class="dots"><i></i><i></i><i></i></span></div>
+        <div class="mid">
+          <div class="grow flex col justify-center pread" data-of="mdoor" data-step="0">
+            <span class="mk" style="width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--color-bone);color:var(--color-panel);margin-bottom:20px">
+              <i class="ic" data-i="tower" data-s="24"></i></span>
+            <h1>Where is your Firetower?</h1>
+            <p style="margin-top:10px">Enter the domain where your Firetower control plane has been
+            installed.</p>
+            <label class="pin" style="margin-top:22px"><i class="ic" data-i="server" data-s="18"></i>
+              <input placeholder="ft-e1.tail9c2b.ts.net" aria-label="The address of your Firetower" spellcheck="false"></label>
+            <button class="pbtn" style="margin-top:12px">Continue</button>
+            <p class="text-ui text-dim" style="margin-top:14px">That address is not encrypted. On a
+            mesh VPN that is a normal way to run this.</p>
+          </div>
+
+          <div class="grow flex col justify-center pread" data-of="mdoor" data-step="1" hidden>
+            <div class="pway" style="margin-bottom:20px">
+              <span class="server-mark grid place-center none" style="width:38px;height:38px" data-reach="live">WE</span>
+              <span class="tx"><b>Westlabs</b><s>westlabs.firetower.cloud</s></span>
+            </div>
+            <h1>Sign in to Westlabs</h1>
+            <p style="margin-top:10px">Firetower Cloud asks for two factors.</p>
+            <label class="pin" style="margin-top:22px"><i class="ic" data-i="at" data-s="18"></i>
+              <input placeholder="you@westlabs.com" aria-label="Email address" spellcheck="false"></label>
+            <button class="pbtn" style="margin-top:12px">Continue</button>
+            <div class="sep"><i></i><span>or</span><i></i></div>
+            <button class="pway"><span class="g none"><i class="ic" data-i="google" data-s="20"></i></span>
+              <span class="tx"><b>Continue with Google</b></span>
+              <span class="none text-mute"><i class="ic" data-i="right" data-s="18"></i></span></button>
+          </div>
+
+          <div class="grow flex col justify-center pread" data-of="mdoor" data-step="2" hidden>
+            <h1>How to sign in</h1>
+            <p style="margin-top:10px">dan@westlabs.com</p>
+            <div style="margin-top:22px">
+              <button class="pway" style="background:var(--color-bone)">
+                <span class="g none" style="color:var(--color-panel)"><i class="ic" data-i="hash" data-s="20"></i></span>
+                <span class="tx"><b style="color:var(--color-panel)">Email me a code</b>
+                  <s style="color:color-mix(in srgb,var(--color-panel) 70%,transparent)">Six digits, typed here</s></span>
+              </button>
+              <button class="pway" style="margin-top:10px"><span class="g none"><i class="ic" data-i="lock" data-s="20"></i></span>
+                <span class="tx"><b>Use my password</b></span></button>
+              <button class="pway" style="margin-top:10px"><span class="g none"><i class="ic" data-i="mail" data-s="20"></i></span>
+                <span class="tx"><b>Email me a link</b><s>Opens your browser, not this app</s></span></button>
+            </div>
+          </div>
+        </div>
+        <div class="home"><i></i></div>
+      </div></div></div>
+      <p class="after"><b>The link's sub-line is the whole argument in six words.</b> <i>Opens your
+      browser, not this app</i> is the one fact that makes somebody pick the code, and it is said
+      on the control rather than in a paragraph underneath — where a person who has already pressed
+      will never read it.</p>
+      <p class="after"><b>Three rows and only one of them is filled.</b> One primary action, as on
+      every other screen in this product; the other two are the same object quiet. Three equal
+      buttons would have made the reader choose which one the product recommends, which is work the
+      design should have done.</p>
+    </div>
+
+    <div class="plate" data-poses="390 466 669 951" data-id="m-code">
+      <div class="cap"><b>Six digits, at phone density</b><span class="id">m-code</span>
+        <span class="why">Type into them. 56pt cells, a 16px floor on the input, and the keyboard
+        is part of the layout rather than something that covers it.</span></div>
+      <div class="stage" data-shell="ph"><div class="fit"><div class="ph">
+        <div class="status"><span>9:41</span><span class="dots"><i></i><i></i><i></i></span></div>
+        <div class="mid">
+          <div class="grow flex col justify-center pread">
+            <span class="mk" style="width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--color-bone);color:var(--color-panel);margin-bottom:20px">
+              <i class="ic" data-i="mail" data-s="24"></i></span>
+            <h1>Check your email</h1>
+            <p style="margin-top:10px">Six digits, sent to <span class="text-bone">dan@westlabs.com</span>.
+            They expire in 10 minutes.</p>
+            <div class="otp" data-otp="m">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+            </div>
+            <p class="text-ui text-dim center" style="margin-top:16px">Send it again in 0:47</p>
+          </div>
+          <div class="none" style="padding-bottom:10px">
+            <button class="pbtn quiet">Use a sign-in link instead</button>
+          </div>
+        </div>
+        <div class="home"><i></i></div>
+      </div></div></div>
+      <p class="after"><b>One field, and iOS fills it from the lock screen.</b> The subject line
+      carries the code, so the system offers it above the keyboard and the person never opens the
+      mail app at all — which is the version of this flow with no app switch in it, and the reason
+      the subject is written the way it is.</p>
+      <p class="after">The cells are 60pt here against 56 on the desk, and the font is 16px or
+      larger throughout, which is the floor <code>--text-input</code> exists for: under 16px iOS
+      zooms a focused field and never zooms back out.</p>
+    </div>
+
+    <div class="plate" data-poses="390 466 669 951" data-id="m-sso">
+      <div class="cap"><b>Out to the system browser, and back</b><span class="id">m-sso</span>
+        <span class="why">The same round trip as the desktop app, on the surface where leaving the
+        app is most expensive.</span></div>
+      <div class="seq" data-seq="msso">
+        <button data-step="0" aria-pressed="true">Leaving</button>
+        <button data-step="1" aria-pressed="false">Away</button>
+        <button data-step="2" aria-pressed="false">Back</button>
+      </div>
+      <div class="stage" data-shell="ph"><div class="fit"><div class="ph">
+        <div class="status"><span>9:41</span><span class="dots"><i></i><i></i><i></i></span></div>
+        <div class="mid">
+          <div class="grow flex col justify-center pread" data-of="msso" data-step="0">
+            <span class="mk" style="width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--color-bone);color:var(--color-panel);margin-bottom:20px">
+              <i class="ic" data-i="google" data-s="24"></i></span>
+            <h1>Opening Google</h1>
+            <p style="margin-top:10px">Safari will ask who you are, then bring you back here.</p>
+            <button class="pbtn" style="margin-top:22px">Continue</button>
+            <button class="pbtn quiet" style="margin-top:10px">Cancel</button>
+          </div>
+
+          <div class="grow flex col justify-center pread" data-of="msso" data-step="1" hidden>
+            <span class="mk" style="width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--color-bone);color:var(--color-panel);margin-bottom:20px">
+              <i class="ic" data-i="external" data-s="24"></i></span>
+            <h1>Finish in Safari</h1>
+            <p style="margin-top:10px">Come back to this app when Google is done. It signs in on its own.</p>
+            <div class="pway" style="margin-top:22px">
+              <span class="typing none"><i></i><i></i><i></i></span>
+              <span class="tx"><b>Waiting for Google</b><s>Nothing back yet · 40 seconds</s></span>
+            </div>
+            <button class="pbtn quiet" style="margin-top:12px">Open Safari again</button>
+            <p class="text-ui text-dim center" style="margin-top:14px">Cancel, and use a code instead</p>
+          </div>
+
+          <div class="grow flex col justify-center pread" data-of="msso" data-step="2" hidden>
+            <span class="mk" style="width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--color-bone);color:var(--color-panel);margin-bottom:20px">
+              <i class="ic" data-i="tower" data-s="24"></i></span>
+            <h1>Signing you in…</h1>
+            <p style="margin-top:10px">One moment.</p>
+          </div>
+        </div>
+        <div class="home"><i></i></div>
+      </div></div></div>
+      <p class="after"><b>Named <i>Safari</i> rather than <i>your browser</i>.</b> The app is about
+      to disappear and something else is about to appear; naming the thing that will appear is the
+      difference between a hand-off and a glitch. On Android it is the default browser's name, from
+      the system, for the same reason.</p>
+      <p class="after"><b>A phone is the surface where this goes wrong most often</b> — the person
+      switches apps, takes a call, comes back twenty minutes later. <i>It signs in on its own</i>
+      and the elapsed count are what stop them hunting for a field to paste something into.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ The Duo's three poses ══════════════════════════════════════════════ -->
+<section class="view" id="duo" data-title="The Duo's three poses" data-sub="466 front panel, 669 inner portrait, 951 inner landscape">
+  <div class="lead">
+    <h1>The Duo's three poses</h1>
+    <p>Change the width above and the drawings on <i>The door on a phone</i> re-lay-out at each
+    pose. This view is about what changes <b>between</b> them, which is the part a resize hides.</p>
+  </div>
+
+  <div class="doc">
+    <h2>What each pose gets, and why</h2>
+    <table>
+      <thead><tr><th style="width:150px">Pose</th><th style="width:90px">Width</th><th>What the door does</th></tr></thead>
+      <tbody>
+        <tr><td><b>iPhone, portrait</b></td><td class="m">390</td>
+          <td class="say">The screen is the measure. The card is the screen less the gutter, and
+          nothing is capped because nothing reaches a cap.</td></tr>
+        <tr><td><b>Front panel, portrait</b></td><td class="m">466</td>
+          <td class="say"><b>Narrower than a phone in the hand, wider in points.</b> Identical to
+          390 — the maximums are maximums, so nothing changes below them. The one thing to check is
+          that nothing assumed phone width: the six code cells are the tightest row on the door and
+          at 466 they are wider than at 390, not narrower.</td></tr>
+        <tr><td><b>Inner display, portrait</b></td><td class="m">669</td>
+          <td class="say"><b>The trap.</b> It reads as tablet-ish and invites a docked anything.
+          The door has no panel to dock, so what it has to resist instead is a 669-wide line of
+          prose: <code>READING</code> caps the column at 560 and centres it. The card does not
+          grow — a 669-wide sign-in form is a form with 250px of nothing between the label and the
+          field.</td></tr>
+        <tr><td><b>Inner display, landscape</b></td><td class="m">951</td>
+          <td class="say">The only pose with room for two things at once, and <b>the door still
+          draws one</b>. There is no second thing: the door asks one question at a time and that
+          is <code>Connect.tsx</code>'s own load-bearing rule, not a width decision. What 951
+          actually changes is the <b>keyboard</b>, which takes about half of 669pt of height — so
+          the card is top-aligned here rather than centred, or the field it is about to focus is
+          underneath it.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Rotating and unfolding, mid-sentence</h2>
+    <ul>
+      <li><b>A half-typed code survives.</b> Six cells, six values, held in the same component
+      across the resize. Losing them is the one failure that makes somebody go back to the mail
+      app, and the challenge has four tries left rather than six.</li>
+      <li><b>A pending browser round trip survives.</b> It is a row in the database and a poll, not
+      a thing held in a view — so unfolding while Safari is open changes nothing about it.</li>
+      <li><b>The resend cooldown keeps counting</b> and does not restart. It is a timestamp, not a
+      timer in the screen.</li>
+      <li><b>Nothing moves between surfaces.</b> There is no panel on the door, so none of the
+      push / float / dock behaviour applies to any screen in this feature. That is the one place
+      the Duo rules are easier here than elsewhere in the product, and it is worth saying rather
+      than leaving a reader to wonder which band the door is in.</li>
+    </ul>
+
+    <h2>Poses not drawn, and why</h2>
+    <ul>
+      <li><b>Android tablets and foldables other than the Duo.</b> Out of the brief, and the
+      Duo's three widths bracket them: anything between 390 and 951 lands in behaviour already
+      drawn.</li>
+      <li><b>iPhone landscape at 844.</b> Not drawn. It docks by the band rule, which matters for
+      the conversation and not for the door — the door has nothing to dock. The keyboard note at
+      951 applies here more sharply, and that is the whole of what it would have shown.</li>
+      <li><b>The front panel in landscape.</b> The Duo's front panel does not rotate.</li>
+      <li><b>Every pane, at every pose.</b> Deliberate, and the rule rather than a shortfall: a
+      phone writes no access of any kind. <i>Sign-in</i>, <i>Mail</i>, <i>Single sign-on</i> and
+      <i>Invite a person</i> have no phone drawing because they have no phone existence.</li>
+    </ul>
+
+    <h2>What produced the evidence</h2>
+    <p>An <b>emulated viewport</b> at each real width, in Chromium, with the layout recomputed
+    rather than scaled. <b>No real device and no simulator</b>, so nothing here has been through a
+    touch. In particular: the per-digit focus walk, the paste into the first cell, and the app
+    switch out to Safari and back are all specified and none of them has been run under touch. A
+    screenshot verifies a layout and never a gesture.</p>
+    <p>The build target is part of the Duo claim and is not satisfied by a drawing: the app has to
+    be built on the SDK image that lets it resize, and
+    <code>mobile/app.config.ts</code> is <code>orientation: "portrait"</code> — so the 951 landscape
+    pose above is, today, unreachable on a device. That is one line, and it is named rather than
+    assumed.</p>
+  </div>
+</section>

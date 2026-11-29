@@ -1,0 +1,246 @@
+<!-- ═══ The second factor ══════════════════════════════════════════════════ -->
+<section class="view" id="second" data-title="The second factor" data-sub="TOTP — changed by security review">
+  <div class="lead">
+    <h1>The second factor</h1>
+    <p><b>Changed by the security review.</b> Password plus emailed code was rejected: if password
+    recovery reaches the same mailbox as the code, control of one inbox hands an attacker both, and
+    rate limits do not give the two factors back their independence. So in cloud it is <b>password
+    or SSO, plus TOTP</b>, and an emailed challenge can verify an address or open a restricted
+    session and nothing more.</p>
+    <p>Two screens below take six digits and they must not be mistaken for each other. The emailed
+    code names an address, says what expires, and offers to send another. <b>The authenticator code
+    names no address and has nothing to resend</b> — that absence is the difference, and it is
+    carried by a different glyph, a 3+3 grouping, and a recovery line instead of a resend line.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="factor-enrol">
+      <div class="cap"><b>Enrol an authenticator</b><span class="id">factor-enrol</span>
+        <span class="why">The seed is stored and inactive. A code from the app is what turns it on
+        — otherwise a half-finished scan locks somebody out of their own account.</span></div>
+      <div class="seq" data-seq="enrol">
+        <button data-step="0" aria-pressed="true">Scan or type the key</button>
+        <button data-step="1" aria-pressed="false">Wrong code</button>
+        <button data-step="2" aria-pressed="false">Recovery codes</button>
+        <button data-step="3" aria-pressed="false">On</button>
+      </div>
+      <div class="stage" data-shell="win" data-h="760"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><b>Westlabs</b> / dan</span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card" style="width:460px">
+
+          <div data-of="enrol" data-step="0">
+            <span class="mk"><i class="ic" data-i="qr" data-s="24"></i></span>
+            <h1>Add an authenticator</h1>
+            <p>Scan this with 1Password, Authy, Google Authenticator or any other TOTP app.</p>
+            <div class="found" style="align-items:flex-start;gap:18px">
+              <span class="qr" data-qr></span>
+              <span class="tx">
+                <s class="block">Can&rsquo;t scan it? Enter this key by hand.</s>
+                <b class="font-mono block mt-2" style="font-size:0.875rem;letter-spacing:0.04em">JBSW Y3DP EHPK 3PXP</b>
+                <s class="block mt-2">Firetower (dan@westlabs.com)</s>
+              </span>
+            </div>
+            <label class="in"><i class="ic" data-i="phone" data-s="16"></i>
+              <input inputmode="numeric" maxlength="6" placeholder="The six digits it shows now"
+                     aria-label="The six digits it shows now"></label>
+            <button class="btn primary go">Turn it on</button>
+            <p class="alt">The authenticator is not in use until a code from it arrives here.</p>
+          </div>
+
+          <div data-of="enrol" data-step="1" hidden>
+            <span class="mk"><i class="ic" data-i="qr" data-s="24"></i></span>
+            <h1>Add an authenticator</h1>
+            <p>Scan this with 1Password, Authy, Google Authenticator or any other TOTP app.</p>
+            <div class="found" style="align-items:flex-start;gap:18px">
+              <span class="qr" data-qr></span>
+              <span class="tx">
+                <s class="block">Can&rsquo;t scan it? Enter this key by hand.</s>
+                <b class="font-mono block mt-2" style="font-size:0.875rem;letter-spacing:0.04em">JBSW Y3DP EHPK 3PXP</b>
+                <s class="block mt-2">Firetower (dan@westlabs.com)</s>
+              </span>
+            </div>
+            <label class="in"><i class="ic" data-i="phone" data-s="16"></i>
+              <input inputmode="numeric" maxlength="6" value="104992" aria-label="The six digits it shows now"></label>
+            <p class="mt-2 center text-meta text-brick">That is not the code this key makes. Check
+            your phone&rsquo;s clock is right, then try the code it shows now.</p>
+            <button class="btn primary go">Turn it on</button>
+          </div>
+
+          <div data-of="enrol" data-step="2" hidden>
+            <span class="mk"><i class="ic" data-i="key" data-s="24"></i></span>
+            <h1>Save your recovery codes</h1>
+            <p>Each one signs you in once if you lose your authenticator.
+            <span class="text-bone">This is the only time they are shown.</span></p>
+            <div class="tencodes">
+              <span><i>1</i>4F2K-9QMD</span><span><i>6</i>LP3C-82VH</span>
+              <span><i>2</i>7XWN-3TBQ</span><span><i>7</i>9DKR-5MZA</span>
+              <span><i>3</i>QV8H-6JRL</span><span><i>8</i>2BSN-7WQF</span>
+              <span><i>4</i>M5TD-4PCK</span><span><i>9</i>HJ4V-QX3M</span>
+              <span><i>5</i>83RG-NWYT</span><span><i>10</i>6CPL-28DK</span>
+            </div>
+            <div class="flex gap-2" style="margin-top:14px">
+              <button class="btn plain grow justify-center"><i class="ic" data-i="clipboard" data-s="14"></i>Copy</button>
+              <button class="btn plain grow justify-center"><i class="ic" data-i="download" data-s="14"></i>Download</button>
+            </div>
+            <button class="btn primary go">I have saved them</button>
+            <p class="alt">Lose these and your authenticator, and an administrator has to let you
+            back in by hand.</p>
+          </div>
+
+          <div data-of="enrol" data-step="3" hidden>
+            <span class="mk"><i class="ic" data-i="shield" data-s="24"></i></span>
+            <h1>Your authenticator is on</h1>
+            <p>Westlabs will ask for a code from it every time you sign in.</p>
+            <button class="btn primary go">Open Firetower</button>
+          </div>
+
+        </div></div></div></div>
+      </div></div></div>
+      <p class="after"><b>One job per screen, and the recovery codes get their own.</b> Putting ten
+      codes under the QR would have made the one screen that must be read the busiest screen in the
+      flow. The blunt sentence survives the copy edit on purpose: <i>this is the only time they are
+      shown</i> is the fact that makes the screen worth stopping for, and shortening it to
+      <i>save these</i> loses it.</p>
+    </div>
+
+    <div class="plate" data-id="door-totp">
+      <div class="cap"><b>The authenticator code, at sign-in</b><span class="id">door-totp</span>
+        <span class="why">Type <code>123456</code> to pass, anything else to fail. Compare it with
+        <code>door-awaiting</code> — no address, no expiry, nothing to resend.</span></div>
+      <div class="seq" data-seq="totp">
+        <button data-step="0" aria-pressed="true">At rest</button>
+        <button data-step="1" aria-pressed="false">Wrong code</button>
+        <button data-step="2" aria-pressed="false">Out of tries</button>
+      </div>
+      <div class="stage" data-shell="tab"><div class="fit"><div class="tab">
+        <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud</span></div>
+        <div class="mid"><div class="first"><div class="card">
+          <span class="steps"><i data-on="true"></i><i data-on="true"></i></span>
+          <span class="mk"><i class="ic" data-i="phone" data-s="24"></i></span>
+          <h1>Your authenticator code</h1>
+          <p>Six digits from the app on your phone.</p>
+          <div class="otp" data-split data-otp="totp">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+            <i class="br"></i>
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+          </div>
+          <div data-of="totp" data-step="1" hidden>
+            <p class="mt-2 center text-meta text-brick">That code is wrong. Four tries left.</p>
+          </div>
+          <div data-of="totp" data-step="2" hidden>
+            <div class="bad"><b>Five wrong codes. Signing in is paused for 15 minutes.</b>
+              <span class="block">Nothing has changed, and a recovery code still works now.</span></div>
+          </div>
+          <p class="alt">Lost your authenticator? <span class="text-bone">Use a recovery code</span></p>
+        </div></div></div>
+      </div></div></div>
+      <p class="after"><b>Shaped for a second kind of factor.</b> The recovery line is the only
+      alternative today, so it is a line. The day a security key joins, the line becomes a
+      <code>.way</code> row list and nothing above it moves — which is why the heading names the
+      factor rather than the step: <i>Your authenticator code</i>, not <i>Step 2</i>.</p>
+    </div>
+
+    <div class="plate" data-id="door-recovery">
+      <div class="cap"><b>Redeeming a recovery code</b><span class="id">door-recovery</span>
+        <span class="why">The authenticator is gone. This code is spent by using it, and the screen
+        says so before it is typed.</span></div>
+      <div class="seq" data-seq="rec">
+        <button data-step="0" aria-pressed="true">At rest</button>
+        <button data-step="1" aria-pressed="false">Wrong</button>
+        <button data-step="2" aria-pressed="false">Last one used</button>
+        <button data-step="3" aria-pressed="false">None left</button>
+      </div>
+      <div class="stage" data-shell="tab"><div class="fit"><div class="tab">
+        <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud</span></div>
+        <div class="mid"><div class="first"><div class="card">
+
+          <div data-of="rec" data-step="0">
+            <span class="mk"><i class="ic" data-i="key" data-s="24"></i></span>
+            <h1>Use a recovery code</h1>
+            <p>One of the ten you saved when you set up your authenticator. It works once.</p>
+            <label class="in"><i class="ic" data-i="key" data-s="16"></i>
+              <input placeholder="XXXX-XXXX" aria-label="Recovery code" spellcheck="false"
+                     style="font-family:var(--font-mono);letter-spacing:0.08em"></label>
+            <button class="btn primary go">Sign in</button>
+            <p class="alt">You will be asked to set up a new authenticator once you are in.</p>
+          </div>
+
+          <div data-of="rec" data-step="1" hidden>
+            <span class="mk"><i class="ic" data-i="key" data-s="24"></i></span>
+            <h1>Use a recovery code</h1>
+            <p>One of the ten you saved when you set up your authenticator. It works once.</p>
+            <label class="in"><i class="ic" data-i="key" data-s="16"></i>
+              <input value="4F2K-9QMD" aria-label="Recovery code"
+                     style="font-family:var(--font-mono);letter-spacing:0.08em"></label>
+            <p class="mt-2 center text-meta text-brick">That code is wrong, or has already been used.</p>
+            <button class="btn primary go">Sign in</button>
+          </div>
+
+          <div data-of="rec" data-step="2" hidden>
+            <span class="mk"><i class="ic" data-i="shield" data-s="24"></i></span>
+            <h1>You&rsquo;re in, with one code left</h1>
+            <p>Nine of your ten recovery codes are spent. Set up a new authenticator and Firetower
+            will issue ten more.</p>
+            <button class="btn primary go">Add an authenticator</button>
+            <p class="alt">Not now</p>
+          </div>
+
+          <div data-of="rec" data-step="3" hidden>
+            <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+            <h1>No way in from here</h1>
+            <p>Every recovery code is spent and the authenticator is gone.</p>
+            <div class="bad">
+              <b>An administrator at Westlabs has to clear your second factor</b>
+              <span class="block">Ask one of them in person, or by a route they can check is you.
+              Nothing on this screen can do it, and no email can either.</span>
+            </div>
+            <p class="alt">Signed in somewhere already? Clear it yourself in <span class="text-bone">Account</span>.</p>
+          </div>
+
+        </div></div></div>
+      </div></div></div>
+      <p class="after"><b>The honest dead end, and the rule behind it.</b> A password reset must not
+      reset or bypass the second factor — controlling the mailbox must never be enough to clear
+      MFA. So losing the authenticator ends at a recovery code, and losing both ends at a person.
+      Offering a <i>reset by email</i> link here would hand an attacker with inbox access the whole
+      account, which is the exact collapse the review rejected emailed codes for.</p>
+    </div>
+
+    <div class="plate" data-id="door-stepup">
+      <div class="cap"><b>Step-up, after a password</b><span class="id">door-stepup</span>
+        <span class="why">One journey, not a second sign-in. Two progress rules, the identity
+        already settled above, and no way to re-enter a password.</span></div>
+      <div class="stage" data-shell="tab"><div class="fit"><div class="tab">
+        <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud</span></div>
+        <div class="mid"><div class="first"><div class="card">
+          <span class="steps"><i data-on="true"></i><i data-on="true"></i></span>
+          <div class="found">
+            <span class="g text-sage grid place-center none" style="width:36px;height:36px"><i class="ic" data-i="check" data-s="18"></i></span>
+            <span class="tx"><b>dan@westlabs.com</b><s>Password accepted</s></span>
+          </div>
+          <h1 class="mt-6">Your authenticator code</h1>
+          <p>Six digits from the app on your phone.</p>
+          <div class="otp" data-split data-otp="stepup">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+            <i class="br"></i>
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+            <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+          </div>
+          <p class="alt">Lost your authenticator? <span class="text-bone">Use a recovery code</span></p>
+        </div></div></div>
+      </div></div></div>
+      <p class="after">Three things make this read as one journey rather than two sign-ins: the
+      progress rules carry over from the first card, the accepted identity stays on screen with a
+      <b>sage tick rather than ember</b> — nothing is waiting on an agent here — and there is no
+      <i>Sign in</i> button at the bottom, because the sixth digit is the action.</p>
+    </div>
+  </div>
+</section>

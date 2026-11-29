@@ -1,0 +1,318 @@
+<!-- ═══ Restricted session ═════════════════════════════════════════════════ -->
+<section class="view" id="gate" data-title="Restricted session" data-sub="Signed in, and may do nothing">
+  <div class="lead">
+    <h1>Signed in, and may do nothing</h1>
+    <p><b>Changed by the security review, and the most interesting state in the feature.</b> An
+    emailed link or code may verify an address or open a <i>restricted preliminary session</i>.
+    Neither grants access to APIs, secrets, workspaces or terminals. So somebody who arrived by
+    magic link in cloud is signed in and cannot act — not locked out, not an error, <b>one step
+    from finished</b>.</p>
+    <p>It is drawn as <code>Gate</code>, which already exists and already has exactly this
+    shape. <code>Gate</code> replaces the body, rail and all, and keeps the title bar — its own
+    words: <i>a password that must be replaced and a server mid-setup are both doors, not
+    destinations; drawing a rail of six places beside them offers six ways to go nowhere.</i>
+    The title bar staying is what makes <i>Sign out</i> reachable, which is what keeps this from
+    being a trap.</p>
+    <p>So the restricted session is a third thing <code>Gate</code> answers, after <i>replace this
+    password</i> and <i>finish setting up</i>. Same component, same screen shape, one more
+    condition.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="gate-restricted">
+      <div class="cap"><b>One step left</b><span class="id">gate-restricted</span>
+        <span class="why">Welcoming, one action, and everything else visibly not yet yours.</span></div>
+      <div class="stage" data-shell="win" data-h="560"><div class="fit"><div class="win">
+        <div class="title drag">
+          <span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i><b>Westlabs</b> / dan</span>
+          <span class="sp" style="flex:1"></span>
+          <span class="face none">DR</span>
+        </div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+          <span class="mk"><i class="ic" data-i="shield" data-s="24"></i></span>
+          <h1>One step left</h1>
+          <p>You&rsquo;re signed in as <span class="text-bone">dan</span>. Westlabs needs a second factor
+          before anything here opens.</p>
+          <button class="btn primary go">Add an authenticator</button>
+          <p class="alt">Sign out</p>
+        </div></div></div></div>
+      </div></div></div>
+      <p class="after"><b>Four things say "signed in" rather than "shut out", and none of them is a
+      sentence.</b> The title bar carries <i>Westlabs / dan</i>, which the door never does. The
+      avatar is there, so the profile menu and <i>Account</i> are reachable. The heading counts
+      down rather than refusing — <i>one step left</i>, not <i>access denied</i>. And there is
+      exactly one filled button on the screen, which is the thing you came to do.</p>
+      <p class="after"><b>What is not drawn is deliberate.</b> No rail of six dimmed destinations,
+      no list of what you cannot reach, no amber bar. A gate that enumerates its own bars is a
+      gate that reads as a punishment, and the only useful fact — there is one step and here it is
+      — is already the whole screen.</p>
+    </div>
+
+    <div class="plate" data-id="gate-verify-required">
+      <div class="cap"><b>Verify your email · verification required</b><span class="id">gate-verify-required</span>
+        <span class="why">Where an unverified account lands on a deployment whose policy requires a
+        verified address. Also a <code>Gate</code>.</span></div>
+      <div class="stage" data-shell="win" data-h="560"><div class="fit"><div class="win">
+        <div class="title drag">
+          <span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i><b>Westlabs</b> / ana</span>
+          <span class="sp" style="flex:1"></span>
+          <span class="face none">AN</span>
+        </div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+          <span class="mk"><i class="ic" data-i="at" data-s="24"></i></span>
+          <h1>Verify your email</h1>
+          <p>A link is on its way to <span class="text-bone">ana@westlabs.com</span>. Westlabs asks for
+          a verified address before anybody signs in.</p>
+          <button class="btn plain go">Send it again</button>
+          <p class="alt">Wrong address? An administrator can change it. <span class="text-bone">Sign out</span></p>
+        </div></div></div></div>
+      </div></div></div>
+    </div>
+
+    <div class="plate" data-id="app-verify-banner">
+      <div class="cap"><b>Verify your email · not required</b><span class="id">app-verify-banner</span>
+        <span class="why">Where the policy does not require it. The app opens; an amber bar says
+        what is unavailable until the address is proved.</span></div>
+      <div class="stage" data-shell="win" data-h="620"><div class="fit"><div class="win">
+        <div class="title drag">
+          <span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i><b>Westlabs</b> / ana</span>
+          <span class="sp" style="flex:1"></span>
+          <span class="face none">AN</span>
+        </div>
+        <div class="mid">
+          <div class="rail">
+            <i data-on><i class="ic" data-i="tower" data-s="20"></i></i>
+            <i><i class="ic" data-i="users" data-s="20"></i></i>
+            <i><i class="ic" data-i="sliders" data-s="20"></i></i>
+          </div>
+          <div class="sheet"><div class="scroll"><div class="pg">
+            <div class="pg-head"><div><h1>Ana Ruiz</h1>
+              <p class="sub">member at <span class="font-medium text-bone">Westlabs</span></p></div></div>
+            <div class="warnbar">
+              <span class="g"><i class="ic" data-i="at" data-s="16"></i></span>
+              <p><b>Verify ana@westlabs.com.</b> Signing in with a link or a code, and resetting your
+              password by email, all need a verified address.</p>
+            </div>
+            <div class="card1 flex items-center gap-3" style="margin-top:14px">
+              <button class="btn primary">Send the link again</button>
+              <span class="aside1">Sent 4 minutes ago.</span>
+            </div>
+            <section class="lsec"><h2>Email</h2>
+              <p class="note">Where we will write to you. One address, one account.</p>
+              <div class="form" style="margin-top:11px">
+                <div class="fld"><label>Email address</label>
+                  <span class="box tight"><input value="ana@westlabs.com" spellcheck="false"></span></div>
+              </div>
+            </section>
+          </div></div></div>
+        </div>
+      </div></div></div>
+      <p class="after"><b>Amber, not ember.</b> Ember means an agent is waiting on you and nothing
+      else. An address that has not been proved is the other thing amber is for — you can carry on,
+      but not for long — and this is the same move the redesign made when it took the
+      must-replace-password banner off ember.</p>
+    </div>
+
+    <div class="plate" data-poses="1280 951 669" data-id="account-email-pending">
+      <div class="cap"><b>Changing an address</b><span class="id">account-email-pending</span>
+        <span class="why">The change does not take effect until the new address is proved, and the
+        old one is told. Both facts are on screen.</span></div>
+      <div class="stage" data-shell="flow"><div class="fit"><div class="flow">
+        <div class="form" style="margin-top:0">
+          <div class="fld"><label>Email address</label>
+            <span class="hint">Where we will write to you. One address, one account.</span>
+            <span class="box tight"><input value="ana@westlabs.com" spellcheck="false"></span></div>
+        </div>
+        <div class="whereto"><span class="g"><i class="ic" data-i="at" data-s="16"></i></span>
+          <p><b>ana.ruiz@westlabs.com is waiting to be proved.</b> Until the link in it is opened,
+          this account still answers to ana@westlabs.com — which has been told about the change.</p></div>
+        <div class="card1 flex items-center gap-3">
+          <button class="btn plain">Send it again</button>
+          <button class="btn quiet">Cancel the change</button>
+        </div>
+      </div></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ First boot ═════════════════════════════════════════════════════════ -->
+<section class="view" id="setup" data-title="First boot" data-sub="Self-hosted only — a cloud tenant never sees it">
+  <div class="lead">
+    <h1>First boot</h1>
+    <p>The wizard is reachable only while <code>server_id</code> is <code>None</code>. A provisioned
+    cloud instance has it set at spin-up, so <b>there is no new gate to build</b> — a hosted tenant
+    simply never reaches these screens, and their equivalent is <i>First entry, both shapes</i>.</p>
+    <p>One screen is added: the first administrator's address. Everything else is today's.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="setup-name">
+      <div class="cap"><b>Name this Firetower</b><span class="id">setup-name</span>
+        <span class="why">Ships today. One field, and the progress rules are new — there are three
+        steps now rather than one.</span></div>
+      <div class="stage" data-shell="win" data-h="520"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+          <span class="steps"><i data-on="true"></i><i></i><i></i></span>
+          <span class="mk"><i class="ic" data-i="building" data-s="24"></i></span>
+          <h1>Name this Firetower</h1>
+          <p>What the people who run it call themselves. It is the name the title bar shows, beside
+          yours.</p>
+          <label class="in"><input placeholder="Westlabs" aria-label="What to call this Firetower"></label>
+          <button class="btn primary go">Continue</button>
+        </div></div></div></div>
+      </div></div></div>
+    </div>
+
+    <div class="plate" data-id="setup-email">
+      <div class="cap"><b>Your email address</b><span class="id">setup-email</span>
+        <span class="why">The one new screen in first boot. It is honest about having nowhere to
+        send on a container that has only just started.</span></div>
+      <div class="seq" data-seq="semail">
+        <button data-step="0" aria-pressed="true">No mail configured</button>
+        <button data-step="1" aria-pressed="false">Mail configured</button>
+      </div>
+      <div class="stage" data-shell="win" data-h="620"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+          <span class="steps"><i data-on="true"></i><i data-on="true"></i><i></i></span>
+          <span class="mk"><i class="ic" data-i="at" data-s="24"></i></span>
+          <h1>Your email address</h1>
+          <p>Where sign-in links and password resets go. One address, one account.</p>
+          <label class="in"><i class="ic" data-i="at" data-s="16"></i>
+            <input value="dan@westlabs.com" aria-label="Your email address" spellcheck="false"></label>
+          <button class="btn primary go">Continue</button>
+          <div data-of="semail" data-step="0">
+            <div class="whereto" style="margin-top:18px"><span class="g"><i class="ic" data-i="info" data-s="16"></i></span>
+              <p>This Firetower cannot send email yet, so nothing is sent and nothing is verified.
+              Set up mail in <b>This Firetower &rarr; Mail</b>.</p></div>
+          </div>
+          <div data-of="semail" data-step="1" hidden>
+            <p class="alt">A link is sent here. Opening it verifies the address.</p>
+          </div>
+        </div></div></div></div>
+      </div></div></div>
+      <p class="after"><b>Asked even though nothing can be sent</b>, which is the opposite of what a
+      tidier flow would do. The address is what makes every later recovery possible, the moment
+      somebody configures mail; collecting it the day mail arrives means finding every account that
+      predates it. The sentence is the honest version of <i>we will write to you</i> on a
+      deployment that cannot.</p>
+    </div>
+
+    <div class="plate" data-poses="1280 951 669" data-id="setup-done">
+      <div class="cap"><b>Set up</b><span class="id">setup-done</span>
+        <span class="why">Ships today. One primary action, straight under the heading.</span></div>
+      <div class="stage" data-shell="win" data-h="420"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+          <span class="steps"><i data-on="true"></i><i data-on="true"></i><i data-on="true"></i></span>
+          <span class="mk"><i class="ic" data-i="check" data-s="24"></i></span>
+          <h1>Westlabs is set up</h1>
+          <button class="btn primary go" style="margin-top:22px">Open Firetower</button>
+        </div></div></div></div>
+      </div></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ Dead ends ══════════════════════════════════════════════════════════ -->
+<section class="view" id="deadends" data-title="Dead ends" data-sub="Each one with a way forward">
+  <div class="lead">
+    <h1>Dead ends</h1>
+    <p>Five, and every one of them names something that actually works. <b>The CLI is the floor</b>
+    — <code>firetower passwd</code> — and it is said where it is the real answer rather than
+    everywhere as a disclaimer.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="dead-ends">
+      <div class="cap"><b>Four of them</b><span class="id">dead-ends</span>
+        <span class="why">Expired link, already-used link, locked out, and the one that matters —
+        no mail path on a deployment whose only method just failed.</span></div>
+      <div class="seq" data-seq="dead">
+        <button data-step="0" aria-pressed="true">Link expired</button>
+        <button data-step="1" aria-pressed="false">Link already used</button>
+        <button data-step="2" aria-pressed="false">Locked out</button>
+        <button data-step="3" aria-pressed="false">No mail path</button>
+      </div>
+      <div class="stage" data-shell="win"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+
+          <div data-of="dead" data-step="0">
+            <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+            <h1>That link has expired</h1>
+            <p>Sign-in links last 10 minutes.</p>
+            <button class="btn primary go">Send a new link</button>
+            <p class="alt">Or <span class="text-bone">sign in with a password</span></p>
+          </div>
+
+          <div data-of="dead" data-step="1" hidden>
+            <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+            <h1>That link has already been used</h1>
+            <p>Each one works once. If you did not use it, somebody else has your mail.</p>
+            <button class="btn primary go">Send a new link</button>
+            <p class="alt">Or <span class="text-bone">sign in with a password</span></p>
+          </div>
+
+          <div data-of="dead" data-step="2" hidden>
+            <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+            <h1>Too many attempts</h1>
+            <div class="bad">
+              <b>Signing in as dan is paused for 15 minutes</b>
+              <span class="block">Nothing has been changed and no password has been reset. A
+              recovery code still works now, and so does signing in from a browser you have used
+              here before.</span>
+            </div>
+            <p class="alt">An administrator can clear it, or it clears itself at 14:52.</p>
+          </div>
+
+          <div data-of="dead" data-step="3" hidden>
+            <span class="mk"><i class="ic" data-i="key" data-s="24"></i></span>
+            <h1>Reset it on the server</h1>
+            <p>This Firetower cannot send email, so there is no link to send. Somebody with a shell
+            on the machine can set a new password:</p>
+            <div class="bad" style="border-left-color:var(--color-line)">
+              <span class="block font-mono" style="font-size:0.9375rem;color:var(--color-bone)">firetower passwd dan</span>
+              <span class="block" style="margin-top:6px">It prints a temporary password, once. You
+              will be asked to choose your own the next time you sign in.</span>
+            </div>
+            <p class="alt">Or ask an administrator to reset it for you.</p>
+          </div>
+
+        </div></div></div></div>
+      </div></div></div>
+      <p class="after"><b>The lockout screen does not offer a retry, and that is the point.</b>
+      A <i>Try again</i> button on a paused account is a button that tells somebody the pause is
+      not real. What it offers instead are the two things that genuinely work during a pause: a
+      recovery code, and a browser whose session the throttle does not touch — which is why the
+      throttle is keyed on the source address as well as the account.</p>
+      <p class="after"><b>No mail path is the one the brief singled out, and it is the most
+      important screen in this view.</b> It is reached by a self-hoster who has forgotten a
+      password on a deployment where password is the only method. Nothing in the product can help,
+      so the screen stops pretending and prints the command. The username is in the command because
+      the person reading it is the person who will paste it to whoever has the shell.</p>
+    </div>
+
+    <div class="plate" data-poses="1280 951 669" data-id="dead-unbootable">
+      <div class="cap"><b>The state start-up refuses to boot into</b><span class="id">dead-unbootable</span>
+        <span class="why">A policy whose only permitted method needs mail, with no mail. Not a
+        screen — a refusal to start, so no client ever sees it.</span></div>
+      <div class="stage" data-shell="flow"><div class="fit"><div class="flow">
+        <div class="whereto" style="margin-top:0"><span class="g"><i class="ic" data-i="shield" data-s="16"></i></span>
+          <p><b>There is no screen for this, because it cannot be reached.</b> A deployment whose
+          only permitted method depends on mail, with no mail configured, is a locked door —
+          so start-up refuses rather than booting into it. <code>auth::load()</code> already does
+          exactly this for a header trusted from nowhere, and <code>Deployment.tsx</code> already
+          records why that fail-closed case is not drawn: <i>a panel that drew it would be drawing
+          a state it can never observe.</i></p></div>
+      </div></div></div>
+    </div>
+  </div>
+</section>

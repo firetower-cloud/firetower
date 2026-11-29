@@ -1,0 +1,521 @@
+  </div>
+</main>
+</div>
+
+<script>
+/* ──────────────────────────────────────────────────────────────────────────
+   The icon table, shared rather than described.
+
+   `docs/design-handoff.md` records what happens otherwise: forty icons
+   hand-approximated as single flattened paths read as "older" without anybody
+   being able to say why, and no rule had been broken — the shape was somebody
+   else's, approximated. So these are lucide's published markup at stroke 1.5,
+   with real `<circle>` and `<rect>` elements where lucide has them, and the
+   two brand marks are their owners'.
+   ────────────────────────────────────────────────────────────────────────── */
+const ICONS = {
+  tower: ['0 0 20 20', '<path d="M4.4 19L7 9.6M15.6 19L13 9.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M6.1 14.4h7.8" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" opacity=".55"/><path d="M6.4 9.4h7.2v-3H6.4z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M4.8 6.4L10 2.2l5.2 4.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10" cy="7.9" r="1.15" fill="var(--color-ember)" stroke="none"/>', 'none'],
+  right: ['0 0 24 24', '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>'],
+  x: ['0 0 24 24', '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'],
+  check: ['0 0 24 24', '<path d="M20 6 9 17l-5-5"/>'],
+  menu: ['0 0 24 24', '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>'],
+  plus: ['0 0 24 24', '<path d="M5 12h14"/><path d="M12 5v14"/>'],
+  lock: ['0 0 24 24', '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'],
+  key: ['0 0 24 24', '<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>'],
+  mail: ['0 0 24 24', '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>'],
+  at: ['0 0 24 24', '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>'],
+  hash: ['0 0 24 24', '<path d="M4 9h16"/><path d="M4 15h16"/><path d="M10 3 8 21"/><path d="m16 3-2 18"/>'],
+  user: ['0 0 24 24', '<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>'],
+  users: ['0 0 24 24', '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'],
+  userplus: ['0 0 24 24', '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/>'],
+  server: ['0 0 24 24', '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/>'],
+  slash: ['0 0 24 24', '<circle cx="12" cy="12" r="10"/><path d="M22 2 2 22"/>'],
+  warn: ['0 0 24 24', '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>'],
+  info: ['0 0 24 24', '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>'],
+  shield: ['0 0 24 24', '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>'],
+  phone: ['0 0 24 24', '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>'],
+  qr: ['0 0 24 24', '<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>'],
+  external: ['0 0 24 24', '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h6"/>'],
+  clipboard: ['0 0 24 24', '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>'],
+  download: ['0 0 24 24', '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>'],
+  refresh: ['0 0 24 24', '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>'],
+  building: ['0 0 24 24', '<path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/>'],
+  globe: ['0 0 24 24', '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>'],
+  trash: ['0 0 24 24', '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>'],
+  send: ['0 0 24 24', '<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>'],
+  search: ['0 0 24 24', '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>'],
+  power: ['0 0 24 24', '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>'],
+  sliders: ['0 0 24 24', '<path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/>'],
+  chev: ['0 0 24 24', '<path d="m6 9 6 6 6-6"/>'],
+  link: ['0 0 24 24', '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'],
+  /* The two brand marks. `Brand.tsx`'s rule — a brand mark is a fixed shape
+     somebody else owns, not a glyph that can be redrawn — and these two are
+     the exception to this product's single-`currentColor` treatment. Google's
+     sign-in branding requires the four-colour G at a minimum size, and
+     Microsoft's logo is four coloured squares and nothing else. Flagged in
+     Decisions: the existing `--color-host-*` tokens cannot express either. */
+  google: ['0 0 24 24', '<path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>', 'none'],
+  microsoft: ['0 0 24 24', '<rect x="1" y="1" width="10" height="10" fill="#F25022"/><rect x="13" y="1" width="10" height="10" fill="#7FBA00"/><rect x="1" y="13" width="10" height="10" fill="#00A4EF"/><rect x="13" y="13" width="10" height="10" fill="#FFB900"/>', 'none'],
+};
+
+function drawIcons(root) {
+  for (const el of (root || document).querySelectorAll('i.ic:not([data-done])')) {
+    const row = ICONS[el.dataset.i];
+    if (!row) { el.dataset.done = '1'; continue; }
+    const [box, body, mode] = row;
+    const s = el.dataset.s || '16';
+    const stroke = mode === 'none'
+      ? 'fill="none"'
+      : 'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"';
+    el.innerHTML = '<svg width="' + s + '" height="' + s + '" viewBox="' + box + '" ' + stroke +
+      ' aria-hidden="true" style="display:block;flex:none">' + body + '</svg>';
+    el.dataset.done = '1';
+  }
+}
+
+/* ── The viewport switcher ───────────────────────────────────────────────
+   Each pose is laid out at its real size and the whole shell is scaled to
+   fit, so a rule that depends on width genuinely applies. The Duo's two
+   inner poses are the same display rotated, which is why 669 is 951 tall and
+   951 is 669 tall. */
+const POSE = {
+  '390':  { w: 390,  h: 844, label: 'iPhone, portrait' },
+  '466':  { w: 466,  h: 968, label: "Duo front panel, portrait" },
+  '669':  { w: 669,  h: 951, label: 'Duo inner display, portrait' },
+  '951':  { w: 951,  h: 669, label: 'Duo inner display, landscape' },
+  '1280': { w: 1280, h: 800, label: 'Desktop window' },
+};
+let pose = '1280';
+
+function fit() {
+  for (const stage of document.querySelectorAll('.stage')) {
+    const plate = stage.closest('.plate');
+    const poses = plate && plate.dataset.poses ? plate.dataset.poses.split(' ') : null;
+    if (poses && !poses.includes(pose)) { stage.dataset.skip = '1'; continue; }
+    delete stage.dataset.skip;
+
+    const kind = stage.dataset.shell || 'win';
+    const fitEl = stage.querySelector(':scope > .fit');
+    const shell = fitEl && fitEl.firstElementChild;
+    if (!shell) continue;
+
+    if (kind === 'flow') {
+      fitEl.style.transform = '';
+      stage.style.height = '';
+      continue;
+    }
+    const w = POSE[pose].w;
+    const h = kind === 'ph' ? POSE[pose].h : Number(stage.dataset.h || 680);
+    shell.style.setProperty('--w', w + 'px');
+    shell.style.setProperty('--h', h + 'px');
+    shell.dataset.w = pose;
+    if (kind === 'ph') shell.dataset.pose = pose;
+    const avail = stage.clientWidth || stage.parentElement.clientWidth;
+    const k = Math.min(1, avail / w);
+    fitEl.style.transform = k < 1 ? 'scale(' + k + ')' : '';
+    /* A 390pt phone in a 1180px stage sits in the middle rather than against
+       the left edge. Only when it is not being scaled: a scaled element still
+       occupies its unscaled width for layout, so centring it would push it
+       off. */
+    fitEl.style.marginLeft = k === 1 ? Math.max(0, Math.round((avail - w) / 2)) + 'px' : '0';
+    stage.style.height = Math.ceil(h * k) + 'px';
+  }
+  for (const plate of document.querySelectorAll('.plate[data-poses]')) {
+    const poses = plate.dataset.poses.split(' ');
+    let note = plate.querySelector(':scope > .skipped');
+    if (poses.includes(pose)) { if (note) note.hidden = true; continue; }
+    if (!note) {
+      note = document.createElement('div');
+      note.className = 'skipped';
+      plate.appendChild(note);
+    }
+    note.hidden = false;
+    note.innerHTML = '<b>Not drawn at ' + POSE[pose].label.toLowerCase() + '.</b> This one is drawn for ' +
+      poses.map(p => POSE[p].label.toLowerCase()).join(', ') + '.';
+  }
+}
+
+/* ── Navigation ─────────────────────────────────────────────────────────── */
+function show(id) {
+  const view = document.getElementById(id);
+  if (!view) return;
+  for (const v of document.querySelectorAll('.view')) delete v.dataset.on;
+  view.dataset.on = '1';
+  for (const a of document.querySelectorAll('.nav a')) {
+    if (a.dataset.go === id) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  document.getElementById('bar-title').textContent = view.dataset.title || '';
+  document.getElementById('bar-sub').textContent = view.dataset.sub || '';
+  document.getElementById('scroller').scrollTop = 0;
+  document.body.dataset.nav = 'shut';
+  document.querySelector('.catcher').hidden = true;
+  /* A view whose plates are all pose-restricted — the phone ones — moves the
+     switcher rather than opening on a page of "not drawn here" notes. It only
+     fires when the current pose would draw nothing, so a reader who picked 669
+     and walked the mobile views keeps 669. */
+  const want = view.dataset.pose;
+  if (want) {
+    const plates = [...view.querySelectorAll('.plate[data-poses]')];
+    const ok = plates.some(p => p.dataset.poses.split(' ').includes(pose));
+    if (plates.length && !ok) { setPose(want); return; }
+  }
+  requestAnimationFrame(fit);
+}
+
+document.querySelector('.nav').addEventListener('click', e => {
+  const a = e.target.closest('a[data-go]');
+  if (!a) return;
+  e.preventDefault();
+  history.replaceState(null, '', '#' + a.dataset.go);
+  show(a.dataset.go);
+});
+
+document.getElementById('navbtn').addEventListener('click', () => {
+  const open = document.body.dataset.nav !== 'open';
+  document.body.dataset.nav = open ? 'open' : 'shut';
+  document.querySelector('.catcher').hidden = !open;
+});
+document.querySelector('.catcher').addEventListener('click', () => {
+  document.body.dataset.nav = 'shut';
+  document.querySelector('.catcher').hidden = true;
+});
+
+/* ── The two switchers in the bar ───────────────────────────────────────── */
+function setPose(w) {
+  pose = String(w);
+  for (const b of document.querySelectorAll('.bar [data-w]'))
+    b.setAttribute('aria-pressed', String(b.dataset.w === pose));
+  fit();
+}
+
+document.querySelector('.bar').addEventListener('click', e => {
+  const w = e.target.closest('[data-w]');
+  if (w) { setPose(w.dataset.w); return; }
+  const t = e.target.closest('[data-theme-set]');
+  if (t) {
+    document.documentElement.dataset.theme = t.dataset.themeSet;
+    for (const b of t.parentElement.children) b.setAttribute('aria-pressed', String(b === t));
+  }
+});
+
+/* ── Sequence walkers ───────────────────────────────────────────────────── */
+function step(group, which) {
+  for (const b of document.querySelectorAll('[data-seq="' + group + '"] button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.step === which));
+  }
+  for (const el of document.querySelectorAll('[data-of]')) {
+    if (!el.dataset.of.startsWith(group)) continue;
+    el.hidden = el.dataset.step !== which;
+  }
+  if (MODES[group] && MODES[group][which]) {
+    const m = MODES[group][which];
+    const w = document.querySelector('[data-modes]');
+    if (w) { w.textContent = m[0]; }
+    const d = document.querySelector('[data-deploy]');
+    if (d) { d.textContent = m[1]; }
+    const f = document.querySelector('[data-floor]');
+    if (f) { f.textContent = m[2]; }
+  }
+  requestAnimationFrame(fit);
+}
+
+/* What `/bootstrap` answered, for each of the five door variants. The card
+   above re-renders from exactly this. */
+const MODES = {
+  who: {
+    a: ['["password"]', '"self-hosted"', 'One'],
+    b: ['["password","link","code"]', '"self-hosted"', 'One'],
+    c: ['["password","link","code","google"]', '"self-hosted"', 'One'],
+    d: ['["password","link","google","microsoft","totp"]', '"hosted"', 'Two — operator floor, cannot be lowered'],
+    e: ['["proxy"]', '"self-hosted"', 'One'],
+  },
+};
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('.seq button');
+  if (!b) return;
+  step(b.closest('.seq').dataset.seq, b.dataset.step);
+});
+
+/* ── Six digits ─────────────────────────────────────────────────────────
+   Per-digit cells, so a paste of six characters lands as six and a wrong
+   code has somewhere to be wrong. Backspace in an empty cell goes back a
+   cell, which is the one behaviour everybody expects and most
+   implementations miss. */
+const ANSWERS = {
+  await:  { '123456': null, '111111': '1', '000000': '2', '999999': '3' },
+  totp:   { '123456': null },
+  stepup: { '123456': null },
+};
+
+function wireOtp(group) {
+  const box = document.querySelector('.otp[data-otp="' + group + '"]');
+  if (!box) return;
+  const cells = [...box.querySelectorAll('input')];
+  const read = () => cells.map(c => c.value).join('');
+
+  const judge = () => {
+    const v = read();
+    if (v.length < 6) { delete box.dataset.bad; return; }
+    const table = ANSWERS[group];
+    if (!table) return;
+    if (v in table) {
+      delete box.dataset.bad;
+      box.dataset.done = '1';
+      if (table[v]) step(group, table[v]);
+      else step(group, '0');
+    } else {
+      box.dataset.bad = '1';
+      step(group, '1');
+    }
+  };
+
+  cells.forEach((cell, i) => {
+    cell.addEventListener('input', () => {
+      cell.value = cell.value.replace(/\D/g, '').slice(0, 1);
+      if (cell.value && i < cells.length - 1) cells[i + 1].focus();
+      judge();
+    });
+    cell.addEventListener('keydown', ev => {
+      if (ev.key === 'Backspace' && !cell.value && i > 0) { cells[i - 1].focus(); ev.preventDefault(); }
+      if (ev.key === 'ArrowLeft' && i > 0) { cells[i - 1].focus(); ev.preventDefault(); }
+      if (ev.key === 'ArrowRight' && i < cells.length - 1) { cells[i + 1].focus(); ev.preventDefault(); }
+    });
+    cell.addEventListener('paste', ev => {
+      const text = (ev.clipboardData || window.clipboardData).getData('text').replace(/\D/g, '');
+      if (!text) return;
+      ev.preventDefault();
+      cells.forEach((c, j) => { c.value = text[j] || ''; });
+      cells[Math.min(text.length, cells.length) - 1].focus();
+      judge();
+    });
+    cell.addEventListener('focus', () => cell.select());
+  });
+}
+
+/* ── The resend cooldown ────────────────────────────────────────────────
+   60 seconds, as the specification sets it. Drawn as a count rather than a
+   disabled button: a control that cannot be pressed and does not say for how
+   long is a control somebody presses repeatedly. */
+function wireCooldowns() {
+  for (const el of document.querySelectorAll('[data-cool]')) {
+    let left = Number(el.dataset.cool);
+    const paint = () => {
+      if (left <= 0) {
+        const line = el.closest('p');
+        if (line) line.innerHTML = '<span class="text-bone">Send it again</span>';
+        return;
+      }
+      el.textContent = '0:' + String(left).padStart(2, '0');
+      left -= 1;
+      setTimeout(paint, 1000);
+    };
+    paint();
+  }
+}
+
+/* ── The QR code, which is a fixed pattern and does not scan ──────────── */
+function drawQr() {
+  const bits = [];
+  let seed = 0x5eed;
+  for (let i = 0; i < 441; i++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    bits.push((seed >> 16) & 1);
+  }
+  // The three finders and the alignment square, so it reads as a QR code
+  // rather than as noise.
+  const put = (x, y, on) => { bits[y * 21 + x] = on; };
+  const finder = (ox, oy) => {
+    for (let y = 0; y < 7; y++) for (let x = 0; x < 7; x++) {
+      const edge = x === 0 || y === 0 || x === 6 || y === 6;
+      const core = x >= 2 && x <= 4 && y >= 2 && y <= 4;
+      put(ox + x, oy + y, edge || core ? 1 : 0);
+    }
+    for (let y = -1; y < 8; y++) for (let x = -1; x < 8; x++) {
+      if (x === -1 || y === -1 || x === 7 || y === 7) {
+        const px = ox + x, py = oy + y;
+        if (px >= 0 && py >= 0 && px < 21 && py < 21) put(px, py, 0);
+      }
+    }
+  };
+  finder(0, 0); finder(14, 0); finder(0, 14);
+  for (let y = 0; y < 5; y++) for (let x = 0; x < 5; x++) {
+    const edge = x === 0 || y === 0 || x === 4 || y === 4;
+    put(14 + x, 14 + y, edge || (x === 2 && y === 2) ? 1 : 0);
+  }
+  const html = bits.map(b => b ? '<i data-on></i>' : '<i></i>').join('');
+  for (const qr of document.querySelectorAll('[data-qr]')) qr.innerHTML = html;
+}
+
+
+/* ──────────────────────────────────────────────────────────────────────────
+   The named states.
+
+   One list, two jobs: it writes `data-testid` onto the element each state is
+   drawn as, and it renders the table in `Named states`. Keeping them apart
+   would be two lists kept in step by discipline, which is the drift this
+   project keeps paying for.
+
+   `at` is a CSS selector into this page. `[data-of][data-step]` picks one
+   state out of a plate that holds several; `[data-id]` picks a plate that
+   holds one. A state with no selector was not drawn, and says why.
+   ────────────────────────────────────────────────────────────────────────── */
+const P = id => '[data-id="' + id + '"] .fit > *';
+const S = (of, step) => '[data-of="' + of + '"][data-step="' + step + '"]';
+
+const STATES = [
+  ['The door — where', [
+    ['door-where', P('door-where'), 'The address question. Self-host only; absent where the page was served.'],
+    ['door-where-unreachable', P('door-where-unreachable'), 'Nothing answered on https or http. Ships today.'],
+    ['door-where-refused', null, 'Something answered and refused the app. Ships today, unchanged, so not redrawn.'],
+    ['door-where-fixed', P('door-where-fixed'), 'A served page: the address question is absent, not skipped.'],
+  ]],
+  ['The door — who you are', [
+    ['door-who-password', S('who', 'a'), 'Self-host, password only. ["password"]'],
+    ['door-who-mail', S('who', 'b'), 'Self-host with SMTP. ["password","link","code"]'],
+    ['door-who-google', S('who', 'c'), 'And a registered Google client.'],
+    ['door-who-cloud', S('who', 'd'), 'Cloud. Identifier first, alone, so the next card can offer only what this address has.'],
+    ['door-who-proxy', S('who', 'e'), 'Proxy, legacy. One sentence and a button; no password field.'],
+    ['door-who-open', null, 'Nothing stands in front of this Firetower. No card is drawn at all.'],
+  ]],
+  ['The door — link and code', [
+    ['door-awaiting', S('await', '0'), 'Sent. The link facts, and the six cells under a rule.'],
+    ['door-awaiting-wrong', S('await', '1'), 'A wrong code, and how many tries are left.'],
+    ['door-awaiting-expired', S('await', '2'), 'Past 10 minutes.'],
+    ['door-awaiting-spent', S('await', '3'), 'Already used.'],
+    ['door-awaiting-dead', S('await', '4'), 'Five wrong codes. The challenge is destroyed, not the account locked.'],
+    ['door-awaiting-resent', S('await', '5'), 'A new one issued, and the old one invalidated.'],
+    ['mail-signin', P('mail-signin'), 'The message: the code in the subject, the link below it.'],
+    ['door-link-same', P('door-link-same'), 'Opened in the browser that asked. One deliberate action.'],
+    ['door-link-other', P('door-link-other'), 'Opened elsewhere. Cannot complete; hands back the code.'],
+    ['door-link-prefetched', null, 'A scanner got there first. Correct behaviour is that nothing is observable.'],
+  ]],
+  ['The second factor', [
+    ['factor-enrol', S('enrol', '0'), 'QR, the key in text, and a code to prove it was stored.'],
+    ['factor-enrol-wrong', S('enrol', '1'), 'Not the code this key makes — usually a clock.'],
+    ['factor-recovery-codes', S('enrol', '2'), 'Ten, shown once. Copy and download.'],
+    ['factor-enrol-done', S('enrol', '3'), 'On.'],
+    ['door-totp', P('door-totp'), 'The challenge at sign-in. No address, no expiry, nothing to resend.'],
+    ['door-totp-wrong', S('totp', '1'), 'Wrong, with tries left.'],
+    ['door-totp-locked', S('totp', '2'), 'Paused, and a recovery code still works.'],
+    ['door-recovery', S('rec', '0'), 'Redeeming one. It works once.'],
+    ['door-recovery-wrong', S('rec', '1'), 'Wrong, or already used.'],
+    ['door-recovery-last', S('rec', '2'), 'In, with one left, and the offer to re-enrol.'],
+    ['door-recovery-none', S('rec', '3'), 'Both gone. The honest dead end: a person, not an email.'],
+    ['door-stepup', P('door-stepup'), 'After a password. One journey, not a second sign-in.'],
+  ]],
+  ['Single sign-on', [
+    ['door-sso-leaving', '[data-id="door-sso-leaving"] .pair > .stage:nth-child(1) .card', 'Going.'],
+    ['door-sso-returning', '[data-id="door-sso-leaving"] .pair > .stage:nth-child(2) .card', 'Back. The existing joining stage.'],
+    ['door-sso-no-account', S('ssofail', '0'), 'The provider proved an address with no account here.'],
+    ['door-sso-domain', S('ssofail', '1'), 'The domain is not on the list.'],
+    ['door-sso-refused', S('ssofail', '2'), 'The provider refused, in its own words.'],
+    ['door-sso-joined', P('door-sso-joined'), 'An allowed domain. The account is made, and lands in the restricted session.'],
+  ]],
+  ['The browser round trip', [
+    ['door-handoff-waiting', S('hand', '0'), 'Away. The app polls; nothing to copy back.'],
+    ['door-handoff-late', S('hand', '1'), 'Still away, with how long.'],
+    ['door-handoff-returned', S('hand', '2'), 'Back, signing in.'],
+    ['door-handoff-expired', S('hand', '3'), 'Past 5 minutes. Nothing was signed in.'],
+    ['door-handoff-elsewhere', S('hand', '4'), 'The attempt was completed in another window.'],
+    ['callback-signed-in', S('hand2', '0'), "The browser's own page, rendered from Rust."],
+    ['callback-expired', S('hand2', '3'), "The server's sentence, in the server's voice."],
+    ['callback-used', S('hand2', '4'), 'Consumed on use, so a replay finds nothing.'],
+  ]],
+  ['Restricted session and verification', [
+    ['gate-restricted', P('gate-restricted'), 'Signed in, may do nothing, one step from finished.'],
+    ['gate-verify-required', P('gate-verify-required'), 'Verification required by policy.'],
+    ['app-verify-banner', P('app-verify-banner'), 'Verification not required. Amber, never ember.'],
+    ['account-email-pending', P('account-email-pending'), 'A change waiting to be proved; the old address told.'],
+  ]],
+  ['First boot and first entry', [
+    ['setup-sequence', P('setup-sequence'), 'All five self-hosted steps, walkable.'],
+    ['cloud-first-entry', P('cloud-first-entry'), 'All seven cloud steps, walkable. No wizard.'],
+    ['setup-name', P('setup-name'), 'Ships today, plus progress rules.'],
+    ['setup-email', P('setup-email'), 'The one new screen in first boot.'],
+    ['setup-done', P('setup-done'), 'Ships today.'],
+  ]],
+  ['Dead ends', [
+    ['dead-link-expired', S('dead', '0'), 'Past 10 minutes.'],
+    ['dead-link-spent', S('dead', '1'), 'Used once already.'],
+    ['dead-locked', S('dead', '2'), 'Paused. No retry offered, and two things that do work.'],
+    ['dead-no-mail', S('dead', '3'), 'No mail path, and password was the only method. The CLI is the floor.'],
+    ['dead-unbootable', null, 'Start-up refuses rather than booting into a locked door.'],
+  ]],
+  ['The panes', [
+    ['pane-signin-self', S('sign', '0'), "A self-hosted administrator's. May permit password-only."],
+    ['pane-signin-hosted', S('sign', '1'), 'A hosted tenant\u2019s. Single-factor options absent, not greyed.'],
+    ['pane-mail-empty', S('mail', '0'), 'The honest empty state. No toggle that cannot work.'],
+    ['pane-mail-set', S('mail', '1'), 'Configured in the UI. The secret can only say set or not set.'],
+    ['pane-mail-test-failed', S('mail', '2'), "The transport's own line, verbatim."],
+    ['pane-mail-env', S('mail', '3'), 'Locked by the environment, with the variable named.'],
+    ['pane-sso', S('sso', '0'), 'One client set, one not. The redirect URI to copy.'],
+    ['pane-sso-env', S('sso', '1'), 'Locked by the environment.'],
+  ]],
+  ['Invitations', [
+    ['invite-sheet', S('inv', '0'), 'Email first. The invitation expires in 7 days.'],
+    ['invite-sheet-no-mail', S('inv', '1'), "Today's sheet, warning on the way in."],
+    ['invite-sent', S('inv', '2'), 'Sent, with the link and what holding it means.'],
+    ['invite-handed-over', S('inv', '3'), "Today's handover, shown once."],
+    ['mail-invite', P('mail-invite'), 'What she receives.'],
+    ['invite-accept', S('acc', '0'), 'Opening the link proved the address.'],
+    ['invite-accept-expired', S('acc', '1'), 'A clock.'],
+    ['invite-accept-withdrawn', S('acc', '2'), 'A decision. Not the same sentence.'],
+  ]],
+  ['Account', [
+    ['account-ways-in', S('acct', '0'), 'Password, authenticator, recovery codes, sessions.'],
+    ['account-no-password', S('acct', '1'), 'An ordinary account. Nothing amber, brick or greyed.'],
+    ['account-factor-remove', S('acct', '2'), 'Removal re-challenges with the factor being removed.'],
+  ]],
+  ['Mobile', [
+    ['m-door-where', S('mdoor', '0'), '390. Says when an address is not encrypted.'],
+    ['m-door-who', S('mdoor', '1'), 'Cloud, identifier first.'],
+    ['m-door-factors', S('mdoor', '2'), 'The code leads; the link says what it will do.'],
+    ['m-code', P('m-code'), 'Six cells at phone density, 60pt.'],
+    ['m-sso-leaving', S('msso', '0'), 'Naming the browser that is about to appear.'],
+    ['m-sso-away', S('msso', '1'), 'Away, with how long, and a way back.'],
+    ['m-sso-back', S('msso', '2'), 'Returned.'],
+  ]],
+];
+
+function wireStates() {
+  const rows = [];
+  let drawn = 0, missing = 0, named = 0;
+  for (const [group, states] of STATES) {
+    rows.push('<h2>' + group + '</h2><table><thead><tr>' +
+      '<th class="m" style="width:220px">data-testid</th>' +
+      '<th style="width:110px">Drawn</th><th>What it is</th></tr></thead><tbody>');
+    for (const [id, at, what] of states) {
+      named += 1;
+      let mark;
+      if (!at) {
+        mark = '<span class="text-dim">by design, no</span>';
+      } else {
+        const el = document.querySelector(at);
+        if (el) { el.setAttribute('data-testid', id); drawn += 1; mark = '<span class="text-sage">yes</span>'; }
+        else { missing += 1; mark = '<span class="text-brick">not found</span>'; }
+      }
+      rows.push('<tr><td class="m"><b>' + id + '</b></td><td>' + mark + '</td><td class="say">' + what + '</td></tr>');
+    }
+    rows.push('</tbody></table>');
+  }
+  document.getElementById('states-table').innerHTML = rows.join('');
+  document.getElementById('states-count').textContent =
+    named + ' named · ' + drawn + ' drawn in this artifact · ' +
+    (named - drawn - missing) + ' named but deliberately not drawn, each with its reason' +
+    (missing ? ' · ' + missing + ' NOT FOUND, which is a bug in this artifact' : '');
+}
+
+/* ── Start ──────────────────────────────────────────────────────────────── */
+drawIcons();
+drawQr();
+wireStates();
+wireCooldowns();
+['await', 'totp', 'stepup', 'firstentry', 'm'].forEach(wireOtp);
+show((location.hash || '#first-entry').slice(1));
+addEventListener('resize', fit);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
+</script>
+</body>
+</html>

@@ -1,0 +1,403 @@
+<!-- ═══ Invite a person ════════════════════════════════════════════════════ -->
+<section class="view" id="invite" data-title="Invite a person" data-sub="In People, and the invited person's side">
+  <div class="lead">
+    <h1>Invite a person</h1>
+    <p>An emailed invitation replaces the temporary-password handoff — <b>on deployments that have
+    mail</b>. Where there is none, today's behaviour stays exactly as it is, and the sheet says so
+    before anybody presses anything.</p>
+    <p>Accepting the invitation proves the address, so an invited account is verified on arrival
+    and is never sent a second message asking it to prove the thing it just proved.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="invite-sheet">
+      <div class="cap"><b>The sheet</b><span class="id">invite-sheet</span>
+        <span class="why">Email first, because it is now the identity and where the invitation
+        goes. Username keeps today's warning.</span></div>
+      <div class="seq" data-seq="inv">
+        <button data-step="0" aria-pressed="true">Mail configured</button>
+        <button data-step="1" aria-pressed="false">No mail</button>
+        <button data-step="2" aria-pressed="false">Sent</button>
+        <button data-step="3" aria-pressed="false">No mail · handed over</button>
+      </div>
+      <div class="stage" data-shell="win" data-h="760"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i><b>Westlabs</b> / dan</span></div>
+        <div class="mid">
+          <div class="rail">
+            <i><i class="ic" data-i="tower" data-s="20"></i></i>
+            <i data-on><i class="ic" data-i="users" data-s="20"></i></i>
+            <i><i class="ic" data-i="sliders" data-s="20"></i></i>
+          </div>
+          <div class="sheet" style="position:relative">
+            <div class="scroll"><div class="pg">
+              <div class="pg-head"><div><h1>People</h1></div>
+                <div class="acts"><button class="btn primary"><i class="ic" data-i="userplus" data-s="14"></i>Invite a person</button></div></div>
+              <div class="lrows" style="margin-top:26px">
+                <div class="r"><span class="face">DR</span>
+                  <span class="tx"><b>dan</b><s>dan@westlabs.com</s></span>
+                  <span class="said">you</span>
+                  <button class="lvl">Administrator<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                <div class="r"><span class="face">AN</span>
+                  <span class="tx"><b>ana</b><s>ana@westlabs.com</s></span>
+                  <span class="ttag">Invited</span>
+                  <button class="lvl">Member<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                <div class="r"><span class="face">JO</span>
+                  <span class="tx"><b>jo</b><s>jo@westlabs.com</s></span>
+                  <span class="ttag">No password</span>
+                  <button class="lvl">Member<i class="ic" data-i="chev" data-s="12"></i></button></div>
+              </div>
+            </div></div>
+
+            <div class="sheetover">
+              <div class="dlgwrap">
+                <div data-of="inv" data-step="0">
+                  <div class="sh">
+                    <div class="sh-head"><span class="minw0 grow">
+                      <span class="block text-ui text-bone">Invite a person</span>
+                      <span class="block text-micro text-mute">They choose their own password when they accept.</span>
+                    </span><button class="gbtn" aria-label="Close"><i class="ic" data-i="x" data-s="16"></i></button></div>
+                    <div class="dbody">
+                      <div class="form">
+                        <div class="fld"><label>Email</label>
+                          <span class="hint">Where the invitation goes. One address, one account.</span>
+                          <span class="box"><input placeholder="ana@westlabs.com" spellcheck="false"></span></div>
+                        <div class="fld"><label>Username</label>
+                          <span class="hint">What they sign in with. It cannot be changed later.</span>
+                          <span class="box mono"><input placeholder="ana" spellcheck="false"></span></div>
+                        <div class="fld"><label>Role</label>
+                          <span class="seg" style="align-self:flex-start" role="group" aria-label="Role">
+                            <button aria-pressed="true">Member</button>
+                            <button aria-pressed="false">Administrator</button>
+                          </span>
+                          <span class="hint">Can see everything shared with them and start work.</span></div>
+                      </div>
+                    </div>
+                    <div class="sh-foot"><span class="where">The invitation expires in 7 days.</span>
+                      <button class="btn quiet">Cancel</button>
+                      <button class="btn primary">Send invitation</button></div>
+                  </div>
+                </div>
+
+                <div data-of="inv" data-step="1" hidden>
+                  <div class="sh">
+                    <div class="sh-head"><span class="minw0 grow">
+                      <span class="block text-ui text-bone">Add a person</span>
+                      <span class="block text-micro text-mute">The server makes them a password and shows it to you once.</span>
+                    </span><button class="gbtn" aria-label="Close"><i class="ic" data-i="x" data-s="16"></i></button></div>
+                    <div class="dbody">
+                      <div class="form">
+                        <div class="whereto" style="margin-top:0"><span class="g"><i class="ic" data-i="info" data-s="16"></i></span>
+                          <p><b>This Firetower cannot send email</b>, so there is no invitation to
+                          send. You will be given a password to hand over yourself.</p></div>
+                        <div class="fld"><label>Username</label>
+                          <span class="hint">What they sign in with. It cannot be changed later.</span>
+                          <span class="box mono"><input placeholder="ana" spellcheck="false"></span></div>
+                        <div class="fld"><label>Email</label>
+                          <span class="hint">Where we will write to them, once mail is set up.</span>
+                          <span class="box"><input placeholder="ana@westlabs.com" spellcheck="false"></span></div>
+                        <div class="fld"><label>Role</label>
+                          <span class="seg" style="align-self:flex-start" role="group" aria-label="Role">
+                            <button aria-pressed="true">Member</button>
+                            <button aria-pressed="false">Administrator</button>
+                          </span>
+                          <span class="hint">Can see everything shared with them and start work.</span></div>
+                      </div>
+                    </div>
+                    <div class="sh-foot"><button class="btn quiet ml-auto">Cancel</button>
+                      <button class="btn primary">Add</button></div>
+                  </div>
+                </div>
+
+                <div data-of="inv" data-step="2" hidden>
+                  <div class="sh">
+                    <div class="sh-head"><span class="minw0 grow">
+                      <span class="block text-ui text-bone">ana is invited</span>
+                      <span class="block text-micro text-mute">Sent to ana@westlabs.com.</span>
+                    </span><button class="gbtn" aria-label="Close"><i class="ic" data-i="x" data-s="16"></i></button></div>
+                    <div class="dbody">
+                      <div class="form">
+                        <div class="fsheet" style="margin-top:0">
+                          <div class="row"><dt>Expires</dt><dd>6 December, 14:40</dd></div>
+                          <div class="row"><dt>Role on arrival</dt><dd>Member</dd></div>
+                          <div class="row"><dt>Until she accepts</dt><dd>The account cannot sign in.</dd></div>
+                        </div>
+                        <div class="fld"><label>If the message does not arrive</label>
+                          <span class="hint">Anyone holding this link can take the account. Send it
+                          to her and to nobody else.</span>
+                          <span class="box tight flex items-center gap-3">
+                            <span class="grow font-mono text-meta text-dim truncate">https://ft-e1.tail9c2b.ts.net/join/4f2k9qmd7xwn3tbq</span>
+                            <button class="btn quiet"><i class="ic" data-i="clipboard" data-s="14"></i>Copy</button></span></div>
+                      </div>
+                    </div>
+                    <div class="sh-foot"><button class="btn plain">Send it again</button>
+                      <button class="btn primary ml-auto">Done</button></div>
+                  </div>
+                </div>
+
+                <div data-of="inv" data-step="3" hidden>
+                  <div class="sh">
+                    <div class="sh-head"><span class="minw0 grow">
+                      <span class="block text-ui text-bone">ana is in</span>
+                      <span class="block text-micro text-mute">This password is shown once. The server keeps no readable copy.</span>
+                    </span><button class="gbtn" aria-label="Close"><i class="ic" data-i="x" data-s="16"></i></button></div>
+                    <div class="dbody">
+                      <div class="form">
+                        <div class="fld"><label>Temporary password</label>
+                          <span class="box tight flex items-center gap-3">
+                            <span class="grow font-mono text-text">••••••••••••••••</span>
+                            <button class="gbtn" aria-label="Show it"><i class="ic" data-i="info" data-s="14"></i></button>
+                            <button class="gbtn" aria-label="Copy the password"><i class="ic" data-i="clipboard" data-s="14"></i></button></span>
+                          <span class="hint">She is asked to change it the first time she signs in.</span></div>
+                        <div class="fld"><label>Send her this</label>
+                          <span class="box tight mono" style="align-items:flex-start">
+                            <span class="pre-wrap text-meta text-text">Hi ana, you have an account on Firetower.
+
+Sign in at https://ft-e1.tail9c2b.ts.net
+Username: ana
+Password: ••••••••••••••••  (you will be asked to change it)</span></span>
+                          <span class="hint">The password is hidden here and copied in full.</span></div>
+                      </div>
+                    </div>
+                    <div class="sh-foot"><button class="btn plain">Copy instructions with password</button>
+                      <button class="btn primary ml-auto">Done</button></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div></div></div>
+      <p class="after"><b>Two sheets, two different products, one pane.</b> With mail the sheet is
+      <i>Invite a person</i> and nothing is shown once; without it the sheet is today's <i>Add a
+      person</i>, warning on the way in that nothing can be sent. The warning is at the top of the
+      form rather than beside the button, because it changes what the form <i>is</i> and somebody
+      who reads it after typing three fields has read it too late.</p>
+      <p class="after"><b><i>Copy the link</i> carries its own warning and the warning survives
+      the edit.</b> A link that takes an account is a bearer credential; a reader who does not know
+      that will paste it into a channel. <i>Anyone holding this link can take the account</i> is
+      twelve words and it is the twelve that matter.</p>
+      <p class="after"><b>Two row tags are new, and both are facts rather than warnings</b> — so
+      they take <code>Badge</code>'s neutral tone, which is what almost every tag in this product
+      already is. <i>Invited</i> means a person who has not accepted yet. <i>No password</i> means
+      an account that signs in by SSO or by link, which is an ordinary account and not a broken
+      one.</p>
+    </div>
+
+    <div class="plate" data-poses="1280 951 669" data-id="mail-invite">
+      <div class="cap"><b>What she receives</b><span class="id">mail-invite</span></div>
+      <div class="stage" data-shell="flow"><div class="fit"><div class="mail flow">
+        <div class="head">
+          <div class="subj">Dan Reeve added you to Westlabs on Firetower</div>
+          <div class="from"><b>Westlabs Firetower</b> &lt;no-reply@westlabs.com&gt; · to ana@westlabs.com</div>
+        </div>
+        <div class="letter">
+          <p>Dan Reeve has given you an account on Westlabs, where your team runs its coding agents.</p>
+          <span class="act">Accept the invitation</span>
+          <p class="fine">The link expires on 6 December. You will choose your own password.</p>
+          <p class="fine">If you were not expecting this, ignore it. Nothing happens until the link
+          is opened.</p>
+        </div>
+      </div></div></div>
+      <p class="after"><b>One sentence of context, because the recipient may never have heard of
+      Firetower.</b> The old handoff note was pasted by a colleague who could explain it; an
+      automated message has nobody standing next to it, so <i>where your team runs its coding
+      agents</i> earns its place where <i>you have an account on Firetower</i> would not.</p>
+    </div>
+
+    <div class="plate" data-id="invite-accept">
+      <div class="cap"><b>What the link lands on</b><span class="id">invite-accept</span>
+        <span class="why">Accepting proves the address, so there is no verification step after
+        this one.</span></div>
+      <div class="seq" data-seq="acc">
+        <button data-step="0" aria-pressed="true">Accept</button>
+        <button data-step="1" aria-pressed="false">Expired</button>
+        <button data-step="2" aria-pressed="false">Withdrawn</button>
+      </div>
+      <div class="stage" data-shell="tab" data-h="560"><div class="fit"><div class="tab">
+        <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>ft-e1.tail9c2b.ts.net/join</span></div>
+        <div class="mid">
+          <div class="first" data-of="acc" data-step="0"><div class="card">
+            <div class="found">
+              <span class="server-mark grid place-center" style="width:36px;height:36px" data-reach="live">WE</span>
+              <span class="tx"><b>Westlabs</b><s>ana@westlabs.com · member</s></span>
+            </div>
+            <h1 class="mt-6">Choose a password</h1>
+            <p>Opening this link proved your address. One more thing and you are in.</p>
+            <label class="in"><i class="ic" data-i="lock" data-s="16"></i>
+              <input type="password" placeholder="New password" aria-label="New password"></label>
+            <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+              <input type="password" placeholder="New password, again" aria-label="New password, again"></label>
+            <button class="btn primary go">Join Westlabs</button>
+            <p class="alt">Not ana? <span class="text-bone">Tell Dan Reeve</span></p>
+          </div></div>
+
+          <div class="first" data-of="acc" data-step="1" hidden><div class="card">
+            <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+            <h1>That invitation has expired</h1>
+            <p>Invitations last 7 days. No account was made.</p>
+            <div class="bad"><b>Ask Dan Reeve to send another</b>
+              <span class="block">Nothing on this page can issue one, and nothing was lost.</span></div>
+          </div></div>
+
+          <div class="first" data-of="acc" data-step="2" hidden><div class="card">
+            <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+            <h1>That invitation was withdrawn</h1>
+            <p>An administrator at Westlabs cancelled it. No account was made.</p>
+            <div class="bad"><b>Ask Dan Reeve whether that was meant</b></div>
+          </div></div>
+        </div>
+      </div></div></div>
+      <p class="after"><b>Expired and withdrawn are two sentences, not one.</b> A reader who is told
+      only <i>that did not work</i> chases the wrong person: one of these is a clock and the other
+      is a decision. The acceptance criteria say the same thing, which is why they are separate
+      states here.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ Account ════════════════════════════════════════════════════════════ -->
+<section class="view" id="account" data-title="Account" data-sub="Your methods, your sessions">
+  <div class="lead">
+    <h1>Your way in</h1>
+    <p>Group C was cut. What survives it is the one screen the security review made
+    required — <b>the second factor</b> — with the useful half of <i>my sessions</i> folded into
+    it, because removing a factor has to re-challenge and the sessions list is what makes
+    <i>Sign out everywhere</i> mean something.</p>
+    <p><b>No password is a normal state.</b> An account that signs in by SSO or by link has no
+    password the way a file has no extension. Nothing here draws it as missing, broken or
+    outstanding.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="account-ways-in">
+      <div class="cap"><b>Account</b><span class="id">account-ways-in</span>
+        <span class="why">Two people: one with a password and an authenticator, one with neither a
+        password nor anything wrong.</span></div>
+      <div class="seq" data-seq="acct">
+        <button data-step="0" aria-pressed="true">Password and authenticator</button>
+        <button data-step="1" aria-pressed="false">No password</button>
+        <button data-step="2" aria-pressed="false">Removing a factor</button>
+      </div>
+      <div class="stage" data-shell="win" data-h="880"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i><b>Westlabs</b> / dan</span></div>
+        <div class="mid">
+          <div class="rail">
+            <i data-on><i class="ic" data-i="tower" data-s="20"></i></i>
+            <i><i class="ic" data-i="users" data-s="20"></i></i>
+            <i><i class="ic" data-i="sliders" data-s="20"></i></i>
+          </div>
+          <div class="sheet" style="position:relative"><div class="scroll"><div class="pg" style="max-width:640px">
+            <div class="pg-head" style="align-items:flex-start">
+              <div class="flex items-center gap-3 minw0">
+                <span class="face2" data-of="acct" data-step="0">DR</span>
+                <span class="face2" data-of="acct" data-step="1" hidden>JO</span>
+                <span class="face2" data-of="acct" data-step="2" hidden>DR</span>
+                <div class="minw0">
+                  <h1 data-of="acct" data-step="0">dan</h1>
+                  <h1 data-of="acct" data-step="1" hidden>jo</h1>
+                  <h1 data-of="acct" data-step="2" hidden>dan</h1>
+                  <p class="sub">member at <span class="font-medium text-bone">Westlabs</span></p>
+                </div>
+              </div>
+            </div>
+
+            <section class="lsec"><h2>How you sign in</h2>
+              <div class="lrows">
+                <div class="r"><span class="g"><i class="ic" data-i="lock" data-s="18"></i></span>
+                  <span class="tx" data-of="acct" data-step="0"><b>Password</b><s>Changed 12 November.</s></span>
+                  <span class="tx" data-of="acct" data-step="1" hidden><b>Password</b><s>You don&rsquo;t have one. Set one if you want to sign in without Google.</s></span>
+                  <span class="tx" data-of="acct" data-step="2" hidden><b>Password</b><s>Changed 12 November.</s></span>
+                  <button class="lvl" data-of="acct" data-step="0">Change<i class="ic" data-i="chev" data-s="12"></i></button>
+                  <button class="lvl" data-of="acct" data-step="1" hidden>Set one<i class="ic" data-i="chev" data-s="12"></i></button>
+                  <button class="lvl" data-of="acct" data-step="2" hidden>Change<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                <div class="r" data-of="acct" data-step="1" hidden><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
+                  <span class="tx"><b>Google</b><s>jo@westlabs.com, linked 3 November.</s></span>
+                  <button class="btn quiet hov">Unlink</button></div>
+                <div class="r"><span class="g"><i class="ic" data-i="at" data-s="18"></i></span>
+                  <span class="tx"><b>Sign-in links and codes</b><s>Sent to dan@westlabs.com, which is verified.</s></span>
+                  <span class="ttag">On</span></div>
+              </div>
+            </section>
+
+            <section class="lsec"><h2>Second factor</h2>
+              <p class="note">Westlabs asks for two. An authenticator app is the kind available
+              today.</p>
+              <div class="lrows">
+                <div class="r"><span class="g"><i class="ic" data-i="phone" data-s="18"></i></span>
+                  <span class="tx"><b>Authenticator app</b><s>Added 12 November, used 4 minutes ago.</s></span>
+                  <button class="btn quiet hov" data-of="acct" data-step="0">Remove</button>
+                  <button class="btn quiet hov" data-of="acct" data-step="2" hidden>Remove</button>
+                  <span class="ttag" data-of="acct" data-step="1" hidden>Not set up</span></div>
+                <div class="r"><span class="g"><i class="ic" data-i="key" data-s="18"></i></span>
+                  <span class="tx"><b>Recovery codes</b><s>7 of 10 left.</s></span>
+                  <button class="btn quiet hov">Make ten new ones</button></div>
+              </div>
+              <p class="note" style="margin-top:12px">Making new codes retires the old ones at once,
+              and the new ten are shown once.</p>
+            </section>
+
+            <section class="lsec"><h2>Where you are signed in<span class="n">3</span></h2>
+              <div class="lrows">
+                <div class="r"><span class="g"><i class="ic" data-i="tower" data-s="18"></i></span>
+                  <span class="tx"><b>This window</b><s>macOS · Westlabs office</s></span>
+                  <span class="said">now</span></div>
+                <div class="r"><span class="g"><i class="ic" data-i="external" data-s="18"></i></span>
+                  <span class="tx"><b>Chrome on macOS</b><s>Westlabs office</s></span>
+                  <button class="btn quiet hov">Sign out</button></div>
+                <div class="r"><span class="g"><i class="ic" data-i="phone" data-s="18"></i></span>
+                  <span class="tx"><b>iPhone</b><s>Last seen yesterday</s></span>
+                  <button class="btn quiet hov">Sign out</button></div>
+              </div>
+              <div class="card1 flex items-center gap-3 wrap">
+                <button class="btn plain">Sign out everywhere else</button>
+                <span class="aside1">Ends every session but this one. Your authenticator is untouched.</span>
+              </div>
+            </section>
+          </div></div>
+
+          <div data-of="acct" data-step="2" hidden>
+            <div class="sheetover">
+              <div class="dlgwrap"><div class="dlg">
+                <h2>Remove your authenticator?</h2>
+                <div class="say">
+                  <p>Westlabs asks for two factors, so you will be asked to set up a new one the
+                  next time you sign in.</p>
+                  <p style="margin-top:10px">Confirm with a code from the authenticator you are
+                  about to remove.</p>
+                </div>
+                <div class="otp" data-split style="margin-top:18px">
+                  <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+                  <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+                  <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+                  <i class="br"></i>
+                  <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+                  <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+                  <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+                </div>
+                <div class="flex items-center gap-2" style="margin-top:20px">
+                  <button class="btn quiet ml-auto">Cancel</button>
+                  <button class="btn harm">Remove it</button>
+                </div>
+              </div></div>
+            </div>
+          </div>
+          </div>
+        </div>
+      </div></div></div>
+      <p class="after"><b>Removing a factor re-challenges rather than confirming.</b> A
+      <i>Remove?</i> with a yes on it protects nothing: the person who should not be removing it is
+      sitting at an unlocked machine, and they can press yes. A code from the thing being removed
+      is the only question that distinguishes them, and it is the same question the door asks — so
+      the dialog carries the door's six cells rather than a second kind of challenge.</p>
+      <p class="after"><b>Nothing in jo&rsquo;s drawing is amber, brick or greyed.</b> <i>You don&rsquo;t
+      have one</i> is stated as a fact with the one thing it changes — <i>set one if you want to
+      sign in without Google</i> — and the row's control reads <i>Set one</i> rather than
+      <i>Change</i>. An account with no password is not an account missing a password.</p>
+      <p class="after"><b>Shaped for a second kind of factor.</b> <i>Second factor</i> is a
+      section with a list in it and a sentence naming what kinds exist today, not a row called
+      <i>Authenticator app</i>. A security key joins the list without the heading moving.</p>
+    </div>
+  </div>
+</section>

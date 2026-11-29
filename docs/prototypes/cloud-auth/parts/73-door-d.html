@@ -1,0 +1,257 @@
+<!-- ═══ Single sign-on ═════════════════════════════════════════════════════ -->
+<section class="view" id="sso" data-title="Single sign-on" data-sub="Leaving, returning, and three refusals">
+  <div class="lead">
+    <h1>Single sign-on</h1>
+    <p>In a browser tab this is two redirects and a moment. The screens worth drawing are the three
+    refusals, because each one has a different remedy and a door that guesses sends somebody to
+    check the wrong thing — which is the argument <code>Connect.tsx</code>'s <code>Refused</code>
+    already makes for a server that answers and will not talk.</p>
+    <p>The round trip on a <b>native</b> client is its own view: <i>The browser round trip</i>.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="door-sso-leaving">
+      <div class="cap"><b>Leaving, and coming back</b><span class="id">door-sso-leaving</span>
+        <span class="why">Typing dots, not a spinner — a question being asked of a machine is what
+        this product already draws that way.</span></div>
+      <div class="pair">
+        <div class="stage" data-shell="tab" data-h="420"><div class="fit"><div class="tab">
+          <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud</span></div>
+          <div class="mid"><div class="first"><div class="card">
+            <span class="mk"><i class="ic" data-i="google" data-s="24"></i></span>
+            <h1>Taking you to Google…</h1>
+            <div class="found">
+              <span class="typing none"><i></i><i></i><i></i></span>
+              <span class="tx"><b>accounts.google.com</b><s>asking Google who you are</s></span>
+            </div>
+          </div></div></div>
+        </div></div></div>
+        <div class="stage" data-shell="tab" data-h="420"><div class="fit"><div class="tab">
+          <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud</span></div>
+          <div class="mid"><div class="first"><div class="card">
+            <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
+            <h1>Signing you in…</h1>
+            <p>One moment.</p>
+          </div></div></div>
+        </div></div></div>
+      </div>
+      <p class="after">Both states already exist in <code>Connect.tsx</code> —
+      <code>reaching</code> and <code>joining</code> — and the second one is there because it was
+      once reachable and drew nothing. <b>A stage that can be reached must draw.</b></p>
+    </div>
+
+    <div class="plate" data-id="door-sso-refused">
+      <div class="cap"><b>Three refusals</b><span class="id">door-sso-refused</span>
+        <span class="why">Different causes, different remedies, and the door does not guess which.</span></div>
+      <div class="seq" data-seq="ssofail">
+        <button data-step="0" aria-pressed="true">No account here</button>
+        <button data-step="1" aria-pressed="false">Domain not allowed</button>
+        <button data-step="2" aria-pressed="false">Google refused</button>
+      </div>
+      <div class="stage" data-shell="tab"><div class="fit"><div class="tab">
+        <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud</span></div>
+        <div class="mid"><div class="first"><div class="card">
+
+          <div data-of="ssofail" data-step="0">
+            <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+            <h1>No account for that address</h1>
+            <div class="bad">
+              <b>dan@westlabs.com has no account on Westlabs</b>
+              <span class="block">Signing in with Google does not make one. Ask an administrator
+              at Westlabs to invite this address.</span>
+            </div>
+            <button class="btn primary go">Try a different address</button>
+          </div>
+
+          <div data-of="ssofail" data-step="1" hidden>
+            <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+            <h1>That address cannot sign in here</h1>
+            <div class="bad">
+              <b>Westlabs accepts Google sign-in from westlabs.com and westlabs.dev</b>
+              <span class="block">dan@gmail.com is neither. Use your work address, or sign in with
+              a password.</span>
+            </div>
+            <div class="flex gap-2" style="margin-top:20px">
+              <button class="btn plain grow justify-center">Use a password</button>
+              <button class="btn primary grow justify-center">Try a different address</button>
+            </div>
+          </div>
+
+          <div data-of="ssofail" data-step="2" hidden>
+            <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+            <h1>Google did not complete the sign-in</h1>
+            <div class="bad">
+              <b>Its reason, as Google gave it</b>
+              <span class="block font-mono text-micro text-mute" style="margin-top:6px">access_denied
+              — the user denied the request</span>
+            </div>
+            <div class="flex gap-2" style="margin-top:20px">
+              <button class="btn plain grow justify-center">Use a password</button>
+              <button class="btn primary grow justify-center">Try Google again</button>
+            </div>
+          </div>
+
+        </div></div></div>
+      </div></div></div>
+      <p class="after"><b>The provider's own words, not ours.</b>
+      <code>api/connectors.rs:248</code> already argues this for the git-host callback: <i>the
+      server's own words, which say more than ours would — a declined consent screen and an expired
+      code are different things.</i> The same rule here, and the same shape: our sentence names what
+      happened, the mono line carries theirs.</p>
+      <p class="after"><b>No account here</b> names the address because the provider has already
+      proved it belongs to whoever is reading. That is not the enumeration oracle the door has to
+      avoid: the unauthenticated half of the door — asking for a link, asking for a code — answers
+      identically whether or not an address is known, in body and in timing.</p>
+    </div>
+
+    <div class="plate" data-poses="1280 951 669" data-id="door-sso-joined">
+      <div class="cap"><b>Joining by SSO, where the domain is allowed</b><span class="id">door-sso-joined</span>
+        <span class="why">The account is made on the spot, with the role the policy sets for a
+        domain join. Its address is verified by the provider, so no verification mail is sent.</span></div>
+      <div class="stage" data-shell="tab" data-h="460"><div class="fit"><div class="tab">
+        <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud</span></div>
+        <div class="mid"><div class="first"><div class="card">
+          <span class="mk"><i class="ic" data-i="shield" data-s="24"></i></span>
+          <h1>One step left</h1>
+          <p>You&rsquo;re in as <span class="text-bone">ana</span>, a member of Westlabs. Westlabs needs
+          a second factor before anything here opens.</p>
+          <button class="btn primary go">Add an authenticator</button>
+          <p class="alt">Sign out</p>
+        </div></div></div>
+      </div></div></div>
+      <p class="after"><b>A match is on <code>(provider, subject)</code> and never on the address
+      alone.</b> Email addresses are reassigned inside companies; an identity provider's
+      <code>sub</code> is not. Matching on the address is how a departing employee's replacement
+      inherits their account.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ The browser round trip ═════════════════════════════════════════════ -->
+<section class="view" id="handoff" data-title="The browser round trip" data-sub="A new screen, on two native surfaces">
+  <div class="lead">
+    <h1>The browser round trip</h1>
+    <p>A desktop app and a phone cannot run an OAuth consent screen inside themselves. They have to
+    send somebody out to a browser, get them through Google, and bring them back —
+    and today neither can: <code>Connect.tsx:483</code> renders <i>the app cannot do it yet</i> and
+    the phone has nothing at all. <b>That is a dead end on both native surfaces, and SSO is exactly
+    the flow that needs it.</b></p>
+    <p>The return leg already has prior art in this product. <code>api/connectors.rs:232</code> is a
+    gate-exempt browser callback that renders an HTML page from Rust, saying the thing is connected
+    and the tab can be closed. The same page, one sentence different.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="door-handoff">
+      <div class="cap"><b>Away, and back</b><span class="id">door-handoff</span>
+        <span class="why">What the app shows while the person is elsewhere, and what the browser
+        shows when it is done.</span></div>
+      <div class="seq" data-seq="hand">
+        <button data-step="0" aria-pressed="true">Waiting</button>
+        <button data-step="1" aria-pressed="false">Still waiting</button>
+        <button data-step="2" aria-pressed="false">Back, signing in</button>
+        <button data-step="3" aria-pressed="false">Expired</button>
+        <button data-step="4" aria-pressed="false">Finished elsewhere</button>
+      </div>
+      <div class="pair">
+        <div class="stage" data-shell="win" data-h="520"><div class="fit"><div class="win">
+          <div class="title drag"><span class="lights"><i></i><i></i><i></i></span></div>
+          <div class="mid"><div class="sheet"><div class="first"><div class="card">
+
+            <div data-of="hand" data-step="0">
+              <span class="mk"><i class="ic" data-i="external" data-s="24"></i></span>
+              <h1>Finish in your browser</h1>
+              <p>A browser window is open at Google. Come back here when it is done.</p>
+              <div class="found">
+                <span class="typing none"><i></i><i></i><i></i></span>
+                <span class="tx"><b>Waiting for Google</b><s>This window signs in on its own</s></span>
+              </div>
+              <button class="btn plain go">Open the browser again</button>
+              <p class="alt">Cancel</p>
+            </div>
+
+            <div data-of="hand" data-step="1" hidden>
+              <span class="mk"><i class="ic" data-i="external" data-s="24"></i></span>
+              <h1>Finish in your browser</h1>
+              <p>A browser window is open at Google. Come back here when it is done.</p>
+              <div class="found">
+                <span class="typing none"><i></i><i></i><i></i></span>
+                <span class="tx"><b>Waiting for Google</b><s>Nothing back yet · 2 minutes</s></span>
+              </div>
+              <button class="btn plain go">Open the browser again</button>
+              <p class="alt">Cancel, and <span class="text-bone">use a password instead</span></p>
+            </div>
+
+            <div data-of="hand" data-step="2" hidden>
+              <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
+              <h1>Signing you in…</h1>
+              <p>One moment.</p>
+            </div>
+
+            <div data-of="hand" data-step="3" hidden>
+              <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+              <h1>That sign-in expired</h1>
+              <p>Sign-in attempts last 5 minutes. Nothing was signed in.</p>
+              <div class="flex gap-2" style="margin-top:20px">
+                <button class="btn plain grow justify-center">Use a password</button>
+                <button class="btn primary grow justify-center">Try Google again</button>
+              </div>
+            </div>
+
+            <div data-of="hand" data-step="4" hidden>
+              <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+              <h1>Finished somewhere else</h1>
+              <p>This attempt was completed in another window, so nothing was signed in here.</p>
+              <button class="btn primary go">Try Google again</button>
+              <p class="alt">An attempt belongs to the window that started it. One is used once.</p>
+            </div>
+
+          </div></div></div></div>
+        </div></div></div>
+
+        <div class="stage" data-shell="flow"><div class="fit"><div class="flow">
+          <div data-of="hand2" data-step="0">
+            <div class="callback"><main><h1>Signed in</h1>
+              <p>You can close this tab and go back to Firetower.</p></main></div>
+          </div>
+          <div data-of="hand2" data-step="1" hidden>
+            <div class="callback"><main><h1>Signed in</h1>
+              <p>You can close this tab and go back to Firetower.</p></main></div>
+          </div>
+          <div data-of="hand2" data-step="2" hidden>
+            <div class="callback"><main><h1>Signed in</h1>
+              <p>You can close this tab and go back to Firetower.</p></main></div>
+          </div>
+          <div data-of="hand2" data-step="3" hidden>
+            <div class="callback"><main><h1>Not signed in</h1>
+              <p>that authorization has expired, or this Firetower restarted during it</p></main></div>
+          </div>
+          <div data-of="hand2" data-step="4" hidden>
+            <div class="callback"><main><h1>Not signed in</h1>
+              <p>that authorization has already been used</p></main></div>
+          </div>
+          <p class="after"><b>The browser's own page</b>, rendered from Rust at
+          <code>api/connectors.rs:491</code> with its own eight lines of CSS — and so drawn here at
+          those literal values rather than at the client's. Its failure sentences are the server's,
+          in the server's voice, which is the existing rule for this page.</p>
+          <p class="after"><b>It is light in both themes</b>, because nothing on the server knows
+          which one the client is in. That is true today for the git-host callback and it will be
+          true for this one. Worth a decision rather than a surprise: either it stays deliberately
+          plain, or the redirect carries the theme — and the first is the cheaper answer for a page
+          somebody reads for four seconds.</p>
+        </div></div></div>
+      </div>
+      <p class="after"><b>Three facts this screen has to carry, and does.</b> The app learns the
+      answer by polling the attempt it started, so the person does not have to copy anything back
+      — <i>this window signs in on its own</i> is the sentence that stops them looking for a field.
+      <i>Open the browser again</i> is the one control that recovers the commonest real failure, a
+      browser window lost behind the app. And <i>Cancel</i> leaves nothing behind: the pending row
+      is consumed or expires, which is what makes abandoning it safe.</p>
+      <p class="after"><b>Finished somewhere else</b> is the case that actually happens and reads
+      as a bug if it is not named. Someone presses the button twice, or forwards the browser URL to
+      a laptop; the first attempt completes, the second finds its row gone.
+      <code>connector_pending</code> is already <code>DELETE … RETURNING</code> — consumed on use —
+      so the server's answer exists and the client only has to say it.</p>
+    </div>
+  </div>
+</section>

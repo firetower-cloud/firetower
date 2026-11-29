@@ -1,0 +1,451 @@
+<!-- ═══ Sign-in pane ═══════════════════════════════════════════════════════ -->
+<section class="view" id="signin" data-title="Sign-in" data-sub="A new Organisation pane, drawn twice">
+  <div class="lead">
+    <h1>Sign-in</h1>
+    <p>Policy is the administrator's and plumbing is the operator's. This pane is all policy:
+    which methods are permitted, whether an address must be proved, how many factors, who may join
+    by SSO, and how long a session lasts. It is database-backed and present on <b>both</b>
+    deployment shapes.</p>
+    <p>The two drawings differ in what is <b>absent</b>, never in what is greyed. The repo's
+    convention, argued at <code>organisation.ts:742</code>: <i>a disabled pane invites a support
+    question; an absent one does not.</i></p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="pane-signin">
+      <div class="cap"><b>The pane, on both shapes</b><span class="id">pane-signin</span>
+        <span class="why">Switch the deployment. Watch the panel on the left lose a row and the
+        factor control lose an option.</span></div>
+      <div class="seq" data-seq="sign">
+        <button data-step="0" aria-pressed="true">Self-hosted administrator</button>
+        <button data-step="1" aria-pressed="false">Hosted tenant's administrator</button>
+      </div>
+      <div class="stage" data-shell="win" data-h="900"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i><b>Westlabs</b> / dan</span></div>
+        <div class="mid">
+          <div class="rail">
+            <i><i class="ic" data-i="tower" data-s="20"></i></i>
+            <i data-on><i class="ic" data-i="users" data-s="20"></i></i>
+            <i><i class="ic" data-i="sliders" data-s="20"></i></i>
+          </div>
+          <div class="opanel">
+            <div class="ohead">Organisation</div>
+            <button class="prow"><span class="minw0 grow truncate">People</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Teams</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Directories</span></button>
+            <button class="prow" aria-current="true"><span class="minw0 grow truncate">Sign-in</span></button>
+            <button class="prow"><span class="minw0 grow truncate">Usage</span></button>
+            <button class="prow" data-of="sign" data-step="0"><span class="minw0 grow truncate">This Firetower</span></button>
+            <div class="pband" data-of="sign" data-step="1" hidden><i></i></div>
+          </div>
+          <div class="sheet"><div class="scroll"><div class="pg">
+            <div class="pg-head"><div><h1>Sign-in</h1>
+              <p class="sub">How people prove who they are on this Firetower.</p></div></div>
+
+            <section class="lsec"><h2>Ways in</h2>
+              <p class="note">A method nobody may use is absent from the sign-in screen, not greyed
+              out on it.</p>
+              <div class="lrows">
+                <div class="r"><span class="g"><i class="ic" data-i="lock" data-s="18"></i></span>
+                  <span class="tx"><b>Password</b><s>A username and a password, kept here.</s></span>
+                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                <div class="r"><span class="g"><i class="ic" data-i="mail" data-s="18"></i></span>
+                  <span class="tx"><b>Sign-in link</b><s>A link emailed to the person.</s></span>
+                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                <div class="r" data-of="sign" data-step="0"><span class="g"><i class="ic" data-i="hash" data-s="18"></i></span>
+                  <span class="tx"><b>Emailed code</b><s>Six digits, emailed.</s></span>
+                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                <div class="r"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
+                  <span class="tx"><b>Google</b><s>dan registered this client on 12 November.</s></span>
+                  <button class="lvl">Permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                <div class="r"><span class="g"><i class="ic" data-i="microsoft" data-s="18"></i></span>
+                  <span class="tx" data-of="sign" data-step="0"><b>Microsoft</b><s>No client registered. Register one in This Firetower &rarr; Single sign-on.</s></span>
+                  <span class="tx" data-of="sign" data-step="1" hidden><b>Microsoft</b></span>
+                  <span class="ttag" data-of="sign" data-step="0">Needs a client</span>
+                  <button class="lvl" data-of="sign" data-step="1" hidden>Not permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+                <div class="r" data-of="sign" data-step="0"><span class="g"><i class="ic" data-i="shield" data-s="18"></i></span>
+                  <span class="tx"><b>Trusted proxy</b><s>Identity comes from whatever sits in front of this server.</s></span>
+                  <span class="ttag">Legacy</span>
+                  <button class="lvl">Not permitted<i class="ic" data-i="chev" data-s="12"></i></button></div>
+              </div>
+            </section>
+
+            <section class="lsec"><h2>How many factors</h2>
+              <div data-of="sign" data-step="0">
+                <p class="note">One is enough on a deployment behind a VPN, where the network is
+                the real boundary.</p>
+                <div class="card1 flex items-center gap-3">
+                  <span class="seg" role="group" aria-label="Minimum factors">
+                    <button aria-pressed="true">One</button>
+                    <button aria-pressed="false">Two</button>
+                  </span>
+                  <span class="aside1">A second factor is an authenticator app. Nobody has one yet.</span>
+                </div>
+              </div>
+              <div data-of="sign" data-step="1" hidden>
+                <p class="note">Set by Firetower Cloud and cannot be lowered. You can require more,
+                not less.</p>
+                <div class="fsheet">
+                  <div class="row"><dt>Minimum factors</dt><dd>Two</dd></div>
+                  <div class="row"><dt>Second factor</dt><dd>An authenticator app (TOTP)</dd></div>
+                </div>
+              </div>
+            </section>
+
+            <section class="lsec"><h2>Email addresses</h2>
+              <div class="lrows">
+                <div class="r"><span class="g"><i class="ic" data-i="at" data-s="18"></i></span>
+                  <span class="tx"><b>Must be verified before signing in</b>
+                    <s>Somebody who has not opened their verification link cannot get in at all.</s></span>
+                  <button class="lvl" data-of="sign" data-step="0">Off<i class="ic" data-i="chev" data-s="12"></i></button>
+                  <button class="lvl" data-of="sign" data-step="1" hidden>On<i class="ic" data-i="chev" data-s="12"></i></button></div>
+              </div>
+            </section>
+
+            <section class="lsec"><h2>Who may join by single sign-on<span class="n">2</span></h2>
+              <p class="note">Anybody with an address at one of these can sign in with Google or
+              Microsoft and gets an account as a member. Everybody else needs an invitation.</p>
+              <div class="lrows">
+                <div class="r"><span class="g"><i class="ic" data-i="globe" data-s="18"></i></span>
+                  <span class="tx"><b>westlabs.com</b></span>
+                  <button class="gbtn hov" aria-label="Remove westlabs.com"><i class="ic" data-i="x" data-s="14"></i></button></div>
+                <div class="r"><span class="g"><i class="ic" data-i="globe" data-s="18"></i></span>
+                  <span class="tx"><b>westlabs.dev</b></span>
+                  <button class="gbtn hov" aria-label="Remove westlabs.dev"><i class="ic" data-i="x" data-s="14"></i></button></div>
+              </div>
+              <div class="card1 flex items-center gap-3">
+                <button class="btn plain"><i class="ic" data-i="plus" data-s="14"></i>Add a domain</button>
+                <span class="aside1">Removing one does not remove the accounts that joined with it.</span>
+              </div>
+            </section>
+
+            <section class="lsec"><h2>Sessions</h2>
+              <div class="card1 flex items-center gap-3 wrap">
+                <span class="seg" role="group" aria-label="How long a session lasts">
+                  <button aria-pressed="false">12 hours</button>
+                  <button aria-pressed="true">7 days</button>
+                  <button aria-pressed="false">30 days</button>
+                  <button aria-pressed="false">Until signed out</button>
+                </span>
+                <span class="aside1">Shortening this does not end sessions that are already open.</span>
+              </div>
+            </section>
+          </div></div></div>
+        </div>
+      </div></div></div>
+      <p class="after"><b>Three things are absent on the hosted tenant's pane rather than greyed.</b>
+      <i>This Firetower</i> leaves the panel — <code>mayOperateDeployment</code> already hides it,
+      and that is a shipped function rather than a new rule. <i>Emailed code</i> leaves the method
+      list, because in cloud it is not a sign-in method. And <i>One</i> leaves the factor control,
+      which is the whole floor mechanism in one widget: <b>there is no disabled radio to ask
+      support about.</b></p>
+      <p class="after"><b>The factor control turns into a fact sheet rather than a locked
+      segmented control</b>, which is the honest shape when the floor equals the ceiling. A
+      segmented control with one option is a control that cannot be operated; a row reading
+      <i>Minimum factors — Two</i> is the answer somebody opened the pane to get.</p>
+      <p class="after"><b>Per-row <code>.lvl</code> menus, not switches.</b> There is no toggle
+      component in this design system, and adding one to the pane that decides who can sign in
+      would make it the first screen in the product with a control nothing else has.
+      <code>.lvl</code> is what People already uses for a per-row choice, and the pill says the
+      state in a word.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ Mail pane ══════════════════════════════════════════════════════════ -->
+<section class="view" id="mailpane" data-title="Mail" data-sub="This Firetower → Mail · operator only, self-host only">
+  <div class="lead">
+    <h1>This Firetower &rarr; Mail</h1>
+    <p>Configured <b>in the UI, without restarting the container</b>, following the pattern
+    <code>api/connectors.rs:946</code> already ships: a typed row behind an admin-gated
+    <code>PUT</code>, the secret in the vault, and the row answering only
+    <code>has_secret: bool</code>.</p>
+    <p>That constraint is visible rather than worked around. <b>The password field can only ever
+    say <i>set</i> or <i>not set</i></b>, because nothing can read it back — so it is drawn as a
+    state with a <i>Replace</i> next to it rather than as a field with dots in it that somebody
+    might expect to edit.</p>
+    <p>A hosted tenant never sees this pane. We operate their mail path.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="pane-mail">
+      <div class="cap"><b>Mail</b><span class="id">pane-mail</span>
+        <span class="why">Four states: nothing configured, configured, a test that failed, and
+        values an operator set in the environment.</span></div>
+      <div class="seq" data-seq="mail">
+        <button data-step="0" aria-pressed="true">Nothing configured</button>
+        <button data-step="1" aria-pressed="false">Configured</button>
+        <button data-step="2" aria-pressed="false">Test failed</button>
+        <button data-step="3" aria-pressed="false">Set in the environment</button>
+      </div>
+      <div class="stage" data-shell="win" data-h="860"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i><b>Westlabs</b> / dan</span></div>
+        <div class="mid">
+          <div class="rail">
+            <i><i class="ic" data-i="tower" data-s="20"></i></i>
+            <i data-on><i class="ic" data-i="users" data-s="20"></i></i>
+            <i><i class="ic" data-i="sliders" data-s="20"></i></i>
+          </div>
+          <div class="sheet"><div class="scroll"><div class="pg">
+            <nav class="snav" aria-label="This Firetower">
+              <div class="sgroup"><span class="slabel">This Firetower</span>
+                <span class="sitems">
+                  <button class="sitem">Deployment</button>
+                  <button class="sitem" aria-current="page">Mail<span class="ul"></span></button>
+                  <button class="sitem">Single sign-on</button>
+                </span></div>
+            </nav>
+
+            <!-- Nothing configured -->
+            <div data-of="mail" data-step="0">
+              <div class="pg-head"><div><h1>Mail</h1>
+                <p class="sub">How this Firetower sends sign-in links, codes and invitations.</p></div></div>
+              <div class="blank">
+                <div class="in">
+                  <span class="obj plate" aria-hidden><i class="ic" data-i="mail" data-s="20"></i></span>
+                  <h2>No mail configured</h2>
+                  <p>Sign-in links, emailed codes and invitations all need a way to send. Until this
+                  is set, those methods are unavailable and an invitation falls back to a temporary
+                  password you hand over yourself.</p>
+                  <div class="acts"><button class="btn primary">Set up mail</button></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Configured -->
+            <div data-of="mail" data-step="1" hidden>
+              <div class="pg-head"><div><h1>Mail</h1>
+                <p class="sub">How this Firetower sends sign-in links, codes and invitations.</p></div>
+                <div class="acts"><button class="btn plain"><i class="ic" data-i="send" data-s="14"></i>Send a test</button></div></div>
+              <div class="form">
+                <div class="fld"><label>Server</label>
+                  <span class="hint">Host and port. Most providers want 587 with STARTTLS, or 465 with TLS.</span>
+                  <span class="box tight flex items-center gap-2">
+                    <input value="smtp.postmarkapp.com" spellcheck="false" style="flex:3">
+                    <span class="text-mute">:</span>
+                    <input value="587" spellcheck="false" style="flex:none;width:68px">
+                  </span></div>
+                <div class="fld"><label>Encryption</label>
+                  <span class="seg" style="align-self:flex-start" role="group" aria-label="Encryption">
+                    <button aria-pressed="true">STARTTLS</button>
+                    <button aria-pressed="false">TLS</button>
+                    <button aria-pressed="false">None</button>
+                  </span>
+                  <span class="hint">None sends your credentials in the clear. Only reasonable on a host you control.</span></div>
+                <div class="fld"><label>Username</label>
+                  <span class="box tight"><input value="westlabs" spellcheck="false"></span></div>
+                <div class="fld"><label>Password</label>
+                  <span class="hint">Stored in the vault and never read back. This row can only say whether there is one.</span>
+                  <span class="box tight flex items-center gap-3">
+                    <span class="grow text-text">Set</span>
+                    <button class="btn quiet">Replace</button>
+                  </span></div>
+                <div class="fld"><label>From</label>
+                  <span class="hint">The name and address people will see, and reply to.</span>
+                  <span class="box tight"><input value="Westlabs Firetower &lt;no-reply@westlabs.com&gt;" spellcheck="false"></span></div>
+                <div class="fld"><label>Public address</label>
+                  <span class="hint">Every link in every message is built from this and never from the
+                  address a request arrived on.</span>
+                  <span class="box tight"><input value="https://ft-e1.tail9c2b.ts.net" spellcheck="false"></span></div>
+                <div class="flex items-center gap-3 wrap">
+                  <button class="btn primary">Save</button>
+                  <span class="aside1">Takes effect at once. No restart.</span>
+                </div>
+              </div>
+              <section class="lsec"><h2>Test it</h2>
+                <p class="note">Sends one message to you and reports exactly what the server said.</p>
+                <div class="card1 flex items-center gap-3 wrap">
+                  <button class="btn plain"><i class="ic" data-i="send" data-s="14"></i>Send a test to dan@westlabs.com</button>
+                  <span class="aside1">Sent. Check that it arrived — a message that leaves here can
+                  still be refused further along.</span>
+                </div>
+              </section>
+            </div>
+
+            <!-- Test failed -->
+            <div data-of="mail" data-step="2" hidden>
+              <div class="pg-head"><div><h1>Mail</h1>
+                <p class="sub">How this Firetower sends sign-in links, codes and invitations.</p></div></div>
+              <section class="lsec"><h2>Test it</h2>
+                <p class="note">Sends one message to you and reports exactly what the server said.</p>
+                <div class="card1 flex items-center gap-3 wrap">
+                  <button class="btn plain"><i class="ic" data-i="send" data-s="14"></i>Send a test to dan@westlabs.com</button>
+                  <span class="aside1 text-brick">smtp.postmarkapp.com refused it.</span>
+                </div>
+                <div class="whereto"><span class="g"><i class="ic" data-i="warn" data-s="16"></i></span>
+                  <p><b>The server&rsquo;s own answer</b><br>
+                  <span class="font-mono text-meta text-dim">535 5.7.8 Error: authentication failed</span></p></div>
+                <p class="note" style="margin-top:12px">Nothing was saved as working. Sign-in links
+                and codes stay unavailable until a test gets through.</p>
+              </section>
+            </div>
+
+            <!-- Set in the environment -->
+            <div data-of="mail" data-step="3" hidden>
+              <div class="pg-head"><div><h1>Mail</h1>
+                <p class="sub">How this Firetower sends sign-in links, codes and invitations.</p></div></div>
+              <div class="whereto"><span class="g"><i class="ic" data-i="lock" data-s="16"></i></span>
+                <p><b>This deployment sets its mail path in the environment.</b> The values below are
+                what the container was started with. Change them where they are set and restart.</p></div>
+              <div class="form lockfld">
+                <div class="fld"><label>Server</label>
+                  <span class="box tight"><span class="v">smtp.postmarkapp.com:587</span>
+                    <span class="lk"><i class="ic" data-i="lock" data-s="14"></i></span></span>
+                  <span class="hint">From <span class="src">FIRETOWER_SMTP_URL</span>.</span></div>
+                <div class="fld"><label>Password</label>
+                  <span class="box tight"><span class="v">Set</span>
+                    <span class="lk"><i class="ic" data-i="lock" data-s="14"></i></span></span>
+                  <span class="hint">Inside <span class="src">FIRETOWER_SMTP_URL</span>, and not shown anywhere.</span></div>
+                <div class="fld"><label>From</label>
+                  <span class="box tight"><span class="v">Westlabs Firetower &lt;no-reply@westlabs.com&gt;</span>
+                    <span class="lk"><i class="ic" data-i="lock" data-s="14"></i></span></span>
+                  <span class="hint">From <span class="src">FIRETOWER_MAIL_FROM</span>.</span></div>
+              </div>
+              <div class="card1 flex items-center gap-3 wrap">
+                <button class="btn plain"><i class="ic" data-i="send" data-s="14"></i>Send a test to dan@westlabs.com</button>
+                <span class="aside1">Testing still works. Only editing is somewhere else.</span>
+              </div>
+            </div>
+
+          </div></div></div>
+        </div>
+      </div></div></div>
+      <p class="after"><b>The deliberate exception to absent-never-greyed, and the distinction is
+      the whole point.</b> A capability somebody may not have is <i>absent</i> — a hosted tenant
+      never sees this pane at all. A value they own but set somewhere else is <i>shown, locked, and
+      says where</i>, because they are the operator: they set it themselves, and hiding it would
+      make the pane lie about what this deployment is doing while silently discarding any edit.</p>
+      <p class="after"><b>The empty state does not offer a toggle that cannot work.</b> It says
+      what is unavailable and what happens instead — an invitation falls back to the temporary
+      password handoff, which is the fact an administrator about to add somebody actually needs.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ SSO pane ═══════════════════════════════════════════════════════════ -->
+<section class="view" id="ssopane" data-title="Single sign-on" data-sub="This Firetower → Single sign-on · operator only">
+  <div class="lead">
+    <h1>This Firetower &rarr; Single sign-on</h1>
+    <p>A self-hoster registers their own Google or Microsoft application and pastes its client id
+    here. <b>Cut to its essential fields</b> on the lead's instruction: a client id, a secret that
+    can only report whether it exists, the redirect URI to copy, and the three steps with the one
+    that catches people out in bold. The discovery addresses are not asked for —
+    <code>connectors::discover</code> already finds them, and asking for them again is three fields
+    that can only be got wrong.</p>
+    <p>Hosted tenants never see this pane. We register the applications.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="pane-sso">
+      <div class="cap"><b>Register a client</b><span class="id">pane-sso</span>
+        <span class="why">Set, not set, and set in the environment.</span></div>
+      <div class="seq" data-seq="sso">
+        <button data-step="0" aria-pressed="true">Google set, Microsoft not</button>
+        <button data-step="1" aria-pressed="false">Set in the environment</button>
+      </div>
+      <div class="stage" data-shell="win" data-h="860"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i><b>Westlabs</b> / dan</span></div>
+        <div class="mid">
+          <div class="rail">
+            <i><i class="ic" data-i="tower" data-s="20"></i></i>
+            <i data-on><i class="ic" data-i="users" data-s="20"></i></i>
+            <i><i class="ic" data-i="sliders" data-s="20"></i></i>
+          </div>
+          <div class="sheet"><div class="scroll"><div class="pg">
+            <nav class="snav" aria-label="This Firetower">
+              <div class="sgroup"><span class="slabel">This Firetower</span>
+                <span class="sitems">
+                  <button class="sitem">Deployment</button>
+                  <button class="sitem">Mail</button>
+                  <button class="sitem" aria-current="page">Single sign-on<span class="ul"></span></button>
+                </span></div>
+            </nav>
+            <div class="pg-head"><div><h1>Single sign-on</h1>
+              <p class="sub">Your own Google or Microsoft application, so people here sign in with
+              the account they already have.</p></div></div>
+
+            <section class="lsec"><h2>Redirect URI</h2>
+              <p class="note">Both providers refuse an address they have not been given. Paste this
+              one in exactly, including the scheme.</p>
+              <div class="form lockfld" style="margin-top:11px">
+                <div class="fld">
+                  <span class="box tight"><span class="v">https://ft-e1.tail9c2b.ts.net/api/v1/auth/sso/callback</span>
+                    <button class="btn quiet"><i class="ic" data-i="clipboard" data-s="14"></i>Copy</button></span>
+                  <span class="hint">Built from the public address in <b>Mail</b>, and never from the
+                  address this page was reached on.</span></div>
+              </div>
+            </section>
+
+            <div data-of="sso" data-step="0">
+              <section class="lsec"><h2>Google<span class="n">set</span></h2>
+                <div class="form" style="margin-top:11px">
+                  <div class="fld"><label>Client ID</label>
+                    <span class="box tight mono"><input value="840219773104-q2v8h6jrl3t.apps.googleusercontent.com" spellcheck="false"></span></div>
+                  <div class="fld"><label>Client secret</label>
+                    <span class="hint">In the vault, never read back.</span>
+                    <span class="box tight flex items-center gap-3">
+                      <span class="grow text-text">Set</span>
+                      <button class="btn quiet">Replace</button></span></div>
+                  <div class="flex items-center gap-3 wrap">
+                    <button class="btn primary">Save</button>
+                    <button class="btn danger">Remove</button>
+                    <span class="aside1">Removing it signs nobody out. They lose the Google button at the door.</span>
+                  </div>
+                </div>
+              </section>
+
+              <section class="lsec"><h2>Microsoft<span class="n">not set</span></h2>
+                <p class="note">Three steps, and the second is the one people miss.</p>
+                <div class="lrows">
+                  <div class="r"><span class="g text-mute">1</span><span class="tx">
+                    <b>In Entra ID, register an application and choose <span class="text-bone">Web</span> as the platform.</b></span></div>
+                  <div class="r"><span class="g text-mute">2</span><span class="tx">
+                    <b>Add the redirect URI above, exactly — <span class="text-bone">https, not http</span>, and no trailing slash.</b></span></div>
+                  <div class="r"><span class="g text-mute">3</span><span class="tx">
+                    <b>Make a client secret and paste both here.</b><s>Entra shows a secret once.</s></span></div>
+                </div>
+                <div class="form" style="margin-top:14px">
+                  <div class="fld"><label>Client ID</label>
+                    <span class="box tight mono"><input placeholder="00000000-0000-0000-0000-000000000000" spellcheck="false"></span></div>
+                  <div class="fld"><label>Client secret</label>
+                    <span class="box tight"><input type="password" placeholder="Paste it here" spellcheck="false"></span></div>
+                  <div class="flex items-center gap-3 wrap">
+                    <button class="btn primary">Save</button>
+                    <span class="aside1">Checked against Microsoft before it is stored.</span>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            <div data-of="sso" data-step="1" hidden>
+              <section class="lsec"><h2>Google<span class="n">set</span></h2>
+                <div class="whereto" style="margin-top:10px"><span class="g"><i class="ic" data-i="lock" data-s="16"></i></span>
+                  <p><b>This deployment sets its Google client in the environment.</b> Change it where
+                  it is set and restart.</p></div>
+                <div class="form lockfld">
+                  <div class="fld"><label>Client ID</label>
+                    <span class="box tight"><span class="v">840219773104-q2v8h6jrl3t.apps.googleusercontent.com</span>
+                      <span class="lk"><i class="ic" data-i="lock" data-s="14"></i></span></span>
+                    <span class="hint">From <span class="src">FIRETOWER_SSO_GOOGLE_CLIENT_ID</span>.</span></div>
+                  <div class="fld"><label>Client secret</label>
+                    <span class="box tight"><span class="v">Set</span>
+                      <span class="lk"><i class="ic" data-i="lock" data-s="14"></i></span></span>
+                    <span class="hint">From <span class="src">FIRETOWER_SSO_GOOGLE_CLIENT_SECRET</span>, and not shown anywhere.</span></div>
+                </div>
+              </section>
+            </div>
+          </div></div></div>
+        </div>
+      </div></div></div>
+      <p class="after"><b>The family resemblance is deliberate.</b>
+      <code>config/ConnectAccount.tsx</code> is the closest shipped journey — register something
+      elsewhere, bring a credential back — and the steps list uses the same
+      <code>bold()</code> treatment the git-host steps already do, for the reason that file gives:
+      <i>a step that reads as prose when the whole point is</i> do not miss this <i>has lost the
+      thing it was written for.</i></p>
+    </div>
+  </div>
+</section>
