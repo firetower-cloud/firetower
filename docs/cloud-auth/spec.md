@@ -142,10 +142,23 @@ One credential, two deliveries. A magic link and a six-digit code are the same
 `auth_challenge` row reached two ways, which is what keeps single-use
 enforcement in one place.
 
-Lifetimes and limits (confirm against the security ruling before building):
-link and code valid **10 minutes**, single use, **5** code attempts before the
-challenge is destroyed rather than locked, resend on a **60-second** cooldown,
-and issuing a new challenge invalidates the previous one for that address.
+**In cloud these are not full sign-in.** The security review restricts them
+to verifying an address or opening a **restricted preliminary session** —
+five minutes, no application credentials, no data, no PTY. A locally enrolled
+factor (§7b) must complete before anything is reachable. On self-hosted
+deployments they remain full sign-in methods, unchanged.
+
+Lifetimes and limits, as ruled:
+
+| | |
+|---|---|
+| Magic link | 256-bit random, **10 minutes**, stored hashed |
+| Email code | **8 decimal digits**, **5 minutes**, **5 guesses** per challenge, stored under a **server-keyed HMAC** so a database dump cannot be enumerated offline |
+| Resend | 1/minute and 5/hour per account, 20/hour per source address |
+| Reissue | A new challenge invalidates the previous one for that purpose |
+
+Eight digits rather than six, and HMAC rather than a plain hash, are both the
+reviewer's calls and both cheap to honour now and expensive to retrofit.
 
 **Link prefetching is a correctness problem, not a curiosity.** Mail clients
 and corporate security scanners follow links before a human does, and a naive
@@ -318,6 +331,54 @@ specification needs:
 **Demo line:** start a container with the provisioning environment set, open
 it, and land on the door signed out rather than on the setup wizard.
 
+## 7b. Capability H — second factors and recovery
+
+Added by the security review. Required for cloud; available and off by default
+on self-hosted.
+
+**TOTP.** Six digits, 30-second steps, accepting the current step and at most
+one either side. Reuse of an accepted step is **atomically rejected** for that
+account. Seeds are encrypted separately from password hashes — a dump that
+yields one must not yield the other — and enrolment is not active until one
+code proves the seed was stored correctly.
+
+**Recovery codes.** Ten single-use codes of at least 128 bits, shown exactly
+once, stored hashed. Redeeming one requires **password plus code**, not the
+code alone.
+
+**The boundary that gives the feature its value.** A password reset changes
+the password and nothing else. Possession of a mailbox never enrols,
+replaces or removes a factor on an account that already has one. Adding,
+removing or replacing a factor requires fresh strong authentication. Losing
+both password and authenticator goes to a governed process — independent
+authority, at least 24 hours' delay, notification on existing channels, an
+audit trail, and no application access during it. Not a support ticket.
+
+**Shape it for a second kind of factor.** WebAuthn with user verification is
+the reviewer's preference and may be v1 or may follow. The enrolment and
+challenge surfaces should not assume there is exactly one kind of factor.
+
+**Acceptance criteria**
+- H1. Enrolment shows a QR code and the secret as text, and is inactive until
+  a code confirms it.
+- H2. An accepted code cannot be replayed within its step, under concurrent
+  requests.
+- H3. A clock one step out still works; two steps out does not.
+- H4. Recovery codes are shown once; a second viewing is impossible, not
+  merely discouraged.
+- H5. Redeeming a recovery code requires the password too, and burns the code.
+- H6. A password reset leaves factors untouched, and the next sign-in still
+  challenges.
+- H7. Removing a factor re-challenges for strong authentication first.
+- H8. In cloud, a magic-link session can reach factor enrolment **and nothing
+  else** — no secrets, no workspaces, no PTY. Tested by calling those
+  endpoints directly with a preliminary session token, not by checking the UI.
+- H9. Self-hosted with factors off behaves exactly as today.
+
+**Demo line:** sign in to a cloud instance by magic link, land in a restricted
+session, enrol an authenticator, and watch the rest of the product become
+reachable.
+
 ## 8. Testing strategy
 
 - **Unit** — policy evaluation including the floor, challenge lifecycle,
@@ -331,10 +392,48 @@ it, and land on the door signed out rather than on the setup wizard.
   assertion, enumeration by timing, scanner prefetch, revoked-session reuse.
   These are regression tests for findings, so each one cites its finding id.
 
-## 9. Open, pending the security review
+## 9. Resolved by the security review
 
-1. Whether emailed OTP is accepted as a second factor, or TOTP enters v1.
-2. Whether the `amr`/`acr` claim is reliable enough to count SSO as two
-   factors with Google and Microsoft specifically.
-3. The broker's assertion contents, and what the instance must verify.
-4. Confirmation of the lifetimes and limits in §4.
+All four are answered. See `docs/security/platform-audit.md`, section
+*Requirements for the new authentication system*.
+
+1. **Emailed OTP is refused as a cloud second factor.** TOTP enters v1;
+   WebAuthn is preferred and follows. §7b.
+2. **SSO does not prove MFA.** Neither Google's nor Microsoft's ordinary
+   contract carries a dependable assurance signal; `amr`/`acr` availability
+   depends on account type and tenant policy. Record provider assurance for
+   diagnostics; never waive local MFA on it.
+3. **The broker is accepted**, with the handoff changed to a back-channel code
+   redemption. `architecture.md` §4.
+4. **Lifetimes and limits are ruled**, and are folded into §4 and §7b above.
+
+Further requirements from the same section, which are acceptance criteria in
+their own right and belong to whichever capability touches them:
+
+- Session: cloud **12-hour absolute, 30-minute idle**; self-hosted the same by
+  default, overridable by an administrator to 7 days and 12 hours. Background
+  polling is not activity.
+- Step-up within five minutes for revealing a secret, changing a credential,
+  factor or email, and privileged administration.
+- Passwords: at least 15 characters where single-factor, accept 64, reject
+  breached values, no composition rules. Argon2id at 64 MiB, 3 iterations,
+  1 lane.
+- Browser transport: `__Host-ft_session`, `Secure; HttpOnly; Path=/;
+  SameSite=Lax`, no `Domain`. Lax is not the CSRF defence — mutations need a
+  session-bound token and exact `Origin` validation. Native clients use
+  Authorization headers and the OS keychain. **Never localStorage.**
+- Rate limits before Argon2 runs, not after: 30 attempts/minute per source
+  address, 5 failures/15 minutes per account-and-address pair, and **no
+  anonymous unconditional account-wide lockout** — which is what today's
+  implementation does.
+- Enumeration: absent, disabled and wrong-password share a status, a body and
+  comparable hash work via a fixed dummy hash. Public send returns `202` and
+  *"If this account can receive this message, instructions have been sent."*
+- Revocation **closes live streams and PTYs**, not just future requests.
+
+## 10. Open
+
+Nothing blocking. One thing to decide at the gate: whether WebAuthn joins v1
+alongside TOTP rather than following it. The reviewer prefers it, the
+enrolment screens are shaped for it either way, and it is the difference
+between a strong story and a complete one.

@@ -175,61 +175,101 @@ or not.
 
 ---
 
-## 4. The cloud SSO broker
+## 4. The cloud SSO broker — accepted, with a changed handoff
 
-One Google OAuth application cannot enumerate a redirect URI per tenant —
-Google does not accept wildcard subdomains and the per-application redirect
-list is finite. Registering an application per tenant is not operable.
+One Google OAuth application cannot enumerate a redirect URI per tenant, and
+registering an application per tenant is not operable. A central broker at one
+fixed callback host is therefore the design, and the security review
+**accepted it** — with one substantive change to how the handoff works.
 
-So in cloud, one fixed callback host completes the IdP exchange and hands the
-tenant instance a **short-lived signed assertion**, which the instance verifies
-against the broker's public key. Self-hosters are unaffected: they point their
-instance straight at Google with their own client, and the broker is not in the
-path.
+**The assertion does not travel through the browser.** An earlier draft had the
+broker hand the instance a signed assertion by redirect. Instead:
 
-Both routes end at the same place — a verified external identity bound to a
-Firetower user — so the instance has one code path with two front ends:
+1. The tenant instance opens a **five-minute login transaction** — a 256-bit
+   nonce, browser binding, a PKCE-like redemption challenge, the expected
+   provider, its own immutable tenant and instance identity, and its registered
+   callback — and registers it at the broker with a tenant-specific credential.
+2. The broker completes the IdP exchange and returns, through the browser, a
+   **256-bit single-use opaque code** and nothing else.
+3. The instance redeems that code **back-channel, over authenticated TLS**,
+   presenting its own credential and the redemption verifier. Only then does
+   the assertion exist, and only on that channel.
 
-| | Self-hosted | Cloud |
-|---|---|---|
-| OAuth client | The customer's own, or ours | Ours, held by the broker |
-| Redirect URI | The instance's own address | The broker's fixed callback |
-| The instance verifies | The IdP's ID token | The broker's assertion |
+The browser carries a reference, never a credential. Short expiry is not
+replay protection on its own.
 
-This is under threat-model review, and the questions put to the reviewer are
-the ones that decide whether it is safe: assertion replay, **audience
-confusion** — an assertion minted for tenant A being accepted by tenant B —
-key rotation, blast radius if the broker is compromised, and open redirect in
-the handoff. The design is not settled until that comes back, and it is listed
-as an assumption rather than a decision.
+**The assertion binds** a dedicated type (`ft-sso-login+jwt`) and version, a
+fixed broker issuer, **exactly one tenant-specific audience**, the immutable
+tenant and instance ids, the provider issuer and stable subject, the
+transaction id and nonce, the exact registered callback, the redemption
+challenge, `iat`/`nbf`/`exp`, a unique `jti`, and the assurance actually
+established. Email is an attribute, never an instruction to link or grant.
+
+**The instance verifies** signature against its configured key source with an
+explicit algorithm allowlist — rejecting `none`, algorithm confusion and
+token-supplied `jku`/`x5u` — then the exact issuer, a **single exact local
+audience**, and its own tenant and instance ids compared against *local
+configuration rather than anything the caller supplied*. The property that
+matters: **an assertion minted for tenant A must fail at tenant B even though
+both trust the same broker key and the email matches.** Then timing, the
+pending local transaction, and atomic single consumption of code, transaction
+and `jti` in durable storage.
+
+Lifetimes: **assertion and code 60 seconds**, pending transaction **five
+minutes**, clock skew **30 seconds maximum**.
+
+**And the part worth saying plainly:** a compromised broker can mint any
+identity for every tenant that trusts it. Audience checks prevent confusion and
+replay; they do not prevent malicious signing by the issuer. That is the price
+of a fixed callback, it is accepted deliberately, and what bounds it is that an
+assertion produces only a *preliminary* session — local MFA still has to
+complete, and an assertion can never reset, recover or link a factor.
+
+Self-hosters are unaffected. They point their instance straight at Google with
+their own client and the broker is not in the path.
 
 ---
 
-## 5. The weak point, stated plainly
+## 5. The ruling on two factors
 
-The cloud policy is "no sign-in without two factors", and the second factor
-available on every account is a code sent to the registered email address.
+The scope contract carried this as assumption 1: cloud mandates two factors,
+and the second factor was to be a code sent to the registered mailbox. The
+concern written down at the time was that if password recovery reaches the
+same mailbox, both factors collapse into control of one inbox.
 
-**If password recovery reaches the same mailbox as the second factor, both
-factors collapse into control of one inbox.** Calling that two-factor is
-precise about the mechanism and misleading about the protection.
+**The security review refused it.** Rate limits, notifications and short
+lifetimes reduce abuse but do not restore factor independence, and Firetower
+holds model-provider credentials and terminal execution. NIST SP 800-63B-4
+excludes email as an out-of-band authenticator, which supports the decision
+without claiming Firetower seeks certification.
 
-It is what most of the industry shipped as a v1 and it is materially better
-than a password alone — it defeats credential stuffing, reused passwords, and
-every breach-list attack, which is the bulk of the real traffic. It does not
-defeat a compromised mailbox, and Firetower holds model-provider credentials
-and PTY access into developer machines, so the thing behind the door is worth
-more than the average SaaS account.
+So v1 changes:
 
-The position taken here, pending the security ruling:
+| | Was | Is |
+|---|---|---|
+| **Cloud second factor** | Emailed code | **TOTP**, with WebAuthn preferred and following |
+| **Magic link / emailed code in cloud** | Full sign-in | **Verifies an address, or opens a restricted preliminary session.** Never grants API, secret, workspace or PTY access |
+| **Self-hosted** | Password single-factor permitted | Unchanged — explicitly retained |
+| **SSO as a second factor** | Assumed, on the `amr` claim | **No.** Neither Google's nor Microsoft's ordinary contract gives a dependable MFA signal. SSO establishes identity; a locally enrolled factor gates the session |
 
-- Email-based second factor ships in v1, because shipping nothing is worse.
-- **TOTP is a named fast-follow, in the same quarter**, not a someday.
-- The artifact and this document call it *email-based two-step*, not
-  *two-factor authentication*, because the stronger claim is not true yet.
-- A password reset does not satisfy the second factor in the same journey — a
-  mailbox that just reset the password must still produce a code, so a single
-  intercepted reset email does not walk straight in.
+> Two email challenges are one compromised channel.
 
-If the reviewer refuses it, TOTP moves into v1 and the ticket plan grows by
-one. That is the cheaper discovery to make now than after launch.
+**This is better than what it replaces, not merely safer.** A cloud
+organisation's first administrator has no password (§7a of the spec), so their
+first entry is: magic link → restricted session → enrol a factor → full
+access. The restricted session was forced by the ruling and turns out to be
+the cleanest onboarding the product could have — one obvious action, nothing
+else available, and no password ever typed.
+
+Two consequences that must not be lost:
+
+- **A password reset changes the password and nothing else.** It never clears
+  or bypasses a factor. Losing both password and authenticator ends at ten
+  single-use recovery codes, and losing those ends at a governed human process
+  with a 24-hour delay and an audit trail — not at a mailbox and not at a
+  support ticket.
+- **Possession of a mailbox never enrols a factor** on an account that already
+  has one.
+
+The cost is one more capability in v1 and one more screen group in the
+prototype. That is the cheaper discovery to have made now.
