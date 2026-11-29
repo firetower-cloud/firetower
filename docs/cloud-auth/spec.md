@@ -59,13 +59,29 @@ New tables, in the style of `migrations/server/`.
 
 **`auth_challenge`** — one table for every single-use emailed credential:
 magic links, sign-in codes, verification links, invitations.
-`id`, `kind`, `user_id`, `email`, `token_hash`, `created_at`, `expires_at`,
-`consumed_at`, `attempts`, `sent_to_ip`. Only the hash is stored, the same way
-session tokens already are.
+`id`, `kind`, `user_id`, `email`, `created_at`, `consumed_at`, `attempts`,
+`sent_to_ip`, plus the transaction bindings the review requires — tenant,
+purpose, intended address and authentication generation.
 
 > One table rather than four because the lifecycle is identical — issue, send,
 > expire, consume once — and four tables would be four places to get
 > single-use enforcement subtly different.
+
+**A sign-in challenge is one transaction carrying two credentials**, not two
+independent rows: `link_token_hash` with its own expiry (256-bit, 10 minutes)
+and `code_hmac` with its own (8 digits, 5 minutes, 5 guesses, under a
+server-keyed HMAC so a database dump cannot be walked offline). **Consuming
+either consumes the transaction.**
+
+> This is what makes the stranded landing page possible. A link opened in a
+> browser that did not start the flow cannot complete it — the initiating
+> browser holds the secret — so that page hands back a code belonging to the
+> *same* transaction, to be carried to the window that is waiting. Two
+> independent challenges would have nothing to hand back.
+>
+> Their expiries differ, so a link opened at minute seven finds the code
+> already dead. That page **issues a fresh code against the same transaction**,
+> within the resend limits, rather than displaying an expired one.
 
 **`auth_policy`** — a singleton row. Permitted methods, whether verified email
 is required, minimum factors, allowed SSO domains, session lifetime,
@@ -207,6 +223,18 @@ the environment removes it from behaviour.
 - D5. A self-hoster with no floor may permit password-only, and today's
   behaviour is unchanged.
 - D6. The policy cannot be set to a state with no usable method.
+- D7. `panesFor` grows a **third tier**. It knows everybody's panes and the
+  operator's; it needs the administrator's, which is where `Sign-in` belongs.
+  The server already works this way — `rename_organization` and
+  `set_telemetry_settings` are `admin` — so this closes a gap between the two
+  rather than inventing a rule.
+
+**Prerequisite.** `styles.css` has a collision that breaks the door's progress
+rules: `:3110` `.first .steps` is a row setting no axis, `:5654` `.steps` is
+`Updates.tsx`'s column, and the later wins — so the rules compute to 3px by
+0px. Found while prototyping. It is a pre-existing defect rather than part of
+this feature, and it has to be fixed before the door's progress indicator can
+be built on it.
 
 **Demo line:** set `FIRETOWER_AUTH_MIN_FACTORS=2`, restart, open `Sign-in`,
 see the single-factor options gone; `curl` the endpoint to set one and be
