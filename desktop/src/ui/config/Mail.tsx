@@ -86,12 +86,14 @@ const SAYS = {
   testFailed: (host: string) => `${host} refused it.`,
   theServersOwnAnswer: "The server’s own answer",
   /**
-   * **Shipped verbatim, and it asserts a behaviour this ticket does not
-   * implement.** `available` is computed from configuration rather than from a
-   * test having passed, so as written the second sentence promises a gate that
-   * is not there. Flagged for the lead rather than reworded here: the string is
-   * the approved contract, and whether a successful test should gate the code
-   * method is a product decision, not this component's.
+   * **This one asserts a behaviour, and the server implements it.**
+   *
+   * It was flagged rather than reworded when the specification was silent on
+   * whether a passed test should gate anything; the ruling was that the
+   * drawing is right. `mail::available` now takes a message having got
+   * through, so the second sentence describes what the code does — a relay
+   * with one wrong character is a button to press rather than an organisation
+   * locked out.
    */
   testFailedNote:
     "Nothing was saved as working. Signing in with a code stays unavailable until a test gets through.",
@@ -290,7 +292,15 @@ export function Mail() {
       )}
 
       <div
-        className={anyLocked ? "form lockfld" : "form"}
+        /* **`lockfld` goes on the locked field, not on the form.** The drawing
+           puts it on the form because in its environment state every field it
+           draws is locked. Here the lock is per field — a deployment that sets
+           only `FIRETOWER_PUBLIC_URL`, which is every stack `compose.yaml`
+           brings up, has one locked field and five editable ones — and on the
+           form the rule would paint every `.box` in it as locked, so the
+           fields somebody can actually type in would look like the ones they
+           cannot. */
+        className="form"
         data-testid={anyLocked ? "pane-mail-env" : "pane-mail-set"}
       >
         {/* **Host and port as one field.** 587 and 465 are the two numbers
@@ -361,7 +371,7 @@ export function Mail() {
         {/* **Set or not set, with a Replace beside it.** Never a field with
             dots in it: nothing can read the value back, so an editable-looking
             control would be promising something the server cannot do. */}
-        <div className="fld">
+        <div className={locked.secret ? "fld lockfld" : "fld"}>
           <label>{SAYS.password}</label>
           <span className="hint">
             {locked.secret ? (
@@ -510,7 +520,7 @@ export function Mail() {
  */
 function Locked({ label, value, from }: { label: string; value: string; from: string }) {
   return (
-    <div className="fld">
+    <div className="fld lockfld">
       <label>{label}</label>
       <span className="box tight">
         <span className="v">{value}</span>

@@ -207,6 +207,24 @@ describe("the Mail pane", () => {
       expect(html).toContain("smtp.postmarkapp.com:587");
     });
 
+    /**
+     * **The lock paints the locked fields and nothing else.**
+     *
+     * `lockfld` on the form would paint every `.box` inside it, so the fields
+     * somebody can still type in would look like the ones they cannot — and
+     * that is not an edge case: `compose.yaml` sets `FIRETOWER_PUBLIC_URL` on
+     * every stack it brings up, so one locked field beside five editable ones
+     * is the ordinary shape.
+     */
+    it("puts the lock on the locked fields rather than on the form", () => {
+      expect(html).not.toContain('class="form lockfld"');
+      expect(html).toContain('class="fld lockfld"');
+      // The From address is locked here and the public address is not, so the
+      // two have to draw differently.
+      const locked = html.split('class="fld lockfld"').length - 1;
+      expect(locked).toBe(3);
+    });
+
     /* Shown, not hidden — and still only ever *set*. */
     it("still says only whether there is a password", () => {
       expect(html).toContain("Set");
