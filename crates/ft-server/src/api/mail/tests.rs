@@ -527,6 +527,102 @@ async fn a_test_send_delivers_and_names_where_it_went() {
     assert!(!delivered.carries("hunter2"));
 }
 
+/// **The gate, as the pane walks into it.**
+///
+/// Saving a relay does not make the code method offerable. Pressing *Send a
+/// test* and having it get through does — which turns a configured, broken
+/// relay from an organisation locked out into a button two inches away.
+#[tokio::test]
+async fn a_saved_relay_becomes_offerable_only_once_a_test_gets_through() {
+    let f = fixture().await;
+    let sink = Sink::open().await;
+
+    let saved = set_mail_settings(
+        State(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(draft_for(&sink)),
+    )
+    .await
+    .unwrap();
+    // Everything filled in, and nothing relying on it yet.
+    assert_eq!(saved.host.as_deref(), Some("127.0.0.1"));
+    assert!(!saved.proven);
+    assert!(!saved.available);
+
+    let _sent = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
+        .await
+        .expect("a test send runs on an unproven relay — that is what proves it");
+
+    let read = mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
+        .await
+        .unwrap();
+    assert!(read.proven);
+    assert!(read.available);
+}
+
+/// A failed test proves nothing, and the settings stay unrelied on.
+///
+/// Which is what the pane's *Nothing was saved as working. Signing in with a
+/// code stays unavailable until a test gets through.* says.
+#[tokio::test]
+async fn a_refused_test_leaves_the_relay_unproven() {
+    let f = fixture().await;
+    let sink = Sink::refusing("535 5.7.8 Error: authentication failed").await;
+    let _saved = set_mail_settings(
+        State(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(draft_for(&sink)),
+    )
+    .await
+    .unwrap();
+
+    let _refused = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
+        .await
+        .unwrap_err();
+
+    let read = mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
+        .await
+        .unwrap();
+    assert!(!read.proven);
+    assert!(!read.available);
+}
+
+/// And editing a proven relay through the route puts it back to unproven.
+#[tokio::test]
+async fn changing_a_setting_through_the_route_clears_the_proof() {
+    let f = fixture().await;
+    let sink = Sink::open().await;
+    let _saved = set_mail_settings(
+        State(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(draft_for(&sink)),
+    )
+    .await
+    .unwrap();
+    let _sent = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
+        .await
+        .unwrap();
+    assert!(
+        mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
+            .await
+            .unwrap()
+            .proven
+    );
+
+    let edited = set_mail_settings(
+        State(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(SetMailSettings {
+            from: Some("Westlabs <hello@westlabs.com>".into()),
+            ..draft_for(&sink)
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!edited.proven, "a changed From address kept the proof");
+    assert!(!edited.available);
+}
+
 #[tokio::test]
 async fn a_refused_test_send_reports_the_relays_own_answer() {
     let f = fixture().await;

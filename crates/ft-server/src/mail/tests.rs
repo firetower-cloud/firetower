@@ -380,12 +380,21 @@ async fn an_environment_value_outranks_the_stored_row_field_by_field() {
     assert_eq!(all_env.origin.as_str(), "https://acme.firetower.cloud");
 }
 
+/// `configured` is *can this be sent with*; `available` is *may this be relied
+/// on*. The test send lives in the gap, so they are asserted separately.
 #[tokio::test]
 async fn no_mail_configured_is_an_answer_rather_than_an_error() {
     let (db, vault) = stored().await;
+    let whole = |env: &Env| {
+        let env = env.clone();
+        let vault = vault.clone();
+        let pool = db.pool().clone();
+        async move { configured(&pool, &vault, &env).await.unwrap().is_some() }
+    };
 
     // Nothing at all.
     assert!(read(db.pool()).await.unwrap() == Stored::default());
+    assert!(!whole(&Env::default()).await);
     assert!(!available(db.pool(), &vault, &Env::default()).await.unwrap());
 
     // A relay and no From address is not a configuration. There is nothing to
@@ -404,7 +413,7 @@ async fn no_mail_configured_is_an_answer_rather_than_an_error() {
     )
     .await
     .unwrap();
-    assert!(!available(db.pool(), &vault, &Env::default()).await.unwrap());
+    assert!(!whole(&Env::default()).await);
 
     // A relay and a From address and no public address is not one either:
     // every link in every message is built from it, and there is no fallback
@@ -422,11 +431,10 @@ async fn no_mail_configured_is_an_answer_rather_than_an_error() {
     )
     .await
     .unwrap();
-    assert!(!available(db.pool(), &vault, &Env::default()).await.unwrap());
+    assert!(!whole(&Env::default()).await);
 
-    // And a `FIRETOWER_SMTP_URL` that cannot be read does not fall through to
-    // the row. A deployment configured by its environment must not quietly
-    // send through somebody else's relay.
+    // Every field. That is a whole configuration — and still not something to
+    // rely on until a message has got through it, which is the next test.
     write(
         db.pool(),
         &vault,
@@ -441,17 +449,191 @@ async fn no_mail_configured_is_an_answer_rather_than_an_error() {
     )
     .await
     .unwrap();
-    assert!(available(db.pool(), &vault, &Env::default()).await.unwrap());
-    assert!(!available(
-        db.pool(),
-        &vault,
-        &Env {
-            smtp_url: Some("not-a-url".into()),
-            ..Default::default()
-        }
+    assert!(whole(&Env::default()).await);
+
+    // And a `FIRETOWER_SMTP_URL` that cannot be read does not fall through to
+    // the row. A deployment configured by its environment must not quietly
+    // send through somebody else's relay.
+    let unreadable = Env {
+        smtp_url: Some("not-a-url".into()),
+        ..Default::default()
+    };
+    assert!(!whole(&unreadable).await);
+    assert!(!available(db.pool(), &vault, &unreadable).await.unwrap());
+}
+
+/// **A configured relay is not an offerable one until a send has got through.**
+///
+/// One wrong character in a host or a password is a configuration that looks
+/// complete and delivers nothing. On a deployment whose sign-in sequence needs
+/// an emailed code that is not a degraded state, it is every account locked out
+/// at once — so the method is not offered until delivery has been seen to work.
+#[tokio::test]
+async fn a_configured_relay_is_not_relied_on_until_a_send_gets_through() {
+    let (db, vault) = stored().await;
+    let sink = Sink::open().await;
+    let settings = written_for(&sink);
+
+    write(db.pool(), &vault, &settings, Some("hunter2"), "admin")
+        .await
+        .unwrap();
+
+    // A whole configuration, and not yet something to put a door in front of.
+    assert!(configured(db.pool(), &vault, &Env::default())
+        .await
+        .unwrap()
+        .is_some());
+    assert!(!available(db.pool(), &vault, &Env::default()).await.unwrap());
+    assert_eq!(read(db.pool()).await.unwrap().proven_at, None);
+
+    // The test send is what proves it, so it has to run on an unproven relay.
+    let config = configured(db.pool(), &vault, &Env::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let to = Mailbox::from_str("dan@westlabs.com").unwrap();
+    send(
+        &config,
+        test_message(&config, &to, Some("Westlabs")).unwrap(),
     )
     .await
-    .unwrap());
+    .unwrap();
+    mark_proven(db.pool()).await.unwrap();
+
+    assert!(available(db.pool(), &vault, &Env::default()).await.unwrap());
+    assert!(read(db.pool()).await.unwrap().proven_at.is_some());
+}
+
+/// A change to the settings clears the proof; a save that changed nothing does
+/// not.
+///
+/// A send that got through to the old host says nothing about the new one. The
+/// second half is why this compares rather than clearing unconditionally:
+/// opening the pane and pressing Save must not be a way to silently turn the
+/// code method off.
+#[tokio::test]
+async fn editing_the_settings_clears_the_proof_and_a_no_op_save_does_not() {
+    let (db, vault) = stored().await;
+    let sink = Sink::open().await;
+    let settings = written_for(&sink);
+    write(db.pool(), &vault, &settings, Some("hunter2"), "admin")
+        .await
+        .unwrap();
+    mark_proven(db.pool()).await.unwrap();
+    assert!(available(db.pool(), &vault, &Env::default()).await.unwrap());
+
+    // The same values again, and no password. Nothing changed, so the proof
+    // stands.
+    write(db.pool(), &vault, &settings, None, "admin")
+        .await
+        .unwrap();
+    assert!(
+        available(db.pool(), &vault, &Env::default()).await.unwrap(),
+        "a save that changed nothing cleared the proof"
+    );
+
+    // Each field on its own, and the password. Every one of these is a reason
+    // the last send proves nothing.
+    let cases: &[(&str, Written, Option<&str>)] = &[
+        (
+            "another host",
+            Written {
+                host: Some("elsewhere.example.com".into()),
+                ..settings.clone()
+            },
+            None,
+        ),
+        (
+            "another port",
+            Written {
+                port: Some(2525),
+                ..settings.clone()
+            },
+            None,
+        ),
+        (
+            "different encryption",
+            Written {
+                security: Some(Security::Starttls),
+                ..settings.clone()
+            },
+            None,
+        ),
+        (
+            "another username",
+            Written {
+                username: Some("somebody-else".into()),
+                ..settings.clone()
+            },
+            None,
+        ),
+        (
+            // A relay that refuses an envelope sender it does not own is the
+            // commonest way a configured relay still fails.
+            "another From address",
+            Written {
+                from: Some("Westlabs <hello@westlabs.com>".into()),
+                ..settings.clone()
+            },
+            None,
+        ),
+        (
+            // It cannot be read back to be compared, so writing one always
+            // counts as a change.
+            "a replaced password",
+            settings.clone(),
+            Some("a-new-one"),
+        ),
+        ("a removed password", settings.clone(), Some("")),
+        (
+            "another public address",
+            Written {
+                public_url: Some("https://elsewhere.example.com".into()),
+                ..settings.clone()
+            },
+            None,
+        ),
+    ];
+
+    for (why, written, secret) in cases {
+        // Back to proven, so each case starts from the same place.
+        write(db.pool(), &vault, &settings, Some("hunter2"), "admin")
+            .await
+            .unwrap();
+        mark_proven(db.pool()).await.unwrap();
+
+        write(db.pool(), &vault, written, *secret, "admin")
+            .await
+            .unwrap();
+        assert_eq!(
+            read(db.pool()).await.unwrap().proven_at,
+            None,
+            "{why} left the proof standing"
+        );
+    }
+}
+
+/// **The environment's relay is not gated, and gating it would cause the harm
+/// the gate prevents.**
+///
+/// A hosted instance is configured by the variables its container was started
+/// with, by an operator who never sees this pane. A gate there would mean
+/// booting with the code method unavailable and no way to enable it from inside
+/// the product — a guaranteed lockout in place of a possible one.
+#[tokio::test]
+async fn a_relay_the_environment_names_needs_no_test_to_be_relied_on() {
+    let (db, vault) = stored().await;
+    let env = Env {
+        smtp_url: Some("smtps://relay:envpass@smtp.postmarkapp.com:465".into()),
+        from: Some("Acme <no-reply@acme.test>".into()),
+        public_url: Some("https://acme.firetower.cloud".into()),
+    };
+
+    assert_eq!(read(db.pool()).await.unwrap().proven_at, None);
+    assert!(
+        available(db.pool(), &vault, &env).await.unwrap(),
+        "a hosted instance booted with the code method unavailable"
+    );
 }
 
 /* ── The secret, which is written and never read back ──────────────────── */

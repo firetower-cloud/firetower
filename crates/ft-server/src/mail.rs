@@ -352,6 +352,13 @@ pub struct Stored {
     pub has_secret: bool,
     pub from: Option<String>,
     pub public_url: Option<String>,
+    /// When a test send last got through with these settings.
+    ///
+    /// `None` is a relay nothing has ever been delivered by — which includes
+    /// one that was just edited, because [`write`] clears this whenever a
+    /// setting changes. See [`available`] for what it gates and what it does
+    /// not claim.
+    pub proven_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// What somebody wrote in the pane. The password is handled separately.
@@ -371,7 +378,7 @@ pub struct Written {
 /// that had to unwrap it would be unwrapping the common case.
 pub async fn read(pool: &PgPool) -> Result<Stored> {
     let row = sqlx::query(
-        "SELECT host, port, security, username, has_secret, mail_from, public_url \
+        "SELECT host, port, security, username, has_secret, mail_from, public_url, proven_at \
          FROM mail_settings WHERE singleton",
     )
     .fetch_optional(pool)
@@ -397,6 +404,7 @@ pub async fn read(pool: &PgPool) -> Result<Stored> {
         has_secret: row.get::<bool, _>("has_secret"),
         from: text("mail_from"),
         public_url: text("public_url"),
+        proven_at: row.get("proven_at"),
     })
 }
 
@@ -435,15 +443,37 @@ pub async fn write(
         None => vault.holds(secret_key()).await.unwrap_or(false),
     };
 
+    // **Any change to the settings clears the proof.** A test that got through
+    // to the old host says nothing about the new one, and a stale yes is worse
+    // than no answer: it is a configured, broken relay with a reassuring
+    // column behind it.
+    //
+    // Compared rather than cleared unconditionally, so that saving a form
+    // nobody edited is not a way to silently turn the code method off. A
+    // password write always counts as a change — it cannot be read back to be
+    // compared, which is the point of where it is kept.
+    let kept = read(pool).await?;
+    let unchanged = secret.is_none()
+        && kept.has_secret == has_secret
+        && kept.host == written.host
+        && kept.port == written.port
+        && kept.security.unwrap_or(Security::Starttls)
+            == written.security.unwrap_or(Security::Starttls)
+        && kept.username == written.username
+        && kept.from == written.from
+        && kept.public_url == written.public_url;
+    let proven_at = if unchanged { kept.proven_at } else { None };
+
     sqlx::query(
         "INSERT INTO mail_settings \
            (singleton, host, port, security, username, has_secret, mail_from, public_url, \
-            updated_by, updated_at) \
-         VALUES (true,$1,$2,$3,$4,$5,$6,$7,$8,now()) \
+            proven_at, updated_by, updated_at) \
+         VALUES (true,$1,$2,$3,$4,$5,$6,$7,$8,$9,now()) \
          ON CONFLICT (singleton) DO UPDATE SET \
            host = excluded.host, port = excluded.port, security = excluded.security, \
            username = excluded.username, has_secret = excluded.has_secret, \
            mail_from = excluded.mail_from, public_url = excluded.public_url, \
+           proven_at = excluded.proven_at, \
            updated_by = excluded.updated_by, updated_at = now()",
     )
     .bind(written.host.as_deref())
@@ -453,12 +483,56 @@ pub async fn write(
     .bind(has_secret)
     .bind(written.from.as_deref())
     .bind(written.public_url.as_deref())
+    .bind(proven_at)
     .bind(by)
     .execute(pool)
     .await
     .context("writing the mail settings")?;
 
     Ok(())
+}
+
+/// Record that a message got through.
+///
+/// Called after a successful test send, and after nothing else. Enablement
+/// rather than health: see the migration for what this does not claim.
+///
+/// A deployment whose relay is the environment's has no row to write to and
+/// needs none — [`proven`] does not ask it about one.
+pub async fn mark_proven(pool: &PgPool) -> Result<()> {
+    sqlx::query("UPDATE mail_settings SET proven_at = now() WHERE singleton")
+        .execute(pool)
+        .await
+        .context("recording that a test send got through")?;
+    Ok(())
+}
+
+/// Whether the relay has been proven, or does not have to be.
+///
+/// **Two cases, and the asymmetry is the whole of the design.**
+///
+/// A relay typed into the pane is gated: one wrong character in a host or a
+/// password is a configuration that looks complete and delivers nothing, and
+/// on a deployment whose sign-in sequence requires an emailed code that is
+/// every account locked out at once. The remedy has to be reachable, and in
+/// the pane it is — *Send a test*, two inches away.
+///
+/// A relay the deployment's **environment** names is not gated, and gating it
+/// would cause the very harm the gate exists to prevent. A hosted instance is
+/// configured by the variables its container was started with, by an operator
+/// who never sees this pane — so a gate there would mean booting with the code
+/// method unavailable and **no way to enable it from inside the product**.
+/// That is a guaranteed lockout in place of a possible one. The operator who
+/// set the variable has a shell, a log and a restart; the administrator who
+/// typed into a form has a button.
+///
+/// **This function is the one place that decision lives.** Making the gate
+/// unconditional is deleting the first branch.
+pub fn proven(stored: &Stored, env: &Env) -> bool {
+    if env.smtp_url.is_some() {
+        return true;
+    }
+    stored.proven_at.is_some()
 }
 
 /// Everything a send needs, or `None` because this Firetower cannot send.
@@ -525,14 +599,23 @@ pub async fn configured(pool: &PgPool, vault: &Vault, env: &Env) -> Result<Optio
     }))
 }
 
-/// Whether this Firetower can send email.
+/// Whether this Firetower may be relied on to send email.
 ///
 /// What a later ticket asks before offering a method that needs mail, so the
-/// door never draws a control that cannot work. It opens the vault only when
-/// it has to: a relay with a username and a stored password is configured
-/// whether or not the value is readable from here.
+/// door never draws a control that cannot work.
+///
+/// **Stricter than [`configured`], deliberately.** A complete configuration is
+/// not a working one, and a relay that looks right and delivers nothing is a
+/// locked door on a deployment whose sign-in sequence needs an emailed code —
+/// so this also asks whether a message has ever got through. See [`proven`].
+///
+/// `configured` is the weaker question and stays that way: the test send that
+/// does the proving has to be able to run before anything is proven.
 pub async fn available(pool: &PgPool, vault: &Vault, env: &Env) -> Result<bool> {
-    Ok(configured(pool, vault, env).await?.is_some())
+    if configured(pool, vault, env).await?.is_none() {
+        return Ok(false);
+    }
+    Ok(proven(&read(pool).await?, env))
 }
 
 /// Hand one message to the relay.

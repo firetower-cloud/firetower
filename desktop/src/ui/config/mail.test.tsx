@@ -41,13 +41,18 @@ const me = {
 
 const nothing: MailSettings = {
   available: false,
+  proven: false,
   hasSecret: false,
   security: "starttls",
   locked: [],
 };
 
+/* A relay somebody has configured *and* tested. `proven` is the server's
+   record that a message got through; the pane draws no control that depends on
+   it, so it is here for completeness rather than asserted on. */
 const configured: MailSettings = {
   available: true,
+  proven: true,
   host: "smtp.postmarkapp.com",
   port: 587,
   security: "starttls",

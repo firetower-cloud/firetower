@@ -61,14 +61,30 @@ fn admin<'a>(
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MailSettings {
-    /// Whether a message could be sent right now.
+    /// Whether this Firetower may be relied on to send.
     ///
     /// **The first-class answer to "mail is not available here".** False is
     /// the expected state on a self-hosted install rather than a fault, so a
     /// caller reads this instead of inferring it from empty fields — and a
     /// later ticket leaves the methods that need mail out of `authModes` on
     /// the strength of it.
+    ///
+    /// **A complete configuration is not enough.** It also takes one test send
+    /// having got through: a relay with a wrong character in its host or its
+    /// password looks configured and delivers nothing, which on a deployment
+    /// whose sign-in needs an emailed code is every account locked out at
+    /// once. `proven` below is that half of the answer on its own.
     pub available: bool,
+    /// Whether a message has got through with these settings.
+    ///
+    /// Cleared by any change to them, because a send that worked against the
+    /// old host says nothing about the new one. True without a test on a
+    /// deployment whose relay comes from the environment — see `mail::proven`
+    /// for why gating that case would cause the harm the gate prevents.
+    ///
+    /// **Enablement, not health.** It does not claim the next message will
+    /// arrive, and nothing monitors or revalidates it.
+    pub proven: bool,
     pub host: Option<String>,
     pub port: Option<u16>,
     pub security: Security,
@@ -342,6 +358,17 @@ pub async fn send_test_mail(
 
     match mail::send(&config, message).await {
         Ok(()) => {
+            // **The one thing that proves a relay, and the reason this route
+            // is more than a convenience.** Until a message has got through,
+            // `mail::available` answers false and the methods that need mail
+            // stay out of the door — so a relay with one wrong character is a
+            // button to press rather than an organisation locked out.
+            //
+            // Failure here is not the caller's: the message was delivered, and
+            // saying it was not would be the lie in the other direction.
+            if let Err(e) = mail::mark_proven(state.db.pool()).await {
+                tracing::warn!("a test message got through, but recording it failed: {e:#}");
+            }
             tracing::info!(by = %me.map(|u| u.username.as_str()).unwrap_or("nobody"), "sent a test message");
             Ok(Json(TestSent {
                 to: to.email.to_string(),
@@ -379,9 +406,8 @@ async fn view(state: &AppState) -> ApiResult<MailSettings> {
         .unwrap_or(Security::Starttls);
 
     Ok(MailSettings {
-        available: mail::configured(state.db.pool(), &state.vault, env)
-            .await?
-            .is_some(),
+        available: mail::available(state.db.pool(), &state.vault, env).await?,
+        proven: mail::proven(&stored, env),
         host: relay
             .as_ref()
             .and_then(|r| r.as_ref().ok())

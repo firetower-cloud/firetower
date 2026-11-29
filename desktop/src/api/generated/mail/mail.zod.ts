@@ -16,7 +16,7 @@ export const mailSettingsResponsePortMin = 0;
 
 
 export const MailSettingsResponse = zod.object({
-  "available": zod.boolean().describe('Whether a message could be sent right now.\n\n**The first-class answer to "mail is not available here".** False is\nthe expected state on a self-hosted install rather than a fault, so a\ncaller reads this instead of inferring it from empty fields — and a\nlater ticket leaves the methods that need mail out of `authModes` on\nthe strength of it.'),
+  "available": zod.boolean().describe('Whether this Firetower may be relied on to send.\n\n**The first-class answer to "mail is not available here".** False is\nthe expected state on a self-hosted install rather than a fault, so a\ncaller reads this instead of inferring it from empty fields — and a\nlater ticket leaves the methods that need mail out of `authModes` on\nthe strength of it.\n\n**A complete configuration is not enough.** It also takes one test send\nhaving got through: a relay with a wrong character in its host or its\npassword looks configured and delivers nothing, which on a deployment\nwhose sign-in needs an emailed code is every account locked out at\nonce. `proven` below is that half of the answer on its own.'),
   "from": zod.string().nullish().describe('The name and address recipients see.'),
   "hasSecret": zod.boolean().describe('Whether there is a password. The whole of what can ever be said about\nit: it is in the vault, and nothing reads it back.'),
   "host": zod.string().nullish(),
@@ -25,6 +25,7 @@ export const MailSettingsResponse = zod.object({
   "field": zod.enum(['host', 'port', 'security', 'username', 'secret', 'from', 'publicUrl']).describe('Which field of the mail configuration, for saying what is locked.')
 }).describe('One field this deployment sets in its environment.')).describe('Which fields this deployment sets in its environment, and which\nvariable set each.\n\nShown locked rather than hidden. An operator who set a value elsewhere\nowns it, and a pane that hid it would lie about what the deployment is\ndoing while silently discarding the edit.'),
   "port": zod.int().min(mailSettingsResponsePortMin).nullish(),
+  "proven": zod.boolean().describe('Whether a message has got through with these settings.\n\nCleared by any change to them, because a send that worked against the\nold host says nothing about the new one. True without a test on a\ndeployment whose relay comes from the environment — see `mail::proven`\nfor why gating that case would cause the harm the gate prevents.\n\n**Enablement, not health.** It does not claim the next message will\narrive, and nothing monitors or revalidates it.'),
   "publicUrl": zod.string().nullish().describe('The address every link in every message is built from.'),
   "security": zod.enum(['starttls', 'tls', 'none']).describe('How the connection to the relay is encrypted.'),
   "trouble": zod.string().nullish().describe('Whether this deployment\'s relay comes from the environment and cannot\nbe read.\n\n`FIRETOWER_SMTP_URL` is set and is not an SMTP address, so nothing is\nsent — rather than something being sent through a relay the operator\ndid not name. The sentence is here because the pane cannot work it out\nfrom `locked` and `available` alone.'),
@@ -55,7 +56,7 @@ export const setMailSettingsResponsePortMin = 0;
 
 
 export const SetMailSettingsResponse = zod.object({
-  "available": zod.boolean().describe('Whether a message could be sent right now.\n\n**The first-class answer to "mail is not available here".** False is\nthe expected state on a self-hosted install rather than a fault, so a\ncaller reads this instead of inferring it from empty fields — and a\nlater ticket leaves the methods that need mail out of `authModes` on\nthe strength of it.'),
+  "available": zod.boolean().describe('Whether this Firetower may be relied on to send.\n\n**The first-class answer to "mail is not available here".** False is\nthe expected state on a self-hosted install rather than a fault, so a\ncaller reads this instead of inferring it from empty fields — and a\nlater ticket leaves the methods that need mail out of `authModes` on\nthe strength of it.\n\n**A complete configuration is not enough.** It also takes one test send\nhaving got through: a relay with a wrong character in its host or its\npassword looks configured and delivers nothing, which on a deployment\nwhose sign-in needs an emailed code is every account locked out at\nonce. `proven` below is that half of the answer on its own.'),
   "from": zod.string().nullish().describe('The name and address recipients see.'),
   "hasSecret": zod.boolean().describe('Whether there is a password. The whole of what can ever be said about\nit: it is in the vault, and nothing reads it back.'),
   "host": zod.string().nullish(),
@@ -64,6 +65,7 @@ export const SetMailSettingsResponse = zod.object({
   "field": zod.enum(['host', 'port', 'security', 'username', 'secret', 'from', 'publicUrl']).describe('Which field of the mail configuration, for saying what is locked.')
 }).describe('One field this deployment sets in its environment.')).describe('Which fields this deployment sets in its environment, and which\nvariable set each.\n\nShown locked rather than hidden. An operator who set a value elsewhere\nowns it, and a pane that hid it would lie about what the deployment is\ndoing while silently discarding the edit.'),
   "port": zod.int().min(setMailSettingsResponsePortMin).nullish(),
+  "proven": zod.boolean().describe('Whether a message has got through with these settings.\n\nCleared by any change to them, because a send that worked against the\nold host says nothing about the new one. True without a test on a\ndeployment whose relay comes from the environment — see `mail::proven`\nfor why gating that case would cause the harm the gate prevents.\n\n**Enablement, not health.** It does not claim the next message will\narrive, and nothing monitors or revalidates it.'),
   "publicUrl": zod.string().nullish().describe('The address every link in every message is built from.'),
   "security": zod.enum(['starttls', 'tls', 'none']).describe('How the connection to the relay is encrypted.'),
   "trouble": zod.string().nullish().describe('Whether this deployment\'s relay comes from the environment and cannot\nbe read.\n\n`FIRETOWER_SMTP_URL` is set and is not an SMTP address, so nothing is\nsent — rather than something being sent through a relay the operator\ndid not name. The sentence is here because the pane cannot work it out\nfrom `locked` and `available` alone.'),

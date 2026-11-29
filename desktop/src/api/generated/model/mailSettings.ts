@@ -13,13 +13,19 @@ import type { Security } from './security.ts';
  */
 export interface MailSettings {
   /**
-     * Whether a message could be sent right now.
+     * Whether this Firetower may be relied on to send.
      *
      * **The first-class answer to "mail is not available here".** False is
      * the expected state on a self-hosted install rather than a fault, so a
      * caller reads this instead of inferring it from empty fields — and a
      * later ticket leaves the methods that need mail out of `authModes` on
      * the strength of it.
+     *
+     * **A complete configuration is not enough.** It also takes one test send
+     * having got through: a relay with a wrong character in its host or its
+     * password looks configured and delivers nothing, which on a deployment
+     * whose sign-in needs an emailed code is every account locked out at
+     * once. `proven` below is that half of the answer on its own.
      */
   available: boolean;
   /**
@@ -48,6 +54,18 @@ export interface MailSettings {
      * @nullable
      */
   port?: number | null;
+  /**
+     * Whether a message has got through with these settings.
+     *
+     * Cleared by any change to them, because a send that worked against the
+     * old host says nothing about the new one. True without a test on a
+     * deployment whose relay comes from the environment — see `mail::proven`
+     * for why gating that case would cause the harm the gate prevents.
+     *
+     * **Enablement, not health.** It does not claim the next message will
+     * arrive, and nothing monitors or revalidates it.
+     */
+  proven: boolean;
   /**
      * The address every link in every message is built from.
      * @nullable

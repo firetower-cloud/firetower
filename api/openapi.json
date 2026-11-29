@@ -14932,6 +14932,7 @@
         "description": "How this Firetower sends email, as the pane draws it.",
         "required": [
           "available",
+          "proven",
           "security",
           "hasSecret",
           "locked"
@@ -14939,7 +14940,7 @@
         "properties": {
           "available": {
             "type": "boolean",
-            "description": "Whether a message could be sent right now.\n\n**The first-class answer to \"mail is not available here\".** False is\nthe expected state on a self-hosted install rather than a fault, so a\ncaller reads this instead of inferring it from empty fields — and a\nlater ticket leaves the methods that need mail out of `authModes` on\nthe strength of it."
+            "description": "Whether this Firetower may be relied on to send.\n\n**The first-class answer to \"mail is not available here\".** False is\nthe expected state on a self-hosted install rather than a fault, so a\ncaller reads this instead of inferring it from empty fields — and a\nlater ticket leaves the methods that need mail out of `authModes` on\nthe strength of it.\n\n**A complete configuration is not enough.** It also takes one test send\nhaving got through: a relay with a wrong character in its host or its\npassword looks configured and delivers nothing, which on a deployment\nwhose sign-in needs an emailed code is every account locked out at\nonce. `proven` below is that half of the answer on its own."
           },
           "from": {
             "type": [
@@ -14972,6 +14973,10 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "proven": {
+            "type": "boolean",
+            "description": "Whether a message has got through with these settings.\n\nCleared by any change to them, because a send that worked against the\nold host says nothing about the new one. True without a test on a\ndeployment whose relay comes from the environment — see `mail::proven`\nfor why gating that case would cause the harm the gate prevents.\n\n**Enablement, not health.** It does not claim the next message will\narrive, and nothing monitors or revalidates it."
           },
           "publicUrl": {
             "type": [
