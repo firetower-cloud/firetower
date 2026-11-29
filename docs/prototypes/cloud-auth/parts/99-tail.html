@@ -110,6 +110,12 @@ function fit() {
     shell.style.setProperty('--h', h + 'px');
     shell.dataset.w = pose;
     if (kind === 'ph') shell.dataset.pose = pose;
+    /* The push band — under 600 — which is where eight cells stop fitting on
+       one row. Set from the pose rather than from a media query, because a
+       media query here would measure this page's frame and not the screen
+       being drawn. */
+    if (Number(pose) < 600) shell.dataset.narrow = '1';
+    else delete shell.dataset.narrow;
     const avail = stage.clientWidth || stage.parentElement.clientWidth;
     const k = Math.min(1, avail / w);
     fitEl.style.transform = k < 1 ? 'scale(' + k + ')' : '';
@@ -238,13 +244,17 @@ document.addEventListener('click', e => {
   step(b.closest('.seq').dataset.seq, b.dataset.step);
 });
 
-/* ── Six digits ─────────────────────────────────────────────────────────
-   Per-digit cells, so a paste of six characters lands as six and a wrong
+/* ── The code fields ────────────────────────────────────────────────────
+   Per-cell inputs, so a paste of eight characters lands as eight and a wrong
    code has somewhere to be wrong. Backspace in an empty cell goes back a
    cell, which is the one behaviour everybody expects and most
-   implementations miss. */
+   implementations miss. Length comes from the field rather than a constant,
+   so eight and six are the same code path. */
 const ANSWERS = {
-  await:  { '123456': null, '111111': '1', '000000': '2', '999999': '3' },
+  // The emailed code is eight. 41820735 is the one in the message drawn
+  // under this screen, so the two agree.
+  await:  { '41820735': null, '11111111': '1', '00000000': '2', '99999999': '3' },
+  // An authenticator's is six, and stays six: RFC 6238 decides that one.
   totp:   { '123456': null },
   stepup: { '123456': null },
 };
@@ -257,7 +267,7 @@ function wireOtp(group) {
 
   const judge = () => {
     const v = read();
-    if (v.length < 6) { delete box.dataset.bad; return; }
+    if (v.length < cells.length) { delete box.dataset.bad; return; }
     const table = ANSWERS[group];
     if (!table) return;
     if (v in table) {
@@ -380,15 +390,15 @@ const STATES = [
     ['door-who-open', null, 'Nothing stands in front of this Firetower. No card is drawn at all.'],
   ]],
   ['The door — link and code', [
-    ['door-awaiting', S('await', '0'), 'Sent. The link facts, and the six cells under a rule.'],
+    ['door-awaiting', S('await', '0'), 'Sent. The link facts, and the eight cells under a rule.'],
     ['door-awaiting-wrong', S('await', '1'), 'A wrong code, and how many tries are left.'],
     ['door-awaiting-expired', S('await', '2'), 'Past 10 minutes.'],
     ['door-awaiting-spent', S('await', '3'), 'Already used.'],
-    ['door-awaiting-dead', S('await', '4'), 'Five wrong codes. The challenge is destroyed, not the account locked.'],
+    ['door-awaiting-dead', S('await', '4'), 'Five guesses spent. The challenge is destroyed, not the account locked.'],
     ['door-awaiting-resent', S('await', '5'), 'A new one issued, and the old one invalidated.'],
-    ['mail-signin', P('mail-signin'), 'The message: the code in the subject, the link below it.'],
+    ['mail-signin', P('mail-signin'), 'The message: eight digits in the subject, the link below them.'],
     ['door-link-same', P('door-link-same'), 'Opened in the browser that asked. One deliberate action.'],
-    ['door-link-other', P('door-link-other'), 'Opened elsewhere. Cannot complete; hands back the code.'],
+    ['door-link-other', P('door-link-other'), 'Opened elsewhere. Cannot complete; mints a code to carry back.'],
     ['door-link-prefetched', null, 'A scanner got there first. Correct behaviour is that nothing is observable.'],
   ]],
   ['The second factor', [
@@ -396,7 +406,7 @@ const STATES = [
     ['factor-enrol-wrong', S('enrol', '1'), 'Not the code this key makes — usually a clock.'],
     ['factor-recovery-codes', S('enrol', '2'), 'Ten, shown once. Copy and download.'],
     ['factor-enrol-done', S('enrol', '3'), 'On.'],
-    ['door-totp', P('door-totp'), 'The challenge at sign-in. No address, no expiry, nothing to resend.'],
+    ['door-totp', P('door-totp'), 'The challenge at sign-in. Six cells, not eight. No address, nothing to resend.'],
     ['door-totp-wrong', S('totp', '1'), 'Wrong, with tries left.'],
     ['door-totp-locked', S('totp', '2'), 'Paused, and a recovery code still works.'],
     ['door-recovery', S('rec', '0'), 'Redeeming one. It works once.'],
@@ -472,7 +482,7 @@ const STATES = [
     ['m-door-where', S('mdoor', '0'), '390. Says when an address is not encrypted.'],
     ['m-door-who', S('mdoor', '1'), 'Cloud, identifier first.'],
     ['m-door-factors', S('mdoor', '2'), 'The code leads; the link says what it will do.'],
-    ['m-code', P('m-code'), 'Six cells at phone density, 60pt.'],
+    ['m-code', P('m-code'), 'Eight cells, two rows of four below 600. 64pt wrapped.'],
     ['m-sso-leaving', S('msso', '0'), 'Naming the browser that is about to appear.'],
     ['m-sso-away', S('msso', '1'), 'Away, with how long, and a way back.'],
     ['m-sso-back', S('msso', '2'), 'Returned.'],

@@ -299,12 +299,19 @@ s { text-decoration: none; }
 .sep i { flex: 1; height: 1px; background: var(--color-line); }
 .sep span { flex: none; font-size: 0.84375rem; color: var(--color-mute); }
 
-/* ── New component: six digits ─────────────────────────────────────────
-   Not `.first .in` with `maxlength=6`: per-digit cells are what make a paste
-   of six characters land as six, and what gives a wrong code somewhere to be
-   wrong. Cell height and radius are `.first .in`'s, and the focus ring is its
-   `inset 0 0 0 1.5px var(--color-bone)` exactly. */
-.otp { display: flex; gap: 8px; margin-top: 22px; }
+/* ── New component: a string of digits in two groups ───────────────────
+   Not `.first .in` with a `maxlength`: per-cell inputs are what make a paste
+   of eight characters land as eight, and what give a wrong code somewhere to
+   be wrong. Cell height and radius are `.first .in`'s, and the focus ring is
+   its `inset 0 0 0 1.5px var(--color-bone)` exactly.
+
+   **Two groups, always.** The emailed code is eight in two fours and the
+   authenticator's is six in two threes, which is how anybody reads a long
+   number aloud off a screen — and the different count is the cheapest way to
+   tell the two screens apart at a glance. The group gap is 14 against the
+   cells' 8, so the break reads without a rule in it. */
+.otp { display: flex; gap: 14px; margin-top: 22px; }
+.otp .grp { display: flex; flex: 1; min-width: 0; gap: 8px; }
 .otp input {
   flex: 1; min-width: 0; height: 56px; border-radius: 14px; background: var(--color-raise);
   text-align: center; font-family: var(--font-mono); font-size: 1.5rem; color: var(--color-bone);
@@ -314,6 +321,17 @@ s { text-decoration: none; }
 .otp[data-bad] input { box-shadow: inset 0 0 0 1.5px var(--color-brick); }
 .otp[data-done] input { color: var(--color-dim); }
 .ph .otp input { height: 60px; font-size: 1.625rem; }
+
+/* **Below 600 the two groups become two rows**, and that is a decision rather
+   than a reflow. Eight cells across a 390pt phone leaves each one 37px wide
+   against a 44pt touch floor — so they are crammed, or they wrap. Wrapped,
+   each cell is 82px and the grouping that was a reading aid becomes the
+   layout. `data-narrow` is set by the viewport switcher from the pose, since
+   a media query here would measure the artifact's frame rather than the
+   screen being drawn. */
+[data-narrow] .otp { flex-wrap: wrap; gap: 10px; }
+[data-narrow] .otp .grp { flex: 1 1 100%; }
+[data-narrow] .otp input { height: 64px; }
 
 /* ── New component: a field somebody owns and cannot edit here ─────────
    The deliberate exception to absent-never-greyed. A capability somebody may
@@ -391,11 +409,6 @@ s { text-decoration: none; }
 .win, .tab { width: var(--w); height: var(--h, 680px); }
 .ph { width: var(--w); height: var(--h, 844px); }
 .flow { width: 100%; max-width: 720px; }
-
-/* TOTP's six digits are grouped three and three, the way an authenticator
-   app shows them. It is also the cheapest way to tell this screen from the
-   emailed-code screen at a glance, which is the point. */
-.otp[data-split] i.br { flex: none; width: 10px; }
 
 /* The stranded landing page's code, shown at a size somebody can read off one
    screen and type into another. `.first .bad`'s surface, not a signal colour:
@@ -514,3 +527,21 @@ s { text-decoration: none; }
    changes about these screens, and it should be true in the drawing rather
    than only in the note beside it. */
 .ph[data-pose="951"] .mid > div { justify-content: flex-start; padding-top: 26px; }
+
+/* ── A second thing in the shipped sheet, found by drawing it narrow ──────
+   `.first .card` is `width: 420px; max-width: 100%`, which reads as "420, or
+   the screen if that is smaller". **It is not**, and the reason is the
+   parent: `.first` is a grid, its single implicit column is `auto` — which
+   is `minmax(auto, max-content)` — and the card's 420 *is* its max-content.
+   So the track grows to 420, the grid area is 420, and `max-width: 100%`
+   resolves to 420 and does nothing.
+
+   Measured at a 390 pose: the card lays out 420 wide inside a 354 content
+   box and the door's text is clipped by the window's own `overflow: hidden`.
+   A browser tab at 390 is a real way to meet this screen — the control plane
+   serves the same bundle — so this is reachable today, and it is silent
+   because the declaration that should have caught it is present and inert.
+
+   One line fixes it: a track that may shrink below its content. Scoped here,
+   and reported — the fix belongs on `.first` in `styles.css`. */
+.first { grid-template-columns: minmax(0, auto); }

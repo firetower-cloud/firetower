@@ -67,7 +67,7 @@
               <button class="pway" style="background:var(--color-bone)">
                 <span class="g none" style="color:var(--color-panel)"><i class="ic" data-i="hash" data-s="20"></i></span>
                 <span class="tx"><b style="color:var(--color-panel)">Email me a code</b>
-                  <s style="color:color-mix(in srgb,var(--color-panel) 70%,transparent)">Six digits, typed here</s></span>
+                  <s style="color:color-mix(in srgb,var(--color-panel) 70%,transparent)">Eight digits, typed here</s></span>
               </button>
               <button class="pway" style="margin-top:10px"><span class="g none"><i class="ic" data-i="lock" data-s="20"></i></span>
                 <span class="tx"><b>Use my password</b></span></button>
@@ -89,9 +89,9 @@
     </div>
 
     <div class="plate" data-poses="390 466 669 951" data-id="m-code">
-      <div class="cap"><b>Six digits, at phone density</b><span class="id">m-code</span>
-        <span class="why">Type into them. 56pt cells, a 16px floor on the input, and the keyboard
-        is part of the layout rather than something that covers it.</span></div>
+      <div class="cap"><b>Eight digits, in two rows of four</b><span class="id">m-code</span>
+        <span class="why">Type into them. Eight across a phone leaves each cell 37px against a 44pt
+        touch floor, so the two groups become two rows and each cell is 82.</span></div>
       <div class="stage" data-shell="ph"><div class="fit"><div class="ph">
         <div class="status"><span>9:41</span><span class="dots"><i></i><i></i><i></i></span></div>
         <div class="mid">
@@ -99,15 +99,21 @@
             <span class="mk" style="width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--color-bone);color:var(--color-panel);margin-bottom:20px">
               <i class="ic" data-i="mail" data-s="24"></i></span>
             <h1>Check your email</h1>
-            <p style="margin-top:10px">Six digits, sent to <span class="text-bone">dan@westlabs.com</span>.
-            They expire in 10 minutes.</p>
+            <p style="margin-top:10px">Eight digits, sent to <span class="text-bone">dan@westlabs.com</span>.
+            They last 5 minutes.</p>
             <div class="otp" data-otp="m">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+              <span class="grp">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+              </span>
+              <span class="grp">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 7">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 8">
+              </span>
             </div>
             <p class="text-ui text-dim center" style="margin-top:16px">Send it again in 0:47</p>
           </div>
@@ -120,10 +126,12 @@
       <p class="after"><b>One field, and iOS fills it from the lock screen.</b> The subject line
       carries the code, so the system offers it above the keyboard and the person never opens the
       mail app at all — which is the version of this flow with no app switch in it, and the reason
-      the subject is written the way it is.</p>
-      <p class="after">The cells are 60pt here against 56 on the desk, and the font is 16px or
-      larger throughout, which is the floor <code>--text-input</code> exists for: under 16px iOS
-      zooms a focused field and never zooms back out.</p>
+      the subject is written the way it is. <b>It is also why wrapping rather than cramming
+      matters</b>: autofill drops eight characters in at once, and a row of 37px cells is a row
+      somebody then cannot correct a digit in.</p>
+      <p class="after">The cells are 64pt tall when wrapped, against 56 on the desk, and the font is
+      16px or larger throughout — the floor <code>--text-input</code> exists for, since under 16px
+      iOS zooms a focused field and never zooms back out.</p>
     </div>
 
     <div class="plate" data-poses="390 466 669 951" data-id="m-sso">
@@ -198,15 +206,17 @@
           nothing is capped because nothing reaches a cap.</td></tr>
         <tr><td><b>Front panel, portrait</b></td><td class="m">466</td>
           <td class="say"><b>Narrower than a phone in the hand, wider in points.</b> Identical to
-          390 — the maximums are maximums, so nothing changes below them. The one thing to check is
-          that nothing assumed phone width: the six code cells are the tightest row on the door and
-          at 466 they are wider than at 390, not narrower.</td></tr>
+          390 — the maximums are maximums, so nothing changes below them, and the emailed code is
+          two rows of four here exactly as it is at 390. The cells are wider at 466 than at 390,
+          not narrower, which is the thing to check on a panel that is narrower in the hand than
+          the phone the design came from.</td></tr>
         <tr><td><b>Inner display, portrait</b></td><td class="m">669</td>
           <td class="say"><b>The trap.</b> It reads as tablet-ish and invites a docked anything.
           The door has no panel to dock, so what it has to resist instead is a 669-wide line of
           prose: <code>READING</code> caps the column at 560 and centres it. The card does not
           grow — a 669-wide sign-in form is a form with 250px of nothing between the label and the
-          field.</td></tr>
+          field. <b>This is where the code field stops wrapping</b>: 669 is past the 600 band, so
+          eight cells go back onto one row at 63px each.</td></tr>
         <tr><td><b>Inner display, landscape</b></td><td class="m">951</td>
           <td class="say">The only pose with room for two things at once, and <b>the door still
           draws one</b>. There is no second thing: the door asks one question at a time and that
@@ -219,9 +229,10 @@
 
     <h2>Rotating and unfolding, mid-sentence</h2>
     <ul>
-      <li><b>A half-typed code survives.</b> Six cells, six values, held in the same component
-      across the resize. Losing them is the one failure that makes somebody go back to the mail
-      app, and the challenge has four tries left rather than six.</li>
+      <li><b>A half-typed code survives the wrap.</b> Eight cells, eight values, held in the same
+      component whether they are on one row or two — unfolding from 466 to 669 rejoins the rows and
+      keeps every digit. Losing them is the one failure that makes somebody go back to the mail
+      app, and the challenge has four guesses left rather than five.</li>
       <li><b>A pending browser round trip survives.</b> It is a row in the database and a poll, not
       a thing held in a view — so unfolding while Safari is open changes nothing about it.</li>
       <li><b>The resend cooldown keeps counting</b> and does not restart. It is a timestamp, not a

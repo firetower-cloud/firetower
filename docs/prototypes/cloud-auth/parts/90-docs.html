@@ -26,6 +26,10 @@
     and cutting it is a worse failure than padding: <i>this is the only time they are shown</i> on
     the recovery codes, <i>anyone holding this link can take the account</i> on the invitation link,
     and <i>shortening this does not end sessions that are already open</i> on session lifetime.</p>
+    <p><b>Two numbers appear in several strings each and have to agree everywhere</b> — a code
+    lasts 5 minutes and is eight digits; a link lasts 10. They are here rather than in the screens
+    so that a change is one diff. The eight-digit ruling landed after the first draft, and this
+    table is how it was found in nine places rather than six.</p>
   </div>
 
   <div class="doc">
@@ -64,21 +68,22 @@
       <thead><tr><th class="m" style="width:200px">Where</th><th>String</th></tr></thead>
       <tbody>
         <tr><td class="m">door-awaiting h1</td><td class="say">Check your email</td></tr>
-        <tr><td class="m">door-awaiting p</td><td class="say">A sign-in link and a code are on their way to <b>dan@westlabs.com</b>. Both work once and expire in 10 minutes.</td></tr>
+        <tr><td class="m">door-awaiting p</td><td class="say">A sign-in link and a code are on their way to <b>dan@westlabs.com</b>. The code lasts 5 minutes, the link 10. Each works once.</td></tr>
         <tr><td class="m">door-awaiting note</td><td class="say">The link signs in whichever browser opens it. Open it here to come back to this window.</td></tr>
         <tr><td class="m">separator</td><td class="say">or type the code</td></tr>
         <tr><td class="m">resend · cooling</td><td class="say">Send it again in 0:47</td></tr>
         <tr><td class="m">resend · ready</td><td class="say">Send it again</td></tr>
         <tr><td class="m">code wrong</td><td class="say">That code is wrong. Four tries left.</td></tr>
-        <tr><td class="m">code expired</td><td class="say">That code expired. Codes last 10 minutes.</td></tr>
+        <tr><td class="m">code expired</td><td class="say">That code expired. Codes last 5 minutes.</td></tr>
         <tr><td class="m">code spent</td><td class="say">That code has already been used.</td></tr>
         <tr><td class="m">code dead · head</td><td class="say">Five wrong codes. That one is dead.</td></tr>
         <tr><td class="m">code dead · body</td><td class="say">Nothing is locked. Send a new code, or sign in another way.</td></tr>
         <tr><td class="m">code dead · action</td><td class="say">Send a new code</td></tr>
         <tr><td class="m">resent</td><td class="say">A new code is on its way. The old one no longer works.</td></tr>
-        <tr><td class="m">mail-signin subject</td><td class="say">Your Firetower sign-in code: 418 207</td></tr>
+        <tr><td class="m">mail-signin subject</td><td class="say">Your Firetower sign-in code: 4182 0735</td></tr>
         <tr><td class="m">mail-signin body</td><td class="say">Somebody asked to sign in to Westlabs as dan@westlabs.com.</td></tr>
-        <tr><td class="m">mail-signin fine</td><td class="say">Type it into the window where you asked. It works once and expires in 10 minutes.</td></tr>
+        <tr><td class="m">mail-signin fine</td><td class="say">Type it into the window where you asked. It works once and lasts 5 minutes.</td></tr>
+        <tr><td class="m">mail-signin link fine</td><td class="say">The link lasts 10 minutes.</td></tr>
         <tr><td class="m">mail-signin link lead</td><td class="say">Or sign in from the browser you asked in:</td></tr>
         <tr><td class="m">mail-signin action</td><td class="say">Sign in to Westlabs</td></tr>
         <tr><td class="m">mail-signin footer</td><td class="say">If you did not ask for this, nothing has happened and you can ignore it. Nobody can sign in without this message.</td></tr>
@@ -89,7 +94,7 @@
         <tr><td class="m">door-link-other h1</td><td class="say">Finish where you started</td></tr>
         <tr><td class="m">door-link-other p</td><td class="say">This link was opened somewhere other than the browser that asked for it, so it cannot sign you in here. Type this code into that window.</td></tr>
         <tr><td class="m">door-link-other action</td><td class="say">Start again in this browser</td></tr>
-        <tr><td class="m">door-link-other alt</td><td class="say">The code expires in 10 minutes, the same as the link.</td></tr>
+        <tr><td class="m">door-link-other alt</td><td class="say">A fresh code, good for 5 minutes. Any earlier one has stopped working.</td></tr>
       </tbody>
     </table>
 
@@ -308,10 +313,10 @@
       <tbody>
         <tr><td class="m">m-door · cleartext</td><td class="say">That address is not encrypted. On a mesh VPN that is a normal way to run this.</td></tr>
         <tr><td class="m">m-door · factors h1</td><td class="say">How to sign in</td></tr>
-        <tr><td class="m">m-door · code</td><td class="say">Email me a code — Six digits, typed here</td></tr>
+        <tr><td class="m">m-door · code</td><td class="say">Email me a code — Eight digits, typed here</td></tr>
         <tr><td class="m">m-door · password</td><td class="say">Use my password</td></tr>
         <tr><td class="m">m-door · link</td><td class="say">Email me a link — Opens your browser, not this app</td></tr>
-        <tr><td class="m">m-code p</td><td class="say">Six digits, sent to <b>dan@westlabs.com</b>. They expire in 10 minutes.</td></tr>
+        <tr><td class="m">m-code p</td><td class="say">Eight digits, sent to <b>dan@westlabs.com</b>. They last 5 minutes.</td></tr>
         <tr><td class="m">m-code alt</td><td class="say">Use a sign-in link instead</td></tr>
         <tr><td class="m">m-sso h1</td><td class="say">Opening Google</td></tr>
         <tr><td class="m">m-sso p</td><td class="say">Safari will ask who you are, then bring you back here.</td></tr>
@@ -372,8 +377,8 @@
       <tbody>
         <tr><td class="m"><b>.way</b></td><td class="say">One row, one sign-in method, on the door.</td>
           <td class="say"><code>.btn plain</code> would make five equal buttons, which is the thing the cloud variant exists to avoid. It is <code>.first .found</code>'s object — 14px radius on <code>--color-raise</code>, 48 tall like <code>.first .in</code> — because that is already the door's shape for <i>a thing the server told us about</i>. A <code>.lead</code> variant inverts it for the one that is primary.</td></tr>
-        <tr><td class="m"><b>.otp</b></td><td class="say">Six digit cells, optionally grouped 3+3.</td>
-          <td class="say">Not <code>.first .in</code> with <code>maxlength=6</code>: per-digit cells are what make a paste of six characters land as six, and what gives a wrong code somewhere to be wrong. Height and radius are <code>.first .in</code>'s and the focus ring is its <code>inset 0 0 0 1.5px var(--color-bone)</code> exactly.</td></tr>
+        <tr><td class="m"><b>.otp</b></td><td class="say">A string of digits in two groups. Eight in two fours for an emailed code, six in two threes for an authenticator.</td>
+          <td class="say">Not <code>.first .in</code> with a <code>maxlength</code>: per-cell inputs are what make a paste of eight characters land as eight, and what give a wrong code somewhere to be wrong. Height and radius are <code>.first .in</code>'s and the focus ring is its <code>inset 0 0 0 1.5px var(--color-bone)</code> exactly. <b>Below 600 the two groups become two rows</b> — eight across a phone is 37px a cell against a 44pt floor.</td></tr>
         <tr><td class="m"><b>.sep</b></td><td class="say">A rule with a word in it.</td>
           <td class="say">A rule alone reads as the end of the card. The word is what says the halves are alternatives rather than steps. Two of them in the product, both on the door.</td></tr>
         <tr><td class="m"><b>.lockfld</b></td><td class="say">A field somebody owns and cannot edit here.</td>
@@ -389,14 +394,15 @@
       position. The two provider marks are the only saturated things added and they are somebody
       else's logo — the same exception <code>--color-host-*</code> already grants GitHub, GitLab
       and Gitea.</li>
-      <li><b><code>--color-host-google</code> and <code>--color-host-microsoft</code> are
-      <i>not</i> proposed</b>, and that is the interesting half. Both marks are multi-colour by
-      their owners' rules — Google's sign-in branding requires the four-colour G, and Microsoft's
-      logo <i>is</i> four coloured squares. A single <code>--color-host-*</code> token cannot
-      express either, so these two marks carry their own fills inline.
-      <b>That makes them the first brand marks in the product that are not one
-      <code>currentColor</code> glyph, and it is a real break with <code>Brand.tsx</code>.</b>
-      Raised in Decisions rather than decided here.</li>
+      <li><b>The provider marks keep their owners' colours, and that is ruled rather than
+      proposed.</b> <code>currentColor</code> would make both unrecognisable, which defeats the
+      only thing a provider button is for, and both companies' brand terms require the real mark.
+      So: <b>a deliberate exception, confined to third-party identity-provider marks</b>, to be
+      documented where <code>Brand.tsx</code> defines the convention. No
+      <code>--color-host-*</code> token is added — a single token cannot express a four-colour G or
+      four coloured squares, so these two carry their own fills inline. <b>It is not a precedent
+      for first-party iconography</b>, and the single-<code>currentColor</code>-glyph rule holds
+      everywhere else in the product.</li>
       <li><b>No ember anywhere in this feature.</b> Checked by reading: nothing on any screen is an
       agent waiting on you. The must-verify bar is amber, a refusal is brick, an accepted factor is
       sage, and the progress rules are <code>--color-bone</code>.</li>
@@ -435,9 +441,12 @@
     you cannot reach, which reads as a punishment, and it makes a reader work out which of forty
     controls is the one that helps.</p>
 
-    <h3>Sign-in is an administrator's pane, which is a third tier</h3>
-    <p><b>Decided:</b> <code>panesFor</code> grows a tier between <i>everybody's</i> and <i>the
-    operator's</i>. A member does not see <i>Sign-in</i> at all.</p>
+    <h3>Sign-in is an administrator's pane, which is a third tier — <span class="text-sage">agreed</span></h3>
+    <p><b>Decided, and now in the specification:</b> <code>panesFor</code> grows a tier between
+    <i>everybody's</i> and <i>the operator's</i>. A member does not see <i>Sign-in</i> at all.
+    It matches the server, where <code>rename_organization</code> and
+    <code>set_telemetry_settings</code> are already <code>admin</code> while the panes code knows
+    only two tiers.</p>
     <p><b>Why:</b> there is no reduced shape of <i>how signing in is configured</i> that is safe
     and useful, which is the same argument <code>organisation.ts</code> already makes for the
     deployment pane. The destination stays non-empty for everybody, which is the property that
@@ -446,8 +455,25 @@
     anything exactly which methods are permitted, which is the door's information in a place the
     door does not control.</p>
 
+    <h3>Eight cells wrap below 600 rather than cramming</h3>
+    <p><b>Decided:</b> the emailed code is eight digits in two groups of four. On one row above
+    600; two rows of four below it.</p>
+    <p><b>Why:</b> eight cells across a 390pt phone leaves each one 37px against a 44pt touch
+    floor. Wrapped, each is 82px and the grouping that was only a reading aid becomes the layout.
+    It also matters for autofill: iOS drops all eight characters in at once from the lock screen,
+    and a row of 37px cells is a row somebody then cannot correct one digit in.</p>
+    <p><b>Rejected:</b> shrinking the cells and the type to fit one row, which is the version that
+    looks tidy in a screenshot and cannot be typed into; and a single wide field, which loses the
+    paste-lands-as-eight behaviour that is the whole reason for per-cell inputs.</p>
+    <p><b>The authenticator's six do not wrap.</b> Six across 390 is 50px a cell, inside the floor.
+    Two fields, two behaviours, and the one that changes is the one that had to.</p>
+
     <h2>Smaller, and each one visible in a drawing</h2>
     <ul>
+      <li><b>The stranded landing page mints a code rather than showing the one from the
+      message.</b> A link lasts 10 minutes and a code 5, so a link opened at minute seven reaches
+      a page whose original code is already dead. The sub-line says <i>a fresh code</i> rather than
+      promising it is the one in the email.</li>
       <li><b>Per-row <code>.lvl</code> menus rather than switches.</b> There is no toggle in this
       design system. Adding one on the pane that decides who can sign in would make it the first
       screen in the product with a control nothing else has.</li>
@@ -470,7 +496,7 @@
       iOS's keyboard suggestion, which is the version of the flow with no app switch in it.</li>
     </ul>
 
-    <h2>Three places the existing design system fought this</h2>
+    <h2>Four places the existing design system fought this</h2>
 
     <h3><code>.steps</code> names two components and the door's one does not work</h3>
     <p><code>styles.css:3110</code> is <code>.first .steps</code> — the door's progress rules, a
@@ -482,18 +508,36 @@
     <b>3px wide and 0px tall</b>. The rules are invisible and nothing reports it. This artifact
     adds <code>.first .steps { flex-direction: row }</code> to draw them.
     <b>The fix belongs in <code>styles.css</code>: the door's rule should declare its own axis, or
-    one of the two should be renamed.</b></p>
+    one of the two should be renamed</b> — and it is recorded as a prerequisite on the first
+    ticket rather than left to be rediscovered.</p>
 
-    <h3>Two brand marks cannot be one <code>currentColor</code> glyph</h3>
+    <h3>Two brand marks cannot be one <code>currentColor</code> glyph — <span class="text-sage">ruled</span></h3>
     <p><code>Brand.tsx</code>'s rule is that a brand mark is a fixed shape somebody else owns, drawn
     as one filled path in <code>currentColor</code> and tinted by a <code>--color-host-*</code>
     token. GitHub, GitLab and Gitea all fit. <b>Google and Microsoft do not.</b> Google's sign-in
     branding requires the four-colour G at a minimum size; Microsoft's logo is four coloured
-    squares and is nothing without them. Both carry their own fills here.</p>
-    <p>That is the first break with the rule, and it is a compliance constraint rather than a taste
-    one — so it needs a decision rather than a patch. The narrowest version:
-    <b><code>Brand.tsx</code> gains a second kind of mark, <i>multi-colour, owner-specified, never
-    recoloured</i>, and the set is closed at these two.</b></p>
+    squares and is nothing without them.</p>
+    <p><b>Ruled: they keep their owners' colours.</b> A deliberate exception, confined to
+    third-party identity-provider marks, documented where <code>Brand.tsx</code> defines the
+    convention. It is <b>not</b> a precedent for first-party iconography, and the single-glyph rule
+    holds everywhere else.</p>
+
+    <h3><code>.first .card</code>&rsquo;s <code>max-width: 100%</code> does nothing</h3>
+    <p>It is <code>width: 420px; max-width: 100%</code>, which reads as <i>420, or the screen if
+    that is smaller</i>. <b>It is not</b>, and the parent is why: <code>.first</code> is a grid, its
+    single implicit column is <code>auto</code> — <code>minmax(auto, max-content)</code> — and the
+    card's 420 <i>is</i> its max-content. The track grows to 420, the grid area is 420, and
+    <code>max-width: 100%</code> resolves to 420.</p>
+    <p>Measured at the 390 pose: the card lays out <b>420 wide inside a 354 content box</b> and the
+    door's text is clipped by the window's own <code>overflow: hidden</code>. <b>A browser tab at
+    390 is a real way to meet this screen</b> — the control plane serves the same bundle — so it is
+    reachable today, and it is silent because the declaration that should have caught it is present
+    and inert. One line fixes it: <code>.first { grid-template-columns: minmax(0, auto) }</code>,
+    a track that may shrink below its content. Scoped in this artifact; the fix belongs on
+    <code>.first</code>.</p>
+    <p><b>Found by drawing the eight-digit field</b>, which is the only thing in the feature wide
+    enough to make the clipping obvious. Six cells fit inside the overflow and nothing looked
+    wrong.</p>
 
     <h3>There is no switch, and this feature wants eight</h3>
     <p>The <i>Sign-in</i> pane is a list of things that are on or off, which is the shape a design
@@ -539,7 +583,7 @@
           <td class="say">The advisor's preference over TOTP, <b>not in v1</b> and not drawn. The
           second-factor screens are shaped so a second kind can join: <i>Second factor</i> is a
           section with a list, the challenge heading names the factor rather than the step, and the
-          recovery line becomes a row list without anything above it moving.</td></tr>
+          recovery line becomes a list of rows without anything above it moving.</td></tr>
       </tbody>
     </table>
 
@@ -563,11 +607,11 @@
           <td class="say">Outside this repository, handing provisioning a verified address, an
           organisation name and a deployment mode. <b>Not drawn, and the boundary is visible</b>:
           <i>First entry, both shapes</i> starts at the door of an instance that already exists.</td></tr>
-        <tr><td><b>Lifetimes and limits</b></td>
-          <td class="say">10 minutes for a link and a code, single use, 5 attempts, a 60-second
-          resend cooldown, 7 days for an invitation, 5 minutes for a browser round trip.
-          <b>Confirm against the ruling before building.</b> Every one of these numbers is in the
-          copy table, so changing one is a copy diff rather than a hunt.</td></tr>
+        <tr><td><b>Lifetimes and limits</b> <span class="text-sage">settled</span></td>
+          <td class="say"><b>A link 10 minutes, a code 5</b>, single use, <b>eight uniform decimal
+          digits</b>, 5 guesses per challenge, a 60-second resend cooldown, 7 days for an
+          invitation, 5 minutes for a browser round trip. Every one of these numbers is in the copy
+          table, which is how the eight-digit change was a copy diff rather than a hunt.</td></tr>
       </tbody>
     </table>
 
@@ -582,9 +626,11 @@
       a pane that would need a row per domain rather than a line.</li>
       <li><b>A cloud administrator with no password is offered <i>Set a password</i> and never
       pushed to one.</b> It is an ordinary account.</li>
-      <li><b>The six digits in the message are the same six the stranded landing page shows.</b>
-      One challenge, one code, three ways to use it. If the link's token and the code are separate
-      credentials, the landing page needs a code of its own and the message gets longer.</li>
+      <li><b>One transaction, two credentials</b> <span class="text-sage">confirmed</span> — the
+      link and the code are not independent challenges, which is what lets the stranded page hand a
+      code back and what makes one screen the honest drawing of one row. <b>They do not share a
+      lifetime</b>, so that page mints a fresh code against the same transaction rather than
+      showing a dead one.</li>
     </ul>
   </div>
 </section>
@@ -637,9 +683,13 @@
     <h2>What produced the evidence</h2>
     <p><b>Emulated viewports in Chromium</b>, at each real width, with the layout recomputed rather
     than scaled. <b>No real device and no simulator.</b> No gesture in this artifact has been run
-    under touch — in particular the per-digit focus walk, the paste into the first cell, and the
+    under touch — in particular the per-cell focus walk, the paste into the first cell, and the
     app switch out to the system browser and back. A screenshot verifies a layout and never a
     gesture.</p>
+    <p>The eight-digit field was measured at every pose rather than eyeballed. Cell sizes, from the
+    laid-out DOM: <b>390 &mdash; 83&times;64, two rows</b>; <b>466 &mdash; 99&times;64, two rows</b>;
+    <b>669 &mdash; 45&times;56, one row</b>; <b>desktop &mdash; 45&times;56, one row</b>. Every one
+    clears the 44pt touch floor, and no card overflows its window at any pose.</p>
     <p>The stylesheet is not an approximation: the token blocks, the component rules, the keyframes
     and the three faces are extracted byte-for-byte from <code>desktop/src</code> by
     <code>docs/prototypes/cloud-auth/extract.py</code>. What is hand-written is the utility layer

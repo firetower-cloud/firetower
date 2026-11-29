@@ -42,7 +42,7 @@ The states table is its own check: it writes the `data-testid` attributes and
 renders the table from one list, so a state whose selector matches nothing is
 drawn as *not found* rather than quietly omitted.
 
-## One finding for `styles.css`
+## Two findings for `styles.css`
 
 `.steps` names two different components. At `:3110` it is `.first .steps`, the
 door's progress rules — a **row** of hairlines, declared for this feature's
@@ -55,6 +55,33 @@ invisible and nothing reports it. This prototype adds
 `.first .steps { flex-direction: row }` to draw them; the fix belongs in
 `styles.css`, where the door's rule should declare its own axis or one of the
 two should be renamed.
+
+### `.first .card`'s `max-width: 100%` does nothing
+
+It is `width: 420px; max-width: 100%`, which reads as *420, or the screen if
+that is smaller*. It is not. `.first` is a grid, its single implicit column is
+`auto` — `minmax(auto, max-content)` — and the card's 420 *is* its max-content.
+The track grows to 420, the grid area is 420, and the `max-width` resolves to
+420.
+
+Measured at the 390 pose: the card lays out **420 wide inside a 354 content
+box** and the door's text is clipped by the window's own `overflow: hidden`.
+A browser tab at 390 is a real way to meet that screen, so it is reachable
+today — and silent, because the declaration that should have caught it is
+present and inert. One line fixes it:
+`.first { grid-template-columns: minmax(0, auto) }`.
+
+Found by drawing the eight-digit code field, which is the only thing in the
+feature wide enough to make the clipping obvious. Six cells fit inside the
+overflow and nothing looked wrong.
+
+## Numbers that have to agree
+
+A code is **eight digits** and lasts **5 minutes**; a link lasts **10**; five
+guesses per challenge; a 60-second resend cooldown; 7 days for an invitation;
+5 minutes for a browser round trip. They are in the copy table rather than
+only in the screens, which is how the eight-digit ruling was applied in nine
+places rather than six.
 
 Every name, address, code and timestamp inside is invented. **The QR code is a
 fixed bit pattern and does not scan** — an artifact that rendered a real seed

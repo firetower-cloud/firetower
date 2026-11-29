@@ -3780,12 +3780,19 @@ s { text-decoration: none; }
 .sep i { flex: 1; height: 1px; background: var(--color-line); }
 .sep span { flex: none; font-size: 0.84375rem; color: var(--color-mute); }
 
-/* ── New component: six digits ─────────────────────────────────────────
-   Not `.first .in` with `maxlength=6`: per-digit cells are what make a paste
-   of six characters land as six, and what gives a wrong code somewhere to be
-   wrong. Cell height and radius are `.first .in`'s, and the focus ring is its
-   `inset 0 0 0 1.5px var(--color-bone)` exactly. */
-.otp { display: flex; gap: 8px; margin-top: 22px; }
+/* ── New component: a string of digits in two groups ───────────────────
+   Not `.first .in` with a `maxlength`: per-cell inputs are what make a paste
+   of eight characters land as eight, and what give a wrong code somewhere to
+   be wrong. Cell height and radius are `.first .in`'s, and the focus ring is
+   its `inset 0 0 0 1.5px var(--color-bone)` exactly.
+
+   **Two groups, always.** The emailed code is eight in two fours and the
+   authenticator's is six in two threes, which is how anybody reads a long
+   number aloud off a screen — and the different count is the cheapest way to
+   tell the two screens apart at a glance. The group gap is 14 against the
+   cells' 8, so the break reads without a rule in it. */
+.otp { display: flex; gap: 14px; margin-top: 22px; }
+.otp .grp { display: flex; flex: 1; min-width: 0; gap: 8px; }
 .otp input {
   flex: 1; min-width: 0; height: 56px; border-radius: 14px; background: var(--color-raise);
   text-align: center; font-family: var(--font-mono); font-size: 1.5rem; color: var(--color-bone);
@@ -3795,6 +3802,17 @@ s { text-decoration: none; }
 .otp[data-bad] input { box-shadow: inset 0 0 0 1.5px var(--color-brick); }
 .otp[data-done] input { color: var(--color-dim); }
 .ph .otp input { height: 60px; font-size: 1.625rem; }
+
+/* **Below 600 the two groups become two rows**, and that is a decision rather
+   than a reflow. Eight cells across a 390pt phone leaves each one 37px wide
+   against a 44pt touch floor — so they are crammed, or they wrap. Wrapped,
+   each cell is 82px and the grouping that was a reading aid becomes the
+   layout. `data-narrow` is set by the viewport switcher from the pose, since
+   a media query here would measure the artifact's frame rather than the
+   screen being drawn. */
+[data-narrow] .otp { flex-wrap: wrap; gap: 10px; }
+[data-narrow] .otp .grp { flex: 1 1 100%; }
+[data-narrow] .otp input { height: 64px; }
 
 /* ── New component: a field somebody owns and cannot edit here ─────────
    The deliberate exception to absent-never-greyed. A capability somebody may
@@ -3872,11 +3890,6 @@ s { text-decoration: none; }
 .win, .tab { width: var(--w); height: var(--h, 680px); }
 .ph { width: var(--w); height: var(--h, 844px); }
 .flow { width: 100%; max-width: 720px; }
-
-/* TOTP's six digits are grouped three and three, the way an authenticator
-   app shows them. It is also the cheapest way to tell this screen from the
-   emailed-code screen at a glance, which is the point. */
-.otp[data-split] i.br { flex: none; width: 10px; }
 
 /* The stranded landing page's code, shown at a size somebody can read off one
    screen and type into another. `.first .bad`'s surface, not a signal colour:
@@ -3995,6 +4008,24 @@ s { text-decoration: none; }
    changes about these screens, and it should be true in the drawing rather
    than only in the note beside it. */
 .ph[data-pose="951"] .mid > div { justify-content: flex-start; padding-top: 26px; }
+
+/* ── A second thing in the shipped sheet, found by drawing it narrow ──────
+   `.first .card` is `width: 420px; max-width: 100%`, which reads as "420, or
+   the screen if that is smaller". **It is not**, and the reason is the
+   parent: `.first` is a grid, its single implicit column is `auto` — which
+   is `minmax(auto, max-content)` — and the card's 420 *is* its max-content.
+   So the track grows to 420, the grid area is 420, and `max-width: 100%`
+   resolves to 420 and does nothing.
+
+   Measured at a 390 pose: the card lays out 420 wide inside a 354 content
+   box and the door's text is clipped by the window's own `overflow: hidden`.
+   A browser tab at 390 is a real way to meet this screen — the control plane
+   serves the same bundle — so this is reachable today, and it is silent
+   because the declaration that should have caught it is present and inert.
+
+   One line fixes it: a track that may shrink below its content. Scoped here,
+   and reported — the fix belongs on `.first` in `styles.css`. */
+.first { grid-template-columns: minmax(0, auto); }
 
 </style>
 </head>
@@ -4218,16 +4249,22 @@ s { text-decoration: none; }
                 <span class="mk"><i class="ic" data-i="mail" data-s="24"></i></span>
                 <h1>Check your email</h1>
                 <p>A sign-in link and a code are on their way to
-                <span class="text-bone">dan@westlabs.com</span>. Both work once and expire in
-                10&nbsp;minutes.</p>
+                <span class="text-bone">dan@westlabs.com</span>. The code lasts 5&nbsp;minutes, the
+                link 10. Each works once.</p>
                 <div class="sep"><i></i><span>or type the code</span><i></i></div>
                 <div class="otp" data-otp="firstentry">
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+                  <span class="grp">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+                  </span>
+                  <span class="grp">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 7">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 8">
+                  </span>
                 </div>
                 <p class="alt">Send it again in <span class="text-bone" data-cool="52">0:52</span></p>
               </div>
@@ -4638,19 +4675,24 @@ s { text-decoration: none; }
     <h1>Check your email</h1>
     <p>The brief asked for two screens — <i>link sent</i> and <i>enter the code</i>. They are one
     screen here, and the security report is why: a link opened in a different browser
-    <b>cannot</b> complete, and what that stranded page can do is hand back a six-digit code. The
-    code field has to be on the screen that is waiting, or the handoff has nowhere to land.</p>
-    <p>It is also what the data already says. One <code>auth_challenge</code> row, two deliveries:
-    the link and the code are the same credential reached two ways, so one screen is the honest
-    drawing of one row.</p>
+    <b>cannot</b> complete, and what that stranded page can do is hand back a code. The code field
+    has to be on the screen that is waiting, or the handoff has nowhere to land.</p>
+    <p>It is also what the data already says. <b>One transaction carrying two credentials</b>, not
+    two independent challenges — so one screen is the honest drawing of one row. What the two do
+    not share is a lifetime: <b>the code lasts 5 minutes and the link 10</b>, and each says its
+    own rather than averaging them into a sentence that is wrong about both.</p>
+    <p><b>Eight digits, not six.</b> Five guesses against a six-digit space is a budget somebody
+    could walk; against eight it is not. Eight cells do not fit across a phone, so below 600 the
+    two groups of four become two rows — which is drawn here rather than crammed, and is the one
+    place in this feature where a pose changes a layout rather than a measure.</p>
   </div>
 
   <div class="plates">
     <div class="plate" data-id="door-awaiting">
       <div class="cap"><b>Waiting, and the code field</b><span class="id">door-awaiting</span>
-        <span class="why">Type into the cells. Paste six characters into the first one.
-        <code>123456</code> is accepted; <code>111111</code> is wrong;
-        <code>000000</code> is expired; <code>999999</code> is spent.</span></div>
+        <span class="why">Type into the cells. Paste eight characters into the first one.
+        <code>41820735</code> is the code in the message below; <code>11111111</code> is wrong,
+        <code>00000000</code> expired, <code>99999999</code> already used.</span></div>
       <div class="seq" data-seq="await">
         <button data-step="0" aria-pressed="true">At rest</button>
         <button data-step="1" aria-pressed="false">Wrong code</button>
@@ -4665,18 +4707,25 @@ s { text-decoration: none; }
           <span class="mk"><i class="ic" data-i="mail" data-s="24"></i></span>
           <h1>Check your email</h1>
           <p>A sign-in link and a code are on their way to
-          <span class="text-bone">dan@westlabs.com</span>. Both work once and expire in 10&nbsp;minutes.</p>
+          <span class="text-bone">dan@westlabs.com</span>. The code lasts 5&nbsp;minutes, the link 10.
+          Each works once.</p>
           <p class="text-meta text-mute" style="margin-top:9px">The link signs in whichever browser
           opens it. Open it here to come back to this window.</p>
 
           <div class="sep"><i></i><span>or type the code</span><i></i></div>
           <div class="otp" data-otp="await">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+            </span>
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 7">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 8">
+            </span>
           </div>
 
           <p data-of="await" data-step="0" class="alt">Send it again in <span class="text-bone" data-cool="47">0:47</span></p>
@@ -4687,7 +4736,7 @@ s { text-decoration: none; }
           </div>
 
           <div data-of="await" data-step="2" hidden>
-            <p class="mt-2 center text-meta text-brick">That code expired. Codes last 10 minutes.</p>
+            <p class="mt-2 center text-meta text-brick">That code expired. Codes last 5 minutes.</p>
             <button class="btn primary go">Send a new code</button>
           </div>
 
@@ -4723,22 +4772,25 @@ s { text-decoration: none; }
         it is the half that works.</span></div>
       <div class="stage" data-shell="flow"><div class="fit"><div class="mail flow">
         <div class="head">
-          <div class="subj">Your Firetower sign-in code: 418 207</div>
+          <div class="subj">Your Firetower sign-in code: 4182 0735</div>
           <div class="from"><b>Westlabs Firetower</b> &lt;no-reply@firetower.cloud&gt; · to dan@westlabs.com</div>
         </div>
         <div class="letter">
           <p>Somebody asked to sign in to Westlabs as dan@westlabs.com.</p>
-          <div class="code6">418 207</div>
-          <p class="fine">Type it into the window where you asked. It works once and expires in 10 minutes.</p>
+          <div class="code6">4182 0735</div>
+          <p class="fine">Type it into the window where you asked. It works once and lasts 5 minutes.</p>
           <p>Or sign in from the browser you asked in:</p>
           <span class="act">Sign in to Westlabs</span>
+          <p class="fine">The link lasts 10 minutes.</p>
           <p class="fine">If you did not ask for this, nothing has happened and you can ignore it.
           Nobody can sign in without this message.</p>
         </div>
       </div></div></div>
       <p class="after">The subject line carries the code, so a phone's lock screen is enough to read
-      it. <b>Both halves name the same six digits</b> — the link's token and the code are one
-      <code>auth_challenge</code> row, which is also why using either one invalidates the other.</p>
+      it. <b>One transaction, two credentials</b> — the link and the code are the same
+      <code>auth_challenge</code>, which is why using either invalidates the other and why the
+      stranded landing page can hand a code back at all. They do <b>not</b> share a lifetime: the
+      code lasts 5 minutes and the link 10, so each says its own.</p>
     </div>
   </div>
 </section>
@@ -4789,11 +4841,11 @@ s { text-decoration: none; }
           <p>This link was opened somewhere other than the browser that asked for it, so it cannot
           sign you in here. Type this code into that window.</p>
           <div class="carry">
-            <span class="six">418 207</span>
+            <span class="six">4729 1086</span>
             <button class="btn plain ml-auto"><i class="ic" data-i="clipboard" data-s="14"></i>Copy</button>
           </div>
           <button class="btn primary go">Start again in this browser</button>
-          <p class="alt">The code expires in 10 minutes, the same as the link.</p>
+          <p class="alt">A fresh code, good for 5 minutes. Any earlier one has stopped working.</p>
         </div></div></div>
       </div></div></div>
       <p class="after"><b>This is the branch every naive implementation gets wrong, and it fails
@@ -4801,6 +4853,11 @@ s { text-decoration: none; }
       likely the common case rather than the rare one. Drawn as a handoff with the code already on
       screen, it costs one glance. Drawn as <i>that link didn't work</i>, it costs a support ticket
       and the sentence <i>the email is broken</i>.</p>
+      <p class="after"><b>It issues a code rather than showing the one from the message</b>, and
+      the sub-line is careful to say so. A link lasts 10 minutes and a code 5, so a link opened at
+      minute seven arrives at a page whose original code is already dead. Minting a fresh one
+      against the same transaction — inside the resend limits — is what keeps this page useful
+      across the whole of the link's life instead of only the first half of it.</p>
       <p class="after"><i>Start again in this browser</i> is the second way out, and it is a real
       one: it issues a fresh challenge from here, which invalidates the one in the message. The
       person who came in on their phone and wants to stay on their phone is one press from done.</p>
@@ -4831,10 +4888,14 @@ s { text-decoration: none; }
     rate limits do not give the two factors back their independence. So in cloud it is <b>password
     or SSO, plus TOTP</b>, and an emailed challenge can verify an address or open a restricted
     session and nothing more.</p>
-    <p>Two screens below take six digits and they must not be mistaken for each other. The emailed
-    code names an address, says what expires, and offers to send another. <b>The authenticator code
-    names no address and has nothing to resend</b> — that absence is the difference, and it is
-    carried by a different glyph, a 3+3 grouping, and a recovery line instead of a resend line.</p>
+    <p>Two screens below take a string of digits and they must not be mistaken for each other.
+    <b>They are different lengths, and that does most of the work</b>: an emailed code is eight in
+    two fours, an authenticator's is six in two threes. RFC 6238 decides the second one, and the
+    security ruling decides the first — so the distinction is free rather than designed.</p>
+    <p>The rest follows from what each one is. The emailed code names an address, says what
+    expires, and offers to send another. <b>The authenticator code names no address and has
+    nothing to resend</b> — that absence is the difference, and it is carried by a different glyph
+    and a recovery line where the other has a resend line.</p>
   </div>
 
   <div class="plates">
@@ -4931,7 +4992,8 @@ s { text-decoration: none; }
     <div class="plate" data-id="door-totp">
       <div class="cap"><b>The authenticator code, at sign-in</b><span class="id">door-totp</span>
         <span class="why">Type <code>123456</code> to pass, anything else to fail. Compare it with
-        <code>door-awaiting</code> — no address, no expiry, nothing to resend.</span></div>
+        <code>door-awaiting</code> — six cells rather than eight, no address, no expiry, nothing to
+        resend.</span></div>
       <div class="seq" data-seq="totp">
         <button data-step="0" aria-pressed="true">At rest</button>
         <button data-step="1" aria-pressed="false">Wrong code</button>
@@ -4944,14 +5006,17 @@ s { text-decoration: none; }
           <span class="mk"><i class="ic" data-i="phone" data-s="24"></i></span>
           <h1>Your authenticator code</h1>
           <p>Six digits from the app on your phone.</p>
-          <div class="otp" data-split data-otp="totp">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
-            <i class="br"></i>
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+          <div class="otp" data-otp="totp">
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+            </span>
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+            </span>
           </div>
           <div data-of="totp" data-step="1" hidden>
             <p class="mt-2 center text-meta text-brick">That code is wrong. Four tries left.</p>
@@ -4964,9 +5029,13 @@ s { text-decoration: none; }
         </div></div></div>
       </div></div></div>
       <p class="after"><b>Shaped for a second kind of factor.</b> The recovery line is the only
-      alternative today, so it is a line. The day a security key joins, the line becomes a
-      <code>.way</code> row list and nothing above it moves — which is why the heading names the
+      alternative today, so it is a line. The day a security key joins, the line becomes a list of
+      <code>.way</code> rows and nothing above it moves — which is why the heading names the
       factor rather than the step: <i>Your authenticator code</i>, not <i>Step 2</i>.</p>
+      <p class="after"><b>Six cells, and they stay six at every pose.</b> Six across a 390pt phone
+      leaves each one 50px, which is inside the touch floor — so the authenticator's field never
+      wraps and the emailed code's always does below 600. Two fields, two behaviours, and the one
+      that changes is the one that had to.</p>
     </div>
 
     <div class="plate" data-id="door-recovery">
@@ -5049,14 +5118,17 @@ s { text-decoration: none; }
           </div>
           <h1 class="mt-6">Your authenticator code</h1>
           <p>Six digits from the app on your phone.</p>
-          <div class="otp" data-split data-otp="stepup">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
-            <i class="br"></i>
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+          <div class="otp" data-otp="stepup">
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+            </span>
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+            </span>
           </div>
           <p class="alt">Lost your authenticator? <span class="text-bone">Use a recovery code</span></p>
         </div></div></div>
@@ -6467,14 +6539,17 @@ Password: ••••••••••••••••  (you will be asked t
                   <p style="margin-top:10px">Confirm with a code from the authenticator you are
                   about to remove.</p>
                 </div>
-                <div class="otp" data-split style="margin-top:18px">
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
-                  <i class="br"></i>
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
-                  <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+                <div class="otp" style="margin-top:18px">
+                  <span class="grp">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+                  </span>
+                  <span class="grp">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+                  </span>
                 </div>
                 <div class="flex items-center gap-2" style="margin-top:20px">
                   <button class="btn quiet ml-auto">Cancel</button>
@@ -6571,7 +6646,7 @@ Password: ••••••••••••••••  (you will be asked t
               <button class="pway" style="background:var(--color-bone)">
                 <span class="g none" style="color:var(--color-panel)"><i class="ic" data-i="hash" data-s="20"></i></span>
                 <span class="tx"><b style="color:var(--color-panel)">Email me a code</b>
-                  <s style="color:color-mix(in srgb,var(--color-panel) 70%,transparent)">Six digits, typed here</s></span>
+                  <s style="color:color-mix(in srgb,var(--color-panel) 70%,transparent)">Eight digits, typed here</s></span>
               </button>
               <button class="pway" style="margin-top:10px"><span class="g none"><i class="ic" data-i="lock" data-s="20"></i></span>
                 <span class="tx"><b>Use my password</b></span></button>
@@ -6593,9 +6668,9 @@ Password: ••••••••••••••••  (you will be asked t
     </div>
 
     <div class="plate" data-poses="390 466 669 951" data-id="m-code">
-      <div class="cap"><b>Six digits, at phone density</b><span class="id">m-code</span>
-        <span class="why">Type into them. 56pt cells, a 16px floor on the input, and the keyboard
-        is part of the layout rather than something that covers it.</span></div>
+      <div class="cap"><b>Eight digits, in two rows of four</b><span class="id">m-code</span>
+        <span class="why">Type into them. Eight across a phone leaves each cell 37px against a 44pt
+        touch floor, so the two groups become two rows and each cell is 82.</span></div>
       <div class="stage" data-shell="ph"><div class="fit"><div class="ph">
         <div class="status"><span>9:41</span><span class="dots"><i></i><i></i><i></i></span></div>
         <div class="mid">
@@ -6603,15 +6678,21 @@ Password: ••••••••••••••••  (you will be asked t
             <span class="mk" style="width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--color-bone);color:var(--color-panel);margin-bottom:20px">
               <i class="ic" data-i="mail" data-s="24"></i></span>
             <h1>Check your email</h1>
-            <p style="margin-top:10px">Six digits, sent to <span class="text-bone">dan@westlabs.com</span>.
-            They expire in 10 minutes.</p>
+            <p style="margin-top:10px">Eight digits, sent to <span class="text-bone">dan@westlabs.com</span>.
+            They last 5 minutes.</p>
             <div class="otp" data-otp="m">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
-              <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+              <span class="grp">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+              </span>
+              <span class="grp">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 7">
+                <input inputmode="numeric" maxlength="1" aria-label="Digit 8">
+              </span>
             </div>
             <p class="text-ui text-dim center" style="margin-top:16px">Send it again in 0:47</p>
           </div>
@@ -6624,10 +6705,12 @@ Password: ••••••••••••••••  (you will be asked t
       <p class="after"><b>One field, and iOS fills it from the lock screen.</b> The subject line
       carries the code, so the system offers it above the keyboard and the person never opens the
       mail app at all — which is the version of this flow with no app switch in it, and the reason
-      the subject is written the way it is.</p>
-      <p class="after">The cells are 60pt here against 56 on the desk, and the font is 16px or
-      larger throughout, which is the floor <code>--text-input</code> exists for: under 16px iOS
-      zooms a focused field and never zooms back out.</p>
+      the subject is written the way it is. <b>It is also why wrapping rather than cramming
+      matters</b>: autofill drops eight characters in at once, and a row of 37px cells is a row
+      somebody then cannot correct a digit in.</p>
+      <p class="after">The cells are 64pt tall when wrapped, against 56 on the desk, and the font is
+      16px or larger throughout — the floor <code>--text-input</code> exists for, since under 16px
+      iOS zooms a focused field and never zooms back out.</p>
     </div>
 
     <div class="plate" data-poses="390 466 669 951" data-id="m-sso">
@@ -6702,15 +6785,17 @@ Password: ••••••••••••••••  (you will be asked t
           nothing is capped because nothing reaches a cap.</td></tr>
         <tr><td><b>Front panel, portrait</b></td><td class="m">466</td>
           <td class="say"><b>Narrower than a phone in the hand, wider in points.</b> Identical to
-          390 — the maximums are maximums, so nothing changes below them. The one thing to check is
-          that nothing assumed phone width: the six code cells are the tightest row on the door and
-          at 466 they are wider than at 390, not narrower.</td></tr>
+          390 — the maximums are maximums, so nothing changes below them, and the emailed code is
+          two rows of four here exactly as it is at 390. The cells are wider at 466 than at 390,
+          not narrower, which is the thing to check on a panel that is narrower in the hand than
+          the phone the design came from.</td></tr>
         <tr><td><b>Inner display, portrait</b></td><td class="m">669</td>
           <td class="say"><b>The trap.</b> It reads as tablet-ish and invites a docked anything.
           The door has no panel to dock, so what it has to resist instead is a 669-wide line of
           prose: <code>READING</code> caps the column at 560 and centres it. The card does not
           grow — a 669-wide sign-in form is a form with 250px of nothing between the label and the
-          field.</td></tr>
+          field. <b>This is where the code field stops wrapping</b>: 669 is past the 600 band, so
+          eight cells go back onto one row at 63px each.</td></tr>
         <tr><td><b>Inner display, landscape</b></td><td class="m">951</td>
           <td class="say">The only pose with room for two things at once, and <b>the door still
           draws one</b>. There is no second thing: the door asks one question at a time and that
@@ -6723,9 +6808,10 @@ Password: ••••••••••••••••  (you will be asked t
 
     <h2>Rotating and unfolding, mid-sentence</h2>
     <ul>
-      <li><b>A half-typed code survives.</b> Six cells, six values, held in the same component
-      across the resize. Losing them is the one failure that makes somebody go back to the mail
-      app, and the challenge has four tries left rather than six.</li>
+      <li><b>A half-typed code survives the wrap.</b> Eight cells, eight values, held in the same
+      component whether they are on one row or two — unfolding from 466 to 669 rejoins the rows and
+      keeps every digit. Losing them is the one failure that makes somebody go back to the mail
+      app, and the challenge has four guesses left rather than five.</li>
       <li><b>A pending browser round trip survives.</b> It is a row in the database and a poll, not
       a thing held in a view — so unfolding while Safari is open changes nothing about it.</li>
       <li><b>The resend cooldown keeps counting</b> and does not restart. It is a timestamp, not a
@@ -6792,6 +6878,10 @@ Password: ••••••••••••••••  (you will be asked t
     and cutting it is a worse failure than padding: <i>this is the only time they are shown</i> on
     the recovery codes, <i>anyone holding this link can take the account</i> on the invitation link,
     and <i>shortening this does not end sessions that are already open</i> on session lifetime.</p>
+    <p><b>Two numbers appear in several strings each and have to agree everywhere</b> — a code
+    lasts 5 minutes and is eight digits; a link lasts 10. They are here rather than in the screens
+    so that a change is one diff. The eight-digit ruling landed after the first draft, and this
+    table is how it was found in nine places rather than six.</p>
   </div>
 
   <div class="doc">
@@ -6830,21 +6920,22 @@ Password: ••••••••••••••••  (you will be asked t
       <thead><tr><th class="m" style="width:200px">Where</th><th>String</th></tr></thead>
       <tbody>
         <tr><td class="m">door-awaiting h1</td><td class="say">Check your email</td></tr>
-        <tr><td class="m">door-awaiting p</td><td class="say">A sign-in link and a code are on their way to <b>dan@westlabs.com</b>. Both work once and expire in 10 minutes.</td></tr>
+        <tr><td class="m">door-awaiting p</td><td class="say">A sign-in link and a code are on their way to <b>dan@westlabs.com</b>. The code lasts 5 minutes, the link 10. Each works once.</td></tr>
         <tr><td class="m">door-awaiting note</td><td class="say">The link signs in whichever browser opens it. Open it here to come back to this window.</td></tr>
         <tr><td class="m">separator</td><td class="say">or type the code</td></tr>
         <tr><td class="m">resend · cooling</td><td class="say">Send it again in 0:47</td></tr>
         <tr><td class="m">resend · ready</td><td class="say">Send it again</td></tr>
         <tr><td class="m">code wrong</td><td class="say">That code is wrong. Four tries left.</td></tr>
-        <tr><td class="m">code expired</td><td class="say">That code expired. Codes last 10 minutes.</td></tr>
+        <tr><td class="m">code expired</td><td class="say">That code expired. Codes last 5 minutes.</td></tr>
         <tr><td class="m">code spent</td><td class="say">That code has already been used.</td></tr>
         <tr><td class="m">code dead · head</td><td class="say">Five wrong codes. That one is dead.</td></tr>
         <tr><td class="m">code dead · body</td><td class="say">Nothing is locked. Send a new code, or sign in another way.</td></tr>
         <tr><td class="m">code dead · action</td><td class="say">Send a new code</td></tr>
         <tr><td class="m">resent</td><td class="say">A new code is on its way. The old one no longer works.</td></tr>
-        <tr><td class="m">mail-signin subject</td><td class="say">Your Firetower sign-in code: 418 207</td></tr>
+        <tr><td class="m">mail-signin subject</td><td class="say">Your Firetower sign-in code: 4182 0735</td></tr>
         <tr><td class="m">mail-signin body</td><td class="say">Somebody asked to sign in to Westlabs as dan@westlabs.com.</td></tr>
-        <tr><td class="m">mail-signin fine</td><td class="say">Type it into the window where you asked. It works once and expires in 10 minutes.</td></tr>
+        <tr><td class="m">mail-signin fine</td><td class="say">Type it into the window where you asked. It works once and lasts 5 minutes.</td></tr>
+        <tr><td class="m">mail-signin link fine</td><td class="say">The link lasts 10 minutes.</td></tr>
         <tr><td class="m">mail-signin link lead</td><td class="say">Or sign in from the browser you asked in:</td></tr>
         <tr><td class="m">mail-signin action</td><td class="say">Sign in to Westlabs</td></tr>
         <tr><td class="m">mail-signin footer</td><td class="say">If you did not ask for this, nothing has happened and you can ignore it. Nobody can sign in without this message.</td></tr>
@@ -6855,7 +6946,7 @@ Password: ••••••••••••••••  (you will be asked t
         <tr><td class="m">door-link-other h1</td><td class="say">Finish where you started</td></tr>
         <tr><td class="m">door-link-other p</td><td class="say">This link was opened somewhere other than the browser that asked for it, so it cannot sign you in here. Type this code into that window.</td></tr>
         <tr><td class="m">door-link-other action</td><td class="say">Start again in this browser</td></tr>
-        <tr><td class="m">door-link-other alt</td><td class="say">The code expires in 10 minutes, the same as the link.</td></tr>
+        <tr><td class="m">door-link-other alt</td><td class="say">A fresh code, good for 5 minutes. Any earlier one has stopped working.</td></tr>
       </tbody>
     </table>
 
@@ -7074,10 +7165,10 @@ Password: ••••••••••••••••  (you will be asked t
       <tbody>
         <tr><td class="m">m-door · cleartext</td><td class="say">That address is not encrypted. On a mesh VPN that is a normal way to run this.</td></tr>
         <tr><td class="m">m-door · factors h1</td><td class="say">How to sign in</td></tr>
-        <tr><td class="m">m-door · code</td><td class="say">Email me a code — Six digits, typed here</td></tr>
+        <tr><td class="m">m-door · code</td><td class="say">Email me a code — Eight digits, typed here</td></tr>
         <tr><td class="m">m-door · password</td><td class="say">Use my password</td></tr>
         <tr><td class="m">m-door · link</td><td class="say">Email me a link — Opens your browser, not this app</td></tr>
-        <tr><td class="m">m-code p</td><td class="say">Six digits, sent to <b>dan@westlabs.com</b>. They expire in 10 minutes.</td></tr>
+        <tr><td class="m">m-code p</td><td class="say">Eight digits, sent to <b>dan@westlabs.com</b>. They last 5 minutes.</td></tr>
         <tr><td class="m">m-code alt</td><td class="say">Use a sign-in link instead</td></tr>
         <tr><td class="m">m-sso h1</td><td class="say">Opening Google</td></tr>
         <tr><td class="m">m-sso p</td><td class="say">Safari will ask who you are, then bring you back here.</td></tr>
@@ -7138,8 +7229,8 @@ Password: ••••••••••••••••  (you will be asked t
       <tbody>
         <tr><td class="m"><b>.way</b></td><td class="say">One row, one sign-in method, on the door.</td>
           <td class="say"><code>.btn plain</code> would make five equal buttons, which is the thing the cloud variant exists to avoid. It is <code>.first .found</code>'s object — 14px radius on <code>--color-raise</code>, 48 tall like <code>.first .in</code> — because that is already the door's shape for <i>a thing the server told us about</i>. A <code>.lead</code> variant inverts it for the one that is primary.</td></tr>
-        <tr><td class="m"><b>.otp</b></td><td class="say">Six digit cells, optionally grouped 3+3.</td>
-          <td class="say">Not <code>.first .in</code> with <code>maxlength=6</code>: per-digit cells are what make a paste of six characters land as six, and what gives a wrong code somewhere to be wrong. Height and radius are <code>.first .in</code>'s and the focus ring is its <code>inset 0 0 0 1.5px var(--color-bone)</code> exactly.</td></tr>
+        <tr><td class="m"><b>.otp</b></td><td class="say">A string of digits in two groups. Eight in two fours for an emailed code, six in two threes for an authenticator.</td>
+          <td class="say">Not <code>.first .in</code> with a <code>maxlength</code>: per-cell inputs are what make a paste of eight characters land as eight, and what give a wrong code somewhere to be wrong. Height and radius are <code>.first .in</code>'s and the focus ring is its <code>inset 0 0 0 1.5px var(--color-bone)</code> exactly. <b>Below 600 the two groups become two rows</b> — eight across a phone is 37px a cell against a 44pt floor.</td></tr>
         <tr><td class="m"><b>.sep</b></td><td class="say">A rule with a word in it.</td>
           <td class="say">A rule alone reads as the end of the card. The word is what says the halves are alternatives rather than steps. Two of them in the product, both on the door.</td></tr>
         <tr><td class="m"><b>.lockfld</b></td><td class="say">A field somebody owns and cannot edit here.</td>
@@ -7155,14 +7246,15 @@ Password: ••••••••••••••••  (you will be asked t
       position. The two provider marks are the only saturated things added and they are somebody
       else's logo — the same exception <code>--color-host-*</code> already grants GitHub, GitLab
       and Gitea.</li>
-      <li><b><code>--color-host-google</code> and <code>--color-host-microsoft</code> are
-      <i>not</i> proposed</b>, and that is the interesting half. Both marks are multi-colour by
-      their owners' rules — Google's sign-in branding requires the four-colour G, and Microsoft's
-      logo <i>is</i> four coloured squares. A single <code>--color-host-*</code> token cannot
-      express either, so these two marks carry their own fills inline.
-      <b>That makes them the first brand marks in the product that are not one
-      <code>currentColor</code> glyph, and it is a real break with <code>Brand.tsx</code>.</b>
-      Raised in Decisions rather than decided here.</li>
+      <li><b>The provider marks keep their owners' colours, and that is ruled rather than
+      proposed.</b> <code>currentColor</code> would make both unrecognisable, which defeats the
+      only thing a provider button is for, and both companies' brand terms require the real mark.
+      So: <b>a deliberate exception, confined to third-party identity-provider marks</b>, to be
+      documented where <code>Brand.tsx</code> defines the convention. No
+      <code>--color-host-*</code> token is added — a single token cannot express a four-colour G or
+      four coloured squares, so these two carry their own fills inline. <b>It is not a precedent
+      for first-party iconography</b>, and the single-<code>currentColor</code>-glyph rule holds
+      everywhere else in the product.</li>
       <li><b>No ember anywhere in this feature.</b> Checked by reading: nothing on any screen is an
       agent waiting on you. The must-verify bar is amber, a refusal is brick, an accepted factor is
       sage, and the progress rules are <code>--color-bone</code>.</li>
@@ -7201,9 +7293,12 @@ Password: ••••••••••••••••  (you will be asked t
     you cannot reach, which reads as a punishment, and it makes a reader work out which of forty
     controls is the one that helps.</p>
 
-    <h3>Sign-in is an administrator's pane, which is a third tier</h3>
-    <p><b>Decided:</b> <code>panesFor</code> grows a tier between <i>everybody's</i> and <i>the
-    operator's</i>. A member does not see <i>Sign-in</i> at all.</p>
+    <h3>Sign-in is an administrator's pane, which is a third tier — <span class="text-sage">agreed</span></h3>
+    <p><b>Decided, and now in the specification:</b> <code>panesFor</code> grows a tier between
+    <i>everybody's</i> and <i>the operator's</i>. A member does not see <i>Sign-in</i> at all.
+    It matches the server, where <code>rename_organization</code> and
+    <code>set_telemetry_settings</code> are already <code>admin</code> while the panes code knows
+    only two tiers.</p>
     <p><b>Why:</b> there is no reduced shape of <i>how signing in is configured</i> that is safe
     and useful, which is the same argument <code>organisation.ts</code> already makes for the
     deployment pane. The destination stays non-empty for everybody, which is the property that
@@ -7212,8 +7307,25 @@ Password: ••••••••••••••••  (you will be asked t
     anything exactly which methods are permitted, which is the door's information in a place the
     door does not control.</p>
 
+    <h3>Eight cells wrap below 600 rather than cramming</h3>
+    <p><b>Decided:</b> the emailed code is eight digits in two groups of four. On one row above
+    600; two rows of four below it.</p>
+    <p><b>Why:</b> eight cells across a 390pt phone leaves each one 37px against a 44pt touch
+    floor. Wrapped, each is 82px and the grouping that was only a reading aid becomes the layout.
+    It also matters for autofill: iOS drops all eight characters in at once from the lock screen,
+    and a row of 37px cells is a row somebody then cannot correct one digit in.</p>
+    <p><b>Rejected:</b> shrinking the cells and the type to fit one row, which is the version that
+    looks tidy in a screenshot and cannot be typed into; and a single wide field, which loses the
+    paste-lands-as-eight behaviour that is the whole reason for per-cell inputs.</p>
+    <p><b>The authenticator's six do not wrap.</b> Six across 390 is 50px a cell, inside the floor.
+    Two fields, two behaviours, and the one that changes is the one that had to.</p>
+
     <h2>Smaller, and each one visible in a drawing</h2>
     <ul>
+      <li><b>The stranded landing page mints a code rather than showing the one from the
+      message.</b> A link lasts 10 minutes and a code 5, so a link opened at minute seven reaches
+      a page whose original code is already dead. The sub-line says <i>a fresh code</i> rather than
+      promising it is the one in the email.</li>
       <li><b>Per-row <code>.lvl</code> menus rather than switches.</b> There is no toggle in this
       design system. Adding one on the pane that decides who can sign in would make it the first
       screen in the product with a control nothing else has.</li>
@@ -7236,7 +7348,7 @@ Password: ••••••••••••••••  (you will be asked t
       iOS's keyboard suggestion, which is the version of the flow with no app switch in it.</li>
     </ul>
 
-    <h2>Three places the existing design system fought this</h2>
+    <h2>Four places the existing design system fought this</h2>
 
     <h3><code>.steps</code> names two components and the door's one does not work</h3>
     <p><code>styles.css:3110</code> is <code>.first .steps</code> — the door's progress rules, a
@@ -7248,18 +7360,36 @@ Password: ••••••••••••••••  (you will be asked t
     <b>3px wide and 0px tall</b>. The rules are invisible and nothing reports it. This artifact
     adds <code>.first .steps { flex-direction: row }</code> to draw them.
     <b>The fix belongs in <code>styles.css</code>: the door's rule should declare its own axis, or
-    one of the two should be renamed.</b></p>
+    one of the two should be renamed</b> — and it is recorded as a prerequisite on the first
+    ticket rather than left to be rediscovered.</p>
 
-    <h3>Two brand marks cannot be one <code>currentColor</code> glyph</h3>
+    <h3>Two brand marks cannot be one <code>currentColor</code> glyph — <span class="text-sage">ruled</span></h3>
     <p><code>Brand.tsx</code>'s rule is that a brand mark is a fixed shape somebody else owns, drawn
     as one filled path in <code>currentColor</code> and tinted by a <code>--color-host-*</code>
     token. GitHub, GitLab and Gitea all fit. <b>Google and Microsoft do not.</b> Google's sign-in
     branding requires the four-colour G at a minimum size; Microsoft's logo is four coloured
-    squares and is nothing without them. Both carry their own fills here.</p>
-    <p>That is the first break with the rule, and it is a compliance constraint rather than a taste
-    one — so it needs a decision rather than a patch. The narrowest version:
-    <b><code>Brand.tsx</code> gains a second kind of mark, <i>multi-colour, owner-specified, never
-    recoloured</i>, and the set is closed at these two.</b></p>
+    squares and is nothing without them.</p>
+    <p><b>Ruled: they keep their owners' colours.</b> A deliberate exception, confined to
+    third-party identity-provider marks, documented where <code>Brand.tsx</code> defines the
+    convention. It is <b>not</b> a precedent for first-party iconography, and the single-glyph rule
+    holds everywhere else.</p>
+
+    <h3><code>.first .card</code>&rsquo;s <code>max-width: 100%</code> does nothing</h3>
+    <p>It is <code>width: 420px; max-width: 100%</code>, which reads as <i>420, or the screen if
+    that is smaller</i>. <b>It is not</b>, and the parent is why: <code>.first</code> is a grid, its
+    single implicit column is <code>auto</code> — <code>minmax(auto, max-content)</code> — and the
+    card's 420 <i>is</i> its max-content. The track grows to 420, the grid area is 420, and
+    <code>max-width: 100%</code> resolves to 420.</p>
+    <p>Measured at the 390 pose: the card lays out <b>420 wide inside a 354 content box</b> and the
+    door's text is clipped by the window's own <code>overflow: hidden</code>. <b>A browser tab at
+    390 is a real way to meet this screen</b> — the control plane serves the same bundle — so it is
+    reachable today, and it is silent because the declaration that should have caught it is present
+    and inert. One line fixes it: <code>.first { grid-template-columns: minmax(0, auto) }</code>,
+    a track that may shrink below its content. Scoped in this artifact; the fix belongs on
+    <code>.first</code>.</p>
+    <p><b>Found by drawing the eight-digit field</b>, which is the only thing in the feature wide
+    enough to make the clipping obvious. Six cells fit inside the overflow and nothing looked
+    wrong.</p>
 
     <h3>There is no switch, and this feature wants eight</h3>
     <p>The <i>Sign-in</i> pane is a list of things that are on or off, which is the shape a design
@@ -7305,7 +7435,7 @@ Password: ••••••••••••••••  (you will be asked t
           <td class="say">The advisor's preference over TOTP, <b>not in v1</b> and not drawn. The
           second-factor screens are shaped so a second kind can join: <i>Second factor</i> is a
           section with a list, the challenge heading names the factor rather than the step, and the
-          recovery line becomes a row list without anything above it moving.</td></tr>
+          recovery line becomes a list of rows without anything above it moving.</td></tr>
       </tbody>
     </table>
 
@@ -7329,11 +7459,11 @@ Password: ••••••••••••••••  (you will be asked t
           <td class="say">Outside this repository, handing provisioning a verified address, an
           organisation name and a deployment mode. <b>Not drawn, and the boundary is visible</b>:
           <i>First entry, both shapes</i> starts at the door of an instance that already exists.</td></tr>
-        <tr><td><b>Lifetimes and limits</b></td>
-          <td class="say">10 minutes for a link and a code, single use, 5 attempts, a 60-second
-          resend cooldown, 7 days for an invitation, 5 minutes for a browser round trip.
-          <b>Confirm against the ruling before building.</b> Every one of these numbers is in the
-          copy table, so changing one is a copy diff rather than a hunt.</td></tr>
+        <tr><td><b>Lifetimes and limits</b> <span class="text-sage">settled</span></td>
+          <td class="say"><b>A link 10 minutes, a code 5</b>, single use, <b>eight uniform decimal
+          digits</b>, 5 guesses per challenge, a 60-second resend cooldown, 7 days for an
+          invitation, 5 minutes for a browser round trip. Every one of these numbers is in the copy
+          table, which is how the eight-digit change was a copy diff rather than a hunt.</td></tr>
       </tbody>
     </table>
 
@@ -7348,9 +7478,11 @@ Password: ••••••••••••••••  (you will be asked t
       a pane that would need a row per domain rather than a line.</li>
       <li><b>A cloud administrator with no password is offered <i>Set a password</i> and never
       pushed to one.</b> It is an ordinary account.</li>
-      <li><b>The six digits in the message are the same six the stranded landing page shows.</b>
-      One challenge, one code, three ways to use it. If the link's token and the code are separate
-      credentials, the landing page needs a code of its own and the message gets longer.</li>
+      <li><b>One transaction, two credentials</b> <span class="text-sage">confirmed</span> — the
+      link and the code are not independent challenges, which is what lets the stranded page hand a
+      code back and what makes one screen the honest drawing of one row. <b>They do not share a
+      lifetime</b>, so that page mints a fresh code against the same transaction rather than
+      showing a dead one.</li>
     </ul>
   </div>
 </section>
@@ -7403,9 +7535,13 @@ Password: ••••••••••••••••  (you will be asked t
     <h2>What produced the evidence</h2>
     <p><b>Emulated viewports in Chromium</b>, at each real width, with the layout recomputed rather
     than scaled. <b>No real device and no simulator.</b> No gesture in this artifact has been run
-    under touch — in particular the per-digit focus walk, the paste into the first cell, and the
+    under touch — in particular the per-cell focus walk, the paste into the first cell, and the
     app switch out to the system browser and back. A screenshot verifies a layout and never a
     gesture.</p>
+    <p>The eight-digit field was measured at every pose rather than eyeballed. Cell sizes, from the
+    laid-out DOM: <b>390 &mdash; 83&times;64, two rows</b>; <b>466 &mdash; 99&times;64, two rows</b>;
+    <b>669 &mdash; 45&times;56, one row</b>; <b>desktop &mdash; 45&times;56, one row</b>. Every one
+    clears the 44pt touch floor, and no card overflows its window at any pose.</p>
     <p>The stylesheet is not an approximation: the token blocks, the component rules, the keyframes
     and the three faces are extracted byte-for-byte from <code>desktop/src</code> by
     <code>docs/prototypes/cloud-auth/extract.py</code>. What is hand-written is the utility layer
@@ -7552,6 +7688,12 @@ function fit() {
     shell.style.setProperty('--h', h + 'px');
     shell.dataset.w = pose;
     if (kind === 'ph') shell.dataset.pose = pose;
+    /* The push band — under 600 — which is where eight cells stop fitting on
+       one row. Set from the pose rather than from a media query, because a
+       media query here would measure this page's frame and not the screen
+       being drawn. */
+    if (Number(pose) < 600) shell.dataset.narrow = '1';
+    else delete shell.dataset.narrow;
     const avail = stage.clientWidth || stage.parentElement.clientWidth;
     const k = Math.min(1, avail / w);
     fitEl.style.transform = k < 1 ? 'scale(' + k + ')' : '';
@@ -7680,13 +7822,17 @@ document.addEventListener('click', e => {
   step(b.closest('.seq').dataset.seq, b.dataset.step);
 });
 
-/* ── Six digits ─────────────────────────────────────────────────────────
-   Per-digit cells, so a paste of six characters lands as six and a wrong
+/* ── The code fields ────────────────────────────────────────────────────
+   Per-cell inputs, so a paste of eight characters lands as eight and a wrong
    code has somewhere to be wrong. Backspace in an empty cell goes back a
    cell, which is the one behaviour everybody expects and most
-   implementations miss. */
+   implementations miss. Length comes from the field rather than a constant,
+   so eight and six are the same code path. */
 const ANSWERS = {
-  await:  { '123456': null, '111111': '1', '000000': '2', '999999': '3' },
+  // The emailed code is eight. 41820735 is the one in the message drawn
+  // under this screen, so the two agree.
+  await:  { '41820735': null, '11111111': '1', '00000000': '2', '99999999': '3' },
+  // An authenticator's is six, and stays six: RFC 6238 decides that one.
   totp:   { '123456': null },
   stepup: { '123456': null },
 };
@@ -7699,7 +7845,7 @@ function wireOtp(group) {
 
   const judge = () => {
     const v = read();
-    if (v.length < 6) { delete box.dataset.bad; return; }
+    if (v.length < cells.length) { delete box.dataset.bad; return; }
     const table = ANSWERS[group];
     if (!table) return;
     if (v in table) {
@@ -7822,15 +7968,15 @@ const STATES = [
     ['door-who-open', null, 'Nothing stands in front of this Firetower. No card is drawn at all.'],
   ]],
   ['The door — link and code', [
-    ['door-awaiting', S('await', '0'), 'Sent. The link facts, and the six cells under a rule.'],
+    ['door-awaiting', S('await', '0'), 'Sent. The link facts, and the eight cells under a rule.'],
     ['door-awaiting-wrong', S('await', '1'), 'A wrong code, and how many tries are left.'],
     ['door-awaiting-expired', S('await', '2'), 'Past 10 minutes.'],
     ['door-awaiting-spent', S('await', '3'), 'Already used.'],
-    ['door-awaiting-dead', S('await', '4'), 'Five wrong codes. The challenge is destroyed, not the account locked.'],
+    ['door-awaiting-dead', S('await', '4'), 'Five guesses spent. The challenge is destroyed, not the account locked.'],
     ['door-awaiting-resent', S('await', '5'), 'A new one issued, and the old one invalidated.'],
-    ['mail-signin', P('mail-signin'), 'The message: the code in the subject, the link below it.'],
+    ['mail-signin', P('mail-signin'), 'The message: eight digits in the subject, the link below them.'],
     ['door-link-same', P('door-link-same'), 'Opened in the browser that asked. One deliberate action.'],
-    ['door-link-other', P('door-link-other'), 'Opened elsewhere. Cannot complete; hands back the code.'],
+    ['door-link-other', P('door-link-other'), 'Opened elsewhere. Cannot complete; mints a code to carry back.'],
     ['door-link-prefetched', null, 'A scanner got there first. Correct behaviour is that nothing is observable.'],
   ]],
   ['The second factor', [
@@ -7838,7 +7984,7 @@ const STATES = [
     ['factor-enrol-wrong', S('enrol', '1'), 'Not the code this key makes — usually a clock.'],
     ['factor-recovery-codes', S('enrol', '2'), 'Ten, shown once. Copy and download.'],
     ['factor-enrol-done', S('enrol', '3'), 'On.'],
-    ['door-totp', P('door-totp'), 'The challenge at sign-in. No address, no expiry, nothing to resend.'],
+    ['door-totp', P('door-totp'), 'The challenge at sign-in. Six cells, not eight. No address, nothing to resend.'],
     ['door-totp-wrong', S('totp', '1'), 'Wrong, with tries left.'],
     ['door-totp-locked', S('totp', '2'), 'Paused, and a recovery code still works.'],
     ['door-recovery', S('rec', '0'), 'Redeeming one. It works once.'],
@@ -7914,7 +8060,7 @@ const STATES = [
     ['m-door-where', S('mdoor', '0'), '390. Says when an address is not encrypted.'],
     ['m-door-who', S('mdoor', '1'), 'Cloud, identifier first.'],
     ['m-door-factors', S('mdoor', '2'), 'The code leads; the link says what it will do.'],
-    ['m-code', P('m-code'), 'Six cells at phone density, 60pt.'],
+    ['m-code', P('m-code'), 'Eight cells, two rows of four below 600. 64pt wrapped.'],
     ['m-sso-leaving', S('msso', '0'), 'Naming the browser that is about to appear.'],
     ['m-sso-away', S('msso', '1'), 'Away, with how long, and a way back.'],
     ['m-sso-back', S('msso', '2'), 'Returned.'],

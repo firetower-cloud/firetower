@@ -7,10 +7,14 @@
     rate limits do not give the two factors back their independence. So in cloud it is <b>password
     or SSO, plus TOTP</b>, and an emailed challenge can verify an address or open a restricted
     session and nothing more.</p>
-    <p>Two screens below take six digits and they must not be mistaken for each other. The emailed
-    code names an address, says what expires, and offers to send another. <b>The authenticator code
-    names no address and has nothing to resend</b> — that absence is the difference, and it is
-    carried by a different glyph, a 3+3 grouping, and a recovery line instead of a resend line.</p>
+    <p>Two screens below take a string of digits and they must not be mistaken for each other.
+    <b>They are different lengths, and that does most of the work</b>: an emailed code is eight in
+    two fours, an authenticator's is six in two threes. RFC 6238 decides the second one, and the
+    security ruling decides the first — so the distinction is free rather than designed.</p>
+    <p>The rest follows from what each one is. The emailed code names an address, says what
+    expires, and offers to send another. <b>The authenticator code names no address and has
+    nothing to resend</b> — that absence is the difference, and it is carried by a different glyph
+    and a recovery line where the other has a resend line.</p>
   </div>
 
   <div class="plates">
@@ -107,7 +111,8 @@
     <div class="plate" data-id="door-totp">
       <div class="cap"><b>The authenticator code, at sign-in</b><span class="id">door-totp</span>
         <span class="why">Type <code>123456</code> to pass, anything else to fail. Compare it with
-        <code>door-awaiting</code> — no address, no expiry, nothing to resend.</span></div>
+        <code>door-awaiting</code> — six cells rather than eight, no address, no expiry, nothing to
+        resend.</span></div>
       <div class="seq" data-seq="totp">
         <button data-step="0" aria-pressed="true">At rest</button>
         <button data-step="1" aria-pressed="false">Wrong code</button>
@@ -120,14 +125,17 @@
           <span class="mk"><i class="ic" data-i="phone" data-s="24"></i></span>
           <h1>Your authenticator code</h1>
           <p>Six digits from the app on your phone.</p>
-          <div class="otp" data-split data-otp="totp">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
-            <i class="br"></i>
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+          <div class="otp" data-otp="totp">
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+            </span>
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+            </span>
           </div>
           <div data-of="totp" data-step="1" hidden>
             <p class="mt-2 center text-meta text-brick">That code is wrong. Four tries left.</p>
@@ -140,9 +148,13 @@
         </div></div></div>
       </div></div></div>
       <p class="after"><b>Shaped for a second kind of factor.</b> The recovery line is the only
-      alternative today, so it is a line. The day a security key joins, the line becomes a
-      <code>.way</code> row list and nothing above it moves — which is why the heading names the
+      alternative today, so it is a line. The day a security key joins, the line becomes a list of
+      <code>.way</code> rows and nothing above it moves — which is why the heading names the
       factor rather than the step: <i>Your authenticator code</i>, not <i>Step 2</i>.</p>
+      <p class="after"><b>Six cells, and they stay six at every pose.</b> Six across a 390pt phone
+      leaves each one 50px, which is inside the touch floor — so the authenticator's field never
+      wraps and the emailed code's always does below 600. Two fields, two behaviours, and the one
+      that changes is the one that had to.</p>
     </div>
 
     <div class="plate" data-id="door-recovery">
@@ -225,14 +237,17 @@
           </div>
           <h1 class="mt-6">Your authenticator code</h1>
           <p>Six digits from the app on your phone.</p>
-          <div class="otp" data-split data-otp="stepup">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
-            <i class="br"></i>
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+          <div class="otp" data-otp="stepup">
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+            </span>
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+            </span>
           </div>
           <p class="alt">Lost your authenticator? <span class="text-bone">Use a recovery code</span></p>
         </div></div></div>

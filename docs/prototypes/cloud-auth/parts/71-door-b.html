@@ -4,19 +4,24 @@
     <h1>Check your email</h1>
     <p>The brief asked for two screens — <i>link sent</i> and <i>enter the code</i>. They are one
     screen here, and the security report is why: a link opened in a different browser
-    <b>cannot</b> complete, and what that stranded page can do is hand back a six-digit code. The
-    code field has to be on the screen that is waiting, or the handoff has nowhere to land.</p>
-    <p>It is also what the data already says. One <code>auth_challenge</code> row, two deliveries:
-    the link and the code are the same credential reached two ways, so one screen is the honest
-    drawing of one row.</p>
+    <b>cannot</b> complete, and what that stranded page can do is hand back a code. The code field
+    has to be on the screen that is waiting, or the handoff has nowhere to land.</p>
+    <p>It is also what the data already says. <b>One transaction carrying two credentials</b>, not
+    two independent challenges — so one screen is the honest drawing of one row. What the two do
+    not share is a lifetime: <b>the code lasts 5 minutes and the link 10</b>, and each says its
+    own rather than averaging them into a sentence that is wrong about both.</p>
+    <p><b>Eight digits, not six.</b> Five guesses against a six-digit space is a budget somebody
+    could walk; against eight it is not. Eight cells do not fit across a phone, so below 600 the
+    two groups of four become two rows — which is drawn here rather than crammed, and is the one
+    place in this feature where a pose changes a layout rather than a measure.</p>
   </div>
 
   <div class="plates">
     <div class="plate" data-id="door-awaiting">
       <div class="cap"><b>Waiting, and the code field</b><span class="id">door-awaiting</span>
-        <span class="why">Type into the cells. Paste six characters into the first one.
-        <code>123456</code> is accepted; <code>111111</code> is wrong;
-        <code>000000</code> is expired; <code>999999</code> is spent.</span></div>
+        <span class="why">Type into the cells. Paste eight characters into the first one.
+        <code>41820735</code> is the code in the message below; <code>11111111</code> is wrong,
+        <code>00000000</code> expired, <code>99999999</code> already used.</span></div>
       <div class="seq" data-seq="await">
         <button data-step="0" aria-pressed="true">At rest</button>
         <button data-step="1" aria-pressed="false">Wrong code</button>
@@ -31,18 +36,25 @@
           <span class="mk"><i class="ic" data-i="mail" data-s="24"></i></span>
           <h1>Check your email</h1>
           <p>A sign-in link and a code are on their way to
-          <span class="text-bone">dan@westlabs.com</span>. Both work once and expire in 10&nbsp;minutes.</p>
+          <span class="text-bone">dan@westlabs.com</span>. The code lasts 5&nbsp;minutes, the link 10.
+          Each works once.</p>
           <p class="text-meta text-mute" style="margin-top:9px">The link signs in whichever browser
           opens it. Open it here to come back to this window.</p>
 
           <div class="sep"><i></i><span>or type the code</span><i></i></div>
           <div class="otp" data-otp="await">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
-            <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+            </span>
+            <span class="grp">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 7">
+              <input inputmode="numeric" maxlength="1" aria-label="Digit 8">
+            </span>
           </div>
 
           <p data-of="await" data-step="0" class="alt">Send it again in <span class="text-bone" data-cool="47">0:47</span></p>
@@ -53,7 +65,7 @@
           </div>
 
           <div data-of="await" data-step="2" hidden>
-            <p class="mt-2 center text-meta text-brick">That code expired. Codes last 10 minutes.</p>
+            <p class="mt-2 center text-meta text-brick">That code expired. Codes last 5 minutes.</p>
             <button class="btn primary go">Send a new code</button>
           </div>
 
@@ -89,22 +101,25 @@
         it is the half that works.</span></div>
       <div class="stage" data-shell="flow"><div class="fit"><div class="mail flow">
         <div class="head">
-          <div class="subj">Your Firetower sign-in code: 418 207</div>
+          <div class="subj">Your Firetower sign-in code: 4182 0735</div>
           <div class="from"><b>Westlabs Firetower</b> &lt;no-reply@firetower.cloud&gt; · to dan@westlabs.com</div>
         </div>
         <div class="letter">
           <p>Somebody asked to sign in to Westlabs as dan@westlabs.com.</p>
-          <div class="code6">418 207</div>
-          <p class="fine">Type it into the window where you asked. It works once and expires in 10 minutes.</p>
+          <div class="code6">4182 0735</div>
+          <p class="fine">Type it into the window where you asked. It works once and lasts 5 minutes.</p>
           <p>Or sign in from the browser you asked in:</p>
           <span class="act">Sign in to Westlabs</span>
+          <p class="fine">The link lasts 10 minutes.</p>
           <p class="fine">If you did not ask for this, nothing has happened and you can ignore it.
           Nobody can sign in without this message.</p>
         </div>
       </div></div></div>
       <p class="after">The subject line carries the code, so a phone's lock screen is enough to read
-      it. <b>Both halves name the same six digits</b> — the link's token and the code are one
-      <code>auth_challenge</code> row, which is also why using either one invalidates the other.</p>
+      it. <b>One transaction, two credentials</b> — the link and the code are the same
+      <code>auth_challenge</code>, which is why using either invalidates the other and why the
+      stranded landing page can hand a code back at all. They do <b>not</b> share a lifetime: the
+      code lasts 5 minutes and the link 10, so each says its own.</p>
     </div>
   </div>
 </section>
@@ -155,11 +170,11 @@
           <p>This link was opened somewhere other than the browser that asked for it, so it cannot
           sign you in here. Type this code into that window.</p>
           <div class="carry">
-            <span class="six">418 207</span>
+            <span class="six">4729 1086</span>
             <button class="btn plain ml-auto"><i class="ic" data-i="clipboard" data-s="14"></i>Copy</button>
           </div>
           <button class="btn primary go">Start again in this browser</button>
-          <p class="alt">The code expires in 10 minutes, the same as the link.</p>
+          <p class="alt">A fresh code, good for 5 minutes. Any earlier one has stopped working.</p>
         </div></div></div>
       </div></div></div>
       <p class="after"><b>This is the branch every naive implementation gets wrong, and it fails
@@ -167,6 +182,11 @@
       likely the common case rather than the rare one. Drawn as a handoff with the code already on
       screen, it costs one glance. Drawn as <i>that link didn't work</i>, it costs a support ticket
       and the sentence <i>the email is broken</i>.</p>
+      <p class="after"><b>It issues a code rather than showing the one from the message</b>, and
+      the sub-line is careful to say so. A link lasts 10 minutes and a code 5, so a link opened at
+      minute seven arrives at a page whose original code is already dead. Minting a fresh one
+      against the same transaction — inside the resend limits — is what keeps this page useful
+      across the whole of the link's life instead of only the first half of it.</p>
       <p class="after"><i>Start again in this browser</i> is the second way out, and it is a real
       one: it issues a fresh challenge from here, which invalidates the one in the message. The
       person who came in on their phone and wants to stay on their phone is one press from done.</p>
