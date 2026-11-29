@@ -434,7 +434,6 @@ function Who({
   const [wrong, setWrong] = useState<string | null>(null);
 
   const open = boot.authModes.includes("open");
-  const proxyOnly = !boot.authModes.includes("password") && boot.authModes.includes("proxy");
 
   useEffect(() => {
     // Nothing stands in front of this one; there is nobody to be.
@@ -490,56 +489,42 @@ function Who({
         </Text>
       </View>
 
-      {proxyOnly ? (
-        <View className="rounded-xl border border-line bg-panel px-4 py-4">
-          <Text className="text-center font-sans text-read text-dim">
-            This server signs people in through something in front of it. That needs a browser,
-            and the app cannot do it yet.
-          </Text>
-          <Text className="mt-2 text-center font-sans text-meta text-mute">
-            The device flow is the next thing to build.
-          </Text>
-        </View>
-      ) : (
-        <>
-          <Field
-            testID="username"
-            autoFocus
-            value={username}
-            onChangeText={setUsername}
-            placeholder="Username"
-            textContentType="username"
-            returnKeyType="next"
-          />
-          <View className="h-2" />
-          <Field
-            testID="password"
-            value={password}
-            onChangeText={setPassword}
-            placeholder="Password"
-            secureTextEntry
-            textContentType="password"
-            returnKeyType="go"
-            onSubmitEditing={() => ready && go()}
-          />
+      <Field
+        testID="username"
+        autoFocus
+        value={username}
+        onChangeText={setUsername}
+        placeholder="Username"
+        textContentType="username"
+        returnKeyType="next"
+      />
+      <View className="h-2" />
+      <Field
+        testID="password"
+        value={password}
+        onChangeText={setPassword}
+        placeholder="Password"
+        secureTextEntry
+        textContentType="password"
+        returnKeyType="go"
+        onSubmitEditing={() => ready && go()}
+      />
 
-          {wrong ? (
-            <Text className="mt-3 text-center font-sans text-meta text-brick">{wrong}</Text>
-          ) : null}
+      {wrong ? (
+        <Text className="mt-3 text-center font-sans text-meta text-brick">{wrong}</Text>
+      ) : null}
 
-          <Primary label="Sign in" onPress={go} disabled={!ready} busy={busy} />
+      <Primary label="Sign in" onPress={go} disabled={!ready} busy={busy} />
 
-          {/* **v54's copy.** It said only "ask an administrator". The
-              revision names the command too, because on a self-hosted install
-              the person holding the phone is very often the administrator,
-              and telling them to ask themselves is the kind of dead end that
-              ends a first run. */}
-          <Text className="mt-4 text-center font-sans text-micro text-mute">
-            Forgotten it? An administrator resets it, or{" "}
-            <Text className="font-mono text-micro text-dim">firetower passwd</Text> on the server.
-          </Text>
-        </>
-      )}
+      {/* **v54's copy.** It said only "ask an administrator". The
+          revision names the command too, because on a self-hosted install
+          the person holding the phone is very often the administrator,
+          and telling them to ask themselves is the kind of dead end that
+          ends a first run. */}
+      <Text className="mt-4 text-center font-sans text-micro text-mute">
+        Forgotten it? An administrator resets it, or{" "}
+        <Text className="font-mono text-micro text-dim">firetower passwd</Text> on the server.
+      </Text>
 
       <Pressable onPress={onBack} className="mt-6 items-center py-2">
         <Text className="font-sans text-meta text-mute">Not this server</Text>

@@ -11,11 +11,33 @@
  */
 export interface Bootstrap {
   /**
-     * How to sign in here: `password`, `proxy`, or `open`.
+     * Which ways in this deployment accepts: `password`, `password+code`,
+     * `google`, or `open`.
      *
      * A native client cannot see the deployment's configuration and must not
      * guess: a password form shown to an SSO deployment is a dead end, and a
      * browser round trip demanded of a laptop install is rude.
+     *
+     * **Each entry is a whole sequence.** `password+code` is one string
+     * meaning *a password, then a code emailed to the address on the
+     * account*. It is not `password` or `code`, there is no standalone
+     * `code`, and a client that read the pair as two alternatives would
+     * offer a way in that does not exist. `crate::auth::Way` is the only
+     * thing that spells these.
+     *
+     * `proxy` is gone. It was never a way in in its own right — it was the
+     * reason a password was safe, and the reason was the network.
+     *
+     * It now answers from the **current** policy rather than from a
+     * start-up snapshot, so changing what is permitted changes what the door
+     * draws with nothing restarted.
+     *
+     * **And only ways that can be completed.** A way that is permitted and
+     * unfinishable — Google with no registered client, a code with no mail
+     * path — is left out rather than offered, because a client that drew it
+     * would put a control in front of somebody that cannot work. What is
+     * *permitted* is a different and larger question, answered to an
+     * administrator by `/auth/policy`.
      */
   authModes: string[];
   /**
@@ -33,6 +55,21 @@ export interface Bootstrap {
      * @nullable
      */
   build?: string | null;
+  /**
+     * Who operates this installation. `"self-hosted"` or `"hosted"`.
+     *
+     * `hosted` means somebody else does, and the deployment panes are not
+     * this organisation's to open. Read by `deploymentMode()` in
+     * `desktop/src/ui/config/organisation.ts` **and nowhere else**, which is
+     * what that function asks for: *"the day there is something real to read
+     * … it is read here and nowhere else."*
+     *
+     * Said to an unauthenticated caller, like everything else here, and it
+     * is the right side of the line this endpoint is held to: who runs the
+     * container is not a fact about any person. See `bootstrap` for what
+     * that line is.
+     */
+  deployment: string;
   /**
      * Where the event stream lives. Config, never assumed same-origin — which
      * is what lets one bundle serve localhost and a hosted deployment alike.

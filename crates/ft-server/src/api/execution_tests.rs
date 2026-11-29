@@ -406,7 +406,7 @@ async fn frames_fixture() -> (
         .unwrap();
     let state = AppState {
         updates: crate::updates::Updates::new(db.pool().clone()),
-        policy: crate::auth::Policy::open(),
+        policy: crate::auth::Policy::open(db.pool().clone()),
         access: crate::access::Access::new(db.pool().clone()),
         skills: crate::skills::Skills::new(db.pool().clone()),
         roles: crate::roles::Roles::new(db.pool().clone()),
@@ -418,6 +418,7 @@ async fn frames_fixture() -> (
         vault,
         names,
         key_source: "test".into(),
+        deployment: crate::SELF_HOSTED,
         home: std::env::temp_dir(),
         pending: Default::default(),
         renewals: Default::default(),
@@ -525,7 +526,7 @@ async fn watched_fixture() -> (
         .unwrap();
     let state = AppState {
         updates: crate::updates::Updates::new(db.pool().clone()),
-        policy: crate::auth::Policy::open(),
+        policy: crate::auth::Policy::open(db.pool().clone()),
         access: crate::access::Access::new(db.pool().clone()),
         skills: crate::skills::Skills::new(db.pool().clone()),
         roles: crate::roles::Roles::new(db.pool().clone()),
@@ -537,6 +538,7 @@ async fn watched_fixture() -> (
         vault,
         names,
         key_source: "test".into(),
+        deployment: crate::SELF_HOSTED,
         home: std::env::temp_dir(),
         pending: Default::default(),
         renewals: Default::default(),

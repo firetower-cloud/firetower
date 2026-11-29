@@ -2312,7 +2312,18 @@ html[data-shell="browser"] .panel-float {
     font-variant-numeric: tabular-nums;
     color: var(--color-mute);
   }
-  .lsec > .note {
+  /* **Descendant, not direct child, and that is a fix rather than a
+     widening.** A note is not always a section's first line: the one under a
+     list of ways in sits below `.lrows`, inside a wrapper that switches which
+     sentence is shown. Written as `>` it silently lost the 72ch cap and the
+     13.5px size there and ran the full width of the page in the body size —
+     present and inert, which is the hardest kind of rule to notice.
+
+     Nothing else starts matching. The only `.note` nested deeper inside an
+     `.lsec` is a menu row's, and that one is in a `Pop` — which portals to
+     `document.body`, so it is not a descendant of anything here, and `.mi
+     .note` styles it on purpose. */
+  .lsec .note {
     margin-top: 3px;
     max-width: 72ch;
     font-size: 0.90625rem; /* 13.5px */

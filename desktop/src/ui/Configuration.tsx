@@ -33,12 +33,20 @@ import { Roles } from "~/ui/config/Roles";
 import { AgentTeams } from "~/ui/config/AgentTeams";
 import { Secrets } from "~/ui/config/Secrets";
 import { Deployment } from "~/ui/config/Deployment";
+import { SignIn } from "~/ui/config/SignIn";
 import { People } from "~/ui/config/People";
 import { Teams } from "~/ui/config/Teams";
 import { Directories } from "~/ui/config/Directories";
 import { Usage } from "~/ui/config/Usage";
 import { useMe } from "~/api/generated/auth/auth";
-import { deploymentMode, mayOperateDeployment, opensOn, roleRead } from "~/ui/config/organisation";
+import { useBootstrap } from "~/api/generated/meta/meta";
+import {
+  deploymentMode,
+  mayOperateDeployment,
+  maySetSignInPolicy,
+  opensOn,
+  roleRead,
+} from "~/ui/config/organisation";
 import { Settling, Trouble } from "~/ui/config/bits";
 import { trouble, why } from "~/data";
 
@@ -101,24 +109,36 @@ function Pane({ at, open }: { at: string; open: string | null }) {
    * arrives when the role does. That is a list filling in rather than a wrong
    * screen, and it is left as it is.
    */
+  const boot = useBootstrap({ query: { staleTime: 60_000 } });
   const role = roleRead({ pending: me.isPending, error: me.error, user: me.data?.user });
-  const deployment = at === "server";
+  /* **Both tiered panes take the same three states, for the same reason.**
+     `sign-in` is the administrator's and `server` is the operator's, and
+     neither is listed for everybody — so both are addresses somebody can hold
+     without being able to open, and both have to tell *reading* and *could not
+     read* apart from *no*. Written as one condition over the two rather than
+     duplicated, because the bug this guards against was a single expression
+     answering false for a pending read, and two copies of the guard is two
+     places for that to come back. */
+  const tiered = at === "server" || at === "sign-in";
 
-  if (deployment && role.kind === "reading") {
+  if (tiered && role.kind === "reading") {
     return (
       <div className="pg">
         <Settling />
       </div>
     );
   }
-  if (deployment && role.kind === "unreadable") {
+  if (tiered && role.kind === "unreadable") {
     return (
       <div className="pg">
         <Trouble kind={trouble(role.error) ?? "error"} error={why(role.error)} onRetry={() => void me.refetch()} />
       </div>
     );
   }
-  const refused = deployment && !mayOperateDeployment(deploymentMode(), me.data?.user);
+  const mode = deploymentMode(boot.data?.deployment);
+  const refused =
+    (at === "server" && !mayOperateDeployment(mode, me.data?.user)) ||
+    (at === "sign-in" && !maySetSignInPolicy(me.data?.user));
 
   switch (refused ? opensOn() : at) {
     case "repositories":
@@ -148,7 +168,9 @@ function Pane({ at, open }: { at: string; open: string | null }) {
     case "vault":
       return <Secrets />;
     case "server":
-      return <Deployment />;
+      return <Deployment open={open} />;
+    case "sign-in":
+      return <SignIn />;
     /* **The arm nothing reaches, kept because the type requires one.** `at`
        is a `string` — `paneAt` cannot narrow it without `PANES` being a
        literal — so the switch needs a fallback, and the honest fallback is

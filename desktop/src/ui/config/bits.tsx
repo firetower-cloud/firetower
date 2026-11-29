@@ -17,6 +17,7 @@ import type { LucideIcon } from "lucide-react";
 import { Icon } from "~/components/ui";
 import type { Trouble as TroubleKind } from "~/data";
 import { SettingsIndex } from "~/ui/config/SettingsIndex";
+import { ServerIndex } from "~/ui/config/ServerIndex";
 
 /**
  * The five states a list off a server can be in — criterion 49.
@@ -199,8 +200,13 @@ export function Section({
           has no rail icon to leave a pane by, so the one way between the panes
           it owns is in here — and a pane that cannot be read is the pane you
           most need to leave. It draws nothing outside Settings, which is now
-          everywhere but Vault and This Firetower. */}
+          everywhere but Vault and This Firetower.
+
+          `ServerIndex` is the same job one level down, for the sub-panes
+          `This Firetower` holds. Both gate on the path and draw nothing
+          anywhere else, so at most one of them is ever on screen. */}
       <SettingsIndex />
+      <ServerIndex />
       <div className="pg-head">
         <div>
           <h1>{title}</h1>
@@ -279,6 +285,7 @@ export function Group({
   count,
   note,
   empty,
+  under,
   children,
 }: {
   title?: string;
@@ -294,6 +301,16 @@ export function Group({
    * name is part of the answer.
    */
   empty?: React.ReactNode;
+  /**
+   * What the section says **after** its rows, inside the section.
+   *
+   * For a sentence that is about the list rather than about a row — the
+   * guidance under the ways in, which says what changed about the world
+   * rather than what is wrong with any one setting. Inside `.lsec` rather
+   * than after it so it keeps the section's 72ch cap and its own spacing,
+   * and so a reader cannot mistake it for the next section's opening line.
+   */
+  under?: React.ReactNode;
   children?: React.ReactNode;
 }) {
   return (
@@ -306,6 +323,7 @@ export function Group({
       )}
       {note && <p className="note">{note}</p>}
       {empty ?? <div className="lrows">{children}</div>}
+      {under}
     </section>
   );
 }

@@ -425,7 +425,6 @@ function Who({
   const [wrong, setWrong] = useState<string | null>(null);
 
   const open = boot.authModes.includes("open");
-  const proxyOnly = !boot.authModes.includes("password") && boot.authModes.includes("proxy");
 
   useEffect(() => {
     // Nothing stands in front of this one; there is nobody to be.
@@ -477,56 +476,44 @@ function Who({
 
       <h1 className="mt-6">Who are you here?</h1>
 
-      {proxyOnly ? (
-        <div className="rounded-xl border border-line bg-panel px-4 py-4 text-center">
-          <p className="text-read text-dim">
-            This server signs people in through something in front of it. That needs a browser,
-            and the app cannot do it yet.
-          </p>
-          <p className="mt-2 text-meta text-mute">The device flow is the next thing to build.</p>
-        </div>
-      ) : (
-        <>
-          <label className="in">
-            <Icon of={UserRound} size={16} className="shrink-0 text-mute" />
-            <input
-              autoFocus
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && password && go()}
-              placeholder="Username"
-              spellCheck={false}
-              autoCapitalize="off"
-              className="bg-transparent placeholder:text-mute focus:outline-none"
-            />
-          </label>
-          <label className="in !mt-2.5">
-            <Icon of={Lock} size={16} className="shrink-0 text-mute" />
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && username && go()}
-              placeholder="Password"
-              className="bg-transparent placeholder:text-mute focus:outline-none"
-            />
-          </label>
+      <label className="in">
+        <Icon of={UserRound} size={16} className="shrink-0 text-mute" />
+        <input
+          autoFocus
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && password && go()}
+          placeholder="Username"
+          spellCheck={false}
+          autoCapitalize="off"
+          className="bg-transparent placeholder:text-mute focus:outline-none"
+        />
+      </label>
+      <label className="in !mt-2.5">
+        <Icon of={Lock} size={16} className="shrink-0 text-mute" />
+        <input
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && username && go()}
+          placeholder="Password"
+          className="bg-transparent placeholder:text-mute focus:outline-none"
+        />
+      </label>
 
-          {wrong && <p className="mt-2.5 text-center text-meta text-brick">{wrong}</p>}
+      {wrong && <p className="mt-2.5 text-center text-meta text-brick">{wrong}</p>}
 
-          <button
-            disabled={busy || !username.trim() || !password}
-            onClick={go}
-            className="btn primary go"
-          >
-            {busy ? (
-              <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-            ) : (
-              "Sign in"
-            )}
-          </button>
-        </>
-      )}
+      <button
+        disabled={busy || !username.trim() || !password}
+        onClick={go}
+        className="btn primary go"
+      >
+        {busy ? (
+          <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+        ) : (
+          "Sign in"
+        )}
+      </button>
 
       {/* The way out of this server is the × on the panel above; what belongs
           here is the answer to the question somebody stuck on this screen is
