@@ -10,6 +10,7 @@ export * from './conversation/conversation.ts';
 export * from './events/events.ts';
 export * from './hosts/hosts.ts';
 export * from './library/library.ts';
+export * from './mail/mail.ts';
 export * from './marketplaces/marketplaces.ts';
 export * from './meta/meta.ts';
 export * from './organization/organization.ts';
