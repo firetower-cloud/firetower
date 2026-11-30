@@ -5496,6 +5496,433 @@ async fn a_manager_set_to_reroute_still_cannot_move_a_child_told_to_wait() {
     state.fleet.stop_supervising(&host.id).await;
 }
 
+// ─── A lead removing its own children ───────────────────────────────────────
+
+/// `children` with `action: remove`, as the lead's agent sends it. Each call
+/// gets its own `req`, because a repeated `req` is answered from the first.
+async fn removes(
+    state: &AppState,
+    host: &Host,
+    lead: &ft_core::SessionId,
+    req: &str,
+    id: &ft_core::SessionId,
+) -> anyhow::Result<String> {
+    crate::delegate::handle(
+        state,
+        &asks(
+            host,
+            lead,
+            req,
+            "children",
+            serde_json::json!({ "action": "remove", "id": id.as_str() }),
+        ),
+    )
+    .await
+}
+
+/// What the lead's `list` says.
+async fn listed(state: &AppState, host: &Host, lead: &ft_core::SessionId, req: &str) -> String {
+    crate::delegate::handle(
+        state,
+        &asks(
+            host,
+            lead,
+            req,
+            "children",
+            serde_json::json!({ "action": "list" }),
+        ),
+    )
+    .await
+    .unwrap()
+}
+
+/// A child of `lead`, spawned ad hoc into `placement`, finished and resting.
+///
+/// Named after its `req`: a workspace's path ends in the first eight characters
+/// of its id, which are the ULID's clock, so two same-named workspaces cut in
+/// the same second collide on `workspaces_path_unique`.
+async fn a_finished_child(
+    state: &AppState,
+    host: &Host,
+    lead: &ft_core::SessionId,
+    req: &str,
+    placement: &str,
+) -> ft_core::Session {
+    crate::delegate::handle(
+        state,
+        &asks(
+            host,
+            lead,
+            req,
+            "spawn",
+            serde_json::json!({ "goal": "write the change", "placement": placement, "name": req }),
+        ),
+    )
+    .await
+    .expect("the child starts");
+    let child = child_of(state, lead, req).await;
+    state
+        .fleet
+        .set_status(&child.id, ft_core::SessionStatus::HandedBack, None)
+        .await;
+    child
+}
+
+/// A child with a workspace of its own is removed the way *End workspace*
+/// removes one: the worker is told to tear the child down, and once it has,
+/// the place and its row go. The lead is never told anything.
+#[tokio::test]
+async fn a_lead_removes_a_child_with_a_workspace_of_its_own_and_the_workspace_goes() {
+    let (state, _principal, host, ready, owner, _created, frames) = frames_fixture().await;
+    let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
+    let child = a_finished_child(&state, &host, &lead, "rm-new", "new").await;
+    let its_place = child.workspace_id.clone().expect("a child's workspace");
+    assert_eq!(its_place.as_str(), child.id.as_str(), "it cut its own");
+    assert_ne!(
+        Some(&its_place),
+        state
+            .db
+            .session(&lead)
+            .await
+            .unwrap()
+            .unwrap()
+            .workspace_id
+            .as_ref(),
+        "and it is not the lead's"
+    );
+
+    let said = removes(&state, &host, &lead, "rm-new-1", &child.id)
+        .await
+        .expect("a lead removes its own child");
+    assert!(said.contains("and its workspace"), "{said}");
+
+    // Everything the worker was told to tear down, waited for past the first:
+    // the child, and nothing of the lead's.
+    let told = told_to_tear_down(&frames.destroyed, 2).await;
+    assert_eq!(told, vec![child.id.clone()], "only the child is torn down");
+
+    // The worker's report, and then the sweep that collects a finished place.
+    state
+        .fleet
+        .set_status(&child.id, ft_core::SessionStatus::Ended, None)
+        .await;
+    assert_eq!(
+        crate::reclaim::sweep(&state).await.unwrap(),
+        1,
+        "the child's workspace is over, so it goes"
+    );
+    assert!(
+        state.db.session(&child.id).await.unwrap().is_none(),
+        "the child and its workspace are gone"
+    );
+    let lead_now = state.db.session(&lead).await.unwrap().expect("the lead");
+    assert_ne!(lead_now.status, ft_core::SessionStatus::Ended);
+
+    let list = listed(&state, &host, &lead, "rm-new-ls").await;
+    assert!(!list.contains(child.id.as_str()), "list drops it: {list}");
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **The one that must never take the lead's workspace with it.**
+///
+/// A `here` child is an agent in the lead's own workspace, so removing it is
+/// *End this agent*: that agent is torn down, and the place stays for the lead.
+/// Asserted on the frames the worker receives and on the sweep, which is what
+/// would delete the row if the place looked finished.
+#[tokio::test]
+async fn a_lead_removing_a_child_that_shares_its_workspace_keeps_its_own_workspace() {
+    let (state, _principal, host, ready, owner, _created, frames) = frames_fixture().await;
+    let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
+    let lead_place = state
+        .db
+        .session(&lead)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id
+        .expect("the lead's workspace");
+    let child = a_finished_child(&state, &host, &lead, "rm-here", "here").await;
+    assert_eq!(
+        child.workspace_id.as_ref(),
+        Some(&lead_place),
+        "a `here` child shares the lead's workspace"
+    );
+
+    let said = removes(&state, &host, &lead, "rm-here-1", &child.id)
+        .await
+        .expect("a lead removes its own child");
+
+    // Waited for past the first frame, so a teardown of the lead would be
+    // caught rather than raced.
+    let told = told_to_tear_down(&frames.destroyed, 2).await;
+    assert_eq!(
+        told,
+        vec![child.id.clone()],
+        "only the child is torn down, never the lead"
+    );
+    // Named as itself, not by the workspace name it shares with the lead.
+    assert!(said.starts_with("Removed rm-here ("), "{said}");
+    assert!(said.contains("the workspace stays"), "{said}");
+
+    // The worker's report for the child, then the sweep. The lead is still in
+    // the place, so the place is not finished and nothing goes.
+    state
+        .fleet
+        .set_status(&child.id, ft_core::SessionStatus::Ended, None)
+        .await;
+    assert_eq!(
+        crate::reclaim::sweep(&state).await.unwrap(),
+        0,
+        "the lead's workspace is not finished"
+    );
+    let lead_now = state
+        .db
+        .session(&lead)
+        .await
+        .unwrap()
+        .expect("the lead and its workspace are still there");
+    assert_eq!(lead_now.workspace_id.as_ref(), Some(&lead_place));
+    assert_ne!(lead_now.status, ft_core::SessionStatus::Ended);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces WHERE id = $1")
+        .bind(lead_place.as_str())
+        .fetch_one(state.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "the workspace row survives");
+
+    // Ended rather than gone, which is how the interface shows an agent that
+    // ended in a workspace that is still open.
+    let list = listed(&state, &host, &lead, "rm-here-ls").await;
+    assert!(
+        list.contains(&format!("({}): Ended", child.id)),
+        "list shows it as ended: {list}"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// Only its own direct children. Somebody else's root session, a sibling (a
+/// child of another lead), a grandchild, and the lead itself are all refused,
+/// and nothing is torn down or ended.
+#[tokio::test]
+async fn a_lead_cannot_remove_a_session_that_is_not_its_own_child() {
+    let (state, _principal, host, ready, owner, _created, frames) = frames_fixture().await;
+    let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
+    let profile = state
+        .db
+        .session(&lead)
+        .await
+        .unwrap()
+        .unwrap()
+        .profile_id
+        .unwrap();
+
+    // A session nobody delegated.
+    let stranger = ft_core::SessionId::new();
+    state
+        .db
+        .insert_session(
+            &stranger,
+            &host.id,
+            &owner,
+            None,
+            "Somebody's own",
+            "do a thing",
+            None,
+            None,
+            "ClaudeCode",
+            ft_core::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &ft_core::Step::plan(false, false),
+            None,
+        )
+        .await
+        .unwrap();
+    // A sibling: another lead's child. Inserted rather than `lead_running`,
+    // whose fixed name would collide with the first lead's workspace path.
+    let other_lead = ft_core::SessionId::new();
+    state
+        .db
+        .insert_session(
+            &other_lead,
+            &host.id,
+            &owner,
+            None,
+            "Another lead",
+            "lead something else",
+            None,
+            None,
+            "ClaudeCode",
+            ft_core::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &ft_core::Step::plan(false, false),
+            Some("another lead"),
+        )
+        .await
+        .unwrap();
+    state.db.set_profile(&other_lead, &profile).await.unwrap();
+    let sibling = a_finished_child(&state, &host, &other_lead, "rm-sib", "new").await;
+    // A grandchild: a child of this lead's child.
+    let child = a_finished_child(&state, &host, &lead, "rm-kid", "new").await;
+    let grandchild = a_finished_child(&state, &host, &lead, "rm-gkid", "new").await;
+    sqlx::query("UPDATE sessions SET parent_id=$1 WHERE id=$2")
+        .bind(child.id.as_str())
+        .bind(grandchild.id.as_str())
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+
+    let before = |id: ft_core::SessionId| {
+        let state = state.clone();
+        async move { state.db.session(&id).await.unwrap().unwrap().status }
+    };
+    let watched = [
+        stranger.clone(),
+        sibling.id.clone(),
+        grandchild.id.clone(),
+        lead.clone(),
+        child.id.clone(),
+        other_lead.clone(),
+    ];
+    let mut was = Vec::new();
+    for id in &watched {
+        was.push(before(id.clone()).await);
+    }
+
+    for (n, id) in [&stranger, &sibling.id, &grandchild.id, &lead]
+        .into_iter()
+        .enumerate()
+    {
+        let refused = removes(&state, &host, &lead, &format!("rm-no-{n}"), id)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains(&format!("{id} is not a child of this session")),
+            "{refused}"
+        );
+    }
+
+    assert!(
+        told_to_tear_down(&frames.destroyed, 1).await.is_empty(),
+        "nothing is torn down"
+    );
+    for (id, status) in watched.iter().zip(was) {
+        assert_eq!(before(id.clone()).await, status, "{id} is untouched");
+    }
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// A child mid-turn is removed the way the interface removes one: the worker
+/// is told to tear it down, which stops the agent first. No separate stop.
+#[tokio::test]
+async fn a_child_removed_mid_turn_is_torn_down_like_any_other() {
+    let (state, _principal, host, ready, owner, _created, frames) = frames_fixture().await;
+    let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
+    let child = a_finished_child(&state, &host, &lead, "rm-busy", "new").await;
+    state
+        .fleet
+        .set_status(&child.id, ft_core::SessionStatus::Working, None)
+        .await;
+
+    let said = removes(&state, &host, &lead, "rm-busy-1", &child.id)
+        .await
+        .expect("a working child is removed too");
+    assert!(said.contains("Removed"), "{said}");
+    assert_eq!(
+        told_to_tear_down(&frames.destroyed, 1).await,
+        vec![child.id.clone()]
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// A child that started agents of its own takes them with it, the same as
+/// removing it in the interface does (`end_children`), and the lead is told.
+#[tokio::test]
+async fn removing_a_child_ends_the_agents_it_started() {
+    let (state, _principal, host, ready, owner, _created, frames) = frames_fixture().await;
+    let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
+    let child = a_finished_child(&state, &host, &lead, "rm-mid", "new").await;
+    let grandchild = a_finished_child(&state, &host, &lead, "rm-low", "new").await;
+    sqlx::query("UPDATE sessions SET parent_id=$1 WHERE id=$2")
+        .bind(child.id.as_str())
+        .bind(grandchild.id.as_str())
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    state
+        .fleet
+        .set_status(&grandchild.id, ft_core::SessionStatus::Working, None)
+        .await;
+
+    let said = removes(&state, &host, &lead, "rm-mid-1", &child.id)
+        .await
+        .expect("a lead removes its own child");
+    assert!(
+        said.contains("The agent it started was ended too."),
+        "{said}"
+    );
+
+    let told = told_to_tear_down(&frames.destroyed, 3).await;
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told.contains(&grandchild.id), "the grandchild: {told:?}");
+    assert!(told.contains(&child.id), "the child: {told:?}");
+    assert!(!told.contains(&lead), "never the lead: {told:?}");
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// Removing again is an answer, not an error from somewhere deeper. A `new`
+/// child that has ended but whose place is still there is cleared on the spot,
+/// the way *End workspace* clears a finished place; once it is gone the id is
+/// not a child any more and says it may have been removed. A `here` child
+/// that has ended is already as removed as it gets.
+#[tokio::test]
+async fn removing_a_child_that_was_already_removed_says_so() {
+    let (state, _principal, host, ready, owner, _created, _frames) = frames_fixture().await;
+    let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
+
+    let own = a_finished_child(&state, &host, &lead, "rm-twice-new", "new").await;
+    removes(&state, &host, &lead, "rm-twice-new-1", &own.id)
+        .await
+        .expect("the first time");
+    state
+        .fleet
+        .set_status(&own.id, ft_core::SessionStatus::Ended, None)
+        .await;
+    let again = removes(&state, &host, &lead, "rm-twice-new-2", &own.id)
+        .await
+        .expect("ended, with its place still there: the place goes now");
+    assert!(again.contains("and its workspace"), "{again}");
+    assert!(
+        state.db.session(&own.id).await.unwrap().is_none(),
+        "the finished place is cleared on the spot"
+    );
+    let gone = removes(&state, &host, &lead, "rm-twice-new-3", &own.id)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(gone.contains("or it was removed already"), "{gone}");
+
+    let shared = a_finished_child(&state, &host, &lead, "rm-twice-here", "here").await;
+    removes(&state, &host, &lead, "rm-twice-here-1", &shared.id)
+        .await
+        .expect("the first time");
+    state
+        .fleet
+        .set_status(&shared.id, ft_core::SessionStatus::Ended, None)
+        .await;
+    let again = removes(&state, &host, &lead, "rm-twice-here-2", &shared.id)
+        .await
+        .expect("an ended agent is nothing to remove, and says so");
+    assert!(again.contains("had already ended"), "{again}");
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
 // ─── Reading a whole profile, and copying it ────────────────────────────────
 
 /// A skill of this owner's, live, so `skill_scope` has something real to name.

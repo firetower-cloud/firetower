@@ -56,7 +56,7 @@ pub const TOOL: &str = "approve";
 /// one thing in the agent's tree that already has the session's socket, and a
 /// second process would need the same socket for the same reason.
 pub const SPAWN: &str = "spawn";
-/// List, steer or stop the children this session started.
+/// List, steer, stop, switch or remove the children this session started.
 pub const CHILDREN: &str = "children";
 /// A child's short progress note to its lead, posted without ending its turn.
 pub const UPDATE: &str = "update";
@@ -197,7 +197,13 @@ not happened. Read the limits in `list_compute` before you choose, and do not \
 move it onto an account that is itself blocked or whose reading is old enough \
 to be worth doubting — `list_compute` gives the age of every one. A child \
 whose profile says to wait for a person is refused, and so is a subscription \
-on another engine unless its profile allows that too.";
+on another engine unless its profile allows that too. \
+`remove` tears a child down the way a person removing it would. A child with a \
+workspace of its own takes that workspace with it, and anything uncommitted \
+there is lost; a child sharing your workspace ends alone and your workspace \
+stays. Any agents it started end with it. Remove only a child whose work is \
+finished or that the person asked you to remove. When told to clean up, `list` \
+first.";
 
 /// What `update` does, as a child reads it. Only a child may call it — the
 /// control plane refuses it from a lead — so the text speaks to a child
@@ -476,10 +482,10 @@ async fn answer(
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "action": { "type": "string", "enum": ["list", "steer", "stop", "switch"] },
+                                "action": { "type": "string", "enum": ["list", "steer", "stop", "switch", "remove"] },
                                 "id": {
                                     "type": "string",
-                                    "description": "The child's session id, from spawn or list. For steer, stop and switch.",
+                                    "description": "The child's session id, from spawn or list. For steer, stop, switch and remove.",
                                 },
                                 "message": {
                                     "type": "string",
@@ -1250,6 +1256,27 @@ mod tests {
         assert_eq!(tool_name(), "mcp__firetower__approve");
         // A child's goal is the one thing a spawn cannot do without.
         assert_eq!(tools[1]["inputSchema"]["required"], json!(["goal"]));
+    }
+
+    /// A lead is offered `remove`, and told when to use it.
+    #[tokio::test]
+    async fn a_lead_is_offered_remove_on_its_children() {
+        let request = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" });
+        let response = answer(&request, "s_test", nowhere(), &none())
+            .await
+            .unwrap();
+        let tools = response["result"]["tools"].as_array().unwrap();
+        let children = tools.iter().find(|t| t["name"] == CHILDREN).unwrap();
+        assert_eq!(
+            children["inputSchema"]["properties"]["action"]["enum"],
+            json!(["list", "steer", "stop", "switch", "remove"])
+        );
+        let description = children["description"].as_str().unwrap();
+        assert!(description.contains("`remove`"), "{description}");
+        assert!(
+            description.contains("When told to clean up, `list` first."),
+            "{description}"
+        );
     }
 
     #[tokio::test]
