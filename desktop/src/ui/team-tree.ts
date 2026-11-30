@@ -24,10 +24,32 @@
  * six-deep team would otherwise spend half a 300px panel on indentation and
  * clip every name. The row needs to know how deep it is to do that, and
  * counting ancestors at render time would be the same walk done again.
+ *
+ * ## A torn-down agent is not on the team
+ *
+ * Removing a child is a teardown, and what it leaves behind depends on where
+ * that child lived. One with a workspace of its own goes completely: the
+ * workspace row is purged — on the spot, or by `reclaim::sweep` inside the
+ * minute — and `on delete cascade` takes the session row with it. One that
+ * shared its manager's workspace cannot go that way, because the manager is
+ * still working in that directory, so its row stays at `Ended` exactly as
+ * *End this agent* leaves one. That is the shape `spawn` makes by default, so
+ * it is the common one, and a manager that had tidied up after twenty
+ * children was drawing twenty dead rows above the three still working.
+ *
+ * They did not open, either. Every list in this app reads a live session list
+ * — `status !== "Ended"` in Home, the dashboard, the rail, the palette and the
+ * workbench itself — so an ended run belongs to no workspace the workbench can
+ * find, and clicking its row resolved to the place's primary agent instead. A
+ * row that opens somebody else is worse than no row.
+ *
+ * So they are off the roster, and {@link tornDown} is the whole of the test.
  */
 import type { Session } from "~/api/generated/model";
 
-/** Working first, then what needs somebody, then the rest as they finish. */
+/** Working first, then what needs somebody, then the rest as they finish.
+ *  `Ended` keeps a rank because a forgotten agent keeps its row — see
+ *  {@link tornDown} — and that row belongs at the bottom. */
 const RANK: Record<string, number> = {
   Working: 0,
   Starting: 0,
@@ -48,6 +70,28 @@ const RANK: Record<string, number> = {
  */
 export const CAP = 3;
 
+/**
+ * Whether this agent was torn down, rather than having finished its work.
+ *
+ * **`Ended` is the whole of it, and that is not a guess about a word.** It is
+ * the state machine's only terminal state — "branch shipped, workspace
+ * destroyed" — and nothing writes it that is not a teardown: the worker, once
+ * it has handled a `Destroy`, and the control plane on a forced removal. An
+ * agent that finished its work hands back and rests at `HandedBack`; one that
+ * broke rests at `Failed`. Both keep their row, and both still open —
+ * `only_a_removal_ends_a_child_that_finished_its_work` in `ft-server` is where
+ * that is asserted rather than assumed.
+ *
+ * **Except a forgotten one, which is drawn.** `forgottenAt` is the removal
+ * where the teardown never happened: the machine was not answering, so the
+ * workspace was taken off here without it being told, and — in its own doc's
+ * words — the agent may well still be running there. The control plane stops
+ * accepting status for anything in that workspace from that moment, so
+ * nothing in it is *known* to have stopped. Hiding an agent that may still be
+ * spending somebody's allowance is not a trade a tidier panel is worth.
+ */
+const tornDown = (s: Session) => s.status === "Ended" && !s.forgottenAt;
+
 /** One agent on the team, and how far under the manager it sits. */
 export type Member = {
   session: Session;
@@ -59,7 +103,10 @@ export type Member = {
 };
 
 /**
- * Every agent under `managerId`, in tree order, each with its depth.
+ * Every agent still on the team under `managerId`, in tree order, each with
+ * its depth. The ones that were torn down are not on it — see {@link tornDown}
+ * — so the length of what comes back is the length of what gets drawn, and the
+ * panel's count and its rows cannot disagree.
  *
  * Cycles cannot happen — a child's parent is set once, at spawn, to a session
  * that already exists — but a `seen` set costs nothing and a render loop is a
@@ -84,6 +131,15 @@ export function teamUnder(sessions: Session[], managerId: string): Member[] {
     for (const s of byParent.get(parentId) ?? []) {
       if (seen.has(s.id)) continue;
       seen.add(s.id);
+      if (tornDown(s)) {
+        /* Not a row — but what it started can still be running for the moment
+           the teardown takes to reach it, and that is a live agent somebody
+           may want to open. So the walk carries on through it, at this level
+           rather than one in: a survivor is drawn where its manager was,
+           instead of indented under a row that is not there. */
+        walk(s.id, depth, parentName);
+        continue;
+      }
       out.push({ session: s, depth, under: depth > CAP ? parentName : null });
       walk(s.id, depth + 1, s.name);
     }
