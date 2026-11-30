@@ -15,7 +15,7 @@ import { AgentMark, AGENT_LABEL } from "~/components/AgentMark";
 import { childrenElsewhere, group, placeOf } from "~/api/workspaces";
 import type { Backend } from "~/fleet";
 import { useHostOf, useSession, useSessions } from "~/data";
-import { teamUnder } from "~/ui/team-tree";
+import { familyOf, teamUnder } from "~/ui/team-tree";
 import { navigate } from "~/shims/next-navigation";
 import { HostMark, IconButton } from "~/components/ui";
 import { Chat } from "~/ui/Chat";
@@ -524,8 +524,15 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
   /* Artifacts from the whole team — the manager and every agent under it,
      wherever they ran — not just the runs in this one workspace. A sibling off
      in its own workspace produced its artifact there, so scoping to this
-     workspace's runs hid all but the one made here. */
-  const familyIds = new Set<string>([managerRunId, ...team.map((t) => t.session.id)]);
+     workspace's runs hid all but the one made here.
+
+     **`familyOf` and not `team`, because these are two questions.** The roster
+     is who the panel draws, and it leaves out the children that have been
+     removed; this is whose work belongs to this piece of work, and a removed
+     child's does. A manager removes a child *because* it finished, so reading
+     the family off the roster lost the artifact at the moment of tidying up —
+     the deliverable going with the dead row it was filed under. */
+  const familyIds = familyOf(sessions ?? [], managerRunId);
   const myArtifacts = (artifacts.data ?? []).filter((a) => a.fromSessionId && familyIds.has(a.fromSessionId));
 
   /* Checkouts belong to the workspace rather than to whichever agent is being
