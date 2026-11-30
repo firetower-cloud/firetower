@@ -1776,8 +1776,8 @@ async fn children(state: &AppState, request: &AgentRequest) -> Result<String> {
 /// here.
 ///
 /// What `destroy_as` does beyond that is what the interface gets too: a child
-/// mid-turn is told to tear down like any other, and the children it started
-/// are ended with it (`end_children`, one level, the same as for a person).
+/// mid-turn is told to tear down like any other, and every agent below it is
+/// ended with it, at any depth (`end_children`, the same as for a person).
 /// It never forces — a machine that is away is a person's call, not a lead's.
 async fn remove(state: &AppState, lead: &Session, child: &Session) -> Result<String> {
     // A workspace is named by the session that cut it.
@@ -1806,14 +1806,11 @@ async fn remove(state: &AppState, lead: &Session, child: &Session) -> Result<Str
     }
 
     // Counted before, because `destroy_as` ends them and the lead should be
-    // told what went besides the one it named.
-    let started = state
-        .db
-        .children_of(&child.id)
-        .await?
-        .iter()
-        .filter(|c| c.status != SessionStatus::Ended)
-        .count();
+    // told what went besides the one it named. The same walk it ends them by.
+    let started = crate::api::sessions::descendants(state, std::slice::from_ref(&child.id))
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.message))?
+        .len();
 
     let me = state
         .accounts
@@ -1838,8 +1835,8 @@ async fn remove(state: &AppState, lead: &Session, child: &Session) -> Result<Str
     };
     match started {
         0 => {}
-        1 => said.push_str(" The agent it started was ended too."),
-        n => said.push_str(&format!(" The {n} agents it started were ended too.")),
+        1 => said.push_str(" The agent below it was ended too."),
+        n => said.push_str(&format!(" The {n} agents below it were ended too.")),
     }
     Ok(said)
 }

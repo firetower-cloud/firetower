@@ -2457,17 +2457,45 @@ pub(crate) async fn destroy_as(
     // at that exact moment from being deleted along with the place. See its
     // comment — a single guarded `DELETE` was not enough, and that was found by
     // review rather than by this code being careful.
+    //
+    // **What its agents started is read before the row goes, and ended after.**
+    // `sessions.parent_id` is `on delete set null`, so purging the place cuts
+    // every link from a session in it to the children it started. An agent
+    // that ended with a child still running would otherwise leave that child
+    // running with no lead and nothing above it to find it by. Read first,
+    // because afterwards there is no way back to them; ended only if the
+    // purge happened, because otherwise the teardown below ends them anyway.
     if the_whole_place {
         if let Some(workspace) = session.workspace_id.as_ref() {
+            let everyone = state.db.sessions_in_workspace_of(&id).await?;
+            let below = descendants(&state, &everyone).await?;
             if state.db.purge_finished_workspace(workspace).await? {
                 tracing::info!(
                     workspace = %workspace,
                     "ending a place whose agents had all finished: the row goes with it"
                 );
+                end_children(&state, below).await?;
                 return Ok(StatusCode::ACCEPTED);
             }
         }
     }
+
+    // Who else this ends: the other agents in the place, when it is the place
+    // being ended. Read once, for both the paths below, so that what they end
+    // and whose descendants they end are the same list.
+    let beside = match (the_whole_place, session.workspace_id.as_ref()) {
+        (true, Some(workspace)) => {
+            state
+                .db
+                .live_runs_beside(me.id.as_str(), workspace, &id)
+                .await?
+        }
+        _ => Vec::new(),
+    };
+    // Everything ending here, whose descendants end with it.
+    let ending: Vec<SessionId> = std::iter::once(id.clone())
+        .chain(beside.iter().cloned())
+        .collect();
 
     // Ending is normally the worker's word: it tears the workspace down and
     // reports it, and the row follows. With nobody listening there is no such
@@ -2521,8 +2549,9 @@ pub(crate) async fn destroy_as(
         // Ending a lead ends what it delegated, and only once we are past the
         // point of turning back: a lead whose own host is away but which the
         // caller did not force stays, so its children must stay too. Here it
-        // is forced, so they go — each the way this one is going.
-        end_children(&state, &id).await?;
+        // is forced, so they go — each the way this one is going. So do the
+        // descendants of every other agent this ends in the place.
+        end_children(&state, descendants(&state, &ending).await?).await?;
 
         // Removed here, and owed a teardown there. The debt is paid the next
         // time that host connects; see `Fleet`'s reconnect.
@@ -2533,14 +2562,8 @@ pub(crate) async fn destroy_as(
         // finished — otherwise a sibling left running keeps it alive in the
         // database for good, and the data it was removed to reclaim is never
         // reclaimed.
-        if let (true, Some(workspace)) = (the_whole_place, session.workspace_id.as_ref()) {
-            for run in state
-                .db
-                .live_runs_beside(me.id.as_str(), workspace, &id)
-                .await?
-            {
-                state.db.forget_session(&run).await?;
-            }
+        for run in beside {
+            state.db.forget_session(&run).await?;
         }
 
         state.db.forget_session(&id).await?;
@@ -2548,10 +2571,11 @@ pub(crate) async fn destroy_as(
     }
 
     // Its host answers, so it is being torn down for real: end what it
-    // delegated the same way. A child in this very workspace is also a
-    // sibling, and the sibling teardown below reaches it too — ending it here
-    // first is the same end, asked once.
-    end_children(&state, &id).await?;
+    // delegated the same way, and what every other agent ending with it
+    // delegated. A child in this very workspace is also a sibling, and the
+    // walk starts from the siblings, so the sibling teardown below is the one
+    // that reaches it — the same end, asked once.
+    end_children(&state, descendants(&state, &ending).await?).await?;
 
     // Ending the *place* takes the other agents in it with it. They share its
     // directory, and it is about to be reclaimed; left running they would be
@@ -2561,24 +2585,17 @@ pub(crate) async fn destroy_as(
     // Ending one agent is just that one agent — the place and its neighbours
     // carry on, and the worker reclaims the worktree when the last of them
     // leaves, which it has always decided for itself.
-    let workspace = session.workspace_id.clone();
-    if let (true, Some(workspace)) = (the_whole_place, workspace.as_ref()) {
-        for run in state
-            .db
-            .live_runs_beside(me.id.as_str(), workspace, &id)
-            .await?
-        {
-            state
-                .fleet
-                .send(
-                    &session.host_id,
-                    ToWorker::Destroy {
-                        session_id: run,
-                        force: false,
-                    },
-                )
-                .await?;
-        }
+    for run in beside {
+        state
+            .fleet
+            .send(
+                &session.host_id,
+                ToWorker::Destroy {
+                    session_id: run,
+                    force: false,
+                },
+            )
+            .await?;
     }
 
     state
@@ -2595,16 +2612,46 @@ pub(crate) async fn destroy_as(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// End every child of a session that is being ended.
+/// Every session below these that has not ended, at any depth.
+///
+/// **The whole subtree, not one level.** Ending a lead used to end its
+/// children and stop there, so a child's own children kept running under a
+/// lead that no longer existed. And it walks on below a session that has
+/// already ended: an ended child can still have a live child of its own, left
+/// over from before this or from a path that ends one agent at a time.
+///
+/// The roots are not in the answer; they are being ended by the caller. A
+/// visited set, seeded with them, keeps a session from being reached twice —
+/// a child that is also a sibling in the place, or a cycle `parent_id` should
+/// never hold but nothing stops it holding.
+///
+/// `pub(crate)` for `delegate::remove`, which says how many went.
+pub(crate) async fn descendants(state: &AppState, roots: &[SessionId]) -> ApiResult<Vec<Session>> {
+    let mut seen: std::collections::HashSet<SessionId> = roots.iter().cloned().collect();
+    let mut todo: Vec<SessionId> = roots.to_vec();
+    let mut live = Vec::new();
+    while let Some(parent) = todo.pop() {
+        for child in state.db.children_of(&parent).await? {
+            if !seen.insert(child.id.clone()) {
+                continue;
+            }
+            todo.push(child.id.clone());
+            if child.status != SessionStatus::Ended {
+                live.push(child);
+            }
+        }
+    }
+    Ok(live)
+}
+
+/// End these descendants of sessions that are being ended — see
+/// [`descendants`] for which.
 ///
 /// Best effort per child and none of it fatal to ending the lead: a child
 /// whose host is away is forgotten here and owed a teardown there, exactly
-/// as the lead would be on that path.
-async fn end_children(state: &AppState, lead: &SessionId) -> ApiResult<()> {
-    for child in state.db.children_of(lead).await? {
-        if child.status == SessionStatus::Ended {
-            continue;
-        }
+/// as the lead would be on that path. Never forced.
+async fn end_children(state: &AppState, below: Vec<Session>) -> ApiResult<()> {
+    for child in below {
         state.forwards.stop_session(&child.id).await;
         state.previews.forget(&child.id);
         if state.fleet.is_connected(&child.host_id).await {
