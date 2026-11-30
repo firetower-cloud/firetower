@@ -7633,6 +7633,163 @@ async fn a_scheduled_run_is_handed_the_skills_it_was_approved_with() {
     assert_eq!(frame.skills[0].name, "house-style");
 }
 
+/// Start a new workspace as a profile scoped to `house-style`, and answer with
+/// the skills the worker was handed.
+///
+/// `changelog` is also in the owner's library and deliberately outside that
+/// scope: it is the skill somebody switches on in the composer for one run.
+/// `sent` is what arrived in `skills` — `None` for a caller that sends no list
+/// at all, which is not the same request as an empty one.
+///
+/// Read off the frame rather than out of `skill_pins`, because a pin written
+/// and a bundle delivered are different things and this feature is about the
+/// second.
+async fn started_as_a_scoped_profile(sent: Option<Vec<&str>>) -> Vec<String> {
+    let (state, _principal, host, ready, owner, created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+
+    let scoped = a_skill(&state, &owner, "house-style").await;
+    let extra = a_skill(&state, &owner, "changelog").await;
+
+    let profile = saved_profile(
+        &state,
+        &owner,
+        serde_json::json!({
+            "name": "Quick Fixes",
+            "does": "Fixes the small thing",
+            "placement": "new",
+            "agent": "ClaudeCode",
+            "skillScope": [scoped.clone()],
+        }),
+    )
+    .await;
+    /* **Read back, because the key is camelCase and a wrong one is silent.**
+    `NewRole` renames its fields, so `skill_scope` here deserialises to an
+    empty scope — the profile saves, nothing errors, and every assertion
+    below passes for the wrong reason. Asserted rather than trusted: it is
+    the same shape of fault as the `defaultIn` ids-for-slugs one these
+    fixtures already carry a note about. */
+    let saved = state
+        .roles
+        .one(&owner, &profile, crate::access::Level::Viewer)
+        .await
+        .unwrap()
+        .expect("the profile that was just saved");
+    assert_eq!(
+        saved.skill_scope,
+        vec![scoped.clone()],
+        "the fixture's scope landed"
+    );
+
+    let mut req = serde_json::json!({
+        "prompt": "fix the small thing",
+        "hostId": host.id.as_str(),
+        "agent": "ClaudeCode",
+        "profile": profile,
+    });
+    if let Some(sent) = sent {
+        let ids: Vec<String> = sent
+            .iter()
+            .map(|name| {
+                if *name == "house-style" {
+                    scoped.clone()
+                } else {
+                    extra.clone()
+                }
+            })
+            .collect();
+        req["skills"] = serde_json::json!(ids);
+    }
+
+    super::sessions::create_session_as(
+        state.clone(),
+        owner.clone(),
+        "admin".into(),
+        serde_json::from_value(req).unwrap(),
+        super::sessions::Launch::default(),
+    )
+    .await
+    .expect("a session starts as a profile");
+
+    let frame = handed_to_worker(&created).await;
+    frame.skills.iter().map(|s| s.name.clone()).collect()
+}
+
+/// **The reported bug.** "When I select an agent profile in the composer, and
+/// I open the skills, it only displays the skills of the agent profile /
+/// team. Which means I am not allowed to add additional skills at launchtime."
+///
+/// Half of that was the composer, which built its list out of `skill_scope`
+/// alone. The other half was here: this path resolved the profile and dropped
+/// `req.skills` on the floor, so even a client that *did* send an extra skill
+/// got the profile's set and nothing else. `start_another_agent` has honoured
+/// a handed list since the delegation work — this path kept its own copy of
+/// that decision with the first arm missing, so the same request meant two
+/// different things depending on whether the workspace already existed.
+#[tokio::test]
+async fn a_profile_takes_the_extra_skill_it_was_handed() {
+    let handed = started_as_a_scoped_profile(Some(vec!["house-style", "changelog"])).await;
+    assert!(
+        handed.iter().any(|n| n == "house-style"),
+        "the profile's own skill is still delivered: {handed:?}"
+    );
+    assert!(
+        handed.iter().any(|n| n == "changelog"),
+        "and the one switched on for this run alone arrives with it: {handed:?}"
+    );
+}
+
+/// **The second live bug, which is the same arm.** The switch beside one of a
+/// profile's own skills was drawn, it moved, and nothing downstream read it —
+/// so unticking a profile's skill in the composer did nothing at all, however
+/// plainly the menu said otherwise.
+#[tokio::test]
+async fn a_profile_skill_switched_off_is_not_delivered() {
+    let handed = started_as_a_scoped_profile(Some(vec!["changelog"])).await;
+    assert!(
+        !handed.iter().any(|n| n == "house-style"),
+        "switched off before sending, so it does not arrive: {handed:?}"
+    );
+    assert!(
+        handed.iter().any(|n| n == "changelog"),
+        "and what was left on does: {handed:?}"
+    );
+}
+
+/// **Absent is not empty, and this is the arm that keeps it that way.** A
+/// caller that names a profile and sends no list — a schedule, the API, any
+/// client with no picker on screen — still gets the profile's own resolved
+/// set. Honouring a list is only safe while "no list" remains a different
+/// request; collapse the two and every one of those callers starts with
+/// nothing.
+#[tokio::test]
+async fn a_profile_with_no_list_beside_it_resolves_its_own() {
+    let handed = started_as_a_scoped_profile(None).await;
+    assert!(
+        handed.iter().any(|n| n == "house-style"),
+        "the profile resolved its own set: {handed:?}"
+    );
+    assert!(
+        !handed.iter().any(|n| n == "changelog"),
+        "and nothing outside it came along: {handed:?}"
+    );
+}
+
+/// **An empty list is a decision**, as `SkillsSource` already held for the
+/// other placement: everything switched off before sending starts a session
+/// that reads none of it, rather than falling through to the defaults.
+#[tokio::test]
+async fn an_empty_list_beside_a_profile_delivers_none_of_it() {
+    let handed = started_as_a_scoped_profile(Some(vec![])).await;
+    assert!(
+        !handed
+            .iter()
+            .any(|n| n == "house-style" || n == "changelog"),
+        "{handed:?}"
+    );
+}
+
 /// **The second fence, asked of the launch rather than of the gate.**
 ///
 /// The gate refuses a schedule whose approved versions cannot be delivered,
