@@ -91,6 +91,17 @@ export const COPY = {
     new: "New project…",
   },
 
+  /**
+   * The rail panel's own two lines.
+   *
+   * `Start something here` was `New workspace here`, and the change is not
+   * cosmetic: the row opens the project with its composer, and a form-shaped
+   * label on a control that opens a conversation describes the wrong product.
+   */
+  rail: {
+    start: "Start something here",
+  },
+
   /** A workspace's own menu. */
   workspace: {
     add: "Add to a project…",

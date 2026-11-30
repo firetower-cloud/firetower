@@ -24,6 +24,7 @@ import {
   getListProjectsQueryKey,
   useDeleteProject,
   useChangeProject,
+  useListProjects,
   useOneProject,
 } from "~/api/generated/projects/projects";
 import { getListSessionsQueryKey, setProject } from "~/api/generated/sessions/sessions";
@@ -41,7 +42,7 @@ import { Head, Opt, Sift } from "~/ui/menus";
 import { RowMenu } from "~/ui/RowMenu";
 import { useConfirm } from "~/ui/Confirm";
 import { StartComposer } from "~/ui/StartComposer";
-import { Blank, Section } from "~/ui/config/bits";
+import { Blank, Settling, Trouble } from "~/ui/config/bits";
 import { COPY } from "~/ui/projects/copy";
 import { ProjectForm } from "~/ui/projects/ProjectForm";
 
@@ -50,6 +51,10 @@ export function ProjectPage({ id }: { id: string }) {
   const confirm = useConfirm();
   const me = useMe().data?.user;
   const project = useOneProject(id);
+  /* Every project this person can see, so the edit form can say a name is
+     taken while they are typing it. One project is not enough to check
+     against: the collision is with the *others*. */
+  const siblings = useListProjects().data ?? [];
   const sessions = useSessions();
   const change = useChangeProject();
   const remove = useDeleteProject();
@@ -93,19 +98,25 @@ export function ProjectPage({ id }: { id: string }) {
     navigate("/projects");
   };
 
+  /* **No head until there is a name to put in it.** `Section` would draw an
+     empty `h1` while this loads, and a heading that says nothing is worse
+     than a page that has not arrived — the rows are the shape of the rows,
+     which is what `Settling` is for. A project that cannot be read is the
+     page's own bad answer and replaces the body. */
   if (project.isPending || !project.data) {
     return (
       <div className="scroll-slim h-full overflow-y-auto">
-        <Section
-          testId="project-page"
-          settlingTestId="project-loading"
-          title=""
-          settling={project.isPending}
-          trouble={bad}
-          error={project.error ? why(project.error) : null}
-        >
-          <></>
-        </Section>
+        <div className="pg" data-testid="project-page">
+          {project.isPending ? (
+            <Settling testId="project-loading" />
+          ) : (
+            <Trouble
+              kind={bad ?? "error"}
+              error={project.error ? why(project.error) : null}
+              onRetry={() => void project.refetch()}
+            />
+          )}
+        </div>
       </div>
     );
   }
@@ -245,7 +256,7 @@ export function ProjectPage({ id }: { id: string }) {
       {editing && (
         <ProjectForm
           project={it}
-          siblings={[it]}
+          siblings={siblings}
           me={me}
           onSave={async (draft) => {
             await change.mutateAsync({ id, data: draft });

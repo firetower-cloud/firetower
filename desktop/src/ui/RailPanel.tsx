@@ -17,15 +17,20 @@
  * matters enough to be in a row has to earn the space against the name, and
  * otherwise belongs in the thing the row opens.
  */
-import { Fragment, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpRight,
   Blocks,
   ChartNoAxesColumn,
+  ChevronDown,
+  ChevronRight,
   CircleSlash2,
   Clock,
   FileClock,
   FolderGit2,
   FolderOpen,
+  Layers,
+  Plus,
   GitBranch,
   Inbox,
   Monitor,
@@ -47,9 +52,11 @@ import {
 import { Icon } from "~/components/ui";
 import { BeatMark } from "~/components/BeatMark";
 import { useListProjects } from "~/api/generated/projects/projects";
+import type { Project } from "~/api/generated/model";
 import { Pop } from "~/ui/Pop";
 import { ProjectPanel } from "~/ui/projects/ProjectChip";
 import { COPY } from "~/ui/projects/copy";
+import { byActivity } from "~/ui/projects/scope";
 import { useListArtifacts } from "~/api/generated/artifacts/artifacts";
 import { useAllRuns, useListSchedules } from "~/api/generated/schedules/schedules";
 import type { Schedule } from "~/api/generated/model";
@@ -192,12 +199,88 @@ const pane = (path: string) => path.split("/").filter(Boolean)[1] ?? "";
  * that does nothing. The abstraction went with it.
  */
 const BY_KEY = "firetower.workspaces-by";
-type By = "status" | "repo";
+type By = "project" | "status" | "repo";
+const BANDINGS: By[] = ["project", "status", "repo"];
 const heldBy = (): By => {
   try {
-    return window.localStorage.getItem(BY_KEY) === "repo" ? "repo" : "status";
+    const held = window.localStorage.getItem(BY_KEY);
+    return BANDINGS.find((b) => b === held) ?? "status";
   } catch {
     return "status";
+  }
+};
+
+/**
+ * Whether the one-time move to Project banding has happened.
+ *
+ * **The key is not bumped, and the difference matters.** `BY_KEY` has been
+ * persisted for as long as the switch has existed, so anybody who has ever
+ * touched it has `status` or `repo` stored — a value chosen in a world where
+ * Project did not exist, and therefore not a choice *against* it. Left alone,
+ * the Project default would reach only people who never used the switch,
+ * which is the opposite of who it should reach.
+ *
+ * A key bump looks like the fix and is not: it fires on **app load**, when the
+ * person may still have no projects. They would be reset to `status`, then
+ * make their first project and still see nothing change — which is precisely
+ * the failure this exists to prevent — and somebody who never uses projects
+ * would lose a deliberate preference for nothing.
+ *
+ * So the trigger is the event that actually matters: the first render with at
+ * least one project. Once. Any choice made after that is respected forever,
+ * because the flag is already set.
+ */
+const APPLIED_KEY = "firetower.projectsBandingApplied";
+
+/**
+ * Whether to move this person to Project banding now, and the mark that it has
+ * happened.
+ *
+ * **Exported because the rule is the thing worth testing**, and it is worth
+ * testing in all three of its states: somebody with no projects, somebody
+ * meeting their first one, and somebody who has already been moved and whose
+ * later choice has to stick. `null` means leave everything alone.
+ *
+ * Marking and returning are one step on purpose. Two steps is a window where
+ * the move happens and the mark does not, which is the same as never marking:
+ * it would fire again on the next render and overwrite a choice.
+ */
+export function moveToProjectBanding(projects: number): By | null {
+  let applied = false;
+  try {
+    applied = window.localStorage.getItem(APPLIED_KEY) === "1";
+  } catch {
+    /* No storage is a browser that cannot remember anything, which means it
+       cannot remember having been migrated either. Treating that as "already
+       applied" leaves the person on `status` forever; treating it as "not yet"
+       moves them to Project on every load, which is the same as having no
+       preference — which is what they have. */
+  }
+  if (projects === 0 || applied) return null;
+  try {
+    window.localStorage.setItem(APPLIED_KEY, "1");
+  } catch {
+    /* Nothing to mark and nothing to remember. The banding still moves, which
+       is the half that matters now. */
+  }
+  return "project";
+}
+
+/**
+ * Which groups are shut, by project id.
+ *
+ * **A4's companion.** Collapsing is the whole point of the rail model, so
+ * re-expanding on every load defeats it. It is a view preference and not a
+ * fact about the organisation, so it stays on the client and never goes to
+ * the server — one person's folded rail is nobody else's business.
+ */
+const SHUT_KEY = "firetower.projects-collapsed";
+const heldShut = (): Record<string, true> => {
+  try {
+    const held = window.localStorage.getItem(SHUT_KEY);
+    return held ? (JSON.parse(held) as Record<string, true>) : {};
+  } catch {
+    return {};
   }
 };
 
@@ -264,6 +347,8 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
   const { data: sessions, loading, error } = useSessions();
   const me = useMe();
   const [by, setBy] = useState<By>(heldBy);
+  const projects = useListProjects().data ?? [];
+  const [shut, setShut] = useState<Record<string, true>>(heldShut);
   /* The ages are read off the clock, so this has to be told the clock moved —
      nothing else re-renders a workspace that is quietly working. */
   useNow();
@@ -276,6 +361,29 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
       /* it applies now; it just does not survive a restart */
     }
   };
+
+  const fold = (project: string) => {
+    setShut((held) => {
+      const next = { ...held };
+      if (next[project]) delete next[project];
+      else next[project] = true;
+      try {
+        window.localStorage.setItem(SHUT_KEY, JSON.stringify(next));
+      } catch {
+        /* it applies now; it just does not survive a restart */
+      }
+      return next;
+    });
+  };
+
+  /* **R13 — the migration fires on the first render with a project**, not on
+     app load. See `APPLIED_KEY`. Once, and then never again whatever the
+     person chooses afterwards. */
+  useEffect(() => {
+    const next = moveToProjectBanding(projects.length);
+    if (next) pick(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projects.length]);
 
   const { mine, theirs, every } = useMemo(() => {
     const running = sessions.filter((s) => s.status !== "Ended");
@@ -299,6 +407,15 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
 
   const nothing = mine.flat.length === 0 && theirs.flat.length === 0;
 
+  /* **What is actually drawn, which is not always what is stored.** Somebody
+     who was in Project banding and then deleted their last project has a
+     stored value with nothing behind it; falling back to `status` is what
+     keeps the promise that a panel with no projects is the panel that ships
+     today. The stored choice is left alone, so making a project again
+     restores it. */
+  const banding: By = by === "project" && projects.length === 0 ? "status" : by;
+  const loose = mine.flat.filter((p) => p.runs.every((r) => !r.projectId));
+
   return (
     <>
       <Head name="Workspaces" pin={pin} />
@@ -310,9 +427,30 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
           grouping to pay for itself. */}
       {!nothing && (
         <div className="pswitch">
-          <span className="seg2" role="group" aria-label="Group workspaces by">
-            {([["status", "Status"], ["repo", "Repository"]] as const).map(([id, says]) => (
-              <button key={id} onClick={() => pick(id)} aria-pressed={by === id}>
+          <span className="seg2" role="group" aria-label="Group workspaces by" data-testid="rail-switch">
+            {/* **Three mutually exclusive bandings, not two plus a
+                structure.** Grouping by status *instead of* by project is a
+                coherent thing to want — it is what "what is waiting on me,
+                across everything" looks like — so Project joins the switch
+                rather than replacing it. Taking the switch away once somebody
+                makes their first project would remove a control they already
+                had as a side effect of an unrelated act, which is the rail
+                becoming a mode.
+
+                At zero projects the switch is exactly what ships today: two
+                options, and Project **absent** rather than inert. An option
+                that cannot do anything is the same defect in a smaller
+                shape. */}
+            {(projects.length > 0
+              ? ([["project", "Project"], ["status", "Status"], ["repo", "Repository"]] as const)
+              : ([["status", "Status"], ["repo", "Repository"]] as const)
+            ).map(([id, says]) => (
+              <button
+                key={id}
+                onClick={() => pick(id)}
+                aria-pressed={banding === id}
+                data-testid={`rail-by-${id}`}
+              >
                 {says}
               </button>
             ))}
@@ -339,12 +477,79 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
           error && <p className="px-2.5 py-1 text-meta text-brick">{error}</p>
         )}
 
-        {mine.flat.length > 0 && <Listing places={mine} every={every} by={by} path={path} />}
-
-        {theirs.flat.length > 0 && (
+        {banding === "project" ? (
           <>
-            <Label>Shared with you</Label>
-            <Listing places={theirs} every={every} by={by} path={path} />
+            {/* The way to the list page, and the second way to make one.
+                One quiet line that is also a door — the composer's selector
+                is where a first project is discovered, and this is where the
+                ones you have are navigated. */}
+            <div className="pband seam" data-testid="rail-projects-seam">
+              <button
+                onClick={() => navigate("/projects")}
+                className="lk"
+                data-testid="panel-projects-link"
+              >
+                {COPY.page.title}
+              </button>
+              <i />
+              <button
+                onClick={() => navigate("/projects/new")}
+                aria-label={COPY.page.new}
+                title={COPY.page.new}
+                className="gly"
+                data-testid="panel-new-project"
+              >
+                <Icon of={Plus} size={14} />
+              </button>
+            </div>
+            {byActivity(projects).map((project) => (
+              <Group
+                key={project.id}
+                project={project}
+                held={mine.flat.filter((p) => p.runs.some((r) => r.projectId === project.id))}
+                every={every}
+                shut={!!shut[project.id]}
+                onFold={() => fold(project.id)}
+                path={path}
+              />
+            ))}
+            <div className="pband seam" data-testid="rail-ungrouped-seam">
+              <span>{COPY.chip.unset}</span>
+              <i />
+            </div>
+            {loose.length > 0 ? (
+              <Listing
+                places={{ flat: loose, byRepo: [] }}
+                every={every}
+                by="flat"
+                path={path}
+              />
+            ) : (
+              <p className="pquiet">Nothing here.</p>
+            )}
+            {theirs.flat.length > 0 && (
+              <>
+                <Label>Shared with you</Label>
+                {/* Never nested. A workspace filed in a directory cannot be
+                    in a project — every project is personal in v1 and a
+                    workspace may only join one under its own root — so this
+                    run is flat whatever the switch says. */}
+                <Listing places={theirs} every={every} by="flat" path={path} />
+              </>
+            )}
+          </>
+        ) : (
+          <>
+            {mine.flat.length > 0 && (
+              <Listing places={mine} every={every} by={banding} path={path} />
+            )}
+
+            {theirs.flat.length > 0 && (
+              <>
+                <Label>Shared with you</Label>
+                <Listing places={theirs} every={every} by={banding} path={path} />
+              </>
+            )}
           </>
         )}
       </Scroll>
@@ -368,7 +573,14 @@ function Listing({
   places: { flat: Workspace[]; byRepo: [string, Workspace[]][] };
   /** Every place there is — `placeBeat` reads one hop past what is drawn. */
   every: Workspace[];
-  by: By;
+  /**
+   * `flat` is the fourth shape and is not a banding anybody can choose: it is
+   * a run of rows with no heading at all, for the two places that already have
+   * one — under a project's own head, and under *Not in a project*. Banding a
+   * dozen rows inside a group would be two levels of grouping, which is a
+   * different feature with its own argument to make.
+   */
+  by: By | "flat";
   path: string;
 }) {
   if (by === "repo") {
@@ -398,7 +610,7 @@ function Listing({
     <>
       {sorted.map((place) => {
         const band = doing(place);
-        const turn = band !== last;
+        const turn = by !== "flat" && band !== last;
         last = band;
         const n = sorted.filter((p) => doing(p) === band).length;
         return (
@@ -414,6 +626,93 @@ function Listing({
           </Fragment>
         );
       })}
+    </>
+  );
+}
+
+/**
+ * One project, as a collapsible group.
+ *
+ * Chevron, glyph, name, then the count — and, collapsed, the worst mark
+ * inside it. **Collapsing a project must never hide an agent waiting on
+ * you.** Because the rows underneath are gone the mark *replaces* them rather
+ * than adding to them, so the ember budget comes out even or better, which is
+ * what `STYLE.md` requires of anything that spends it.
+ *
+ * An empty project still appears, with one row that opens it. You make a
+ * project first and fill it after; one that vanished until it had something
+ * in it would be baffling at exactly the moment somebody had just made it.
+ */
+function Group({
+  project,
+  held,
+  every,
+  shut,
+  onFold,
+  path,
+}: {
+  project: Project;
+  held: Workspace[];
+  every: Workspace[];
+  shut: boolean;
+  onFold: () => void;
+  path: string;
+}) {
+  const sorted = [...held].sort(worstFirst(every));
+  /* The worst thing inside, for the mark a shut group wears. `placeBeat` is
+     the same rollup the rows use, so the mark on the head and the mark on the
+     row it stands for are the same alphabet. */
+  const worst = sorted.length > 0 ? placeBeat(sorted[0], every) : null;
+
+  return (
+    <>
+      <button
+        onClick={onFold}
+        aria-expanded={!shut}
+        title={project.name}
+        className="pgroup"
+        data-testid={`rail-group-${project.id}`}
+      >
+        <span className="chev">
+          <Icon of={shut ? ChevronRight : ChevronDown} size={14} />
+        </span>
+        <span className="gly">
+          <Icon of={Layers} size={14} />
+        </span>
+        <span className="nm">{project.name}</span>
+        {shut && worst && worst !== "done" && (
+          <span className="rollup" data-testid={`rail-group-${project.id}-mark`}>
+            <BeatMark beat={worst} />
+          </span>
+        )}
+        <span className="n">{sorted.length}</span>
+      </button>
+      {!shut && (
+        <div className="pkids" data-testid={`rail-group-${project.id}-rows`}>
+          {sorted.length === 0 ? (
+            <button
+              onClick={() => navigate(`/projects/${project.id}`)}
+              className="prow sub"
+              data-testid={`rail-group-${project.id}-start`}
+            >
+              <span className="grid w-[17px] shrink-0 place-items-center text-mute">
+                <Icon of={ArrowUpRight} size={14} />
+              </span>
+              <span className="min-w-0 flex-1 truncate">{COPY.rail.start}</span>
+            </button>
+          ) : (
+            sorted.map((place) => (
+              <Place
+                key={place.id}
+                place={place}
+                places={sorted}
+                every={every}
+                on={path === `/sessions/${place.id}`}
+              />
+            ))
+          )}
+        </div>
+      )}
     </>
   );
 }
@@ -533,7 +832,7 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
           }}
           onNew={() => {
             setPicking(false);
-            navigate("/projects");
+            navigate("/projects/new");
           }}
         />
       </Pop>

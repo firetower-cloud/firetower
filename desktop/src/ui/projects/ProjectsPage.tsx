@@ -39,7 +39,7 @@ import { Blank, Group, Section } from "~/ui/config/bits";
 import { COPY } from "~/ui/projects/copy";
 import { ProjectForm, type Draft } from "~/ui/projects/ProjectForm";
 
-export function ProjectsPage() {
+export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
   const cache = useQueryClient();
   const confirm = useConfirm();
   const me = useMe();
@@ -48,8 +48,17 @@ export function ProjectsPage() {
   const create = useCreateProject();
   const change = useChangeProject();
 
-  /** Open on a new project, open on one that exists, or shut. */
-  const [editing, setEditing] = useState<Project | null | undefined>(undefined);
+  /**
+   * Open on a new project, open on one that exists, or shut.
+   *
+   * Seeded from the address, so the rail's `+` lands here with the form
+   * already open rather than on a list with a button to press next. Derived at
+   * mount rather than in an effect: an effect would paint the list for one
+   * frame first, which is the flash `useOpened` exists to avoid.
+   */
+  const [editing, setEditing] = useState<Project | null | undefined>(
+    makeOne ? null : undefined,
+  );
 
   const data = projects.data ?? [];
   const bad = projects.error ? trouble(projects.error) : null;

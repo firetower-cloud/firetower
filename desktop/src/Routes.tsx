@@ -48,7 +48,11 @@ export function Routes({ backend, onSwitch, onForgot }: { backend: Backend; onSw
      Projects lives under Dashboard, where workspaces already list, and the
      panel there is what links here. */
   if (path.startsWith("/projects")) {
+    /* `/projects`, `/projects/new` and `/projects/<id>`. `new` cannot be an
+       id — they are minted `p_<ulid>` — so the one word is safe to spend on
+       the thing the rail's `+` points at. */
     const asked = askedFor(path, 1);
+    if (asked === "new") return <ProjectsPage makeOne />;
     return asked ? <ProjectPage id={asked} /> : <ProjectsPage />;
   }
   if (path.startsWith("/configuration")) return <Configuration />;
