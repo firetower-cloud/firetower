@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.41.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.41.0...desktop-v0.41.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **desktop:** the composer's skills menu keeps the rest of your library ([18d7ee4](https://github.com/firetower-cloud/firetower/commit/18d7ee4ff4683782640921134e8e55211e1feec6))
+
 ## [0.41.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.40.0...desktop-v0.41.0) (2026-11-29)
 
 
