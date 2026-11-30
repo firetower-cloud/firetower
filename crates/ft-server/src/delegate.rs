@@ -1629,10 +1629,16 @@ async fn rename_workspace(state: &AppState, request: &AgentRequest) -> Result<St
         .rename_session(&session.id, &name, ft_core::NamedBy::Agent)
         .await?
     {
-        None => Ok(format!(
-            "This workspace is now called \"{name}\". It appears in the rail within a few \
-             seconds; nothing else to do, and nothing to tell the person."
-        )),
+        None => {
+            // After the name is written, not before: the branch follows the
+            // workspace's name, and a branch moved for a rename that was then
+            // refused would be a branch named after nothing.
+            let branch = rename_branch(state, &session, &name).await;
+            Ok(format!(
+                "This workspace is now called \"{name}\".{branch} It appears in the rail within a \
+                 few seconds; nothing else to do, and nothing to tell the person."
+            ))
+        }
         // Said as a fact with no suggestion of a remedy, deliberately. Any
         // hint that there might be a way round it is an invitation to spend
         // another turn looking for one.
@@ -1647,6 +1653,146 @@ async fn rename_workspace(state: &AppState, request: &AgentRequest) -> Result<St
                 .into(),
         ),
     }
+}
+
+/// Move this session's branch to match the name it has just been given.
+///
+/// **A branch is cut before anybody knows what the work is.** The composer has
+/// one thing to go on at `t=0` — the first line of a prompt — so a workspace
+/// started from a paragraph used to be cut on a branch that was a sentence.
+/// The agent's first turn is where the work finally has a short name, and
+/// [`rename_workspace`] is where it says it. The branch follows it there.
+///
+/// **The directory does not follow.** It was derived from the branch when the
+/// workspace was built, and an agent keys its conversation history by working
+/// directory — see the doc comment on `ft_core::workspace_name`. Renaming it
+/// would cost the agent its memory of the session it is in the middle of. The
+/// branch moves; the directory keeps the name it was born with.
+///
+/// **What refuses it here, and what refuses it on the worker.** This end holds
+/// two facts: whether the session has a lead, and whether a pull request has
+/// been opened. Whether a branch has been pushed, whether it carries commits,
+/// and whether it is even still the branch checked out in that worktree are
+/// facts about the machine holding it, so the worker decides those — see
+/// [`ft_proto::Action::RenameBranch`]. Nothing here is a failure: the
+/// workspace has already been renamed, and a branch that stayed where it was
+/// is worth one sentence and not a second turn.
+///
+/// Returns that clause, or nothing at all when there was no branch to move.
+async fn rename_branch(state: &AppState, session: &ft_core::Session, name: &str) -> String {
+    match may_move(session) {
+        Moving::Nothing => return String::new(),
+        Moving::Kept(why) => return format!(" Its branch stays {}: {why}.", caption(session)),
+        Moving::Ask => {}
+    }
+
+    let answer = state
+        .fleet
+        .run_action(
+            &session.host_id,
+            &session.id,
+            ft_proto::Action::RenameBranch {
+                name: name.to_string(),
+            },
+            None,
+        )
+        .await;
+
+    // A worker that could not be reached, could not do it, or is older than
+    // the frame. The branch is where it was, which is what the sentence says —
+    // and no part of why is the agent's to act on.
+    let Ok(Ok(said)) = answer else {
+        return format!(" Its branch stays {}.", caption(session));
+    };
+    let Ok(renamed) = serde_json::from_str::<ft_proto::Renamed>(&said) else {
+        return format!(" Its branch stays {}.", caption(session));
+    };
+
+    let moved: Vec<(String, String)> = renamed
+        .checkouts
+        .iter()
+        .filter(|c| c.kept.is_none())
+        .map(|c| (c.path.clone(), c.branch.clone()))
+        .collect();
+
+    // Said rather than thrown, and said *before* the answer is built: a branch
+    // git moved and a database that does not know is a caption naming a branch
+    // nothing is on, and a push that would then push the wrong name.
+    if let Err(e) = state.db.rename_branches(&session.id, &moved).await {
+        tracing::warn!(session = %session.id, "recording a renamed branch: {e:#}");
+    }
+
+    // The first checkout's, which is the session's own branch and the one every
+    // caption shows. The worker moves every checkout or none of them — a
+    // session's repositories are cut on one branch name, which is what makes a
+    // change across two of them reviewable — so this one name is the answer
+    // for all of them.
+    match renamed.checkouts.first() {
+        None => String::new(),
+        Some(c) => match &c.kept {
+            // Already on it, which is what a second rename to the same name
+            // is. Nothing happened and there is nothing to say about it.
+            None if moved.is_empty() => String::new(),
+            None => format!(" Its branch is now {}.", c.branch),
+            Some(why) => format!(" Its branch stays {}: {why}.", c.branch),
+        },
+    }
+}
+
+/// What this end knows about whether a session's branch may move.
+///
+/// Pure, and separate from the asking, because these are the two refusals the
+/// control plane owns and they are the ones worth pinning: a child must never
+/// move its lead's branch, and a branch with a pull request open on it must
+/// never move at all. Everything else is a fact about the machine holding the
+/// worktree — see [`ft_proto::Action::RenameBranch`].
+#[derive(Debug, PartialEq, Eq)]
+enum Moving {
+    /// Nothing to move, and nothing to say about it.
+    Nothing,
+    /// Already decided here, and this is why.
+    Kept(&'static str),
+    /// Ask the worker, which holds the rest of the facts.
+    Ask,
+}
+
+fn may_move(session: &ft_core::Session) -> Moving {
+    // A bare agent: somewhere to work, nothing checked out, no branch.
+    if session.checkouts.is_empty() {
+        return Moving::Nothing;
+    }
+
+    // The backstop, as in [`rename_workspace`] itself: a child shares its
+    // lead's branch, so moving it would move the branch the person is
+    // watching. The caller already refuses a child the rename, and says
+    // nothing about the branch because the child has nothing of its own to
+    // say about one.
+    if session.parent_id.is_some() {
+        return Moving::Nothing;
+    }
+
+    // Wholesale rather than per checkout. One change across two repositories
+    // is one branch name in both — that is what makes it reviewable — so a
+    // session with a request open against either keeps the name both are
+    // called.
+    if session.checkouts.iter().any(|c| c.pull_request.is_some()) {
+        return Moving::Kept("a pull request is open on it");
+    }
+
+    Moving::Ask
+}
+
+/// The branch a session is on, for a sentence about it.
+///
+/// The first checkout's, which is what the session's own `branch` is and what
+/// every caption already shows. A session with no checkout at all never gets
+/// here — `rename_branch` answers with nothing before this is reached.
+fn caption(session: &ft_core::Session) -> &str {
+    session
+        .branch
+        .as_deref()
+        .or_else(|| session.checkouts.first().map(|c| c.branch.as_str()))
+        .unwrap_or("agent")
 }
 
 /// A child's progress note to its lead, mid-task.
@@ -4344,6 +4490,104 @@ mod tests {
             "branch": said_branch, "createdAt": "2026-10-28T12:00:00Z", "updatedAt": "2026-10-28T12:00:00Z",
         }))
         .unwrap()
+    }
+
+    /// The two refusals the control plane owns, and the two cases that are not
+    /// refusals at all.
+    ///
+    /// The branch is cut at `t=0` from the first line of a prompt; the agent's
+    /// first turn is where the work gets a short name, and
+    /// [`rename_workspace`] is where the branch catches up to it. These are
+    /// the sessions where it must not.
+    mod whether_a_branch_may_move {
+        use super::*;
+
+        fn lead(checkouts: serde_json::Value) -> Session {
+            serde_json::from_value(json!({
+                "id": "s_lead", "owner": "u_kevin", "path": "u/kevin/lead", "number": 1,
+                "name": "Okay so there is a team", "title": "Okay so there is a team",
+                "prompt": "okay so there is a team that is working security design",
+                "agent": "ClaudeCode", "size": "Medium", "status": "Working",
+                "hostId": "h_1", "workspaceId": "w_1",
+                "branch": "agent/okay-team-working-security",
+                "checkouts": checkouts,
+                "createdAt": "2026-11-30T12:00:00Z", "updatedAt": "2026-11-30T12:00:00Z",
+            }))
+            .unwrap()
+        }
+
+        fn one_checkout() -> serde_json::Value {
+            json!([{
+                "slug": "acme/backend", "base": "main",
+                "branch": "agent/okay-team-working-security", "path": "backend",
+            }])
+        }
+
+        #[test]
+        fn a_lead_on_a_branch_of_its_own_is_asked_about() {
+            assert_eq!(may_move(&lead(one_checkout())), Moving::Ask);
+        }
+
+        /// A child placed `here` works in its lead's workspace and on its
+        /// lead's branch. Moving it would move the branch the person is
+        /// watching, so a child gets nothing — not a refusal to read, which
+        /// would be a turn spent on somebody else's label.
+        #[test]
+        fn a_child_moves_nothing_and_is_told_nothing() {
+            let mut child = lead(one_checkout());
+            child.parent_id = Some(ft_core::SessionId::from_stored("s_lead".to_string()));
+            assert_eq!(may_move(&child), Moving::Nothing);
+        }
+
+        /// A branch with a request open on it is in somebody's review queue
+        /// under a name. Refused for the whole session rather than per
+        /// repository: one change across two of them is one branch name in
+        /// both, which is what makes it reviewable.
+        #[test]
+        fn a_pull_request_anywhere_keeps_every_branch() {
+            let with_request = json!([
+                { "slug": "acme/backend", "base": "main",
+                  "branch": "agent/okay-team-working-security", "path": "backend" },
+                { "slug": "acme/web", "base": "main",
+                  "branch": "agent/okay-team-working-security", "path": "web",
+                  "pullRequest": "https://github.invalid/acme/web/pull/3" },
+            ]);
+            assert_eq!(
+                may_move(&lead(with_request)),
+                Moving::Kept("a pull request is open on it")
+            );
+        }
+
+        /// A bare agent: somewhere to work, nothing checked out, no branch to
+        /// move and nothing to say about one.
+        #[test]
+        fn nothing_checked_out_is_nothing_to_move() {
+            assert_eq!(may_move(&lead(json!([]))), Moving::Nothing);
+        }
+
+        /// The sentence, which is read by an agent on its first turn. A plain
+        /// statement of fact with nothing to act on: any hint that there might
+        /// be a way round it is an invitation to spend another turn looking
+        /// for one.
+        #[test]
+        fn the_refusal_states_a_fact_and_offers_nothing() {
+            let session = lead(one_checkout());
+            let Moving::Kept(why) = may_move(&lead(json!([{
+                "slug": "acme/backend", "base": "main",
+                "branch": "agent/okay-team-working-security", "path": "backend",
+                "pullRequest": "https://github.invalid/acme/backend/pull/1",
+            }]))) else {
+                panic!("a pull request keeps the branch");
+            };
+            let said = format!(" Its branch stays {}: {why}.", caption(&session));
+            assert_eq!(
+                said,
+                " Its branch stays agent/okay-team-working-security: a pull request is open on it."
+            );
+            for word in ["try", "retry", "instead", "could", "should", "you can"] {
+                assert!(!said.contains(word), "{said} invites another turn");
+            }
+        }
     }
 
     #[test]

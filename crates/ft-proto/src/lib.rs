@@ -607,6 +607,40 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         env: Vec<(String, Secret)>,
     },
+    /// Move this session's branch, in every checkout, to a name derived from
+    /// what the workspace is now called.
+    ///
+    /// The branch is cut at `t=0` from the first line of somebody's prompt,
+    /// which is the only thing anybody has said at that point. The agent's
+    /// first turn says what the work actually is — that is what
+    /// `rename_workspace` is for — and this is how the branch catches up.
+    ///
+    /// **The worker decides whether it happens.** Whether a branch has been
+    /// pushed, and whether it carries commits of its own, are facts about the
+    /// machine holding the worktree and nowhere else; the control plane's own
+    /// refusals (a child, a pull request) are checked before this is sent. A
+    /// checkout that fails either test keeps its branch and says so, and one
+    /// repository refusing does not stop another from moving.
+    ///
+    /// **The directory does not move.** It is derived from the branch at
+    /// creation and an agent keys its conversation history by working
+    /// directory, so renaming it would cost the agent its memory of the
+    /// session. See `ft_core::workspace_name`.
+    ///
+    /// Answered with [`Renamed`] as JSON, because the action channel carries
+    /// one string.
+    ///
+    /// No [`PROTOCOL_VERSION`] bump, which is a deliberate reading of that
+    /// doc comment rather than an oversight: a worker too old for this frame
+    /// ignores it and leaves the branch as it is, and the workspace is still
+    /// renamed. Bumping would take every fleet offline until somebody
+    /// reinstalled, to buy a better branch name.
+    RenameBranch {
+        /// What the workspace is now called, as the person would read it. The
+        /// worker derives the branch from it, so that one rule decides the
+        /// name rather than two.
+        name: String,
+    },
     /// Check another repository into a session that is already running.
     ///
     /// The same work as bring-up, done once more: fetch, cut the worktree, and
@@ -876,6 +910,40 @@ pub struct Tracked {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+}
+
+/// Where each of a session's branches ended up after [`Action::RenameBranch`].
+///
+/// One entry per checkout the worker looked at, whether or not it moved. The
+/// control plane writes the moved ones back and says the rest stayed, so a
+/// session holding two repositories where only one had been pushed reports
+/// honestly on both.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct Renamed {
+    pub checkouts: Vec<RenamedBranch>,
+}
+
+/// One checkout's answer.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RenamedBranch {
+    /// Relative to the workspace. Empty means the checkout is the workspace.
+    #[serde(default)]
+    pub path: String,
+    pub slug: String,
+    /// What it is on now — the new name, or the old one when it did not move.
+    pub branch: String,
+    /// Why it did not move, when it did not.
+    ///
+    /// Present *is* the refusal: a caller never has to ask whether `branch`
+    /// changed, which is the comparison that gets written one way in one
+    /// place and the other way somewhere else.
+    ///
+    /// One clause, stating a fact about the checkout and offering nothing to
+    /// do about it. It is read after a colon — *its branch stays agent/foo:
+    /// it has been pushed* — and it reaches an agent on its first turn, which
+    /// is a turn that should be about the work rather than about a label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 /// What a describing run came back with.

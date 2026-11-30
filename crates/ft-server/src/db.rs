@@ -2410,6 +2410,71 @@ impl Db {
         Ok(())
     }
 
+    /// Write down where a session's branches moved to.
+    ///
+    /// The branch is cut from the first line of a prompt, before anybody has
+    /// said what the work is; the agent's first turn says, and
+    /// `delegate::rename_workspace` moves the branch to match. What is on disk
+    /// is the authority, so this is called with what the worker reported back
+    /// rather than with what was asked for — and only for the checkouts that
+    /// actually moved.
+    ///
+    /// Per checkout, because git numbers a name it finds taken and may have
+    /// numbered differently in each repository. The session's own branch — the
+    /// one a caption shows — is the first checkout's, which is the same rule
+    /// `Db::record_event` applies to a worktree that was just cut.
+    ///
+    /// One transaction: a caption naming a branch no checkout is on is the
+    /// disagreement this is here to avoid.
+    pub async fn rename_branches(&self, id: &SessionId, moved: &[(String, String)]) -> Result<()> {
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        let now = chrono::Utc::now();
+
+        for (path, branch) in moved {
+            sqlx::query(
+                "UPDATE workspace_repos SET branch = $1
+                  WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $2)
+                    AND path = $3",
+            )
+            .bind(branch)
+            .bind(id.as_str())
+            .bind(path)
+            .execute(&mut *tx)
+            .await?;
+
+            // The caption follows position zero and nothing else. A second
+            // repository that moved is written above and stops there.
+            let first = sqlx::query_scalar::<_, i32>(
+                "SELECT position FROM workspace_repos
+                  WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)
+                    AND path = $2",
+            )
+            .bind(id.as_str())
+            .bind(path)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some_and(|position| position == 0);
+
+            if first {
+                sqlx::query(
+                    "UPDATE workspaces SET branch = $1, updated_at = $2
+                      WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)",
+                )
+                .bind(branch)
+                .bind(now)
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Remember where one checkout's pull request went.
     pub async fn set_checkout_pull_request(
         &self,
@@ -7706,6 +7771,140 @@ mod tests {
     }
 
     /// Renaming names the place, and the work inside it goes on being itself.
+    /// The branch is cut from the first line of a prompt, before anybody has
+    /// said what the work is. The agent's first turn says, and the branch
+    /// moves to match — in both places that show one.
+    #[tokio::test]
+    async fn a_renamed_branch_reaches_both_places_that_show_one() {
+        let (db, owner) = db_with_user().await;
+        let host = db
+            .ensure_test_host("localhost", owner.as_str())
+            .await
+            .unwrap();
+        let id = SessionId::new();
+
+        db.insert_session(
+            &id,
+            &host.id,
+            &owner,
+            Some("acme/backend"),
+            "Okay so there is a team",
+            "okay so there is a team that is working security design",
+            Some("agent/okay-team-working-security"),
+            Some("main"),
+            "ClaudeCode",
+            WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &ft_core::Step::plan(true, false),
+            None,
+        )
+        .await
+        .unwrap();
+
+        db.record_checkouts(
+            &id,
+            &[
+                Checkout {
+                    repo_id: None,
+                    slug: "acme/backend".into(),
+                    base: "main".into(),
+                    branch: "agent/okay-team-working-security".into(),
+                    path: "backend".into(),
+                    trouble: None,
+                    pull_request: None,
+                    pull_state: None,
+                },
+                Checkout {
+                    repo_id: None,
+                    slug: "acme/web".into(),
+                    base: "main".into(),
+                    branch: "agent/okay-team-working-security".into(),
+                    path: "web".into(),
+                    trouble: None,
+                    pull_request: None,
+                    pull_state: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+        // What the worker reported back, which is what is on disk. Git
+        // numbered the second repository's, because somebody else held the
+        // clean name there — so the two are written separately rather than
+        // from one value.
+        db.rename_branches(
+            &id,
+            &[
+                ("backend".into(), "agent/security-design-review".into()),
+                ("web".into(), "agent/security-design-review-2".into()),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let session = db.session(&id).await.unwrap().unwrap();
+        assert_eq!(
+            session.branch.as_deref(),
+            Some("agent/security-design-review"),
+            "the caption follows the first checkout"
+        );
+        let branches: Vec<&str> = session
+            .checkouts
+            .iter()
+            .map(|c| c.branch.as_str())
+            .collect();
+        assert_eq!(
+            branches,
+            vec![
+                "agent/security-design-review",
+                "agent/security-design-review-2"
+            ],
+        );
+
+        // The directory is not touched. It was derived from the branch when
+        // the workspace was built, and an agent keys its conversation history
+        // by working directory — see `ft_core::workspace_name`.
+        let paths: Vec<&str> = session.checkouts.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, vec!["backend", "web"]);
+    }
+
+    /// Nothing moved is nothing written, rather than a transaction that
+    /// rewrites every row with what it already held.
+    #[tokio::test]
+    async fn renaming_no_branches_writes_nothing() {
+        let (db, owner) = db_with_user().await;
+        let host = db
+            .ensure_test_host("localhost", owner.as_str())
+            .await
+            .unwrap();
+        let id = SessionId::new();
+
+        db.insert_session(
+            &id,
+            &host.id,
+            &owner,
+            Some("acme/backend"),
+            "Fix",
+            "fix",
+            Some("agent/fix"),
+            Some("main"),
+            "ClaudeCode",
+            WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &ft_core::Step::plan(true, false),
+            None,
+        )
+        .await
+        .unwrap();
+
+        db.rename_branches(&id, &[]).await.unwrap();
+        assert_eq!(
+            db.session(&id).await.unwrap().unwrap().branch.as_deref(),
+            Some("agent/fix")
+        );
+    }
+
     #[tokio::test]
     async fn renaming_a_session_renames_its_workspace() {
         let (db, owner) = db_with_user().await;

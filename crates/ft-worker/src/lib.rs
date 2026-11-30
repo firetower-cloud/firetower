@@ -3081,6 +3081,137 @@ You are in the directory that holds them, not inside one of them.              P
         }])
     }
 
+    /// Move this session's branch to a name derived from what the workspace is
+    /// now called, in every checkout it holds.
+    ///
+    /// **The directory does not move.** It is derived from the branch at
+    /// creation (`ft_core::workspace_name`) and an agent keys its conversation
+    /// history by working directory, so renaming it would cost the agent its
+    /// memory of the session it is in the middle of. The branch moves and the
+    /// directory keeps the name it was born with.
+    ///
+    /// **Every checkout or none.** A session's repositories are cut on one
+    /// branch name, and that is what makes a change across two of them
+    /// reviewable — the same branch in both, and two pull requests that can
+    /// point at each other. So every worktree is surveyed before any of them
+    /// is touched, and one that cannot move keeps the rest where they are. The
+    /// reason it gave is the reason reported for all of them, which is the
+    /// honest answer: they stayed because of it.
+    async fn rename_branch(&self, session_id: &SessionId, name: &str) -> Result<ft_proto::Renamed> {
+        let workspace = self.workspace_of(session_id).await?;
+        let to = ft_core::sanitize_branch(&format!("agent/{}", ft_core::slugify(name)));
+
+        struct Moving {
+            path: String,
+            slug: String,
+            branch: String,
+            dest: PathBuf,
+            mirror: PathBuf,
+            base: git::Base,
+        }
+
+        let moving: Vec<Moving> = self
+            .store
+            .checkouts_of(session_id)
+            .await?
+            .into_iter()
+            .map(|c| Moving {
+                dest: if c.path.is_empty() {
+                    workspace.clone()
+                } else {
+                    workspace.join(&c.path)
+                },
+                mirror: self.git.mirror_path(&c.slug),
+                base: git::Base {
+                    name: c.base,
+                    unborn: c.unborn,
+                },
+                path: c.path,
+                slug: c.slug,
+                branch: c.branch,
+            })
+            .collect();
+
+        // Already there, which is what a second rename to the same name is.
+        // Not a refusal: nothing needs doing and nothing stayed behind.
+        let kept = if moving.iter().all(|m| m.branch == to) {
+            None
+        } else {
+            let mut kept = None;
+            for m in &moving {
+                // A checkout git could not read at all is a refusal like any
+                // other. Said rather than thrown: the workspace has been
+                // renamed either way, and the branch is a detail of that.
+                let why = match self.git.branch_can_move(&m.dest, &m.branch, &m.base).await {
+                    Ok(why) => why,
+                    Err(e) => {
+                        tracing::warn!(session = %session_id, slug = %m.slug, "reading a branch: {e:#}");
+                        Some("git could not read the checkout")
+                    }
+                };
+                if let Some(why) = why {
+                    kept = Some(why);
+                    break;
+                }
+            }
+            kept
+        };
+
+        let mut checkouts = Vec::with_capacity(moving.len());
+        for (position, m) in moving.iter().enumerate() {
+            if kept.is_some() || m.branch == to {
+                checkouts.push(ft_proto::RenamedBranch {
+                    path: m.path.clone(),
+                    slug: m.slug.clone(),
+                    branch: m.branch.clone(),
+                    kept: kept.map(str::to_string),
+                });
+                continue;
+            }
+
+            // Git may still number it, and may number it differently in each
+            // repository. What is on disk is the authority, so it is written
+            // down before it is reported.
+            //
+            // A move that fails here is reported as a refusal rather than
+            // thrown. The survey passed, so this is a race — somebody taking
+            // the last of twenty numbered names between the two — and by now
+            // an earlier checkout may already have moved. Failing the whole
+            // action would have the control plane say every branch stayed,
+            // which would be untrue of that one.
+            let branch = match self.git.move_branch(&m.mirror, &m.dest, &to).await {
+                Ok(branch) => branch,
+                Err(e) => {
+                    tracing::warn!(session = %session_id, slug = %m.slug, "moving a branch: {e:#}");
+                    checkouts.push(ft_proto::RenamedBranch {
+                        path: m.path.clone(),
+                        slug: m.slug.clone(),
+                        branch: m.branch.clone(),
+                        kept: Some("git would not move it".into()),
+                    });
+                    continue;
+                }
+            };
+            self.store
+                .set_checkout_branch(session_id, &m.path, &branch)
+                .await?;
+            if position == 0 {
+                // The session's own branch is the first checkout's, which is
+                // the rule `prepare_checkout` applies when one is cut.
+                self.store.set_branch(session_id, &branch).await?;
+            }
+
+            checkouts.push(ft_proto::RenamedBranch {
+                path: m.path.clone(),
+                slug: m.slug.clone(),
+                branch,
+                kept: None,
+            });
+        }
+
+        Ok(ft_proto::Renamed { checkouts })
+    }
+
     /// Do something with the work a session produced.
     async fn run_action(
         &self,
@@ -3224,6 +3355,14 @@ You are in the directory that holds them, not inside one of them.              P
                     return Ok(serde_json::to_string(&files)?);
                 }
                 self.git.diff_since(&dest, &base, since).await
+            }
+
+            ft_proto::Action::RenameBranch { name } => {
+                let renamed = self.rename_branch(session_id, &name).await?;
+                // JSON through a channel that carries one string, as
+                // `Describe` above already does. The shape the control plane
+                // reads it back with is `ft_proto::Renamed`.
+                Ok(serde_json::to_string(&renamed)?)
             }
 
             ft_proto::Action::AddRepo { repo, mut env } => {
