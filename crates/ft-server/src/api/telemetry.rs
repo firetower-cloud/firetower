@@ -42,7 +42,7 @@ fn admin(principal: &Principal) -> ApiResult<()> {
     if user.role != "admin" {
         return Err(ApiError::new(
             ErrorCode::Forbidden,
-            "only an administrator can change what this install reports",
+            "only an administrator can change what this Firetower reports",
         ));
     }
     Ok(())

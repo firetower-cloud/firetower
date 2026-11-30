@@ -104,6 +104,30 @@ ssh-key = { version = "0.6", features = ["ed25519", "std", "getrandom"] }
 argon2 = "0.5"
 password-hash = { version = "0.5", features = ["std"] }
 
+# Sending email. One SMTP transport, which is every provider worth using —
+# Resend, Postmark, SES and SendGrid all speak it — so a self-hoster points it
+# at their own server and a hosted deployment points it at a relay, with one
+# implementation and one path to test. `docs/cloud-auth/mail.md` carries the
+# argument against a provider trait, and what accepting it costs: SMTP gives no
+# bounce webhooks.
+#
+# Default features off, because they bring `native-tls`. rustls is what the
+# rest of this workspace already links — sqlx and reqwest both — and a second
+# TLS stack in one binary is two certificate stores to reason about.
+# `rustls-native-certs` rather than the compiled-in Mozilla set: a self-hoster
+# pointing at an internal relay has a private CA, and the one on the machine is
+# the one they can add to.
+lettre = { version = "0.11", default-features = false, features = [
+  "builder",
+  "smtp-transport",
+  "tokio1",
+  "tokio1-rustls",
+  "ring",
+  "rustls-native-certs",
+  "pool",
+  "hostname",
+] }
+
 # talking to git hosts: their device-flow and repository endpoints
 reqwest = { version = "0.12", default-features = false, features = [
   "rustls-tls",

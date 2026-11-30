@@ -1,0 +1,262 @@
+<!-- ═══ First entry, both shapes ═══════════════════════════════════════════ -->
+<section class="view" id="first-entry" data-title="First entry, both shapes" data-sub="The one-binary argument, in one view">
+  <div class="lead">
+    <h1>First entry, both shapes</h1>
+    <p>One binary, one bundle, two first thirty seconds. On the left a self-hoster who has just
+    started a container and read a password out of a file. On the right an organisation whose
+    instance was provisioned with a proven address and a password carried from sign-up — and which
+    <b>takes a code after it, every time</b>.</p>
+    <p>Neither sequence has a screen the other does not need. What differs is which
+    <code>auth_modes</code> came back and whether <code>server_id</code> was already set — and
+    that is the whole of the fork.</p>
+  </div>
+
+  <div class="plates">
+
+    <div class="plate" data-id="setup-sequence">
+      <div class="cap"><b>Self-hosted · first boot</b><span class="id">setup-sequence</span>
+        <span class="why">Unchanged. The wizard, the file, <code>ReplacePassword</code>. Drawn here
+        so the pair can be read together; each state is also in <i>First boot</i>.</span></div>
+      <div class="seq" data-seq="setup">
+        <button data-step="0" aria-pressed="true">1 · Sign in with the file's password</button>
+        <button data-step="1" aria-pressed="false">2 · Choose your own</button>
+        <button data-step="2" aria-pressed="false">3 · Name this Firetower</button>
+        <button data-step="3" aria-pressed="false">4 · Your email address</button>
+        <button data-step="4" aria-pressed="false">5 · In</button>
+      </div>
+      <div class="stage" data-shell="win">
+        <div class="fit"><div class="win">
+          <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+            <span class="who"><i class="ic" data-i="tower" data-s="14"></i></span></div>
+          <div class="mid"><div class="sheet"><div class="first"><div class="card">
+
+            <div data-of="setup" data-step="0">
+              <div class="found">
+                <span class="server-mark grid place-center" style="width:36px;height:36px" data-reach="live">WE</span>
+                <span class="tx"><b>Westlabs</b><s>ft-e1.tail9c2b.ts.net · 0.59.1</s></span>
+                <button class="gbtn" aria-label="Use a different address"><i class="ic" data-i="x" data-s="16"></i></button>
+              </div>
+              <h1 class="mt-6">Who are you here?</h1>
+              <label class="in"><i class="ic" data-i="user" data-s="16"></i>
+                <input value="dan" aria-label="Username" spellcheck="false"></label>
+              <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+                <input type="password" value="aaaaaaaaaaaa" aria-label="Password"></label>
+              <button class="btn primary go">Sign in</button>
+              <p class="alt">Forgotten it? Reset it on the server with <code>firetower passwd</code>.</p>
+            </div>
+
+            <div data-of="setup" data-step="1" hidden>
+              <span class="mk"><i class="ic" data-i="key" data-s="24"></i></span>
+              <h1>Choose your own password</h1>
+              <p><span class="text-text">dan</span>&rsquo;s password was set by an administrator, who has
+              seen it. Choose your own to carry on.</p>
+              <label class="in"><i class="ic" data-i="lock" data-s="16"></i>
+                <input type="password" placeholder="New password" aria-label="New password"></label>
+              <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+                <input type="password" placeholder="New password, again" aria-label="New password, again"></label>
+              <button class="btn primary go">Choose this password</button>
+              <p class="alt">Sign out</p>
+            </div>
+
+            <div data-of="setup" data-step="2" hidden>
+              <span class="steps"><i data-on="true"></i><i></i><i></i></span>
+              <span class="mk"><i class="ic" data-i="building" data-s="24"></i></span>
+              <h1>Name this Firetower</h1>
+              <p>What the people who run it call themselves. It is the name the title bar shows,
+              beside yours.</p>
+              <label class="in"><input value="Westlabs" aria-label="What to call this Firetower"></label>
+              <button class="btn primary go">Continue</button>
+            </div>
+
+            <div data-of="setup" data-step="3" hidden>
+              <span class="steps"><i data-on="true"></i><i data-on="true"></i><i></i></span>
+              <span class="mk"><i class="ic" data-i="at" data-s="24"></i></span>
+              <h1>Your email address</h1>
+              <p>Where sign-in codes go. One address, one account.</p>
+              <label class="in"><i class="ic" data-i="at" data-s="16"></i>
+                <input value="dan@westlabs.com" aria-label="Your email address" spellcheck="false"></label>
+              <button class="btn primary go">Continue</button>
+              <div class="whereto" style="margin-top:18px"><span class="g"><i class="ic" data-i="info" data-s="16"></i></span>
+                <p>This Firetower cannot send email yet, so codes are unavailable. Set up mail in
+                <b>This Firetower &rarr; Mail</b>.</p></div>
+            </div>
+
+            <div data-of="setup" data-step="4" hidden>
+              <span class="steps"><i data-on="true"></i><i data-on="true"></i><i data-on="true"></i></span>
+              <span class="mk"><i class="ic" data-i="check" data-s="24"></i></span>
+              <h1>Westlabs is set up</h1>
+              <button class="btn primary go" style="margin-top:22px">Open Firetower</button>
+            </div>
+
+          </div></div></div></div>
+        </div></div>
+      </div>
+      <p class="after">Five screens, four of which ship today. <b>The email step is the only
+      addition</b>, and on a fresh container it is honest about having nowhere to send:
+      <code>auth_modes</code> carries <code>password</code> alone, so the door that was just used
+      had no other method on it either.</p>
+    </div>
+
+    <div class="plate" data-id="cloud-first-entry">
+      <div class="cap"><b>Cloud · first entry</b><span class="id">cloud-first-entry</span>
+        <span class="why">No wizard and nothing to set up. A password, a code, and in — the same
+        sequence as every later sign-in.</span></div>
+      <div class="seq" data-seq="cloud">
+        <button data-step="0" aria-pressed="true">1 · The door</button>
+        <button data-step="1" aria-pressed="false">2 · Check your email</button>
+        <button data-step="2" aria-pressed="false">3 · In</button>
+      </div>
+      <div class="stage" data-shell="tab">
+        <div class="fit"><div class="tab">
+          <div class="url"><span class="box"><i class="ic" data-i="lock" data-s="12"></i>westlabs.firetower.cloud</span></div>
+          <div class="mid">
+
+            <div class="first" data-of="cloud" data-step="0">
+              <div class="card">
+                <span class="steps"><i data-on="true"></i><i></i></span>
+                <span class="mk"><i class="ic" data-i="tower" data-s="24"></i></span>
+                <h1>Sign in to Westlabs</h1>
+                <p>Your password, then a code we email you.</p>
+                <label class="in"><i class="ic" data-i="user" data-s="16"></i>
+                  <input value="dan@westlabs.com" aria-label="Username or email" spellcheck="false"></label>
+                <label class="in" style="margin-top:10px"><i class="ic" data-i="lock" data-s="16"></i>
+                  <input type="password" value="aaaaaaaaaaaa" aria-label="Password"></label>
+                <button class="btn primary go">Continue</button>
+                <div class="sep"><i></i><span>or</span><i></i></div>
+                <button class="way"><span class="g"><i class="ic" data-i="google" data-s="18"></i></span>
+                  <span class="tx"><b>Continue with Google</b><s>One step. No code after it.</s></span>
+                  <span class="ar"><i class="ic" data-i="right" data-s="16"></i></span></button>
+              </div>
+            </div>
+
+            <div class="first" data-of="cloud" data-step="1" hidden>
+              <div class="card">
+                <span class="steps"><i data-on="true"></i><i data-on="true"></i></span>
+                <span class="mk"><i class="ic" data-i="mail" data-s="24"></i></span>
+                <h1>Check your email</h1>
+                <p>Eight digits, sent to <span class="text-bone">dan@westlabs.com</span>. They work
+                once and last 5&nbsp;minutes.</p>
+                <div class="otp" data-otp="firstentry">
+                  <span class="grp">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 1">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 2">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 3">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+                  </span>
+                  <span class="grp">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 7">
+                    <input inputmode="numeric" maxlength="1" aria-label="Digit 8">
+                  </span>
+                </div>
+                <p class="alt">Send it again in <span class="text-bone" data-cool="52">0:52</span></p>
+              </div>
+            </div>
+
+            <div class="first" data-of="cloud" data-step="2" hidden>
+              <div class="card">
+                <span class="mk"><i class="ic" data-i="check" data-s="24"></i></span>
+                <h1>Westlabs is open</h1>
+                <p>You&rsquo;re in as <span class="text-bone">dan</span>, an administrator. Every
+                sign-in here takes your password and then a code.</p>
+                <button class="btn primary go">Open Firetower</button>
+              </div>
+            </div>
+
+          </div>
+        </div></div>
+      </div>
+      <p class="after"><b>Three screens, and not one of them asks a question the sign-up surface
+      already answered.</b> The organisation is named, the address is proven, the administrator
+      exists with a password. There is no wizard, no address to verify and nothing to enrol — the
+      code that let them in is the proof that the address is theirs.</p>
+      <p class="after"><b>The sequence is stated on the way out, not on the way in.</b> <i>Every
+      sign-in here takes your password and then a code</i> lands on the one screen where somebody
+      has just done it once and will recognise what is being described. On the door it would be a
+      sentence about a step they had not reached.</p>
+      <p class="after"><b>This is the pair the whole feature argues for.</b> Five screens on the
+      left, three on the right, one bundle, and the only difference between them is what
+      <code>/bootstrap</code> said.</p>
+    </div>
+
+  </div>
+</section>
+
+<!-- ═══ How to read this ═══════════════════════════════════════════════════ -->
+<section class="view" id="how" data-title="How to read this" data-sub="What is real, what is drawn, what is assumed">
+  <div class="lead">
+    <h1>How to read this</h1>
+    <p>Every screen below is laid out by the real stylesheet. The token block, the component rules
+    and the three faces are lifted byte-for-byte out of <code>desktop/src/globals.css</code>,
+    <code>desktop/src/styles.css</code> and <code>desktop/src/fonts/</code> — see
+    <code>docs/prototypes/cloud-auth/extract.py</code>, which is how they got here. Nothing was
+    rounded or re-picked.</p>
+  </div>
+
+  <div class="doc">
+    <h2>The feature, in four sentences</h2>
+    <ul>
+      <li><b>Self-hosted keeps its password, alone.</b> It gains an emailed code after the
+      password once SMTP is configured and an administrator turns it on. Nothing that ships today
+      changes.</li>
+      <li><b>Cloud adds a step rather than replacing one.</b> A password, then an eight-digit
+      code — one sequence, both parts. Or Google, in one step.</li>
+      <li><b>No link ever signs anybody in.</b> One link survives, in Account, for changing your
+      address.</li>
+      <li><b>There is no verification step.</b> A code typed back from an address proves it; so
+      does Google. The method that signed you in is the proof.</li>
+    </ul>
+
+    <h2>What is being built now</h2>
+    <p><b>The first slice is three tickets:</b> the mail path, the policy and the
+    <code>Sign-in</code> pane, and the password-then-code sequence. Everything in those is drawn
+    here without a marker.</p>
+    <p><b>A second slice is deferred and additive:</b> Google, the browser round trip, and
+    invitations. Those screens are drawn — they are good and they are coming — and are marked
+    <span class="ttag">Second slice</span> in the nav and at the top of each view, so a reader can
+    see what is in front of them now. <b>Microsoft is further out still</b> and is marked
+    <span class="ttag">Not in v1</span>.</p>
+
+    <h2>The four shells</h2>
+    <table>
+      <thead><tr><th style="width:170px">Shell</th><th>What it is</th></tr></thead>
+      <tbody>
+        <tr><td><b>Window</b></td><td class="say">The installed app on macOS or Windows. 40px title bar
+          (<code>--chrome-title</code>), 78px of traffic lights (<code>--chrome-lights</code>), a
+          50px rail (<code>--rail</code>), and the sheet inside it. The rail is absent under 600,
+          which is the threshold <code>mobile/src/ui/measure.ts</code> argues for.</td></tr>
+        <tr><td><b>Browser tab</b></td><td class="say">The same bundle, served by the control plane at
+          <code>/</code>. No traffic lights, no <i>Forget this Firetower</i>, and the address
+          question never asked — <code>fixed</code> in <code>Connect.tsx</code>.</td></tr>
+        <tr><td><b>Phone</b></td><td class="say">The React Native app. 52pt primary action, 44pt minimum
+          control, 16px reading size, and the <code>COLUMN</code> / <code>READING</code> maximums
+          from <code>measure.ts</code>.</td></tr>
+        <tr><td><b>Email</b> and <b>the callback page</b></td><td class="say">Neither is a client. The
+          callback page is rendered from Rust by <code>api/connectors.rs:491</code> with its own
+          eight lines of CSS, and is drawn at those values rather than at ours.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>The width switcher re-lays-out</h2>
+    <p>Each pose is drawn at its real size and the stage scales the whole shell to fit, so 951 is
+    genuinely laid out at 951 whatever the frame is doing. A plate that is not drawn for the
+    selected pose says so instead of showing you the wrong thing.</p>
+    <p><b>Reading this on a phone:</b> a 1280 window scaled into a 390 frame is legible as a layout
+    and not as a screen. Set Width to 390 and the drawings are 1:1 — the door and the panes are one
+    bundle, and a browser tab at 390 is a real way to meet them.</p>
+
+    <h2>What is invented</h2>
+    <p>Every name, address, code and timestamp.</p>
+
+    <h2>Three things this carries beyond the screens</h2>
+    <ul>
+      <li><b>Named states</b> — every state has a stable name and a <code>data-testid</code>, in one
+      table, because the tickets will reference them.</li>
+      <li><b>Copy</b> — every customer-facing string in one place, so it can be read as copy rather
+      than hunted through screens.</li>
+      <li><b>Assumptions</b> — what the security review changed, and what gate review changed,
+      marked separately. The design moved twice and a reviewer should be able to see both.</li>
+    </ul>
+  </div>
+</section>

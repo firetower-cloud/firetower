@@ -24,6 +24,9 @@ pub mod fleet;
 pub mod forward;
 pub mod install;
 pub mod library;
+/// Sending email: one SMTP transport, three layers of configuration, and the
+/// one address every link is built from.
+pub mod mail;
 pub mod marketplace;
 pub mod notify;
 pub mod oauth;
@@ -91,12 +94,31 @@ pub struct AppState {
     /// The teams between those profiles: who may hand work to whom, and what
     /// is said to a profile only here.
     pub agent_teams: agent_teams::AgentTeams,
-    /// What this deployment will accept, so `/bootstrap` can say so.
+    /// What this deployment will accept, so `/bootstrap` can say so and the
+    /// `Sign-in` pane can change it.
     ///
-    /// A copy rather than a reference to the gate's: the gate enforces it and
-    /// this only reports it, and a client that has to guess how to sign in
-    /// guesses wrong on exactly the deployments that are hardest to debug.
+    /// **Swappable, and it was not.** This used to be a copy of the gate's,
+    /// taken from the environment before the database opened, so every way in
+    /// configured in the database was invisible to the door. It now carries
+    /// the operator's half and a cached copy of the stored half, replaced
+    /// whole on each write — see [`auth::policy`] for why that shape, and
+    /// [`providers::Connections`] for the precedent it follows.
+    ///
+    /// The gate holds only [`auth::Floor`] rather than this: by the time a
+    /// session token exists, which way in produced it is settled, so nothing
+    /// on the request path needs to read a policy that can change under it.
     pub policy: auth::Policy,
+    /// What this deployment's environment says about sending email.
+    ///
+    /// Beside `policy` because it is the same kind of thing: configuration
+    /// read once at start-up, so a variable cannot change meaning between two
+    /// requests. Carried rather than read at the point of use so that a test
+    /// can hand over an environment without setting one — see [`mail::Env`].
+    ///
+    /// It is only the environment's half. The rest is the `mail_settings` row
+    /// and the vault, which are read per send, so saving in the pane takes
+    /// effect at once and without a restart.
+    pub mail: mail::Env,
     /// Signs and checks the hostnames a preview is reached at.
     ///
     /// Derived from the vault's root key, so a name survives a restart and an
@@ -104,6 +126,10 @@ pub struct AppState {
     pub names: preview::Names,
     /// Public UI address used to connect annotations from directly opened previews.
     pub public_url: Arc<str>,
+    /// Who operates this installation, for `/bootstrap`.
+    ///
+    /// `"self-hosted"` or `"hosted"`. See [`deployment`].
+    pub deployment: &'static str,
     /// Where **this process** answers, which is not always where a person
     /// opens Firetower.
     ///
@@ -149,17 +175,19 @@ pub struct Config {
 /// connect its worker, and serve.
 pub async fn run(config: Config) -> Result<()> {
     // Before the database, because this is the check that can refuse to start
-    // and it should refuse before it has done anything.
-    let policy = auth::load()?;
+    // and it should refuse before it has done anything. The operator's half
+    // only — what the administrator chose is in a table and cannot be read
+    // until there is a database to read it from, which is the whole reason
+    // `Policy` had to stop being one immutable value read here.
+    let floor = auth::load()?;
 
-    if !config.bind.is_loopback() && policy.is_open() {
+    if !config.bind.is_loopback() && floor.is_open() {
         anyhow::bail!(
             "refusing to listen on {} with authentication turned off. Anything that can reach \
              that address could read every credential in the vault.\n\n\
-             Unset {}, or put a proxy in front that authenticates and name its header in {}.",
+             Unset {} and sign in instead.",
             config.bind,
             auth::MODE_ENV,
-            auth::HEADER_ENV,
         );
     }
 
@@ -239,11 +267,16 @@ pub async fn run(config: Config) -> Result<()> {
     // that cannot be read at all — which is worth refusing to start over.
     let connections = providers::Connections::opened(db_pool.clone()).await?;
 
+    // The same, for the same reason, and the earliest it can happen: the
+    // stored half of the policy needs the database that `auth::load` above
+    // runs before.
+    let policy = auth::Policy::opened(floor.clone(), db_pool.clone()).await?;
+
     let state = AppState {
         db,
         fleet,
         vault,
-        policy: policy.clone(),
+        policy,
         key_source,
         home: config.home.clone(),
         pending: Default::default(),
@@ -257,6 +290,8 @@ pub async fn run(config: Config) -> Result<()> {
         forwards: Default::default(),
         previews: Default::default(),
         names,
+        mail: mail::Env::from_process(),
+        deployment: deployment()?,
         public_url: public_url(&config).into(),
         api_url: api_url(&config).into(),
         updates: updates::Updates::new(db_pool),
@@ -315,9 +350,40 @@ pub async fn run(config: Config) -> Result<()> {
         tokio::spawn(telemetry::watch(state.clone()));
     }
 
-    announce(&policy, admin.as_ref(), &ssh_identity, &config);
+    // **Before the listener binds, because a door nobody can open is worse
+    // than a refusal.** `spec.md` §2 A3: a deployment whose only permitted
+    // sequence needs something it has not got fails to start rather than
+    // booting into a locked door. Said here, where an operator reads it while
+    // deploying, rather than discovered by the first person who tries to sign
+    // in — and the failure it prevents is total: every account at once, with
+    // nothing on the door that works.
+    if let Some(blocked) = state
+        .policy
+        .locked_out(&auth::policy::Reachable::of(&state).await)
+        .await
+    {
+        let missing = blocked
+            .iter()
+            .filter_map(|(way, step)| {
+                step.needs()
+                    .map(|needs| format!("  {:<16} needs {needs}", way.name()))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        anyhow::bail!(
+            "refusing to start: nobody could sign in. This deployment permits only ways \
+             it cannot complete.\n\n{missing}\n\n\
+             Configure what is missing, or permit a way that works with {}.",
+            auth::policy::METHODS_ENV,
+        );
+    }
 
-    let app = build_router(state, config.dev, policy, accounts);
+    // Read before `announce`, which is not async and should not become so for
+    // one string.
+    let accepted = state.policy.describe().await;
+    announce(&accepted, admin.as_ref(), &ssh_identity, &config);
+
+    let app = build_router(state, config.dev, floor, accounts);
 
     let addr = std::net::SocketAddr::new(config.bind, config.port);
     let listener = tokio::net::TcpListener::bind(addr)
@@ -326,9 +392,9 @@ pub async fn run(config: Config) -> Result<()> {
 
     tracing::info!("listening on http://{addr}");
 
-    // `into_make_service_with_connect_info` rather than the plain router: the
-    // trusted-proxy header is only believed from certain addresses, and without
-    // this there is no address to check it against.
+    // `into_make_service_with_connect_info` rather than the plain router:
+    // `FIRETOWER_AUTH=none` is answered for this machine only, and without
+    // this there is no peer address to check that against.
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -402,6 +468,47 @@ fn api_url(config: &Config) -> String {
         }
     }
     format!("http://localhost:{}", config.port)
+}
+
+/// Whether somebody else operates this installation.
+///
+/// **The product decision `organisation.ts:666-688` records as outstanding**,
+/// taken here and as small as it can be: *"how a deployment declares itself
+/// hosted is a product decision nobody has taken"*. One variable, set at
+/// spin-up, read once. `spec.md` §7a already has provisioning handed "a
+/// verified email address, an organisation name, and a deployment mode" —
+/// this is where that third thing lands.
+///
+/// It is the operator's and nothing else's. A hosted tenant is not the
+/// operator — the deployment is somebody else's to run — so this decides
+/// whether the `This Firetower` pane exists for them at all, and an
+/// administrator must not be able to reach it. That is why it is an
+/// environment variable rather than a row: a setting in the database would
+/// be a setting a tenant could change about who runs their container.
+///
+/// **Default self-hosted, and an unrecognised value refuses to start.** Every
+/// installation that exists today is self-hosted and sets nothing, so that has
+/// to be the default. But `FIRETOWER_DEPLOYMENT=hostd` quietly meaning
+/// self-hosted would hand a hosted tenant the operator's pane, which is a
+/// failure nothing would report — so a value that is neither is refused here,
+/// where it can still be corrected.
+pub const DEPLOYMENT_ENV: &str = "FIRETOWER_DEPLOYMENT";
+
+pub const SELF_HOSTED: &str = "self-hosted";
+pub const HOSTED: &str = "hosted";
+
+fn deployment() -> Result<&'static str> {
+    match std::env::var(DEPLOYMENT_ENV) {
+        Ok(ref said) => match said.trim().to_ascii_lowercase().as_str() {
+            "" | SELF_HOSTED | "selfhosted" | "self_hosted" => Ok(SELF_HOSTED),
+            HOSTED | "cloud" => Ok(HOSTED),
+            other => anyhow::bail!(
+                "{DEPLOYMENT_ENV}: `{other}` is not a deployment. \
+                 Set `{HOSTED}`, or leave it unset for `{SELF_HOSTED}`."
+            ),
+        },
+        Err(_) => Ok(SELF_HOSTED),
+    }
 }
 
 /// The variables that seed the first administrator.
@@ -498,12 +605,12 @@ fn invent_password() -> String {
 
 /// Say where it is and, on the very first start, how to get in.
 fn announce(
-    policy: &auth::Policy,
+    accepted: &str,
     admin: Option<&FirstAdmin>,
     ssh_identity: &sshkey::PublicIdentity,
     config: &Config,
 ) {
-    tracing::info!("authentication: {}", policy.describe());
+    tracing::info!("authentication: {accepted}");
 
     eprintln!();
     eprintln!("  Firetower");
@@ -562,7 +669,7 @@ fn announce(
 fn build_router(
     state: AppState,
     dev: bool,
-    policy: auth::Policy,
+    floor: auth::Floor,
     accounts: accounts::Accounts,
 ) -> axum::Router {
     let state_for_preview = state.clone();
@@ -571,7 +678,7 @@ fn build_router(
     // Only the API. Whether the machine is up is not a secret, and a health
     // check that needs a credential is a health check that stops working the
     // day the credential is rotated.
-    let gate = auth::Gate { policy, accounts };
+    let gate = auth::Gate { floor, accounts };
     let api = router.layer(axum::middleware::from_fn_with_state(gate, auth::require));
 
     let mut app = axum::Router::new()
@@ -793,6 +900,34 @@ mod tests {
     async fn the_contract_is_generated_from_the_handlers() {
         let doc = serde_json::to_string(&ApiDoc::openapi()).unwrap();
         assert!(doc.contains("Firetower"));
+    }
+
+    /// Which deployment shape this is, from the one variable that says.
+    ///
+    /// **Not run in parallel with anything that reads the environment**, which
+    /// is why every case is one test: `std::env::set_var` is process-wide.
+    #[test]
+    fn a_deployment_says_which_shape_it_is_or_refuses_to_start() {
+        // Every installation that exists today sets nothing.
+        std::env::remove_var(DEPLOYMENT_ENV);
+        assert_eq!(deployment().unwrap(), SELF_HOSTED);
+
+        for said in ["hosted", "HOSTED", " hosted ", "cloud"] {
+            std::env::set_var(DEPLOYMENT_ENV, said);
+            assert_eq!(deployment().unwrap(), HOSTED, "{said}");
+        }
+
+        for said in ["self-hosted", "self_hosted", "selfhosted", ""] {
+            std::env::set_var(DEPLOYMENT_ENV, said);
+            assert_eq!(deployment().unwrap(), SELF_HOSTED, "{said}");
+        }
+
+        // A typo must not quietly hand a hosted tenant the operator's pane.
+        std::env::set_var(DEPLOYMENT_ENV, "hostd");
+        let refusal = deployment().expect_err("a typo is refused, not guessed");
+        assert!(format!("{refusal:#}").contains("hostd"));
+
+        std::env::remove_var(DEPLOYMENT_ENV);
     }
 
     /// One route that reads its whole body, under `limit`; returns the status

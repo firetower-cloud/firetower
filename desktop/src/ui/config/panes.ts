@@ -67,6 +67,13 @@ export const PANES: { group: string; items: { at: string; label: string }[] }[] 
       { at: "people", label: "People" },
       { at: "teams", label: "Teams" },
       { at: "directories", label: "Directories" },
+      /* Which ways in this organisation permits. In the Access group because
+         it is the same subject as the three above — who is here, and how they
+         prove it — and listed here as well as in `organisation.ts` because
+         these two tables answer different questions: this one says the pane
+         exists and what it is called, `panesFor` says whose it is. A pane
+         missing from here is a pane `paneAt` falls back out of. */
+      { at: "sign-in", label: "Sign-in" },
     ],
   },
   /* **Usage, and it is called Usage rather than Spend.** *Spend* is the

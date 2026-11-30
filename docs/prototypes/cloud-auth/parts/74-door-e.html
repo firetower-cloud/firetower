@@ -1,0 +1,168 @@
+<!-- ═══ First boot ═════════════════════════════════════════════════════════ -->
+<section class="view" id="setup" data-title="First boot" data-sub="Self-hosted only — a cloud tenant never sees it">
+  <div class="lead">
+    <h1>First boot</h1>
+    <p>The wizard is reachable only while <code>server_id</code> is <code>None</code>. A provisioned
+    cloud instance has it set at spin-up, so <b>there is no new gate to build</b> — a hosted tenant
+    simply never reaches these screens, and their equivalent is <i>First entry, both shapes</i>.</p>
+    <p>One screen is added: the first administrator's address. It is not a verification step —
+    there is no verification step anywhere — it is where codes will go once mail exists.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="setup-name">
+      <div class="cap"><b>Name this Firetower</b><span class="id">setup-name</span>
+        <span class="why">Ships today. One field, and the progress rules are new — there are three
+        steps now rather than one.</span></div>
+      <div class="stage" data-shell="win" data-h="520"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+          <span class="steps"><i data-on="true"></i><i></i><i></i></span>
+          <span class="mk"><i class="ic" data-i="building" data-s="24"></i></span>
+          <h1>Name this Firetower</h1>
+          <p>What the people who run it call themselves. It is the name the title bar shows, beside
+          yours.</p>
+          <label class="in"><input placeholder="Westlabs" aria-label="What to call this Firetower"></label>
+          <button class="btn primary go">Continue</button>
+        </div></div></div></div>
+      </div></div></div>
+    </div>
+
+    <div class="plate" data-id="setup-email">
+      <div class="cap"><b>Your email address</b><span class="id">setup-email</span>
+        <span class="why">The one new screen in first boot. Honest about having nowhere to send on
+        a container that has only just started.</span></div>
+      <div class="seq" data-seq="semail">
+        <button data-step="0" aria-pressed="true">No mail configured</button>
+        <button data-step="1" aria-pressed="false">Mail configured</button>
+      </div>
+      <div class="stage" data-shell="win" data-h="620"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+          <span class="steps"><i data-on="true"></i><i data-on="true"></i><i></i></span>
+          <span class="mk"><i class="ic" data-i="at" data-s="24"></i></span>
+          <h1>Your email address</h1>
+          <p>Where sign-in codes go. One address, one account.</p>
+          <label class="in"><i class="ic" data-i="at" data-s="16"></i>
+            <input value="dan@westlabs.com" aria-label="Your email address" spellcheck="false"></label>
+          <button class="btn primary go">Continue</button>
+          <div data-of="semail" data-step="0">
+            <div class="whereto" style="margin-top:18px"><span class="g"><i class="ic" data-i="info" data-s="16"></i></span>
+              <p>This Firetower cannot send email yet, so codes are unavailable. Set up mail in
+              <b>This Firetower &rarr; Mail</b>.</p></div>
+          </div>
+          <div data-of="semail" data-step="1" hidden>
+            <p class="alt">Signing in with a code becomes available at once.</p>
+          </div>
+        </div></div></div></div>
+      </div></div></div>
+      <p class="after"><b>Asked even though nothing can be sent</b>, which is the opposite of what a
+      tidier flow would do. The address is what makes every later recovery possible the moment
+      somebody configures mail; collecting it on the day mail arrives means finding every account
+      that predates it.</p>
+      <p class="after"><b>And it is not verified here, because there is nothing to verify it
+      against.</b> The first code sent to this address proves it. That is true of every account on
+      every deployment — the method that signs you in is the proof — which is how a whole screen
+      group came out of this feature.</p>
+    </div>
+
+    <div class="plate" data-poses="1280 951 669" data-id="setup-done">
+      <div class="cap"><b>Set up</b><span class="id">setup-done</span>
+        <span class="why">Ships today. One primary action, straight under the heading.</span></div>
+      <div class="stage" data-shell="win" data-h="420"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span>
+          <span class="who"><i class="ic" data-i="tower" data-s="14"></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+          <span class="steps"><i data-on="true"></i><i data-on="true"></i><i data-on="true"></i></span>
+          <span class="mk"><i class="ic" data-i="check" data-s="24"></i></span>
+          <h1>Westlabs is set up</h1>
+          <button class="btn primary go" style="margin-top:22px">Open Firetower</button>
+        </div></div></div></div>
+      </div></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ Dead ends ══════════════════════════════════════════════════════════ -->
+<section class="view" id="deadends" data-title="Dead ends" data-sub="Each one with a way forward">
+  <div class="lead">
+    <h1>Dead ends</h1>
+    <p>Two screens and one state nobody can reach. <b>The CLI is the floor</b> —
+    <code>firetower passwd</code> — and it is said where it is the real answer rather than
+    everywhere as a disclaimer.</p>
+    <p>There used to be four. Expired and already-used links were two of them, and both left with
+    the sign-in link; what remains of them is two states on the code screen.</p>
+  </div>
+
+  <div class="plates">
+    <div class="plate" data-id="dead-ends">
+      <div class="cap"><b>Both of them</b><span class="id">dead-ends</span>
+        <span class="why">Locked out, and the one that matters — no mail path on a deployment whose
+        only method just failed.</span></div>
+      <div class="seq" data-seq="dead">
+        <button data-step="2" aria-pressed="true">Locked out</button>
+        <button data-step="3" aria-pressed="false">No mail path</button>
+      </div>
+      <div class="stage" data-shell="win"><div class="fit"><div class="win">
+        <div class="title drag"><span class="lights"><i></i><i></i><i></i></span></div>
+        <div class="mid"><div class="sheet"><div class="first"><div class="card">
+
+          <div data-of="dead" data-step="2">
+            <span class="mk"><i class="ic" data-i="slash" data-s="24"></i></span>
+            <h1>Too many attempts</h1>
+            <div class="bad">
+              <b>Signing in as dan is paused for 15 minutes</b>
+              <span class="block">Nothing has been changed and no password has been reset. Signing
+              in from a browser you have used here before still works.</span>
+            </div>
+            <p class="alt">An administrator can clear it, or it clears itself at 14:52.</p>
+          </div>
+
+          <div data-of="dead" data-step="3" hidden>
+            <span class="mk"><i class="ic" data-i="key" data-s="24"></i></span>
+            <h1>Reset it on the server</h1>
+            <p>This Firetower cannot send email, so there is no code to send. Somebody with a shell
+            on the machine can set a new password:</p>
+            <div class="bad" style="border-left-color:var(--color-line)">
+              <span class="block font-mono" style="font-size:0.9375rem;color:var(--color-bone)">firetower passwd dan</span>
+              <span class="block" style="margin-top:6px">It prints a temporary password, once. You
+              will be asked to choose your own the next time you sign in.</span>
+            </div>
+            <p class="alt">Or ask an administrator to reset it for you.</p>
+          </div>
+
+        </div></div></div></div>
+      </div></div></div>
+      <p class="after"><b>The lockout screen does not offer a retry, and that is the point.</b>
+      A <i>Try again</i> button on a paused account is a button that tells somebody the pause is
+      not real. What it offers instead is the thing that genuinely works during a pause: a browser
+      whose session the throttle does not touch — which is why the throttle is keyed on the source
+      address as well as the account.</p>
+      <p class="after"><b>No mail path is the most important screen in this view.</b> It is reached
+      by a self-hoster who has forgotten a password on a deployment where password is the only
+      method. Nothing in the product can help, so the screen stops pretending and prints the
+      command. The username is in the command because the person reading it is the person who will
+      paste it to whoever has the shell.</p>
+    </div>
+
+    <div class="plate" data-poses="1280 951 669" data-id="dead-unbootable">
+      <div class="cap"><b>The state start-up refuses to boot into</b><span class="id">dead-unbootable</span>
+        <span class="why">A policy whose only permitted method needs mail, with no mail. Not a
+        screen — a refusal to start, so no client ever sees it.</span></div>
+      <div class="stage" data-shell="flow"><div class="fit"><div class="flow">
+        <div class="whereto" style="margin-top:0"><span class="g"><i class="ic" data-i="shield" data-s="16"></i></span>
+          <p><b>There is no screen for this, because it cannot be reached.</b> A deployment whose
+          only permitted method depends on mail, with no mail configured, is a locked door —
+          so start-up refuses rather than booting into it. <code>auth::load()</code> already does
+          exactly this for a header trusted from nowhere, and <code>Deployment.tsx</code> already
+          records why that fail-closed case is not drawn: <i>a panel that drew it would be drawing
+          a state it can never observe.</i></p></div>
+      </div></div></div>
+      <p class="after"><b>That <code>auth::load()</code> precedent is about to lose its subject.</b>
+      The trusted-proxy mode is gone, so the header-trusted-from-nowhere refusal goes with it. The
+      shape of the rule survives and now guards the mail path instead.</p>
+    </div>
+  </div>
+</section>

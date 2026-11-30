@@ -1,5 +1,5 @@
 export { Icon } from "./Icon";
-export { GithubMark, GitLabMark, GiteaMark, HostMark, LinearMark } from "./Brand";
+export { GithubMark, GitLabMark, GiteaMark, GoogleMark, HostMark, LinearMark, MicrosoftMark } from "./Brand";
 export { Button } from "./Button";
 export { IconButton } from "./IconButton";
 export { MenuItem } from "./MenuItem";

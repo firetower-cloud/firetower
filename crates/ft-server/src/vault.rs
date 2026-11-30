@@ -55,6 +55,17 @@ pub const CONNECTOR: &str = "connector";
 /// cannot sit under an owner.
 pub const CONNECTOR_CLIENT: &str = "connector-client";
 
+/// The password this Firetower hands to its mail server.
+///
+/// **The installation's, so no owner** — the same shape as
+/// [`CONNECTOR_CLIENT`] and for the same reason: one relay sends for everybody
+/// here, and a credential under a person would stop working the day they left.
+///
+/// Written by the `Mail` pane and read only by the transport. `mail_settings`
+/// carries `has_secret` and never the value, so nothing on the API surface can
+/// return it and nothing in the interface can ask for it.
+pub const MAIL: &str = "mail";
+
 /// Which secret, and whose.
 ///
 /// The owner is part of the key rather than part of the name, because a token

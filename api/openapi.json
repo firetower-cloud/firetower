@@ -1244,6 +1244,84 @@
         }
       }
     },
+    "/api/v1/auth/policy": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "sign_in_policy",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInPolicy"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "change_sign_in_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSignInPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInPolicy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No way in, or one the operator forbids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/bootstrap": {
       "get": {
         "tags": [
@@ -2852,6 +2930,129 @@
           },
           "400": {
             "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mail/settings": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Read how this Firetower sends email.",
+        "operationId": "mail_settings",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSettings"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Set how this Firetower sends email.",
+        "description": "Takes effect at once and without a restart: the relay is read per send\nrather than cached, which is what the pane's *Takes effect at once* says.",
+        "operationId": "set_mail_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetMailSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mail/test": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Send one message, to the address on your own account.",
+        "description": "Reports the transport's own answer verbatim when it fails. A test that said\n\"something went wrong\" would be worth nothing to the person configuring it,\nwhich is the whole reason this route exists rather than leaving the first\nreal sign-in code to be the test.",
+        "operationId": "send_test_mail",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSent"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The relay refused it, in its own words",
             "content": {
               "application/json": {
                 "schema": {
@@ -11180,7 +11381,8 @@
         "required": [
           "version",
           "eventsPath",
-          "authModes"
+          "authModes",
+          "deployment"
         ],
         "properties": {
           "authModes": {
@@ -11188,7 +11390,7 @@
             "items": {
               "type": "string"
             },
-            "description": "How to sign in here: `password`, `proxy`, or `open`.\n\nA native client cannot see the deployment's configuration and must not\nguess: a password form shown to an SSO deployment is a dead end, and a\nbrowser round trip demanded of a laptop install is rude."
+            "description": "Which ways in this deployment accepts: `password`, `password+code`,\n`google`, or `open`.\n\nA native client cannot see the deployment's configuration and must not\nguess: a password form shown to an SSO deployment is a dead end, and a\nbrowser round trip demanded of a laptop install is rude.\n\n**Each entry is a whole sequence.** `password+code` is one string\nmeaning *a password, then a code emailed to the address on the\naccount*. It is not `password` or `code`, there is no standalone\n`code`, and a client that read the pair as two alternatives would\noffer a way in that does not exist. `crate::auth::Way` is the only\nthing that spells these.\n\n`proxy` is gone. It was never a way in in its own right — it was the\nreason a password was safe, and the reason was the network.\n\nIt now answers from the **current** policy rather than from a\nstart-up snapshot, so changing what is permitted changes what the door\ndraws with nothing restarted.\n\n**And only ways that can be completed.** A way that is permitted and\nunfinishable — Google with no registered client, a code with no mail\npath — is left out rather than offered, because a client that drew it\nwould put a control in front of somebody that cannot work. What is\n*permitted* is a different and larger question, answered to an\nadministrator by `/auth/policy`."
           },
           "build": {
             "type": [
@@ -11196,6 +11398,10 @@
               "null"
             ],
             "description": "Which build of the interface this binary carries, when it carries one.\n\n`version` names the last release, so it is the same string on every\nimage built from `main` between two of them — including every `edge`\nimage, which is rebuilt on each push. That makes it unable to answer\nthe question the deployment screen is read for: whether what was\ndeployed is what is running. This changes whenever the interface does.\n\n`None` for a binary built without the bundles, which is every test run\nand every `cargo run` that skipped `just build`. See\n[`crate::web::interface_build`]."
+          },
+          "deployment": {
+            "type": "string",
+            "description": "Who operates this installation. `\"self-hosted\"` or `\"hosted\"`.\n\n`hosted` means somebody else does, and the deployment panes are not\nthis organisation's to open. Read by `deploymentMode()` in\n`desktop/src/ui/config/organisation.ts` **and nowhere else**, which is\nwhat that function asks for: *\"the day there is something real to read\n… it is read here and nowhere else.\"*\n\nSaid to an unauthenticated caller, like everything else here, and it\nis the right side of the line this endpoint is held to: who runs the\ncontainer is not a fact about any person. See `bootstrap` for what\nthat line is."
           },
           "eventsPath": {
             "type": "string",
@@ -11571,6 +11777,42 @@
           "grants",
           "neverAsks"
         ]
+      },
+      "ChangeSignInPolicy": {
+        "type": "object",
+        "description": "What an administrator is changing. **A change, not a replacement.**\n\nA whole-set `PUT` is what this replaces, and it was dangerous by\nconstruction rather than by accident: the pane is shown the *effective*\npolicy, so writing a whole set back folded the operator's allowlist into\nstorage. QA reproduced it — toggling Google on a narrowed deployment\ndeleted `password` from the stored row, invisibly, until the variable left\nthe container.\n\n**There is no field here for a whole set**, so a client that cannot see a\nway has no way to touch it. Correcting the pane would have fixed one\nscreen; this fixes the shape, and the next pane that filters its list for\nany other reason cannot reintroduce it.",
+        "properties": {
+          "forbid": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "Ways to forbid. Every way not named keeps the opinion it had."
+          },
+          "googleDomains": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "permit": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "Ways to permit. Every way not named keeps the opinion it had.\n\n`password+code` is one entry. A typed list rather than strings, so the\ngenerated clients cannot send a name that is not a way in and the\nsequence cannot arrive split in two."
+          },
+          "requireProvenEmail": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Absent leaves it as it was — a caller that does not draw a field must\nnot be able to clear it."
+          }
+        }
       },
       "ChangedWhat": {
         "type": "string",
@@ -13364,6 +13606,19 @@
           }
         }
       },
+      "Field": {
+        "type": "string",
+        "description": "Which field of the mail configuration, for saying what is locked.",
+        "enum": [
+          "host",
+          "port",
+          "security",
+          "username",
+          "secret",
+          "from",
+          "publicUrl"
+        ]
+      },
       "FieldChange": {
         "type": "string",
         "description": "Which kind of change a field is.\n\n**A reset is not an ordinary change and the screen draws it differently.**\nIt is stated here rather than left for a client to re-derive by comparing\nagainst the defaults — that would be the server's knowledge of what an\nabsent key means leaking into every client that has to draw it.",
@@ -14767,6 +15022,105 @@
             "type": "string"
           },
           "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Locked": {
+        "type": "object",
+        "description": "One field this deployment sets in its environment.",
+        "required": [
+          "field",
+          "by"
+        ],
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "Which variable did it. Named so the pane can say where to change it\nrather than only that it cannot be changed here."
+          },
+          "field": {
+            "$ref": "#/components/schemas/Field"
+          }
+        }
+      },
+      "MailSettings": {
+        "type": "object",
+        "description": "How this Firetower sends email, as the pane draws it.",
+        "required": [
+          "available",
+          "security",
+          "hasSecret",
+          "locked"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Whether this Firetower may be relied on to send.\n\n**The first-class answer to \"mail is not available here\".** False is\nthe expected state on a self-hosted install rather than a fault, so a\ncaller reads this instead of inferring it from empty fields — and a\nlater ticket leaves the methods that need mail out of `authModes` on\nthe strength of it.\n\n**A complete configuration is not enough.** It also takes one test send\nhaving got through: a relay with a wrong character in its host or its\npassword looks configured and delivers nothing, which on a deployment\nwhose sign-in needs an emailed code is every account locked out at\nonce. `proven` below is that half of the answer on its own."
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name and address recipients see."
+          },
+          "hasSecret": {
+            "type": "boolean",
+            "description": "Whether there is a password. The whole of what can ever be said about\nit: it is in the vault, and nothing reads it back."
+          },
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "locked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Locked"
+            },
+            "description": "Which fields this deployment sets in its environment, and which\nvariable set each.\n\nShown locked rather than hidden. An operator who set a value elsewhere\nowns it, and a pane that hid it would lie about what the deployment is\ndoing while silently discarding the edit."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "provenBy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Proof",
+                "description": "Why mail may be relied on here, when it may.\n\n`test` is a message that got through, recorded when it did and cleared\nby any change to the settings — a send that worked against the old host\nsays nothing about the new one. `environment` is a relay the container\nwas started with, which is not gated on a test at all: see\n`mail::proven` for why gating it would cause the harm the gate prevents.\n\n`null` is a deployment where nothing has been proven, which includes one\nconfigured a moment ago and one whose settings were just edited.\n\n**Enablement, not health.** It does not claim the next message will\narrive, and nothing monitors or revalidates it."
+              }
+            ]
+          },
+          "publicUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address every link in every message is built from."
+          },
+          "security": {
+            "$ref": "#/components/schemas/Security"
+          },
+          "trouble": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whether this deployment's relay comes from the environment and cannot\nbe read.\n\n`FIRETOWER_SMTP_URL` is set and is not an SMTP address, so nothing is\nsent — rather than something being sent through a relay the operator\ndid not name. The sentence is here because the pane cannot work it out\nfrom `locked` and `available` alone."
+          },
+          "username": {
             "type": [
               "string",
               "null"
@@ -17094,6 +17448,14 @@
           }
         }
       },
+      "Proof": {
+        "type": "string",
+        "description": "Why this Firetower's relay may be relied on.\n\n**Derived rather than stored**, and that is the cheaper and the more honest\nshape. `proven_at` already records *when a test passed*, so a column beside\nit could only ever hold one value; the environment case has no row to write\nto at all, and inventing one at start-up would file configuration as stored\nstate. So the reason is computed from the two things that decide it.",
+        "enum": [
+          "test",
+          "environment"
+        ]
+      },
       "Proposal": {
         "type": "object",
         "required": [
@@ -18512,6 +18874,15 @@
           "teams"
         ]
       },
+      "Security": {
+        "type": "string",
+        "description": "How the connection to the relay is encrypted.",
+        "enum": [
+          "starttls",
+          "tls",
+          "none"
+        ]
+      },
       "Sent": {
         "type": "object",
         "required": [
@@ -19042,6 +19413,61 @@
           }
         }
       },
+      "SetMailSettings": {
+        "type": "object",
+        "description": "What somebody saved in the pane.\n\nEvery field optional, and a field the environment has taken must be absent\nor the write is refused. The pane does not draw a locked field as editable,\nso a body carrying one came from somewhere else and is answered the same\nway.",
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent keeps whatever is there; `\"\"` removes it; anything else replaces\nit.\n\nThree answers rather than two, because the pane cannot send the\npassword back to keep it — nothing can read it back to send. That is\nwhat makes the control a *Replace* beside a state rather than a field\nwith dots in it."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "publicUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "security": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Security"
+              }
+            ]
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "SetSettings": {
         "type": "object",
         "required": [
@@ -19275,6 +19701,59 @@
               "null"
             ],
             "description": "Which Kimi the account lives on: `global` for kimi.ai, `mainland-cn`\nfor kimi.com. Omit for the default, and for every other agent.\n\nThey are separate account namespaces rather than mirrors, so picking\nthe wrong one signs a different person in and reports success."
+          }
+        }
+      },
+      "SignInPolicy": {
+        "type": "object",
+        "description": "How people sign in here, for the pane that changes it.\n\n**Four fields and four different questions**, and they are reported apart\nbecause the pane needs all four and conflating any two of them is how the\ndefect QA found happened. The field that used to be called `permitted` was\nthe *operator's* ceiling while `chosen` was the administrator's — one word\nfor two ideas, in a payload where telling them apart is the whole job.",
+        "required": [
+          "effective",
+          "permitted",
+          "forbidden",
+          "requireProvenEmail",
+          "googleDomains"
+        ],
+        "properties": {
+          "allowlist": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "What the operator permits, where they named anything.\n\n`None` means they named nothing, so every way is available and the pane\nsays nothing about a floor. `Some` is what makes it draw *Not on its\nown* and leave the forbidden options **out** rather than greyed —\n`docs/which-surface.md`'s convention, and the handler enforces it\neither way because that document is explicit that the surface rule is\nnot a security boundary."
+          },
+          "effective": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "What is accepted right now, and the same list `/bootstrap` reports\nbefore it drops what cannot be completed.\n\nRead, never written. The pane draws each row's state from this."
+          },
+          "forbidden": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "Ways the administrator has forbidden.\n\nA way in neither list has no opinion recorded, so the default decides.\nThe pane does not need to know which — it reads `effective` — but a\ncaller changing policy does, because that is what makes a change\nnameable one way at a time."
+          },
+          "googleDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "permitted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "Ways the administrator has permitted. **Not what is in force** — a way\nhere that the allowlist forbids is still refused, and is deliberately\nkept rather than quietly dropped, so removing the allowlist restores\nit."
+          },
+          "requireProvenEmail": {
+            "type": "boolean"
           }
         }
       },
@@ -20106,6 +20585,19 @@
         "properties": {
           "password": {
             "type": "string"
+          }
+        }
+      },
+      "TestSent": {
+        "type": "object",
+        "description": "What a test send did.",
+        "required": [
+          "to"
+        ],
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "Where it went, so the pane can name the mailbox to go and look in."
           }
         }
       },
@@ -21517,6 +22009,15 @@
             "description": "The ephemeral client secret, `ek_…`. Not the key, and not a secret this\ninstall stores: it is minted, handed over and forgotten."
           }
         }
+      },
+      "Way": {
+        "type": "string",
+        "description": "One way in, from first step to last.\n\n**A way is a sequence, not a method, and that distinction is the feature.**\n[`Way::PasswordCode`] is a single way meaning *a password, then a code\nemailed to the address on the account*. It is not \"password or code\". A set\nof interchangeable methods cannot say the difference, and reading it as one\nis the mistake that has already been made once in this feature's history —\nso there is no type here that can hold `password` and `code` as peers and\nno name on the wire that splits in two. The whole sequence travels as one\ntoken, in storage, in `/bootstrap` and in the interface.\n\nWhat a way is made of is [`Way::steps`], which is ordered. Nothing asks\n\"is a password permitted\" — that question has no answer worth having. It\nasks which ways are permitted, and each answer carries its own order.",
+        "enum": [
+          "password",
+          "password+code",
+          "google"
+        ]
       },
       "Weekday": {
         "type": "string",

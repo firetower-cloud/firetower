@@ -21,6 +21,7 @@ import { Fragment, useMemo, useState } from "react";
 import {
   Blocks,
   ChartNoAxesColumn,
+  KeyRound,
   CircleSlash2,
   Clock,
   FileClock,
@@ -50,6 +51,7 @@ import { useListArtifacts } from "~/api/generated/artifacts/artifacts";
 import { useAllRuns, useListSchedules } from "~/api/generated/schedules/schedules";
 import type { Schedule } from "~/api/generated/model";
 import { useMe } from "~/api/generated/auth/auth";
+import { useBootstrap } from "~/api/generated/meta/meta";
 import { deploymentMode, panesFor } from "~/ui/config/organisation";
 import { elapsed, minutesSince, needsYou } from "~/api/view";
 import { childrenElsewhere, doing, flat, group, isChild, placeBeat, rowLabel, type Repositories, type Workspace } from "~/api/workspaces";
@@ -572,14 +574,18 @@ function Organisation({ path }: { path: string }) {
      asking here costs nothing, and asking it here rather than threading a role
      down from `Rail` keeps the rule next to the rows it decides. */
   const me = useMe({ query: { staleTime: 60_000 } });
+  /* Already answered for every screen in this window too — the door reads it
+     to know what to draw — so this is a cache hit rather than a request. */
+  const boot = useBootstrap({ query: { staleTime: 60_000 } });
   const glyph: Record<string, LucideIcon> = {
     people: UserRound,
     teams: UsersRound,
     directories: FolderOpen,
+    "sign-in": KeyRound,
     usage: ChartNoAxesColumn,
     server: Settings2,
   };
-  const panes = panesFor(deploymentMode(), me.data?.user);
+  const panes = panesFor(deploymentMode(boot.data?.deployment), me.data?.user);
 
   return (
     <>

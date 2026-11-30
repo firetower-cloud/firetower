@@ -1,0 +1,1236 @@
+<!-- ═══ Named states ═══════════════════════════════════════════════════════ -->
+<section class="view" id="states" data-title="Named states" data-sub="The shared vocabulary — a deliverable, not decoration">
+  <div class="lead">
+    <h1>Named states</h1>
+    <p>Every state has a stable name and a <code>data-testid</code>. The tickets reference these,
+    the engineer uses the same ids, and QA checks both by name.</p>
+    <p>The table is generated from the same list that writes the attributes into this page, so a
+    row and a screen cannot drift apart. <b>A row that says <i>not found</i> is a bug in this
+    artifact</b>, and it is drawn rather than hidden.</p>
+  </div>
+  <div class="doc">
+    <p id="states-count" class="text-meta text-mute"></p>
+    <div id="states-table"></div>
+  </div>
+</section>
+
+<!-- ═══ Copy ═══════════════════════════════════════════════════════════════ -->
+<section class="view" id="copy" data-title="Copy" data-sub="Every customer-facing string, in one place">
+  <div class="lead">
+    <h1>Copy</h1>
+    <p>Every customer-facing string in the feature, so it can be read as copy rather than hunted
+    through screens. All of it went through <code>human-ui-copy</code>. <b>These are lifted verbatim
+    into the implementation, including into API error messages</b>, so they are a contract rather
+    than a sketch.</p>
+    <p><b>Including the strings no screen carries.</b> A refusal is still customer-facing — it is
+    read in a terminal and under a control — and one with no row here is one nobody approved.
+    <b>Sixteen of those were shipping with no entry</b>: six from the policy ticket and ten from
+    mail. They are at the foot of this page, with a status on each and the reasoning behind the
+    three that changed.</p>
+    <p>Three places where a sentence was deliberately kept long, because the fact is load-bearing
+    and cutting it is a worse failure than padding: <i>anyone holding this code can take the
+    account</i> on the invitation, <i>shortening this does not end sessions that are already
+    open</i> on session lifetime, and <i>good for 10 minutes of secrets</i> on the step-up.</p>
+    <p><b>Two numbers appear in several strings each and have to agree everywhere</b> — a sign-in
+    code is eight digits and lasts 5 minutes; an invitation code lasts 7 days. They are here rather
+    than in the screens so that a change is one diff.</p>
+  </div>
+
+  <div class="doc">
+    <h2>The door &mdash; where, and who you are</h2>
+    <table>
+      <thead><tr><th class="m" style="width:200px">Where</th><th>String</th></tr></thead>
+      <tbody>
+        <tr><td class="m">door-where h1</td><td class="say">Where is your Firetower?</td></tr>
+        <tr><td class="m">door-where p</td><td class="say">Enter the domain where your Firetower control plane has been installed.</td></tr>
+        <tr><td class="m">door-where field</td><td class="say">ft-e1.tail9c2b.ts.net <span class="text-mute">(placeholder)</span></td></tr>
+        <tr><td class="m">door-where action</td><td class="say">Continue</td></tr>
+        <tr><td class="m">door-who h1 · self-host</td><td class="say">Who are you here?</td></tr>
+        <tr><td class="m">door-who h1 · cloud</td><td class="say">Sign in to Westlabs</td></tr>
+        <tr><td class="m">door-who p · cloud</td><td class="say">Your password, then a code we email you.</td></tr>
+        <tr><td class="m">identifier · password only</td><td class="say">Username</td></tr>
+        <tr><td class="m">identifier · with mail</td><td class="say">Username or email</td></tr>
+        <tr><td class="m">way · google sub</td><td class="say">One step. No code after it.</td></tr>
+        <tr><td class="m">alt · cloud</td><td class="say">Forgotten your password? Reset it by email — you will still need the code.</td></tr>
+        <tr><td class="m">action · self-host</td><td class="say">Sign in</td></tr>
+        <tr><td class="m">action · cloud</td><td class="say">Continue</td></tr>
+        <tr><td class="m">separator</td><td class="say">or</td></tr>
+        <tr><td class="m">way · code</td><td class="say">Email me a code</td></tr>
+        <tr><td class="m">way · google</td><td class="say">Continue with Google</td></tr>
+        <tr><td class="m">alt · password only</td><td class="say">Forgotten it? Reset it on the server with <code>firetower passwd</code>.</td></tr>
+        <tr><td class="m">alt · with mail</td><td class="say">Forgotten your password? Email yourself a code instead.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>The door &mdash; the emailed code</h2>
+    <table>
+      <thead><tr><th class="m" style="width:200px">Where</th><th>String</th></tr></thead>
+      <tbody>
+        <tr><td class="m">door-awaiting h1</td><td class="say">Check your email</td></tr>
+        <tr><td class="m">door-awaiting p</td><td class="say">Eight digits, sent to <b>dan@westlabs.com</b>. They work once and last 5 minutes.</td></tr>
+        <tr><td class="m">resend · cooling</td><td class="say">Send it again in 0:47</td></tr>
+        <tr><td class="m">resend · ready</td><td class="say">Send it again</td></tr>
+        <tr><td class="m">code wrong</td><td class="say">That code is wrong. Four guesses left.</td></tr>
+        <tr><td class="m">code expired</td><td class="say">That code expired. Codes last 5 minutes.</td></tr>
+        <tr><td class="m">code spent</td><td class="say">That code has already been used.</td></tr>
+        <tr><td class="m">code dead · head</td><td class="say">Five wrong guesses. That code is dead.</td></tr>
+        <tr><td class="m">code dead · body</td><td class="say">Nothing is locked. Send a new one.</td></tr>
+        <tr><td class="m">code dead · action</td><td class="say">Send a new code</td></tr>
+        <tr><td class="m">resent</td><td class="say">A new code is on its way. The old one no longer works.</td></tr>
+        <tr><td class="m">invite expired · head</td><td class="say">That invitation has expired</td></tr>
+        <tr><td class="m">invite expired · body</td><td class="say">Invitations last 7 days. No account was made. Ask Dan Reeve to send another.</td></tr>
+        <tr><td class="m">invite withdrawn · head</td><td class="say">That invitation was withdrawn</td></tr>
+        <tr><td class="m">invite withdrawn · body</td><td class="say">An administrator at Westlabs cancelled it. No account was made. Ask Dan Reeve whether that was meant.</td></tr>
+        <tr><td class="m">mail-signin subject</td><td class="say">Your Firetower sign-in code: 4182 0735</td></tr>
+        <tr><td class="m">mail-signin body</td><td class="say">Somebody asked to sign in to Westlabs as dan@westlabs.com.</td></tr>
+        <tr><td class="m">mail-signin fine</td><td class="say">Type it into the window where you asked. It works once and lasts 5 minutes.</td></tr>
+        <tr><td class="m">mail-signin footer</td><td class="say">If you did not ask for this, nothing has happened and you can ignore it. Nobody can sign in without this message.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Single sign-on and the browser round trip</h2>
+    <table>
+      <thead><tr><th class="m" style="width:200px">Where</th><th>String</th></tr></thead>
+      <tbody>
+        <tr><td class="m">door-sso-leaving h1</td><td class="say">Taking you to Google…</td></tr>
+        <tr><td class="m">door-sso-leaving row</td><td class="say">accounts.google.com — asking Google who you are</td></tr>
+        <tr><td class="m">door-sso-returning</td><td class="say">Signing you in… / One moment.</td></tr>
+        <tr><td class="m">sso joined h1</td><td class="say">Welcome to Westlabs</td></tr>
+        <tr><td class="m">sso joined p</td><td class="say">You&rsquo;re in as <b>ana</b>, a member. Google proved your address, so there is nothing else to set up.</td></tr>
+        <tr><td class="m">sso no account h1</td><td class="say">No account for that address</td></tr>
+        <tr><td class="m">sso no account · head</td><td class="say">dan@westlabs.com has no account on Westlabs</td></tr>
+        <tr><td class="m">sso no account · body</td><td class="say">Signing in with Google does not make one. Ask an administrator at Westlabs to invite this address.</td></tr>
+        <tr><td class="m">sso domain h1</td><td class="say">That address cannot sign in here</td></tr>
+        <tr><td class="m">sso domain · head</td><td class="say">Westlabs accepts Google sign-in from westlabs.com and westlabs.dev</td></tr>
+        <tr><td class="m">sso domain · body</td><td class="say">dan@gmail.com is neither. Use your work address, or sign in with a code.</td></tr>
+        <tr><td class="m">sso refused h1</td><td class="say">Google did not complete the sign-in</td></tr>
+        <tr><td class="m">sso refused · head</td><td class="say">Its reason, as Google gave it</td></tr>
+        <tr><td class="m">sso refused · body</td><td class="say"><i>the provider's own text, verbatim, in mono</i></td></tr>
+        <tr><td class="m">fallback on every refusal</td><td class="say">Email me a code</td></tr>
+        <tr><td class="m">handoff h1</td><td class="say">Finish in your browser</td></tr>
+        <tr><td class="m">handoff p</td><td class="say">A browser window is open at Google. Come back here when it is done.</td></tr>
+        <tr><td class="m">handoff row</td><td class="say">Waiting for Google — This window signs in on its own</td></tr>
+        <tr><td class="m">handoff row · late</td><td class="say">Waiting for Google — Nothing back yet · 2 minutes</td></tr>
+        <tr><td class="m">handoff actions</td><td class="say">Open the browser again · Cancel</td></tr>
+        <tr><td class="m">handoff expired h1</td><td class="say">That sign-in expired</td></tr>
+        <tr><td class="m">handoff expired p</td><td class="say">Sign-in attempts last 5 minutes. Nothing was signed in.</td></tr>
+        <tr><td class="m">handoff elsewhere h1</td><td class="say">Finished somewhere else</td></tr>
+        <tr><td class="m">handoff elsewhere p</td><td class="say">This attempt was completed in another window, so nothing was signed in here.</td></tr>
+        <tr><td class="m">handoff elsewhere alt</td><td class="say">An attempt belongs to the window that started it. One is used once.</td></tr>
+        <tr><td class="m">callback ok</td><td class="say">Signed in / You can close this tab and go back to Firetower.</td></tr>
+        <tr><td class="m">callback failed</td><td class="say">Not signed in / <i>the server's own sentence</i></td></tr>
+      </tbody>
+    </table>
+
+    <h2>First boot and dead ends</h2>
+    <table>
+      <thead><tr><th class="m" style="width:200px">Where</th><th>String</th></tr></thead>
+      <tbody>
+        <tr><td class="m">setup-name h1</td><td class="say">Name this Firetower</td></tr>
+        <tr><td class="m">setup-name p</td><td class="say">What the people who run it call themselves. It is the name the title bar shows, beside yours.</td></tr>
+        <tr><td class="m">setup-email h1</td><td class="say">Your email address</td></tr>
+        <tr><td class="m">setup-email p</td><td class="say">Where sign-in codes go. One address, one account.</td></tr>
+        <tr><td class="m">setup-email note</td><td class="say">This Firetower cannot send email yet, so codes are unavailable. Set up mail in <b>This Firetower &rarr; Mail</b>.</td></tr>
+        <tr><td class="m">setup-email note · mail on</td><td class="say">Signing in with a code becomes available at once.</td></tr>
+        <tr><td class="m">setup-done h1</td><td class="say">Westlabs is set up</td></tr>
+        <tr><td class="m">setup-done action</td><td class="say">Open Firetower</td></tr>
+        <tr><td class="m">cloud entry · done h1</td><td class="say">Westlabs is open</td></tr>
+        <tr><td class="m">cloud entry · done p</td><td class="say">You&rsquo;re in as <b>dan</b>, an administrator. Every sign-in here takes your password and then a code.</td></tr>
+        <tr><td class="m">replace password h1</td><td class="say">Choose your own password</td></tr>
+        <tr><td class="m">replace password p</td><td class="say"><b>dan</b>&rsquo;s password was set by an administrator, who has seen it. Choose your own to carry on.</td></tr>
+        <tr><td class="m">locked h1</td><td class="say">Too many attempts</td></tr>
+        <tr><td class="m">locked · head</td><td class="say">Signing in as dan is paused for 15 minutes</td></tr>
+        <tr><td class="m">locked · body</td><td class="say">Nothing has been changed and no password has been reset. Signing in from a browser you have used here before still works.</td></tr>
+        <tr><td class="m">locked · alt</td><td class="say">An administrator can clear it, or it clears itself at 14:52.</td></tr>
+        <tr><td class="m">no mail h1</td><td class="say">Reset it on the server</td></tr>
+        <tr><td class="m">no mail p</td><td class="say">This Firetower cannot send email, so there is no code to send. Somebody with a shell on the machine can set a new password:</td></tr>
+        <tr><td class="m">no mail command</td><td class="say"><code>firetower passwd dan</code></td></tr>
+        <tr><td class="m">no mail note</td><td class="say">It prints a temporary password, once. You will be asked to choose your own the next time you sign in.</td></tr>
+        <tr><td class="m">no mail alt</td><td class="say">Or ask an administrator to reset it for you.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>The panes</h2>
+    <table>
+      <thead><tr><th class="m" style="width:200px">Where</th><th>String</th></tr></thead>
+      <tbody>
+        <tr><td class="m">pane-signin title</td><td class="say">Sign-in</td></tr>
+        <tr><td class="m">pane-signin note</td><td class="say">How people prove who they are on this Firetower.</td></tr>
+        <tr><td class="m">Ways in · note</td><td class="say">Each row is a <b>sequence</b>, not a method. The password row says what follows it, so <i>password, then a code</i> is one way in rather than two. A sequence nobody may use is absent from the sign-in screen, not greyed out on it.</td></tr>
+        <tr><td class="m">password sequence states</td><td class="say">Alone · Then a code · Not permitted</td></tr>
+        <tr><td class="m">provider states</td><td class="say">Permitted · Not permitted</td></tr>
+        <tr><td class="m">method · password</td><td class="say">A username and a password, kept here.</td></tr>
+        <tr><td class="m">method · password then code</td><td class="say">Then an eight-digit code, emailed to the address on the account.</td></tr>
+        <tr><td class="m">method · google</td><td class="say">One step. No code after it.</td></tr>
+        <tr><td class="m">method · microsoft</td><td class="say">Drawn, and not in v1. Google is the provider that ships.</td></tr>
+        <tr><td class="m">password guidance</td><td class="say">Password alone was safe when a VPN was the real boundary. On a Firetower anyone can reach it is the weakest sequence here — adding a code proves the address as well as the person.</td></tr>
+        <tr><td class="m">operator floor tag</td><td class="say">Not on its own</td></tr>
+        <tr><td class="m">operator floor note</td><td class="say"><b>This deployment will not accept a password on its own.</b> It has to be followed by a code, or replaced by Google. Set in the environment, and changed where it is set.</td></tr>
+        <tr><td class="m">hosted note</td><td class="say">Firetower Cloud always asks for a code after a password. A password reset changes the password only — the next sign-in still takes a code.</td></tr>
+        <tr><td class="m">domains heading</td><td class="say">Who may join by Google</td></tr>
+        <tr><td class="m">domains note</td><td class="say">Anybody with an address at one of these can sign in with Google and gets an account as a member. Everybody else needs an invitation.</td></tr>
+        <tr><td class="m">domains aside</td><td class="say">Removing one does not remove the accounts that joined with it.</td></tr>
+        <tr><td class="m">sessions aside</td><td class="say">Shortening this does not end sessions that are already open.</td></tr>
+        <tr><td class="m">pane-mail note</td><td class="say">How this Firetower sends sign-in codes and invitations.</td></tr>
+        <tr><td class="m">pane-mail empty h2</td><td class="say">No mail configured</td></tr>
+        <tr><td class="m">pane-mail empty p</td><td class="say">Sign-in codes and invitations both need a way to send. Until this is set, signing in with a code is unavailable and an invitation falls back to a temporary password you hand over yourself.</td></tr>
+        <tr><td class="m">pane-mail empty action</td><td class="say">Set up mail</td></tr>
+        <tr><td class="m">mail · server hint</td><td class="say">Host and port. Most providers want 587 with STARTTLS, or 465 with TLS.</td></tr>
+        <tr><td class="m">mail · encryption hint</td><td class="say">None sends your credentials in the clear. Only reasonable on a host you control.</td></tr>
+        <tr><td class="m">mail · password hint</td><td class="say">Stored in the vault and never read back. This row can only say whether there is one.</td></tr>
+        <tr><td class="m">mail · from hint</td><td class="say">The name and address people will see, and reply to.</td></tr>
+        <tr><td class="m">mail · public hint</td><td class="say">Every link in every message is built from this and never from the address a request arrived on.</td></tr>
+        <tr><td class="m">mail · save aside</td><td class="say">Takes effect at once. No restart.</td></tr>
+        <tr><td class="m">mail · test note</td><td class="say">Sends one message to you and reports exactly what the server said.</td></tr>
+        <tr><td class="m">mail · test ok</td><td class="say">Sent. Check that it arrived — a message that leaves here can still be refused further along.</td></tr>
+        <tr><td class="m">mail · test failed</td><td class="say">smtp.postmarkapp.com refused it.</td></tr>
+        <tr><td class="m">mail · test failed note</td><td class="say">Nothing was saved as working. Signing in with a code stays unavailable until a test gets through.</td></tr>
+        <tr><td class="m">locked by env</td><td class="say">This deployment sets its mail path in the environment. The values below are what the container was started with. Change them where they are set and restart.</td></tr>
+        <tr><td class="m">locked · test aside</td><td class="say">Testing still works. Only editing is somewhere else.</td></tr>
+        <tr><td class="m">pane-sso note</td><td class="say">Your own Google application, so people here sign in with the account they already have.</td></tr>
+        <tr><td class="m">redirect note</td><td class="say">Google refuses an address it has not been given. Paste this one in exactly, including the scheme.</td></tr>
+        <tr><td class="m">redirect hint</td><td class="say">Built from the public address in <b>Mail</b>, and never from the address this page was reached on.</td></tr>
+        <tr><td class="m">sso secret hint</td><td class="say">In the vault, never read back.</td></tr>
+        <tr><td class="m">sso remove aside</td><td class="say">Removing it signs nobody out. They lose the Google button at the door.</td></tr>
+        <tr><td class="m">sso step 2</td><td class="say">Add the redirect URI above, exactly — <b>https, not http</b>, and no trailing slash.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Invitations, Account, step-up</h2>
+    <table>
+      <thead><tr><th class="m" style="width:200px">Where</th><th>String</th></tr></thead>
+      <tbody>
+        <tr><td class="m">invite sheet title</td><td class="say">Invite a person</td></tr>
+        <tr><td class="m">invite sheet says</td><td class="say">They get a code at this address. Typing it back is how they join.</td></tr>
+        <tr><td class="m">invite · email hint</td><td class="say">Where the code goes, and what they sign in with. One address, one account.</td></tr>
+        <tr><td class="m">invite · username hint</td><td class="say">What they sign in with. It cannot be changed later.</td></tr>
+        <tr><td class="m">invite · role hint</td><td class="say">Can see everything shared with them and start work.</td></tr>
+        <tr><td class="m">invite · foot</td><td class="say">The code expires in 7 days. · Cancel · Send invitation</td></tr>
+        <tr><td class="m">no-mail sheet warning</td><td class="say"><b>This Firetower cannot send email</b>, so there is no invitation to send. You will be given a password to hand over yourself.</td></tr>
+        <tr><td class="m">invite sent title</td><td class="say">ana is invited</td></tr>
+        <tr><td class="m">invite sent rows</td><td class="say">Code expires · Role on arrival · Until she uses it: The account cannot sign in.</td></tr>
+        <tr><td class="m">invite code hint</td><td class="say">Anyone holding this code can take the account. Send it to her and to nobody else.</td></tr>
+        <tr><td class="m">handed over says</td><td class="say">This password is shown once. The server keeps no readable copy.</td></tr>
+        <tr><td class="m">mail-invite subject</td><td class="say">Dan Reeve added you to Westlabs on Firetower</td></tr>
+        <tr><td class="m">mail-invite body</td><td class="say">Dan Reeve has given you an account on Westlabs, where your team runs its coding agents.</td></tr>
+        <tr><td class="m">mail-invite how</td><td class="say">Go to <b>ft-e1.tail9c2b.ts.net</b>, enter this address, and type this code:</td></tr>
+        <tr><td class="m">mail-invite fine</td><td class="say">It works once and expires on 6 December.</td></tr>
+        <tr><td class="m">mail-invite footer</td><td class="say">If you were not expecting this, ignore it. Nothing happens until the code is used.</td></tr>
+        <tr><td class="m">account section</td><td class="say">How you sign in</td></tr>
+        <tr><td class="m">account · code row</td><td class="say">Emailed code — Eight digits, sent to jo@westlabs.com.</td></tr>
+        <tr><td class="m">account · no password note</td><td class="say">jo joined with Google and never set a password. Setting one adds a second way in; it does not take Google away.</td></tr>
+        <tr><td class="m">account · email note</td><td class="say">Where codes are sent. One address, one account.</td></tr>
+        <tr><td class="m">account · change aside</td><td class="say">A new address has to be proven before codes go to it.</td></tr>
+        <tr><td class="m">account · change action</td><td class="say">Change it</td></tr>
+        <tr><td class="m">email pending</td><td class="say"><b>ana.ruiz@westlabs.com is waiting to be proved.</b> Until the link in it is opened, codes still go to ana@westlabs.com — which has been told about the change.</td></tr>
+        <tr><td class="m">sessions aside</td><td class="say">Ends every session but this one.</td></tr>
+        <tr><td class="m">link-verify h1</td><td class="say">Send codes to ana.ruiz@westlabs.com?</td></tr>
+        <tr><td class="m">link-verify p</td><td class="say">Confirming moves ana&rsquo;s account to this address. The old one stops receiving codes.</td></tr>
+        <tr><td class="m">link-verify action</td><td class="say">Use this address</td></tr>
+        <tr><td class="m">link-verify alt</td><td class="say">Not your account? Close this page</td></tr>
+        <tr><td class="m">link-verify done</td><td class="say">Codes now go to ana.ruiz@westlabs.com / You can close this page.</td></tr>
+        <tr><td class="m">link-verify spent</td><td class="say">Already done / This address was confirmed on 24 November. Nothing to do.</td></tr>
+        <tr><td class="m">link-verify expired h1</td><td class="say">That link has expired</td></tr>
+        <tr><td class="m">link-verify expired p</td><td class="say">These last 24 hours, and the address was not changed.</td></tr>
+        <tr><td class="m">link-verify expired · head</td><td class="say">Start the change again in Account</td></tr>
+        <tr><td class="m">link-verify expired · body</td><td class="say">Nothing was lost, and codes are still going to the address you had before.</td></tr>
+        <tr><td class="m">step-up h2</td><td class="say">Confirm it&rsquo;s you</td></tr>
+        <tr><td class="m">step-up p · code</td><td class="say">Revealing <b>SMTP_PASSWORD</b> needs a fresh code. We&rsquo;ve sent eight digits to dan@westlabs.com.</td></tr>
+        <tr><td class="m">step-up p · password</td><td class="say">Revealing <b>SMTP_PASSWORD</b> needs your password again. This Firetower cannot send email, so there is no code to send.</td></tr>
+        <tr><td class="m">step-up aside</td><td class="say">Good for 10 minutes of secrets.</td></tr>
+        <tr><td class="m">step-up action</td><td class="say">Reveal</td></tr>
+        <tr><td class="m">row tag · invited</td><td class="say">Invited</td></tr>
+        <tr><td class="m">row tag · no password</td><td class="say">No password</td></tr>
+        <tr><td class="m">row tag · not in v1</td><td class="say">Not in v1</td></tr>
+        <tr><td class="m">row tag · second slice</td><td class="say">Second slice</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Mobile</h2>
+    <table>
+      <thead><tr><th class="m" style="width:200px">Where</th><th>String</th></tr></thead>
+      <tbody>
+        <tr><td class="m">m-door · cleartext</td><td class="say">That address is not encrypted. On a mesh VPN that is a normal way to run this.</td></tr>
+        <tr><td class="m">m-door · factors h1</td><td class="say">How to sign in</td></tr>
+        <tr><td class="m">m-door · factors sub</td><td class="say">Westlabs, self-hosted</td></tr>
+        <tr><td class="m">m-door · code</td><td class="say">Email me a code — Eight digits, typed here</td></tr>
+        <tr><td class="m">m-door · password</td><td class="say">Use my password</td></tr>
+        <tr><td class="m">m-code p</td><td class="say">Eight digits, sent to <b>dan@westlabs.com</b>. They last 5 minutes.</td></tr>
+        <tr><td class="m">m-sso h1</td><td class="say">Opening Google</td></tr>
+        <tr><td class="m">m-sso p</td><td class="say">Safari will ask who you are, then bring you back here.</td></tr>
+        <tr><td class="m">m-sso away h1</td><td class="say">Finish in Safari</td></tr>
+        <tr><td class="m">m-sso away p</td><td class="say">Come back to this app when Google is done. It signs in on its own.</td></tr>
+        <tr><td class="m">m-sso away alt</td><td class="say">Cancel, and email yourself a code</td></tr>
+      </tbody>
+    </table>
+
+    <h2>API refusals, and the strings no screen carries</h2>
+    <p>These are read in two places that pull in different directions: in a terminal by somebody
+    holding a <code>curl</code>, and under a control by somebody who just clicked. <b>The bar is
+    that one string works in both</b> — which mostly means leading with what is wrong in product
+    terms, and naming the mechanism last, where it helps the reader who can act on it and is
+    skippable for the one who cannot.</p>
+    <p>They carry no <code>data-testid</code> because they are not elements, and
+    <code>check.py</code> skips this table by <code>data-offscreen</code> rather than reporting
+    them missing — a refusal is a string with no screen by construction.</p>
+    <table data-offscreen>
+      <thead><tr><th class="m" style="width:168px">Where</th><th>String</th><th style="width:96px">Status</th></tr></thead>
+      <tbody>
+        <tr><td class="m">POST policy · method not permitted</td>
+          <td class="say">password is not permitted on this deployment. It permits google and password+code. An operator sets that in FIRETOWER_AUTH_METHODS.</td>
+          <td><b>changed</b></td></tr>
+        <tr><td class="m">POST policy · empty policy</td>
+          <td class="say">that would leave nobody a way to sign in, including you. Permit at least one.</td>
+          <td><b>changed</b></td></tr>
+        <tr><td class="m">POST policy · provider not configured</td>
+          <td class="say">google needs a registered Google client. Permit a way that works, or set that up first.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">POST policy · not an administrator</td>
+          <td class="say">only an administrator can change how people sign in</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">Deployment · variable</td>
+          <td class="say">Which ways in this organisation may choose from. Unset permits all of them.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">Sign-in · password menu, <i>Not permitted</i></td>
+          <td class="say">Nobody signs in with a password here.</td>
+          <td>ratified</td></tr>
+      </tbody>
+    </table>
+    <p><b>The two that changed, and why.</b> <i>password is not permitted here</i> named an
+    environment variable at a reader who may have no shell, and gave them nobody to ask; it now
+    says what <i>would</i> work and names the role as well as the variable, so the administrator
+    who cannot act on it knows who can. <i>permit at least one way to sign in</i> gave the remedy
+    without the consequence, and the consequence — <b>you are about to lock yourself out</b> — is
+    the whole reason the refusal exists.</p>
+    <p><b>The list in the first string is the deployment's real values</b>, not those two. It is
+    the <i>what would be right</i> half of the error and it has to be the live set.</p>
+    <p><b>Lower-case method names at the start of a sentence are deliberate.</b> They are the value
+    the caller sent, quoted back — which is what makes the string useful in a terminal — and all
+    four refusals do it the same way.</p>
+    <p><b><i>only an administrator can change how people sign in</i> is ratified on a
+    precedent</b>, not just on taste: <code>api/telemetry.rs:45</code> already ships <i>only an
+    administrator can change what this install reports</i>. Same construction, same position in
+    the sentence. Diverging here would have made one of the two wrong.</p>
+
+    <h2>Mail refusals</h2>
+    <p>Ten, from <code>crates/ft-server/src/mail/copy.rs</code>. <b>Nine ratified, one rewritten</b>
+    — and one change outside this feature, below.</p>
+    <table data-offscreen>
+      <thead><tr><th class="m" style="width:178px">Constant</th><th>String</th><th style="width:96px">Status</th></tr></thead>
+      <tbody>
+        <tr><td class="m">CANNOT_SEND_YET</td>
+          <td class="say">This Firetower cannot send email yet. Set a server and a From address.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">NO_ADDRESS_OF_YOUR_OWN</td>
+          <td class="say">A test goes to your own address, and your account has none. Add one in Account.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">NEEDS_A_HOST</td>
+          <td class="say">A mail server needs a host name.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">NEEDS_A_PORT</td>
+          <td class="say">A port is between 1 and 65535.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">NOT_A_FROM_ADDRESS</td>
+          <td class="say">That is not a From address Firetower can read. Use name@example.com, or Name &lt;name@example.com&gt;.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">NOT_A_PUBLIC_ADDRESS</td>
+          <td class="say">The public address needs to start with https:// or http://.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">UNREADABLE_SMTP_URL</td>
+          <td class="say">FIRETOWER_SMTP_URL could not be read as a mail server address. It wants smtps://user:password@host:465, or smtp://user:password@host:587.</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">set_in_the_environment</td>
+          <td class="say">{what} is set in this deployment&rsquo;s environment, by {variable}. Change it there and restart.</td>
+          <td><b>changed</b></td></tr>
+        <tr><td class="m">ONLY_AN_ADMINISTRATOR_MAY_SET</td>
+          <td class="say">only an administrator can change how this Firetower sends email</td>
+          <td>ratified</td></tr>
+        <tr><td class="m">ONLY_AN_ADMINISTRATOR_MAY_TEST</td>
+          <td class="say">only an administrator can send a test message</td>
+          <td>ratified</td></tr>
+      </tbody>
+    </table>
+
+    <h3>The one that changed, and the one word that changes elsewhere</h3>
+    <p><b><code>set_in_the_environment</code> gains <i>and restart</i>.</b> It was <i>Change it
+    where it is set</i>, which says where and not what else is needed. An environment variable is
+    read at boot, so editing it changes nothing until the container comes back — and somebody who
+    edits <code>.env</code>, reloads the pane and sees the old value will file a bug against the
+    pane. <i>there</i> is shorter than <i>where it is set</i> and loses nothing, so the sentence is
+    the same length with one more fact in it.</p>
+    <p>It pairs with the pane-level banner, which stays as it is: that one is plural and covers the
+    whole section, this one names a single field and its variable.</p>
+
+    <h3>The administrator family reads as one, and <code>telemetry.rs:45</code> is the outlier</h3>
+    <p>Every one of these is <code>only an administrator can &lt;verb&gt; &lt;object&gt;</code>,
+    lower-case, no full stop. That part holds across all of them.</p>
+    <table data-offscreen>
+      <thead><tr><th class="m" style="width:178px">Where</th><th>String</th><th style="width:96px">Status</th></tr></thead>
+      <tbody>
+        <tr><td class="m">access.rs:54 · users.rs:32</td><td class="say">only an administrator can do that</td><td>ships</td></tr>
+        <tr><td class="m">updates.rs:35</td><td class="say">only an administrator of this Firetower can upgrade the control plane</td><td>ships</td></tr>
+        <tr><td class="m">telemetry.rs:45</td><td class="say">only an administrator can change what this <b>install</b> reports</td><td><b>change</b></td></tr>
+        <tr><td class="m">T2 · policy</td><td class="say">only an administrator can change how people sign in</td><td>ratified</td></tr>
+        <tr><td class="m">T1 · mail</td><td class="say">only an administrator can change how this Firetower sends email</td><td>ratified</td></tr>
+        <tr><td class="m">T1 · test</td><td class="say">only an administrator can send a test message</td><td>ratified</td></tr>
+      </tbody>
+    </table>
+    <p><b>Naming the installation or not is a distinction, and it is right.</b> It appears when the
+    installation <i>is</i> the thing being changed — what it reports, how it sends — and is absent
+    when the sentence already has another subject, as <i>how people sign in</i> does. Three authors
+    arrived at that independently, which is usually a sign it is the natural reading rather than a
+    convention anybody imposed.</p>
+    <p><b><i>this install</i> against <i>this Firetower</i> is drift, and the new strings are not
+    the ones that should move.</b> The product says <i>this Firetower</i> in
+    <code>accounts.rs</code> twice, <code>auth.rs</code>, <code>db.rs</code>,
+    <code>updates/channel.rs</code> and <code>updates.rs:35</code>. <i>this install</i> appears
+    three times in the whole of <code>crates/</code> and two of those are internal — an error
+    context and an updater line. The only customer-facing use is
+    <code>telemetry.rs:45</code>, <b>and it is on the pane titled <i>This Firetower</i></b>.</p>
+    <p><b>Resolution: change <code>telemetry.rs:45</code> to <i>what this Firetower reports</i>.</b>
+    One word, in shipped code, outside this feature — raised rather than done, because it is not
+    this feature's to change. The alternative is that two new strings adopt a word the product
+    does not otherwise use, which is the drift getting bigger rather than smaller.</p>
+
+    <h3>Three the engineer reasoned about, recorded so nobody &ldquo;fixes&rdquo; them</h3>
+    <p><b><code>CANNOT_SEND_YET</code> borrows a clause on purpose.</b> It opens with the
+    prototype's <code>setup-email note</code> — <i>This Firetower cannot send email yet</i> — and
+    then diverges: that one points at this pane, and somebody reading this error is already on it,
+    so it names the missing fields instead. Two strings, same opening, different second halves,
+    both correct. A reader who finds the near-duplicate and unifies them will break one of
+    them.</p>
+    <p><b><code>UNREADABLE_SMTP_URL</code> never quotes the value, and must not start.</b>
+    <code>FIRETOWER_SMTP_URL</code> carries a password; a refusal that echoed what it could not
+    parse would put a credential in an error body, in a log, and in whatever collects them. It
+    gives two well-formed examples instead, which is the more useful half anyway. <b>This is the
+    rule most likely to be undone by a well-meaning improvement</b> — <i>say what was wrong with
+    the value</i> is ordinarily good advice.</p>
+    <p><b><code>NO_ADDRESS_OF_YOUR_OWN</code> leads with the mechanism, and that is the right
+    order here.</b> The reader has just pressed <i>Send a test</i> and the question in their head
+    is <i>to whom?</i>; answering it before naming the fault is what makes the second clause land.
+    Considered against leading with the fault and kept.</p>
+    <p>It also covers <b>a state this prototype does not draw</b>: an account with no address —
+    one that predates the email field, or a first administrator created from the password file
+    before an address was ever asked for. <code>AddPerson.tsx</code> already names that population:
+    <i>required from now on, and absent on the accounts that predate it</i>. Listed in
+    <i>Coverage</i> rather than drawn, because it is a refusal rather than a screen.</p>
+
+    <h2>Strings this feature deliberately leaves alone</h2>
+    <p>Each one ships today and reads correctly under the new methods, so changing it would be a
+    diff with no reader. <code>Looking for it…</code> and its two sentences,
+    <code>Signing you in… / One moment.</code>, <code>Nothing answered there</code> with its three
+    questions, <code>That is not a Firetower</code>, and <code>Name this Firetower</code>.</p>
+    <p><b>One string is deleted rather than edited.</b> <i>This server signs people in through
+    something in front of it. That needs a browser, and the app cannot do it yet.</i> — with
+    <i>The device flow is the next thing to build</i> under it. Both lines went with the trusted
+    proxy mode.</p>
+  </div>
+</section>
+
+<!-- ═══ Components ═════════════════════════════════════════════════════════ -->
+<section class="view" id="components" data-title="Components" data-sub="What is reused, what is new, and why">
+  <div class="lead">
+    <h1>Components</h1>
+    <p>Everything the feature draws, and whether it already exists. <b>Four components are new</b>
+    — one fewer than before gate review — and each is here with the reason an existing primitive
+    did not do the job.</p>
+  </div>
+  <div class="doc">
+    <h2>Reused, unchanged</h2>
+    <table>
+      <thead><tr><th style="width:160px">Component</th><th class="m" style="width:200px">Where it lives</th><th>What it does here</th></tr></thead>
+      <tbody>
+        <tr><td><b>Connect / Who</b></td><td class="m">ui/Connect.tsx</td><td class="say">Renders more variants off a different <code>auth_modes</code>. The two-stage structure, the single <code>back</code> binding and <code>fixed</code> are untouched.</td></tr>
+        <tr><td><b>Gate</b></td><td class="m">ui/Gate.tsx</td><td class="say"><b>Untouched after gate review.</b> It was going to gain a third condition for the restricted session; that state is gone, so <code>Gate</code> still answers exactly the two things it answers today.</td></tr>
+        <tr><td><b>NewPassword</b></td><td class="m">ui/NewPassword.tsx</td><td class="say">Unchanged. Self-hosted only, and cloud never draws it.</td></tr>
+        <tr><td><b>.first .steps</b></td><td class="m">styles.css:3110</td><td class="say">Progress rules on the cloud door and on first boot. Declared and never drawn before this. <b>See Decisions — it does not currently work.</b></td></tr>
+        <tr><td><b>.first .found</b></td><td class="m">styles.css</td><td class="say">What was found, before you say who you are.</td></tr>
+        <tr><td><b>.first .bad</b></td><td class="m">styles.css</td><td class="say">Every refusal on the door. A brick rule, never a brick box.</td></tr>
+        <tr><td><b>Section / Group / Row</b></td><td class="m">ui/config/bits.tsx</td><td class="say">The shape all five panes take.</td></tr>
+        <tr><td><b>Blank</b></td><td class="m">ui/config/bits.tsx</td><td class="say"><i>No mail configured</i>, at <code>shape="plate"</code>.</td></tr>
+        <tr><td><b>WhereTo</b></td><td class="m">ui/config/bits.tsx</td><td class="say">Every <i>it is set somewhere else</i> line, the operator floor, and the no-mail warning in the invite sheet.</td></tr>
+        <tr><td><b>Facts</b></td><td class="m">ui/config/bits.tsx</td><td class="say">The invitation's summary.</td></tr>
+        <tr><td><b>.lvl menu</b></td><td class="m">ui/config/People.tsx</td><td class="say">Per-row two-value choice: <i>Permitted / Not permitted</i>. Chosen over a switch because the product has no switch.</td></tr>
+        <tr><td><b>Segmented</b></td><td class="m">components/ui/Segmented.tsx</td><td class="say">Encryption, session lifetime, role.</td></tr>
+        <tr><td><b>Badge</b> (<code>.ttag</code>)</td><td class="m">components/ui/Badge.tsx</td><td class="say"><i>Invited</i>, <i>No password</i>, <i>Not on its own</i>, <i>Not in v1</i>, <i>On</i> — all neutral, because all five are facts rather than warnings.</td></tr>
+        <tr><td><b>Sheet</b></td><td class="m">ui/config/AddPerson.tsx</td><td class="say">The invitation sheet and the handover sheet, unchanged in shape.</td></tr>
+        <tr><td><b>Confirm</b> (<code>.dlg</code>)</td><td class="m">ui/Confirm.tsx</td><td class="say">The step-up, with eight cells in it instead of a yes.</td></tr>
+        <tr><td><b>the callback page</b></td><td class="m">api/connectors.rs:491</td><td class="say">One Rust function, one more sentence. Not a client component at all.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>New, and the reason</h2>
+    <table>
+      <thead><tr><th style="width:120px">Component</th><th style="width:170px">What it is</th><th>Why not an existing one</th></tr></thead>
+      <tbody>
+        <tr><td class="m"><b>.otp</b></td><td class="say">Eight digit cells in two groups of four. Used at the door and in the step-up.</td>
+          <td class="say">Not <code>.first .in</code> with a <code>maxlength</code>: per-cell inputs are what make a paste of eight characters land as eight, and what give a wrong code somewhere to be wrong. Height and radius are <code>.first .in</code>'s and the focus ring is its <code>inset 0 0 0 1.5px var(--color-bone)</code> exactly. <b>Below 600 the two groups become two rows</b> — eight across a phone is 37px a cell against a 44pt floor.</td></tr>
+        <tr><td class="m"><b>.way</b></td><td class="say">One row, one sign-in method, on the door.</td>
+          <td class="say"><code>.btn plain</code> would make two equal filled buttons beside the password form. It is <code>.first .found</code>'s object — 14px radius on <code>--color-raise</code>, 48 tall like <code>.first .in</code> — because that is already the door's shape for <i>a thing the server told us about</i>.</td></tr>
+        <tr><td class="m"><b>.sep</b></td><td class="say">A rule with a word in it.</td>
+          <td class="say">A rule alone reads as the end of the card. The word is what says the halves are alternatives rather than steps.</td></tr>
+        <tr><td class="m"><b>.lockfld</b></td><td class="say">A field somebody owns and cannot edit here.</td>
+          <td class="say">It is <code>.fld .box[data-ro="true"]</code> — which already exists for a read-only value — plus a lock and the sentence saying where. The deliberate exception to absent-never-greyed, so it needs to look different from both a live field and a missing one.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Retired before it was built</h2>
+    <p><code>.tencodes</code> — ten recovery codes in two columns — was the fifth new component. It
+    went with TOTP at gate review, and is recorded here rather than silently dropped: a component
+    table that only ever grows is a table nobody trusts.</p>
+
+    <h2>Tokens</h2>
+    <ul>
+      <li><b>No new colour.</b> Everything in this feature is identified by shape, weight or
+      position. The Google mark is the only saturated thing added and it is somebody else's logo —
+      the same exception <code>--color-host-*</code> already grants GitHub, GitLab and Gitea.</li>
+      <li><b>The provider marks keep their owners' colours</b>, ruled rather than proposed.
+      <code>currentColor</code> would make both unrecognisable, which defeats the only thing a
+      provider button is for, and both companies' brand terms require the real mark. A deliberate
+      exception, confined to third-party identity-provider marks, to be documented where
+      <code>Brand.tsx</code> defines the convention. <b>Not a precedent for first-party
+      iconography.</b></li>
+      <li><b>No ember anywhere in this feature.</b> Checked by reading: nothing on any screen is an
+      agent waiting on you. A refusal is brick, a confirmation is sage, and the progress rules are
+      <code>--color-bone</code>. <b>Nothing is amber either</b> — the one amber thing was the
+      unverified-address bar, and verification is gone.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ═══ Decisions ══════════════════════════════════════════════════════════ -->
+<section class="view" id="decisions" data-title="Decisions" data-sub="Taken on your behalf, with the alternative">
+  <div class="lead">
+    <h1>Decisions</h1>
+    <p>A decision recorded without its rejected alternative is one somebody will relitigate.</p>
+  </div>
+  <div class="doc">
+    <h2>Three that change what gets built</h2>
+
+    <h3>The invitation is a code, not a link</h3>
+    <p><b>Decided:</b> an invitation emails eight digits and a plain address to type them at.
+    Redeeming the code at the ordinary door <i>is</i> the acceptance, so there is no accept screen
+    and no landing page.</p>
+    <p><b>Why:</b> the code arriving back from that address is already proof the address is theirs,
+    which is the only thing an accept screen was establishing. It also removes the last tokenised
+    link from the invitation path — nothing for a scanner to consume, nothing lost if the message
+    is forwarded, and the only credential in it expires.</p>
+    <p><b>Rejected:</b> a tokenised invite link landing on <i>Choose a password</i>. It is one
+    press shorter on a self-host and it needs a hardened landing page, a second kind of credential,
+    and a cloud branch where there is no password to choose.</p>
+    <p><b>Flagged:</b> this is an interpretation of <i>the invited person receives a code at the
+    address they were invited at, and redeeming it is the proof</i>. If an invitation is meant to
+    stay a link, the accept screen comes back and the two refusals move off
+    <code>door-awaiting</code>.</p>
+
+    <h3>Step-up is re-homed and renamed, never called a second factor</h3>
+    <p><b>Decided:</b> it lives in the panes, beside the Vault it protects, and it says
+    <i>confirm it&rsquo;s you</i>.</p>
+    <p><b>Why:</b> the words matter. Somebody told this is a second factor will expect it on every
+    sign-in and will go looking for where to set it up. It is a fresh proof at the moment of a
+    dangerous action, and nothing else in the product asks for it.</p>
+    <p><b>It survives the MFA cut because of a confirmed finding</b>, not because it was nice to
+    have: session tokens leak into stream URLs and debug traces, so a stolen session is a thing
+    that happens, and the one thing it must not do is hand over the vault.</p>
+
+    <h3>Password is demoted, not warned about</h3>
+    <p><b>Decided:</b> on a self-hosted <i>Sign-in</i> pane, password keeps its row and its menu
+    and gains one quiet line of guidance under the list.</p>
+    <p><b>Why:</b> no glyph, no amber, no brick — nothing on that pane has failed. The sentence
+    says what changed about the world rather than what is wrong with the setting: it was safe
+    behind a VPN, and it is the weakest thing on the list once an instance is reachable from
+    anywhere. An administrator who reads it and keeps password has made a decision rather than
+    missed a warning.</p>
+    <p><b>Rejected:</b> a warning icon on the row, which reads as a fault; and removing the choice,
+    which is not ours to make on somebody else's VPN.</p>
+
+    <h2>Smaller, and each one visible in a drawing</h2>
+    <ul>
+      <li><b>Eight cells wrap below 600 rather than cramming.</b> Eight across a 390pt phone leaves
+      each one 37px against a 44pt touch floor. Wrapped, each is 82px and the grouping that was
+      only a reading aid becomes the layout. It also matters for autofill: iOS drops all eight
+      characters in at once, and a row of 37px cells is a row somebody cannot then correct one
+      digit in.</li>
+      <li><b>The operator floor is a tag and a sentence, not a disabled control.</b> The constraint
+      is on the <i>combination</i> — password, but not on its own — so it is said where
+      combinations are decided rather than nailed to one row as a lock. A reader can still turn
+      password off; what they cannot do is turn everything else off.</li>
+      <li><b>Out of guesses destroys the code rather than locking the account.</b> Five wrong is
+      somebody typing. A product that turns a typo into a fifteen-minute lockout has turned a typo
+      into a support ticket.</li>
+      <li><b>The lockout screen offers no retry.</b> A <i>Try again</i> on a paused account says
+      the pause is not real. It offers the thing that does work during one.</li>
+      <li><b>The email subject carries the code.</b> It puts the digits on a lock screen and into
+      iOS's keyboard suggestion, which is the version of the flow with no app switch in it.</li>
+      <li><b>The step-up asks for the same eight cells as the door</b>, so there is one kind of
+      challenge in the product rather than two.</li>
+      <li><b>Ten minutes of step-up, said on the control.</b> One that lasts the session is one a
+      stolen session inherits; one that lasts a single action makes exporting four secrets into
+      four codes.</li>
+    </ul>
+
+    <h3>There is no broker, because there is no shared application</h3>
+    <p><b>Decided:</b> every customer registers their own Google client, in the interface, exactly
+    as a self-hoster does. A hosted tenant and a self-host do the same thing on the same pane.</p>
+    <p><b>Why there was going to be one:</b> one Google application cannot list every tenant's
+    redirect URI, so a fixed callback host would have completed the exchange and handed each
+    instance a signed assertion. That is a service that can mint any identity for every tenant
+    trusting it — plus assertion binding, cross-tenant audience confusion, and key rotation.
+    Registering per customer removes the problem rather than defending against it.</p>
+    <p><b>Deferred rather than dodged.</b> The day we offer a Google client of our own — so a
+    customer does not have to make one — the redirect-URI-per-tenant problem comes straight back,
+    and a broker is the answer to it. What is recorded here is that we are not paying for it while
+    nobody is asking for it.</p>
+    <p><b>It moved a pane.</b> <i>Single sign-on</i> was in the operator-only <i>This Firetower</i>
+    group, which was right while we were going to register one application for everybody. A hosted
+    tenant could never have reached it, so it joins the Organisation panes beside <i>Sign-in</i>.
+    <b>Mail did not move</b>, and the asymmetry is the point: we still operate the mail path in
+    cloud, so that pane stays operator-only and self-host-only.</p>
+
+    <h2>Deleting the trusted proxy closed two live vulnerabilities</h2>
+    <p>The mode went because it is <i>why password is currently safe</i> rather than a feature in
+    its own right. Removing it also removes two findings the audit confirmed in exactly that code
+    path: <b>a switched-off user still admitted through the header</b>, and
+    <b><code>FIRETOWER_AUTH=none</code> with a proxy configured admitting requests that carry no
+    identity header at all</b>.</p>
+    <p>Worth recording because deletions are usually argued on cost. This one pays for itself: two
+    fewer vulnerabilities, one fewer door variant, one fewer pane row, and one fewer branch in
+    <code>auth::load()</code>.</p>
+
+    <h2>Four places the existing design system fought this</h2>
+
+    <h3><code>.steps</code> names two components and the door's one does not work</h3>
+    <p><code>styles.css:3110</code> is <code>.first .steps</code> — the door's progress rules, a
+    <b>row</b> of hairlines, declared for exactly this feature's ancestor and never drawn.
+    <code>styles.css:5654</code> is <code>.steps</code>, <code>Updates.tsx</code>'s step list, a
+    <b>column</b> — and it is the one that ships.</p>
+    <p>The second sets <code>flex-direction: column</code>; the first sets no axis. Later wins, so
+    <code>.first .steps i</code> — <code>flex: 1</code>, no height, in the column axis — lays out
+    <b>3px wide and 0px tall</b>. The rules are invisible and nothing reports it. This artifact
+    adds <code>.first .steps { flex-direction: row }</code> to draw them.
+    <b>The fix belongs in <code>styles.css</code></b>, and is recorded as a prerequisite on the
+    first ticket.</p>
+
+    <h3><code>.first .card</code>&rsquo;s <code>max-width: 100%</code> does nothing</h3>
+    <p>It is <code>width: 420px; max-width: 100%</code>, which reads as <i>420, or the screen if
+    that is smaller</i>. <b>It is not</b>, and the parent is why: <code>.first</code> is a grid, its
+    single implicit column is <code>auto</code> — <code>minmax(auto, max-content)</code> — and the
+    card's 420 <i>is</i> its max-content. The track grows to 420, the grid area is 420, and
+    <code>max-width: 100%</code> resolves to 420.</p>
+    <p>Measured at the 390 pose: the card lays out <b>420 wide inside a 354 content box</b> and the
+    door's text is clipped by the window's own <code>overflow: hidden</code>. <b>A browser tab at
+    390 is a real way to meet this screen</b>, so it is reachable today, and it is silent because
+    the declaration that should have caught it is present and inert. One line fixes it:
+    <code>.first { grid-template-columns: minmax(0, auto) }</code>. Scoped in this artifact; the
+    fix belongs on <code>.first</code>.</p>
+    <p><b>Found by drawing the eight-digit field</b>, which is the only thing in the feature wide
+    enough to make the clipping obvious. Six cells fit inside the overflow and nothing looked
+    wrong.</p>
+
+    <h3>Two brand marks cannot be one <code>currentColor</code> glyph — <span class="text-sage">ruled</span></h3>
+    <p><code>Brand.tsx</code>'s rule is that a brand mark is a fixed shape somebody else owns, drawn
+    as one filled path in <code>currentColor</code> and tinted by a <code>--color-host-*</code>
+    token. GitHub, GitLab and Gitea all fit. <b>Google and Microsoft do not.</b></p>
+    <p><b>Ruled: they keep their owners' colours.</b> A deliberate exception, confined to
+    third-party identity-provider marks, documented where <code>Brand.tsx</code> defines the
+    convention. It is <b>not</b> a precedent for first-party iconography.</p>
+
+    <h3>There is no switch, and this feature wants four</h3>
+    <p>The <i>Sign-in</i> pane is a list of things that are on or off, which is the shape a design
+    system usually answers with a switch. This one answers with two Buttons
+    (<code>Telemetry</code>), a Segmented control, or a bare checkbox — and the three are not
+    interchangeable at row scale. <code>.lvl</code> is the closest existing fit and is what this
+    uses. <b>If a switch is ever added, this is the pane that will want it</b>, and adding it later
+    is a one-class change to four rows.</p>
+  </div>
+</section>
+
+<!-- ═══ Assumptions ════════════════════════════════════════════════════════ -->
+<section class="view" id="assumptions" data-title="Assumptions" data-sub="The design moved twice; here is both">
+  <div class="lead">
+    <h1>Assumptions</h1>
+    <p>Drawn as the default, marked here, not blocked on. <b>This design moved twice</b> — once on
+    the security review and once at gate review, in opposite directions — and a reviewer should be
+    able to see both and know why each happened.</p>
+  </div>
+  <div class="doc">
+    <h2>Changed at gate review <span class="text-mute">— the current design</span></h2>
+    <p>The product owner clarified what <i>two factors</i> had meant: not MFA, but that cloud
+    sign-in must go through a <b>trusted channel</b> — an emailed code, or Google — rather than a
+    password anyone can guess or reuse. <b>Single factor, but a verified one.</b> That removed most
+    of what the security pass had added.</p>
+    <table>
+      <thead><tr><th style="width:230px">What</th><th>Was, and now</th></tr></thead>
+      <tbody>
+        <tr><td><b>The cloud sequence</b> <span class="text-mute">corrected</span></td>
+          <td class="say"><b>An earlier draft read the requirement as <i>code or Google</i></b> and
+          removed passwords from cloud entirely. Wrong. It is <b>(password + code) or
+          (Google)</b> — the code is a second <i>step</i> in one sequence, not a method of its own.
+          Cloud has passwords, and a password reset changes the password only.</td></tr>
+        <tr><td><b>The SSO broker</b> <span class="text-mute">corrected</span></td>
+          <td class="say"><b>Deleted.</b> Every customer registers their own Google client, so
+          there is no shared application and nothing to broker. It also moved the <i>Single
+          sign-on</i> pane out of the operator-only group — see <i>Decisions</i>.</td></tr>
+        <tr><td><b>Slices</b> <span class="text-mute">corrected</span></td>
+          <td class="say"><b>The first slice is three tickets:</b> mail, policy, and the
+          password-then-code sequence. <b>Google, the browser round trip and invitations are a
+          second slice</b> — drawn, marked, and deferred rather than cut.</td></tr>
+        <tr><td><b>Magic links</b></td>
+          <td class="say"><b>Gone entirely as a sign-in method.</b> With them went the link-sent
+          screen, the landing page's two states, the stranded cross-browser handoff and the
+          scanner-prefetch design — the hardest screen in the artifact, and it no longer has a
+          reason to exist. The rule that replaces it: <b>no link ever signs anybody in.</b></td></tr>
+        <tr><td><b>MFA, in all of its parts</b></td>
+          <td class="say"><b>Gone.</b> TOTP, authenticators, recovery codes, the restricted
+          preliminary session, and factor removal. Cloud is one verified channel.</td></tr>
+        <tr><td><b>Email verification</b></td>
+          <td class="say"><b>Gone as a ceremony.</b> If a code is sent to an address and comes back,
+          the address is proven — that is what the code <i>is</i>; and if Google signs somebody in,
+          Google has proven it. Verification existed only because password sign-in proves nothing
+          about an address. <b>One case survives</b>, in Account: changing your address, where a
+          new mailbox has to be proven before codes go to it.</td></tr>
+        <tr><td><b>Trusted proxy</b></td>
+          <td class="say"><b>Gone entirely</b> — door variant <i>e</i> and the pane row. It is why
+          password is currently safe rather than a feature in its own right, and deleting it closes
+          two confirmed vulnerabilities. See <i>Decisions</i>.</td></tr>
+        <tr><td><b>Microsoft</b></td>
+          <td class="say"><b>Not in v1.</b> The screens are kept and marked, because the journey is
+          identical and a reviewer asked to see it. Google is the only provider that ships.</td></tr>
+        <tr><td><b>The floor</b></td>
+          <td class="say"><b>Was</b> a minimum number of factors. <b>Now</b> which methods are
+          permitted, with the operator able to forbid password on its own. Shorter, and it is the
+          whole mechanism that lets one binary serve both shapes.</td></tr>
+        <tr><td><b>The floor, again</b></td>
+          <td class="say">A list of <b>sequences</b>, not methods. The password row says what
+          follows it — <i>Alone</i> or <i>Then a code</i> — so a reader cannot mistake enabling the
+          code for adding a second independent way in.</td></tr>
+        <tr><td><b>Step-up</b></td>
+          <td class="say"><b>Kept, re-homed, renamed.</b> Not a second factor and never labelled
+          one. A fresh code before revealing a secret, exporting one, or privileged
+          administration.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>The cloud posture is deliberate and accepted</h2>
+    <p>Cloud sign-in is a password followed by an emailed code. <b>The security review's objection
+    stands and is not answered by this</b>: if password recovery reaches the same mailbox as the
+    code, control of one inbox gets both, so the two steps are not independent factors. They are
+    one sequence that is harder to walk than a password alone.</p>
+    <p><b>The report recommended independent factors and the product owner decided on this
+    instead.</b> Recorded here so it reads as a decision rather than an oversight, and so whoever
+    revisits it finds both halves of the argument.</p>
+
+    <h2>Changed by the security review <span class="text-mute">— superseded, kept for the record</span></h2>
+    <p>The review rejected password-plus-emailed-code as a two-factor policy, on the grounds that
+    if recovery reaches the same mailbox as the code, inbox control hands an attacker both. That
+    reasoning stands; what changed at gate review is that <b>cloud is no longer claiming two
+    factors at all</b>, so the collapse it described is not a thing the design asserts.</p>
+    <p><b>One thing from that pass survives and is load-bearing:</b> the eight-digit code, five
+    minutes, five guesses, server-keyed HMAC storage. Eight so that a five-guess budget leaves a
+    space nobody can walk.</p>
+
+    <h2>Still open</h2>
+    <table>
+      <thead><tr><th style="width:230px">Assumption</th><th>What the drawing does</th></tr></thead>
+      <tbody>
+        <tr><td><b>The invitation is a code</b></td>
+          <td class="say"><b>An interpretation, flagged.</b> Gate review said the invited person
+          <i>receives a code at the address they were invited at, and redeeming it is the proof</i>,
+          while an earlier note said to keep invitation links. The code reading is drawn because it
+          is simpler and removes the last tokenised link from that path. If an invitation stays a
+          link, an accept screen comes back.</td></tr>
+        <tr><td><b>Lifetimes and limits</b></td>
+          <td class="say">A sign-in code <b>8 digits, 5 minutes, 5 guesses</b>, single use, a
+          60-second resend cooldown. An invitation code <b>7 days</b>. An address-change link
+          <b>24 hours</b> — the one number here that no ruling has set, and the one to confirm.
+          A browser round trip 5 minutes. A step-up good for 10 minutes.</td></tr>
+        <tr><td><b>Where the cloud password comes from</b></td>
+          <td class="say">Drawn as <b>carried from sign-up</b>, so the first administrator arrives
+          with one. The alternative — setting it at first entry — adds a screen to the sequence the
+          owner described as <i>arrives with a password</i>, so it is not drawn. If sign-up does
+          not collect one, first entry needs a <i>Choose a password</i> step before the code.</td></tr>
+        <tr><td><b>Cloud sign-up is elsewhere</b></td>
+          <td class="say">Outside this repository, handing provisioning a proven address, an
+          organisation name and a deployment mode. <b>Not drawn, and the boundary is visible</b>:
+          <i>First entry, both shapes</i> starts at the door of an instance that already exists.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Taken by this prototype, and worth a ruling</h2>
+    <ul>
+      <li><b>An empty SSO domain list means nobody joins</b>, not everybody. Sign-in then matches
+      existing accounts only. The pane says so in the note rather than leaving it to be
+      discovered.</li>
+      <li><b>A domain join arrives as a member.</b> There is no per-domain role, and adding one is
+      a pane that would need a row per domain rather than a line.</li>
+      <li><b>A self-hoster with no mail path re-proves a step-up with their password</b>, because
+      it is the only thing they have. A step-up that cannot be satisfied is a vault nobody can
+      open.</li>
+      <li><b>Sign-in is an administrator's pane</b>, a third tier in <code>panesFor</code> between
+      everybody's and the operator's — agreed, and in the specification.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ═══ Coverage ═══════════════════════════════════════════════════════════ -->
+<section class="view" id="coverage" data-title="Coverage" data-sub="Drawn, not drawn, and cut">
+  <div class="lead">
+    <h1>Coverage</h1>
+    <p>What this artifact covers, what it does not, and what was cut on instruction.</p>
+  </div>
+  <div class="doc">
+    <h2>Cut, and when</h2>
+    <table>
+      <thead><tr><th style="width:230px">What</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td><b>Magic-link sign-in</b> <span class="text-mute">gate review</span></td>
+          <td class="say">The link-sent screen, both landing-page states, the stranded cross-browser
+          handoff, the carried-back code, and the scanner-prefetch design. Four states and the
+          hardest screen in the artifact.</td></tr>
+        <tr><td><b>Everything MFA</b> <span class="text-mute">gate review</span></td>
+          <td class="say">Enrolment, the authenticator challenge, recovery codes, redeeming one,
+          the restricted session, factor removal, and the <code>.tencodes</code> component.
+          Eleven states.</td></tr>
+        <tr><td><b>Email verification</b> <span class="text-mute">gate review</span></td>
+          <td class="say">The verify screen, the unverified gate, the amber banner, the People
+          badge, and the expired-verification dead end. The one surviving journey is changing an
+          address, in Account.</td></tr>
+        <tr><td><b>Trusted proxy</b> <span class="text-mute">gate review</span></td>
+          <td class="say">Door variant <i>e</i> and the pane row. Deleting it closes two confirmed
+          vulnerabilities.</td></tr>
+        <tr><td><b>Microsoft</b> <span class="text-mute">gate review</span></td>
+          <td class="say">Kept and marked <i>Not in v1</i> rather than deleted, on the owner's
+          instruction — the journey is identical to Google's.</td></tr>
+        <tr><td><b>Group C</b> <span class="text-mute">security review</span></td>
+          <td class="say">Superseded. The useful half of the Account pane — sessions and <i>sign
+          out everywhere</i> — survives, because it is the answer to a confirmed finding about
+          leaking session tokens.</td></tr>
+        <tr><td><b>The self-hosted OAuth client screen, simplified</b></td>
+          <td class="say">Cut to its essential fields on instruction: client id, a secret that can
+          only report whether it exists, the redirect URI to copy, and three steps. The discovery
+          addresses are not asked for — <code>connectors::discover</code> finds them, and asking
+          again is three fields that can only be got wrong.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Deferred, not cut</h2>
+    <table>
+      <thead><tr><th style="width:230px">What</th><th>When</th></tr></thead>
+      <tbody>
+        <tr><td><b>Mail</b>, <b>policy and the <i>Sign-in</i> pane</b>, <b>password then code</b></td>
+          <td class="say"><b>First slice — three tickets.</b> Everything drawn without a marker.</td></tr>
+        <tr><td><b>Google</b>, <b>the browser round trip</b>, <b>invitations</b></td>
+          <td class="say"><b>Second slice.</b> Drawn and marked <span class="ttag">Second
+          slice</span> in the nav and at the top of each view. Additive — nothing in the first
+          slice has to change to make room.</td></tr>
+        <tr><td><b>Microsoft</b></td>
+          <td class="say">Further out, marked <span class="ttag">Not in v1</span>. The journey is
+          identical to Google's, which is why it is drawn at all.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Named but not drawn, with the reason</h2>
+    <ul>
+      <li><b><code>door-where-refused</code></b> — <i>That is not a Firetower</i>. Ships today,
+      unchanged by this feature, and already has both of its branches written.</li>
+      <li><b><code>open</code> mode</b> — the door draws no card and signs in immediately.</li>
+      <li><b>The unbootable deployment</b> — a policy whose only method needs mail, with no mail.
+      Start-up refuses, so no client can observe it.</li>
+      <li><b>The scanner prefetch</b> — correct behaviour is that nothing is observable.</li>
+      <li><b><code>invite-accept</code></b> — deleted rather than undrawn: redeeming the code at
+      the door is the acceptance.</li>
+      <li><b>Every pane on a phone</b> — mobile writes no access of any kind.</li>
+      <li><b>iPhone landscape (844), Android tablets, other foldables</b> — see <i>The Duo's three
+      poses</i>, which says what each would have added.</li>
+      <li><b>The sign-up surface</b> — outside this repository.</li>
+      <li><b>An account with no email address</b> — one that predates the email field, or a first
+      administrator created from the password file before an address was asked for. It is reachable
+      and it has a string — <code>NO_ADDRESS_OF_YOUR_OWN</code> in <i>Copy</i> — but no screen of
+      its own: the remedy is the Account pane, which is drawn.</li>
+      <li><b>Light theme at every pose.</b> The switch is in the bar and every screen was checked in
+      both, but the plates are captioned against dark.</li>
+    </ul>
+
+    <h2>What produced the evidence</h2>
+    <p><b>Emulated viewports in Chromium</b>, at each real width, with the layout recomputed rather
+    than scaled. <b>No real device and no simulator.</b> No gesture in this artifact has been run
+    under touch — in particular the per-cell focus walk, the paste into the first cell, and the
+    app switch out to the system browser and back. A screenshot verifies a layout and never a
+    gesture.</p>
+    <p>The eight-digit field was measured at every pose rather than eyeballed. Cell sizes, from the
+    laid-out DOM: <b>390 &mdash; 83&times;64, two rows</b>; <b>466 &mdash; 99&times;64, two rows</b>;
+    <b>669 &mdash; 45&times;56, one row</b>; <b>desktop &mdash; 45&times;56, one row</b>. Every one
+    clears the 44pt touch floor, and no card overflows its window at any pose.</p>
+    <p>The stylesheet is not an approximation: the token blocks, the component rules, the keyframes
+    and the three faces are extracted byte-for-byte from <code>desktop/src</code> by
+    <code>docs/prototypes/cloud-auth/extract.py</code>. What is hand-written is the utility layer
+    (generated from those same tokens), this page's own frame, and the four new components.</p>
+    <p><b>The Duo claim depends on a build.</b> <code>mobile/app.config.ts</code> is
+    <code>orientation: "portrait"</code>, so the 951 landscape pose cannot occur on a device today.
+    One line, named rather than assumed.</p>
+
+    <h2>Three harnesses ship beside this page</h2>
+    <ul>
+      <li><b><code>extract.py</code></b> lifts the tokens, the component rules, the keyframes and
+      the fonts out of <code>desktop/src</code>. It is also where a real bug was found: both sheets
+      mention <code>@theme</code> inside their own comments, so an unanchored match produced a
+      fourth token block carrying dark values <i>after</i> the light override — light rendered dark
+      and nothing said why.</li>
+      <li><b><code>check.py</code></b> reads every row of the copy table, strips the markup, and
+      looks for the string on a screen. It caught two real drifts across the revisions, including a
+      mobile row still reading <i>Six digits</i> after the table had moved to eight.</li>
+      <li><b><code>shot.py</code></b> photographs one plate at one pose, with one click walked
+      first, and reports every console error.</li>
+    </ul>
+    <p>The states table is its own check: it writes the <code>data-testid</code> attributes and
+    renders the table from the same list, and a state whose selector matches nothing is drawn as
+    <span class="text-brick">not found</span> rather than quietly omitted.</p>
+  </div>
+</section>
+
+<!-- ═══ Specification ══════════════════════════════════════════════════════ -->
+<section class="view" id="spec" data-title="Specification" data-sub="Written in parallel, folded in here">
+<section id="specification">
+  <div class="lead">
+    <h1>Specification</h1>
+    <p>Written alongside the prototype and reconciled against it twice — once before either was
+    shown, and once at gate review, where the scope narrowed substantially. Where the two
+    disagreed on <b>experience</b> the prototype won and this was amended; where they disagreed on
+    <b>behaviour or data</b> this won and the prototype was redrawn.</p>
+    <p>Each capability carries its own acceptance criteria and demo line, so the ticket plan at the
+    foot is extraction rather than reinterpretation.</p>
+  </div>
+  <div class="doc">
+
+    <h2>The question, and the answer</h2>
+    <p><b>Should an identity provider's client id live in an environment variable at container
+    launch, or in a setting an administrator edits in the interface?</b> Neither answer is wrong,
+    which is the clue that it is two questions wearing one coat.</p>
+    <p><b>Plumbing</b> wires this installation to the outside world — an SMTP host, an OAuth client
+    secret, the public base URL. It is the <i>operator's</i>. <b>Policy</b> is what this
+    organisation requires of its people — which methods are permitted, which domains may join, how
+    long a session lasts. It is the <i>administrator's</i>, and they have no shell and should not
+    need one.</p>
+    <table>
+      <thead><tr><th style="width:200px">Layer</th><th>Holds</th><th style="width:180px">Changed by</th></tr></thead>
+      <tbody>
+        <tr><td><b>Environment</b></td><td class="say">What must exist before the first request is
+          answered: root key, database, bind address, first administrator — and the <b>method
+          allowlist</b>.</td><td>Restarting the container</td></tr>
+        <tr><td><b>Database and vault</b></td><td class="say">SMTP settings, OAuth client
+          credentials, sign-in policy. Following <code>api/connectors.rs:946-1027</code>, already
+          shipped for an install-owned client id and secret: the secret goes to the vault and the
+          row exposes only <code>has_secret: bool</code>.</td><td>An administrator, in the
+          interface, with no restart</td></tr>
+        <tr><td><b>Defaults</b></td><td class="say">Everything unset.</td><td>Us</td></tr>
+      </tbody>
+    </table>
+    <p><b>An environment value wins and locks the field</b>, shown locked with the variable named.
+    A deliberate exception to this product's absent-never-greyed convention, on a distinction worth
+    stating: <b>a capability somebody may not have is absent</b> — a hosted tenant never sees
+    <i>This Firetower</i> at all. <b>A field they own but cannot edit here is shown locked and says
+    why</b> — they are the operator, they set it themselves in the other place, and hiding their
+    own value from them is the confusing outcome.</p>
+    <p><b>The allowlist replaces the old idea of a factor count.</b>
+    <code>FIRETOWER_AUTH_METHODS</code> names what the operator permits; the administrator chooses
+    within it and cannot step outside it. In cloud we set <code>code,google</code> — which is what
+    makes a password impossible there.</p>
+
+    <h2>Two features called "Google sign-in"</h2>
+    <p>Two different features share a name and were being answered as one.</p>
+    <table>
+      <thead><tr><th style="width:52px">&nbsp;</th><th style="width:290px">What it is</th><th>Who registers the application</th></tr></thead>
+      <tbody>
+        <tr><td><b>1</b></td><td><b>Sign in with Google</b>, as an identity convenience. Somebody
+          has a Google account; we use it to prove who they are.</td><td class="say">Could be us,
+          could be the customer. <b>For now, the customer</b> — on both deployment shapes.</td></tr>
+        <tr><td><b>2</b></td><td><b>Bind my company's Workspace as the identity provider</b>, with
+          their own conditional-access policy and audit trail.</td><td class="say">Necessarily the
+          customer. Same feature as bring-your-own-OIDC. Out of scope.</td></tr>
+      </tbody>
+    </table>
+    <p><b>The customer registers their own client, on both shapes.</b> That is a change from an
+    earlier draft which had us owning one shared application for every hosted tenant — and it
+    deletes the broker, which existed solely because one OAuth application cannot list a redirect
+    URI for every tenant hostname. No shared application, nothing to broker, and the most
+    intricate and highest-blast-radius component in the design goes with it: assertion binding,
+    cross-tenant audience confusion, key rotation, replay windows, an emergency kill switch.</p>
+    <p><b>Nobody is blocked by it</b>, which is what makes it affordable: password and code work
+    from the first minute, so Google is an upgrade rather than a prerequisite. The cost is ten
+    minutes in the Google Cloud Console for a team that wants it.</p>
+    <p><b>It is deferred, not dodged.</b> The day we offer a client of our own, the
+    redirect-URI-per-tenant problem returns and a broker is the answer to it. Worth knowing before
+    anybody promises one-click Google on a sales call.</p>
+    <p><b>One consequence worth noticing:</b> <i>Single sign-on</i> moves out of the operator-only
+    <i>This Firetower</i> group and into the Organisation panes, beside <i>Sign-in</i> — the same
+    drawing on both shapes, because a hosted tenant now has to reach it. <b>Mail does not
+    move.</b> We still operate the mail path in cloud, so that pane stays operator-only. The
+    asymmetry is the point rather than an inconsistency.</p>
+
+    <h2>Two blockers found before a line was written</h2>
+    <table>
+      <thead><tr><th style="width:250px">What</th><th>Why it stops everything</th></tr></thead>
+      <tbody>
+        <tr><td><b>A user without a password cannot exist</b></td><td class="say"><code>users.password_hash</code>
+          is <code>NOT NULL</code>, and <code>must_change_password</code> can only be cleared by
+          <code>set_password</code>. Such an account is <b>permanently locked out</b>: the gate
+          demands a password change and the only exit requires knowing a password. <b>Still needed</b> —
+          an account that signs in only with Google has no password and never will, which is the
+          normal shape of such a user rather than an edge case. The column becomes nullable and the gate is satisfied by having any usable
+          credential.</td></tr>
+        <tr><td><b><code>Policy</code> is an immutable start-up snapshot</b></td><td class="say">Read
+          from the environment once at <code>lib.rs:153</code>, <i>before the database opens</i>,
+          and <code>/bootstrap</code>'s <code>authModes</code> is a deliberate immutable copy at
+          <code>lib.rs:94-99</code>. Every method configured in the database is therefore invisible
+          to the door. <code>Policy</code> becomes swappable following the in-house precedent of
+          <code>providers::Connections</code>: <b>replace the whole cached value, never mutate
+          it</b>. The most structural change in the feature; nothing else works until it
+          lands.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>How the door learns what to draw</h2>
+    <p><code>Bootstrap</code> at <code>api.rs:199</code> is already the unauthenticated
+    how-do-I-knock endpoint, and its doc comment already names the failure this prevents: <i>"a
+    password form shown to an SSO deployment is a dead end."</i> <code>auth_modes</code> becomes
+    <code>password · open · code · google</code>. Note what left: <b><code>proxy</code> is removed,
+    not deprecated.</b></p>
+    <p>One field is added — <code>deployment</code> — which is the product decision
+    <code>organisation.ts:666-688</code> records as outstanding: <i>"how a deployment declares
+    itself hosted is a product decision nobody has taken."</i> <code>deploymentMode()</code> reads
+    it <b>there and nowhere else</b>, so switching the hosted branch on stays a one-function
+    change.</p>
+    <p><b>What bootstrap must never become.</b> It may say which methods exist; it may never say
+    whether a given address has an account here. Every door response that varies by whether an
+    address is known is a user-enumeration oracle — survivable behind a VPN, not on the internet,
+    and the address is now the whole username.</p>
+
+    <h2>Data model</h2>
+    <table>
+      <thead><tr><th style="width:190px">Table</th><th>What it holds</th></tr></thead>
+      <tbody>
+        <tr><td><code>auth_identity</code></td><td class="say">An external account bound to a user,
+          keyed <code>UNIQUE (provider, subject)</code>. <b>The subject is the identity, not the
+          address</b> — email addresses are reassigned inside companies and <code>sub</code> is
+          not, so keying on the address is how a departing employee's replacement inherits their
+          account.</td></tr>
+        <tr><td><code>auth_challenge</code></td><td class="say">Every single-use emailed credential:
+          sign-in codes, invitations, address changes. One table because the lifecycle is identical
+          — issue, send, expire, consume once — and separate ones would be separate places to get
+          single-use enforcement subtly different. <b>One credential per challenge</b>, now that
+          links are not a way in.</td></tr>
+        <tr><td><code>auth_policy</code></td><td class="say">A singleton row: permitted methods,
+          allowed domains, session lifetime.</td></tr>
+        <tr><td><code>mail_settings</code>, <code>idp_client</code></td><td class="say">Plumbing,
+          following <code>connectors.rs:946-1027</code>. Secret in the vault; the row answers
+          <code>has_secret</code> and never the secret.</td></tr>
+        <tr><td><code>auth_throttle</code></td><td class="say">Durable attempt counters keyed by
+          account <b>and</b> source address, replacing the in-process map at
+          <code>api/auth.rs:238-274</code>.</td></tr>
+      </tbody>
+    </table>
+    <p><code>users</code> gains a nullable <code>password_hash</code>, and
+    <code>email_proven_at</code> with <code>email_proven_by</code> — <i>how</i> an address was
+    proven rather than merely that it was, so a later question about whether to trust it has
+    something to read.</p>
+
+    <h2>The capabilities</h2>
+    <table>
+      <thead><tr><th style="width:52px">&nbsp;</th><th style="width:230px">Capability</th><th>Demo line — what a person runs to see it work</th></tr></thead>
+      <tbody>
+        <tr><td><b>A</b></td><td><b>The mail path</b></td><td class="say">Configure SMTP in
+          <i>This Firetower → Mail</i>, press <i>Send a test</i>, receive it.</td></tr>
+        <tr><td><b>B</b></td><td><b>The throttle, and proven addresses</b></td><td class="say">Restart
+          the container mid-brute-force and watch the throttle hold; sign in normally from another
+          address while that run is still going.</td></tr>
+        <tr><td><b>C</b></td><td><b>Password, then a code</b></td><td class="say">Sign in with username
+          and password, read the mail, type eight digits, be signed in. Use the same code again and
+          be refused.</td></tr>
+        <tr><td><b>D</b></td><td><b>Sign-in policy and the allowlist</b></td><td class="say">Set
+          <code>FIRETOWER_AUTH_METHODS=code,google</code>, restart, see password gone — then
+          <code>curl</code> the endpoint to permit it and be refused.</td></tr>
+        <tr><td><b>E</b></td><td><b>SSO with Google</b></td><td class="say">From the desktop app
+          press <i>Continue with Google</i>, finish in the browser, land back in the app signed
+          in.</td></tr>
+        <tr><td><b>F</b></td><td><b>Invitations, as a code</b></td><td class="say">Invite a
+          colleague, read the code from the mail, type their address and the code at the door, and
+          watch the account exist with the role you chose.</td></tr>
+        <tr><td><b>G</b></td><td><b>Cloud provisioning</b></td><td class="say">Start a container
+          with the provisioning environment set and land on the door, not on the setup
+          wizard.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Four that are less obvious than they look</h2>
+    <p><b>A — the mail path is a subsystem, not a setting.</b> Firetower sends no email at all: no
+    <code>lettre</code>, no SMTP, nothing in <code>Cargo.lock</code> or either client. Everything
+    else is downstream of it. <b>One SMTP transport, not a provider abstraction</b> — Resend,
+    Postmark, SES and SendGrid all speak SMTP, so a self-hoster points at their own server and we
+    point at a relay: half the code, one path to test, and the operator keeps the choice. The cost,
+    accepted: no bounce webhooks, so complaints are invisible to the product. Every link is built
+    from a configured public URL and <b>never from a request's <code>Host</code> header</b>,
+    because a link built from a header an attacker chose is a link delivered to an attacker's
+    server.</p>
+    <p><b>B — verification stopped being a step, and that is the deletion that pays most.</b> If a
+    code is sent to an address and comes back, the address is proven — that is what the code
+    <i>is</i>. If Google signs somebody in, Google proved it. Verification was ever a separate
+    ceremony only because <b>password sign-in proves nothing about an address</b>. One journey
+    survives, for <i>changing</i> an address, which is the one case that cannot prove itself: the
+    account must keep working at the old address while the new one is proven, so the credential
+    goes to the new mailbox and the notice to the old one.</p>
+    <p><b>E — SSO is mostly already written, and the missing part is the part that matters.</b>
+    <code>crates/ft-server/src/connectors.rs</code> is already a spec-compliant OAuth 2.1 client:
+    PKCE S256, RFC 8414 discovery including the <code>openid-configuration</code> leaf, dynamic
+    registration, authorize, exchange, refresh, single-use state in a database row with the
+    verifier never leaving the server — and it <b>already special-cases Google</b>. What does not
+    exist anywhere is <b>ID token validation</b>: JWKS, signature, <code>iss</code>,
+    <code>aud</code>, <code>exp</code>, <code>nonce</code>. An OAuth client that does not validate
+    the ID token is not authentication; it is a confused deputy. Linking matches on
+    <code>(provider, subject)</code> and <b>never on email alone</b>.</p>
+    <p><b>The browser round trip is client work on two surfaces.</b>
+    <code>desktop/src/ui/Connect.tsx:483</code> renders a dead end today — the literal copy is
+    <i>"the app cannot do it yet."</i> A native desktop app and a phone both have to send somebody
+    out to a browser and bring them back, including when they never come back, come back late, or
+    finish on a different machine from the one that started.</p>
+
+    <h2>What building it taught us</h2>
+    <p>Four rules the implementation produced rather than the specification. Each was found by an
+    engineer or by verification, and each is general enough that it will apply again.</p>
+    <table>
+      <thead><tr><th style="width:290px">Rule</th><th>Where it came from</th></tr></thead>
+      <tbody>
+        <tr><td><b>A way is advertised only if it can actually be completed.</b></td>
+          <td class="say"><code>auth_modes</code> must never name a sequence a person cannot
+          finish. A door that draws a Google button with no client behind it, or a code step with
+          no working relay, is worse than one that draws neither. Written as three ad-hoc checks in
+          three tickets, it ends up honest about one method and lying about another.</td></tr>
+        <tr><td><b>A gate is only worth adding where somebody is present who can discharge
+          it.</b></td><td class="say">Mail counts as working only once a test send has succeeded —
+          which works in the pane, because an administrator is already sitting there with a button.
+          The same gate on the environment path would be a trap: a hosted operator never opens that
+          pane, so the instance would boot unable to sign anybody in and with no way to fix it from
+          inside. <b>A guaranteed lockout is strictly worse than a possible one.</b></td></tr>
+        <tr><td><b>A client that cannot see the whole value must not send the whole
+          value.</b></td><td class="say">The server computes effective policy as the intersection
+          of operator allowlist and stored row, never folding one into the other — correct, tested,
+          green. The pane was then shown the <i>effective</i> list and wrote it back as the
+          <i>stored</i> one, so toggling one option silently deleted everything the allowlist was
+          hiding. <b>A test that proves the handler right says nothing about what the client sends
+          it.</b></td></tr>
+        <tr><td><b>A control can be not-ready-yet, which is neither absent nor locked.</b></td>
+          <td class="say">This product had two settled answers — absent for a capability you may
+          not have, locked for a field you own but set elsewhere. A capability you <i>may</i> have
+          but have not configured needs a third: offered, with its prerequisite named. Greying it
+          would read as <i>you may not have this</i> when the truth is <i>you may, and here is the
+          one step</i>.</td></tr>
+      </tbody>
+    </table>
+    <p><b>And one trap left for whoever builds session lifetime:</b> <code>session_user</code>
+    slides expiry forward on every request, so honouring an absolute lifetime at
+    <code>open_session</code> alone would produce a session that silently slid back to the default
+    on its first request. The columns exist; the control was deliberately not built until that is
+    decided.</p>
+
+    <h2>What changed, and when</h2>
+    <p>The design moved twice. Both are recorded in <i>Assumptions</i> so a reviewer can see the
+    movement rather than only the destination.</p>
+    <table>
+      <thead><tr><th style="width:170px">&nbsp;</th><th style="width:34%">Security review said</th><th>Gate review decided</th></tr></thead>
+      <tbody>
+        <tr><td><b>Cloud sign-in</b></td><td class="say">Password plus emailed code is not two
+          factors — if recovery reaches the same mailbox, inbox control hands an attacker both.
+          Use TOTP; prefer WebAuthn</td><td class="say"><b>Corrected twice.</b> Not authenticator apps — and not code <i>instead of</i> a password. The sequence is <b>username and password, then a code</b>. Two factors were never the
+          requirement.</b> What was asked for is a <b>trusted channel</b> — an emailed code or
+          Google — instead of a password that can be guessed, reused or found in a breach
+          list</td></tr>
+        <tr><td><b>The broker</b></td><td class="say">Accepted, with a back-channel code handoff</td>
+          <td class="say"><b>Deleted.</b> Each customer registers their own Google client, so there
+          is no shared application to broker</td></tr>
+        <tr><td><b>Magic links</b></td><td class="say">May open only a restricted preliminary
+          session</td><td class="say"><b>Not a way in at all.</b> No link ever signs anybody in
+          — which also removed the two-state landing page, the cross-browser handoff and the
+          scanner-prefetch defence</td></tr>
+        <tr><td><b>Trusted proxy</b></td><td class="say">Two confirmed vulnerabilities, both
+          reproduced live</td><td class="say"><b>Removed, not deprecated.</b> It was never a
+          feature in its own right — it was the reason a password was safe, and the reason was the
+          network</td></tr>
+        <tr><td><b>Email verification</b></td><td class="say">A step before an account may
+          act</td><td class="say"><b>Not a step.</b> The method that signed you in proved the
+          address</td></tr>
+        <tr><td><b>Microsoft, TOTP, recovery codes</b></td><td class="say">Required</td>
+          <td class="say"><b>Out of v1.</b> Microsoft stays drawn and unshipped</td></tr>
+      </tbody>
+    </table>
+
+    <h2>The posture, decided and written down</h2>
+    <p>This is <b>not</b> two-factor authentication and nothing here calls it that. Recorded as an
+    accepted risk, with what is accepted stated plainly:</p>
+    <p><b>In cloud, the mailbox is the account.</b> Anyone who controls a user's email can sign in
+    as them. There is no second factor to stop it, and Firetower holds model-provider credentials
+    and terminal access into developer machines.</p>
+    <p>What offsets it therefore ships rather than being optional. <b>Step-up re-authentication</b>
+    — a fresh code — before revealing or exporting a secret and before privileged administration;
+    not a second factor but a second <i>moment</i>, and it ships because a confirmed High finding
+    has session tokens leaking into stream URLs and debug traces, so a stolen session must not hand
+    over the vault. <b>The durable throttle</b>, which is what stops the one remaining credential
+    being brute-forced. <b>Enumeration-safe responses</b>, since the address is now the whole
+    username. And <b>Google recommended in the interface rather than merely offered</b> — a
+    customer whose Google accounts already carry MFA inherits it, which is the cheapest real
+    improvement available.</p>
+    <p><b>WebAuthn is the upgrade that closes this</b>, and nothing here makes it harder later: no
+    factor model is being built, so adding one is additive rather than a migration.</p>
+
+    <h2>Testing</h2>
+    <ul>
+      <li><b>Unit</b> — policy evaluation including the allowlist, challenge lifecycle, throttle
+      keying, and ID-token validation driven as a table over every rejection case.</li>
+      <li><b>Integration against a real database</b> — every acceptance criterion. Mail is captured
+      by an in-process SMTP sink rather than mocked at the call site, so <b>the message that would
+      actually have been delivered is the thing asserted on</b>.</li>
+      <li><b>Client</b> — the door rendered against every combination of <code>auth_modes</code>,
+      including combinations the server cannot currently produce.</li>
+      <li><b>Adversarial, written from the security report</b> — replay, cross-tenant assertion,
+      enumeration by timing, revoked-session reuse. Regression tests for findings, each citing the
+      finding it exists for.</li>
+    </ul>
+
+    <h2>The ticket plan</h2>
+    <p><b>Shipping first: three tickets.</b> The smallest thing that puts a trusted second step in
+    front of every cloud sign-in. T1 and T2 are independent and run together; nothing demonstrates
+    until T1 lands.</p>
+    <table>
+      <thead><tr><th style="width:46px">&nbsp;</th><th style="width:320px">Ticket</th><th style="width:100px">Blocked by</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td><b>T1</b></td><td>Mail transport, public URL, SMTP configuration</td><td>—</td>
+          <td class="say">A subsystem that does not exist today</td></tr>
+        <tr><td><b>T2</b></td><td>Swappable <code>Policy</code>, bootstrap extension, Sign-in pane,
+          <code>panesFor</code> third tier, method allowlist, <b>removal of trusted proxy</b></td>
+          <td>—</td><td class="say">The structural one</td></tr>
+        <tr><td><b>T3</b></td><td>The password-then-code sequence, durable throttle,
+          enumeration-safe responses</td><td>T1, T2</td><td class="say">The front door</td></tr>
+      </tbody>
+    </table>
+    <p><b>Deferred, and additive when they come.</b> None needs a migration or rework of the
+    above.</p>
+    <table>
+      <thead><tr><th style="width:46px">&nbsp;</th><th>Ticket</th></tr></thead>
+      <tbody>
+        <tr><td><b>T4</b></td><td>Google SSO: ID-token validation, linking, JIT provisioning, nullable <code>password_hash</code></td></tr>
+        <tr><td><b>T5</b></td><td>The browser round trip on desktop and mobile</td></tr>
+        <tr><td><b>T6</b></td><td>Invitations — the temporary-password handoff still works until then</td></tr>
+      </tbody>
+    </table>
+    <p><b>Four stylesheet prerequisites</b>, all pre-existing and all found by prototyping:
+    <code>.steps</code> collides so the door's progress rules compute to 3px by 0px;
+    <code>.first .card</code>'s <code>max-width: 100%</code> is inert against a
+    <code>max-content</code> grid track, so the card is silently clipped at 390; a control on a
+    lifted surface needs <code>--color-overlay</code> or it is the colour of the sheet beneath it;
+    and <code>.lsec &gt; .note</code> loses its width cap inside a switching wrapper.</p>
+    <p><b>Security remediation is a separate track.</b> Nine platform findings and a confirmed
+    cross-user event leak. Their verdict stands: <b>public exposure is blocked</b> pending abuse
+    controls, outbound network restrictions, session transport and revocation fixes, and enforced
+    worker isolation. A fifth item was independent MFA, and it has been declined above.</p>
+
+  </div>
+</section>
+</section>

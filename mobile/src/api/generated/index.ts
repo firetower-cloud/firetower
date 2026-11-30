@@ -10,6 +10,7 @@ export * from './conversation/conversation';
 export * from './events/events';
 export * from './hosts/hosts';
 export * from './library/library';
+export * from './mail/mail';
 export * from './marketplaces/marketplaces';
 export * from './meta/meta';
 export * from './organization/organization';

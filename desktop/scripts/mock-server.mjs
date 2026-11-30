@@ -1161,10 +1161,19 @@ const server = createServer(async (req, res) => {
     "/api/v1/bootstrap": {
       version: "0.34.1",
       eventsPath: "/api/v1/events",
+      // `proxy` is not a way in any more — the mode was removed, along with
+      // two vulnerabilities. The scene that drew it is now the cloud one,
+      // which is the variant worth having a mock for: a password followed by
+      // an emailed code, or Google, said as whole sequences.
       authModes:
-        scene === "wide-open" ? ["open"] : scene === "proxied" ? ["password", "proxy"] : ["password"],
+        scene === "wide-open"
+          ? ["open"]
+          : scene === "hosted"
+            ? ["password+code", "google"]
+            : ["password"],
       organization: ORG.name,
       serverId: "o_1",
+      deployment: scene === "hosted" ? "hosted" : "self-hosted",
     },
     /* `locked` and `needs-setup` are what `Gate.tsx` stands between a
        connected server and the app for, and neither could be reached. */

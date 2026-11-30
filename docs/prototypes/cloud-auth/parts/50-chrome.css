@@ -1,0 +1,569 @@
+/* ── This page's own frame, and the shells the screens sit in ──────────────
+   Two kinds of rule below, kept apart on purpose.
+
+   **The frame** — the nav, the stage, the tables — is the prototype's, not the
+   product's. It is quiet by construction: no accent, one neutral ladder, and
+   nothing that could be mistaken for a control the app has.
+
+   **The shells** — a desktop window, a browser tab, a phone, an email — are
+   drawings of containers the screens really sit in, built from the same
+   tokens. The chrome geometry is `styles.css`'s own: `--chrome-title` 40,
+   `--rail` 50, `--chrome-lights` 78.
+
+   **Five components are new.** Each is named in the artifact's component
+   table with the reason it is not an existing primitive: `.way`, `.otp`,
+   `.sep`, `.lockfld`, `.mail`. Nothing else here introduces a value the token
+   set does not carry.
+   ───────────────────────────────────────────────────────────────────────── */
+
+html, body { height: 100%; }
+/* `@layer base` from `globals.css` and `styles.css`, which the component
+   extraction does not carry: the face, the base size, the smoothing and the
+   one feature setting the product turns on. Copied rather than restated. */
+body {
+  margin: 0; overflow: hidden;
+  background: var(--color-ground); color: var(--color-text);
+  font-family: var(--font-archivo, Archivo), ui-sans-serif, -apple-system, system-ui, sans-serif;
+  font-size: var(--text-ui);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv05" 1;
+}
+::selection { background: color-mix(in srgb, var(--color-slate) 35%, transparent); color: var(--color-bone); }
+button:not(:disabled), [role="button"]:not([aria-disabled="true"]) { cursor: pointer; }
+:focus-visible { outline: 1px solid var(--color-bone); outline-offset: 2px; }
+[hidden] { display: none !important; }
+* { scrollbar-width: thin; scrollbar-color: var(--color-line) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--color-line); border-radius: 99px; }
+.font-mono, code, pre { font-family: var(--font-jetbrains, "JetBrains Mono"), ui-monospace, monospace; }
+.font-narrow { font-family: var(--font-archivo-narrow, "Archivo Narrow"), ui-sans-serif, system-ui, sans-serif; }
+.doc .id {
+  font-family: var(--font-jetbrains, "JetBrains Mono"), ui-monospace, monospace;
+  font-size: 0.75rem; letter-spacing: -0.01em; color: var(--color-dim);
+  background: var(--color-raise); border-radius: var(--radius-sm); padding: 1px 6px; white-space: nowrap;
+}
+* { box-sizing: border-box; }
+button { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-align: left; }
+input, textarea, select { background: none; border: 0; padding: 0; font: inherit; color: inherit; }
+h1, h2, h3, p, dl, dd, dt, ul, li, figure { margin: 0; padding: 0; }
+ul { list-style: none; }
+s { text-decoration: none; }
+
+/* ── The frame ─────────────────────────────────────────────────────────── */
+.shell { display: flex; height: 100%; min-height: 0; }
+
+.nav {
+  flex: none; width: 236px; height: 100%; min-height: 0; overflow-y: auto;
+  padding: 18px 14px 40px; border-right: 1px solid var(--color-line);
+  background: var(--color-ground);
+}
+.nav .brand { display: flex; align-items: center; gap: 9px; padding: 0 8px 16px; }
+.nav .brand b { font-size: 0.9375rem; font-weight: var(--font-weight-mid); color: var(--color-bone); letter-spacing: -0.01em; }
+.nav .brand s { display: block; font-size: var(--text-meta); color: var(--color-mute); }
+.nav .grp { margin-top: 16px; }
+.nav .grp > span {
+  display: block; padding: 0 8px 5px;
+  font-size: var(--text-meta); line-height: var(--text-meta--line-height); color: var(--color-mute);
+}
+.nav a {
+  display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 5px 8px;
+  border-radius: var(--radius-md); font-size: var(--text-ui); line-height: 1.35;
+  color: var(--color-dim); text-decoration: none;
+  transition: background var(--dur-native) var(--ease-swift), color var(--dur-native) var(--ease-swift);
+}
+.nav a:hover { color: var(--color-text); background: var(--color-raise); }
+.nav a[aria-current="page"] { color: var(--color-bone); background: var(--color-overlay); font-weight: 500; }
+.nav a .ct { margin-left: auto; font-size: var(--text-micro); color: var(--color-mute); font-variant-numeric: tabular-nums; }
+
+.main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+
+.bar {
+  flex: none; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 11px 20px; border-bottom: 1px solid var(--color-line); background: var(--color-ground);
+}
+.bar .ttl { min-width: 0; }
+.bar .ttl b { display: block; font-size: var(--text-ui); color: var(--color-bone); font-weight: 500; }
+.bar .ttl s { display: block; font-size: var(--text-meta); color: var(--color-mute); }
+.bar .sp { flex: 1; min-width: 0; }
+.bar .navbtn { display: none; }
+
+.body { flex: 1; min-height: 0; overflow-y: auto; padding: 28px 20px 96px; }
+.view { display: none; max-width: 1180px; margin: 0 auto; }
+.view[data-on] { display: block; }
+
+.lead { max-width: 64ch; }
+.lead h1 { font-size: var(--text-display); line-height: var(--text-display--line-height); letter-spacing: var(--text-display--letter-spacing); font-weight: var(--font-weight-mid); color: var(--color-bone); }
+.lead p { margin-top: 9px; font-size: var(--text-body); line-height: var(--text-body--line-height); color: var(--color-dim); }
+.lead p + p { margin-top: 10px; }
+.lead b { font-weight: 500; color: var(--color-text); }
+.lead code, .doc code, .plate .cap code { font-family: var(--font-mono); font-size: 0.8125rem; color: var(--color-text); }
+
+/* ── A plate: one named state, with its name and its id above it ───────── */
+.plates { margin-top: 26px; display: flex; flex-direction: column; gap: 34px; }
+.plate { min-width: 0; }
+.plate .cap { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 11px; }
+.plate .cap b { font-size: 0.96875rem; font-weight: 500; letter-spacing: -0.005em; color: var(--color-bone); }
+.plate .cap .id {
+  font-family: var(--font-mono); font-size: 0.78125rem; letter-spacing: -0.01em;
+  color: var(--color-dim); background: var(--color-raise); border-radius: var(--radius-sm); padding: 2px 7px;
+}
+.plate .cap .why { flex: 1 1 32ch; min-width: 0; font-size: 0.84375rem; line-height: 1.5; color: var(--color-dim); }
+.plate .after { margin-top: 11px; max-width: 76ch; font-size: 0.84375rem; line-height: 1.6; color: var(--color-dim); }
+.plate .after b { font-weight: 500; color: var(--color-text); }
+
+/* The stage holds a shell at a real width and scales it to fit, so 951 is
+   genuinely laid out at 951 whatever the frame is doing. */
+.stage { position: relative; overflow: hidden; }
+.stage > .fit { transform-origin: top left; }
+.stage[data-skip] { display: none; }
+.skipped {
+  display: flex; align-items: flex-start; gap: 11px; padding: 14px 16px;
+  border-radius: 14px; background: var(--color-raise);
+  font-size: 0.875rem; line-height: 1.55; color: var(--color-dim);
+}
+.skipped b { font-weight: 500; color: var(--color-text); }
+
+/* ── Shell: the desktop window ─────────────────────────────────────────── */
+.win {
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: var(--radius-sheet); background: var(--color-ground);
+  box-shadow: var(--shadow-float), 0 0 0 1px var(--color-line);
+}
+.win > .title {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  height: var(--chrome-title); padding: 0 12px;
+}
+.win > .title .lights { display: flex; gap: 8px; width: var(--chrome-lights); flex: none; padding-left: 2px; }
+.win > .title .lights i { width: 12px; height: 12px; border-radius: 99px; background: var(--color-overlay); }
+.win > .title .who { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: var(--text-meta); color: var(--color-mute); }
+.win > .title .who b { font-weight: 500; color: var(--color-dim); }
+.win > .mid { flex: 1; min-height: 0; display: flex; }
+.win .rail {
+  flex: none; width: var(--rail); display: flex; flex-direction: column; align-items: center;
+  gap: 5px; padding: 3px 0 10px;
+}
+.win .rail i {
+  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px;
+  color: var(--color-mute);
+}
+.win .rail i[data-on] { background: var(--color-bone); color: var(--color-sheet, var(--color-panel)); }
+.win .sheet {
+  flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  margin: 0 8px; border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+  background: var(--color-panel); overflow: hidden;
+}
+.win .sheet > .scroll { flex: 1; min-height: 0; overflow-y: auto; }
+/* Under 600 the rail is a strip the panel pushes off screen — the same
+   threshold `mobile/src/ui/measure.ts` uses, because it is the same question:
+   is there room for two things at once. */
+.win[data-w="390"] .rail, .win[data-w="466"] .rail { display: none; }
+.win[data-w="390"] .sheet, .win[data-w="466"] .sheet { margin: 0; border-radius: 0; }
+.win[data-w="390"] > .title .lights, .win[data-w="466"] > .title .lights { display: none; }
+/* `.first` is `display:grid;place-items:center` with 40px of padding, which is
+   10% of a 390 window. The card is 420 and clamps to 100%, so only the
+   padding needs an answer. */
+.win[data-w="390"] .first, .win[data-w="466"] .first { padding: 24px 18px 40px; place-items: start center; }
+.win[data-w="390"] .pg, .win[data-w="466"] .pg { padding: 26px 18px 64px; }
+.win[data-w="669"] .pg { padding: 34px 26px 64px; }
+
+/* ── Shell: the browser tab the control plane serves ───────────────────── */
+.tab { display: flex; flex-direction: column; overflow: hidden; border-radius: var(--radius-sheet);
+  background: var(--color-ground); box-shadow: var(--shadow-float), 0 0 0 1px var(--color-line); }
+.tab > .url {
+  flex: none; display: flex; align-items: center; gap: 9px; height: 38px; padding: 0 12px;
+  border-bottom: 1px solid var(--color-line);
+}
+.tab > .url .box {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; height: 24px; padding: 0 10px;
+  border-radius: 99px; background: var(--color-raise);
+  font-size: var(--text-meta); font-family: var(--font-mono); color: var(--color-dim);
+}
+.tab > .mid { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--color-panel); }
+
+/* ── Shell: the phone, and the Duo's three poses ───────────────────────── */
+.ph {
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: 34px; background: var(--color-ground);
+  box-shadow: var(--shadow-float), 0 0 0 1px var(--color-line);
+}
+.ph[data-pose="951"] { border-radius: 22px; }
+.ph > .status {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  height: 44px; padding: 0 22px; font-size: var(--text-meta); font-weight: 500; color: var(--color-dim);
+}
+.ph > .status .dots { display: flex; gap: 3px; }
+.ph > .status .dots i { width: 4px; height: 4px; border-radius: 99px; background: var(--color-mute); }
+.ph > .mid { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 20px; }
+.ph > .home { flex: none; display: grid; place-items: center; height: 26px; }
+.ph > .home i { width: 110px; height: 4px; border-radius: 99px; background: var(--color-overlay); }
+/* Density inverts: `mobile/STYLE.md`'s 52pt primary, 44pt minimum control,
+   16px reading size. The maximums from `measure.ts` apply above them. */
+.ph .pcol { width: 100%; max-width: 640px; align-self: center; }
+.ph .pread { width: 100%; max-width: 560px; align-self: center; }
+.ph h1 { font-size: 1.625rem; line-height: 1.2; letter-spacing: -0.02em; font-weight: var(--font-weight-mid); color: var(--color-bone); }
+.ph p { font-size: var(--text-read); line-height: var(--text-read--line-height); color: var(--color-dim); }
+.ph .pbtn {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; height: 52px; border-radius: 16px; font-size: var(--text-read); font-weight: 500;
+  background: var(--color-bone); color: var(--color-panel);
+}
+.ph .pbtn.quiet { background: var(--color-raise); color: var(--color-text); font-weight: 400; }
+.ph .pin {
+  display: flex; align-items: center; gap: 10px; width: 100%; height: 52px; padding: 0 16px;
+  border-radius: 16px; background: var(--color-raise);
+}
+.ph .pin input { flex: 1; min-width: 0; font-size: var(--text-read); color: var(--color-bone); }
+.ph .pway {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 11px 16px;
+  border-radius: 16px; background: var(--color-raise);
+}
+.ph .pway .tx { flex: 1; min-width: 0; }
+.ph .pway .tx b { display: block; font-size: var(--text-read); font-weight: 500; color: var(--color-bone); }
+.ph .pway .tx s { display: block; margin-top: 1px; font-size: var(--text-ui); color: var(--color-dim); }
+
+/* ── Shell: an email, as the person receiving it sees it ───────────────── */
+.mail {
+  border-radius: var(--radius-sheet); overflow: hidden;
+  background: var(--color-panel); box-shadow: var(--shadow-raise), 0 0 0 1px var(--color-line);
+}
+.mail > .head { padding: 16px 20px 14px; border-bottom: 1px solid var(--color-line); }
+.mail > .head .subj { font-size: 1.0625rem; font-weight: 500; letter-spacing: -0.01em; color: var(--color-bone); }
+.mail > .head .from { margin-top: 5px; display: flex; align-items: center; gap: 8px; font-size: var(--text-meta); color: var(--color-mute); }
+.mail > .head .from b { font-weight: 500; color: var(--color-dim); }
+.mail > .letter { padding: 24px 20px 28px; max-width: 560px; }
+.mail > .letter p { font-size: var(--text-read); line-height: 1.65; color: var(--color-text); }
+.mail > .letter p + p { margin-top: 14px; }
+.mail > .letter .act { display: inline-flex; align-items: center; height: 40px; padding: 0 18px; margin-top: 18px;
+  border-radius: 10px; background: var(--color-bone); color: var(--color-panel); font-size: 0.9375rem; font-weight: 500; }
+.mail > .letter .fine { margin-top: 18px; font-size: 0.84375rem; line-height: 1.55; color: var(--color-mute); }
+.mail > .letter .code6 {
+  display: inline-flex; gap: 10px; margin-top: 16px; padding: 14px 20px; border-radius: 14px;
+  background: var(--color-raise); font-family: var(--font-mono); font-size: 1.75rem;
+  letter-spacing: 0.1em; color: var(--color-bone);
+}
+
+/* ── Shell: the server's own callback page ──────────────────────────────
+   Not app chrome. `api/connectors.rs:491-503` renders this page from Rust with
+   its own eight lines of CSS, so it is the one surface in the product that is
+   neither client nor email, and it is drawn here at those values. */
+.callback {
+  display: grid; place-items: center; min-height: 260px; padding: 40px;
+  border-radius: var(--radius-sheet); box-shadow: 0 0 0 1px var(--color-line);
+  /* Literal values, not tokens, because the Rust is literal: `#f2f2f3` on
+     `#47474d`, 16px/1.6 of the system face. **It is light in both themes**,
+     since nothing on the server knows which one the client is in — which is
+     worth seeing rather than quietly theming away. */
+  background: #f2f2f3;
+  color: #47474d;
+  font: 16px/1.6 ui-sans-serif, -apple-system, system-ui, sans-serif;
+}
+.callback main { max-width: 36rem; text-align: center; }
+.callback h1 { font-size: 24px; letter-spacing: -0.02em; color: #161617; margin-bottom: 8px; }
+.callback p { font-size: 16px; line-height: 1.6; margin: 0; }
+
+/* ── New component: a way in ────────────────────────────────────────────
+   One row, one method, on the door. It is `.first .found`'s object — 14px
+   radius on `--color-raise`, 48 tall like `.first .in` — because that is
+   already the door's shape for "a thing the server told us about". A `.btn
+   plain` would have made five equal buttons, which is the thing the cloud
+   variant exists to avoid. */
+.way {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px;
+  padding: 0 16px; border-radius: 14px; background: var(--color-raise);
+  transition: background var(--dur-native) var(--ease-swift);
+}
+.way + .way { margin-top: 8px; }
+.way:hover { background: var(--color-overlay); }
+.way > .g { display: grid; place-items: center; flex: none; width: 20px; color: var(--color-dim); }
+.way > .tx { flex: 1; min-width: 0; padding: 9px 0; }
+.way > .tx b { display: block; font-size: 0.96875rem; font-weight: 500; color: var(--color-bone); }
+.way > .tx s { display: block; margin-top: 1px; font-size: 0.875rem; line-height: 1.45; color: var(--color-dim); }
+.way > .ar { flex: none; color: var(--color-mute); }
+.way[data-off] { background: transparent; box-shadow: inset 0 0 0 1px var(--color-line); }
+.way[data-off]:hover { background: transparent; }
+.way[data-off] > .tx b { color: var(--color-dim); }
+/* The first way is the primary when there is no password field above it: on
+   cloud, "Continue" is the filled thing and the methods are rows. */
+.way.lead { background: var(--color-bone); }
+.way.lead:hover { opacity: 0.86; background: var(--color-bone); }
+.way.lead > .g, .way.lead > .ar { color: color-mix(in srgb, var(--color-panel) 60%, transparent); }
+.way.lead > .tx b { color: var(--color-panel); }
+.way.lead > .tx s { color: color-mix(in srgb, var(--color-panel) 70%, transparent); }
+
+/* ── New component: a separator with a word in it ──────────────────────
+   Between the password form and the methods under it. A rule alone reads as
+   the end of the card; the word is what says the two halves are alternatives
+   rather than steps. */
+.sep { display: flex; align-items: center; gap: 12px; margin: 20px 0 16px; }
+.sep i { flex: 1; height: 1px; background: var(--color-line); }
+.sep span { flex: none; font-size: 0.84375rem; color: var(--color-mute); }
+
+/* ── New component: a string of digits in two groups ───────────────────
+   Not `.first .in` with a `maxlength`: per-cell inputs are what make a paste
+   of eight characters land as eight, and what give a wrong code somewhere to
+   be wrong. Cell height and radius are `.first .in`'s, and the focus ring is
+   its `inset 0 0 0 1.5px var(--color-bone)` exactly.
+
+   **Two groups, always.** The emailed code is eight in two fours and the
+   authenticator's is six in two threes, which is how anybody reads a long
+   number aloud off a screen — and the different count is the cheapest way to
+   tell the two screens apart at a glance. The group gap is 14 against the
+   cells' 8, so the break reads without a rule in it. */
+.otp { display: flex; gap: 14px; margin-top: 22px; }
+.otp .grp { display: flex; flex: 1; min-width: 0; gap: 8px; }
+.otp input {
+  flex: 1; min-width: 0; height: 56px; border-radius: 14px; background: var(--color-raise);
+  text-align: center; font-family: var(--font-mono); font-size: 1.5rem; color: var(--color-bone);
+  transition: box-shadow var(--dur-native) var(--ease-swift);
+}
+.otp input:focus { outline: none; box-shadow: inset 0 0 0 1.5px var(--color-bone); }
+.otp[data-bad] input { box-shadow: inset 0 0 0 1.5px var(--color-brick); }
+.otp[data-done] input { color: var(--color-dim); }
+.ph .otp input { height: 60px; font-size: 1.625rem; }
+
+/* **Below 600 the two groups become two rows**, and that is a decision rather
+   than a reflow. Eight cells across a 390pt phone leaves each one 37px wide
+   against a 44pt touch floor — so they are crammed, or they wrap. Wrapped,
+   each cell is 82px and the grouping that was a reading aid becomes the
+   layout. `data-narrow` is set by the viewport switcher from the pose, since
+   a media query here would measure the artifact's frame rather than the
+   screen being drawn. */
+[data-narrow] .otp { flex-wrap: wrap; gap: 10px; }
+[data-narrow] .otp .grp { flex: 1 1 100%; }
+[data-narrow] .otp input { height: 64px; }
+
+/* ── New component: a field somebody owns and cannot edit here ─────────
+   The deliberate exception to absent-never-greyed. A capability somebody may
+   not have is absent; a value they set themselves, elsewhere, is shown with
+   the reason and no control. It is `.fld .box[data-ro="true"]` — which already
+   exists for a read-only value — plus a lock and the sentence saying where. */
+.lockfld .box { background: var(--color-raise); border-color: transparent; color: var(--color-text); }
+.lockfld .box .v { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 0.875rem; color: var(--color-text); }
+.lockfld .box .lk { flex: none; color: var(--color-mute); }
+.lockfld .hint .src { font-family: var(--font-mono); color: var(--color-text); }
+
+/* ── Documentation: the three tables the brief asks for ────────────────── */
+.doc { margin-top: 26px; max-width: 1180px; }
+.doc h2 {
+  margin-top: 38px; font-size: 1.125rem; line-height: 1.3; letter-spacing: -0.012em;
+  font-weight: var(--font-weight-mid); color: var(--color-bone);
+}
+.doc h2:first-child { margin-top: 0; }
+.doc h3 { margin-top: 22px; font-size: 0.96875rem; font-weight: 500; color: var(--color-bone); }
+.doc p { margin-top: 9px; max-width: 76ch; font-size: 0.90625rem; line-height: 1.65; color: var(--color-dim); }
+.doc p b, .doc li b { font-weight: 500; color: var(--color-text); }
+.doc ul { margin-top: 10px; display: flex; flex-direction: column; gap: 7px; max-width: 76ch; }
+.doc li { display: flex; gap: 10px; font-size: 0.90625rem; line-height: 1.6; color: var(--color-dim); }
+.doc li::before { content: "·"; color: var(--color-mute); flex: none; }
+.doc table { width: 100%; border-collapse: collapse; margin-top: 14px; }
+.doc th {
+  text-align: left; padding: 0 14px 8px 0; vertical-align: bottom;
+  font-size: var(--text-meta); font-weight: 400; color: var(--color-mute);
+  border-bottom: 1px solid var(--color-line);
+}
+.doc td {
+  padding: 10px 14px 10px 0; vertical-align: top;
+  border-bottom: 1px solid var(--color-line-soft);
+  font-size: 0.875rem; line-height: 1.55; color: var(--color-dim);
+}
+.doc td:first-child { color: var(--color-text); }
+.doc td.m, .doc th.m { font-family: var(--font-mono); font-size: 0.8125rem; letter-spacing: -0.01em; }
+.doc td.m { color: var(--color-dim); }
+.doc td b { color: var(--color-bone); font-weight: 500; }
+.doc .say { color: var(--color-text); }
+.doc tr:hover td { background: color-mix(in srgb, var(--color-raise) 60%, transparent); }
+
+/* ── The viewport switcher, and the theme switch beside it ─────────────── */
+.vp { display: flex; align-items: center; gap: 10px; }
+.vp .lbl { font-size: var(--text-meta); color: var(--color-mute); }
+
+/* ── Narrow: the artifact frame can be 380px ───────────────────────────── */
+@media (width < 860px) {
+  .nav {
+    position: fixed; z-index: 20; left: 0; top: 0; bottom: 0; width: 236px;
+    transform: translateX(-100%); transition: transform 180ms var(--ease-swift);
+    box-shadow: var(--shadow-float);
+  }
+  body[data-nav="open"] .nav { transform: none; }
+  body[data-nav="open"] .catcher { position: fixed; inset: 0; z-index: 15; background: var(--color-scrim); }
+  .bar .navbtn { display: grid; }
+  .body { padding: 20px 14px 96px; }
+  /* A three-column table in a 390px frame is a first column and two columns
+     off the edge, with every row as tall as its tallest cell. Stacked, the
+     first cell becomes the row's heading and the rest follows it — which is
+     the same information in the order somebody reads it anyway. */
+  .doc table, .doc tbody, .doc tr, .doc td { display: block; width: auto; }
+  .doc thead { display: none; }
+  .doc tr { padding: 12px 0; border-bottom: 1px solid var(--color-line); }
+  .doc tr:hover td { background: none; }
+  .doc td { border: 0; padding: 2px 0; }
+  .doc td:first-child { color: var(--color-bone); font-weight: 500; margin-bottom: 4px; }
+  .seq button { font-size: 0.8125rem; }
+}
+
+/* Shell geometry. A pose is drawn at its real size and the stage scales the
+   whole thing to fit the frame, so 951 is genuinely laid out at 951 whatever
+   the browser is doing — which is the difference between a viewport switcher
+   and five screenshots. */
+.win, .tab { width: var(--w); height: var(--h, 680px); }
+.ph { width: var(--w); height: var(--h, 844px); }
+.flow { width: 100%; max-width: 720px; }
+
+/* The stranded landing page's code, shown at a size somebody can read off one
+   screen and type into another. `.first .bad`'s surface, not a signal colour:
+   nothing has gone wrong. */
+.carry {
+  display: flex; align-items: center; gap: 14px; margin-top: 20px; padding: 16px 18px;
+  border-radius: 14px; background: var(--color-raise);
+}
+.carry .six {
+  font-family: var(--font-mono); font-size: 1.75rem; letter-spacing: 0.16em;
+  color: var(--color-bone);
+}
+
+/* Recovery codes: ten of them, two columns, shown once. `.dlg.codes` is the
+   real class and this is the sheet it sits in. */
+.tencodes {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px 22px; margin-top: 18px;
+  padding: 16px 18px; border-radius: 14px; background: var(--color-raise);
+  font-family: var(--font-mono); font-size: 0.9375rem; letter-spacing: 0.02em; color: var(--color-bone);
+}
+.tencodes span { display: flex; gap: 10px; }
+.tencodes span i { flex: none; width: 14px; font-family: var(--font-sans); font-size: 0.78125rem; color: var(--color-mute); font-style: normal; }
+
+/* A QR code drawn from a fixed bit pattern. It is not a real code and the
+   screen says so — an artifact that renders a scannable seed is an artifact
+   handing out a credential. */
+.qr { display: grid; grid-template-columns: repeat(21, 1fr); width: 168px; height: 168px; padding: 10px;
+  border-radius: 12px; background: var(--color-bone); }
+.qr i { background: transparent; }
+.qr i[data-on] { background: var(--color-panel); }
+
+/* What the restricted session cannot reach, drawn as present and not yet
+   yours. `.stale2` says "the server is dark"; this says "not yet". Lower
+   contrast, no dashes, and no pointer. */
+.notyet { opacity: 0.38; pointer-events: none; }
+
+/* A sequence walker: the artifact's own control for stepping one plate
+   through a journey. Deliberately not `.seg` — a segmented control says
+   "one of these", and this says "where in this you are". */
+.seq { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; }
+.seq button {
+  height: 28px; padding: 0 11px; border-radius: 99px;
+  font-size: 0.84375rem; color: var(--color-dim); background: var(--color-raise);
+  transition: background var(--dur-native) var(--ease-swift), color var(--dur-native) var(--ease-swift);
+}
+.seq button:hover { color: var(--color-text); background: var(--color-overlay); }
+.seq button[aria-pressed="true"] { background: var(--color-bone); color: var(--color-panel); font-weight: 500; }
+
+/* A plate that shows two shells side by side — a window and the browser it
+   sent somebody to. Stacks under 820, which is the dock threshold the rest of
+   the product uses for the same question. */
+.pair { display: flex; gap: 16px; align-items: flex-start; }
+.pair > * { flex: 1 1 0; min-width: 0; }
+@media (width < 1040px) { .pair { flex-direction: column; } }
+
+/* `.first` is the body, not something inside it — `App.tsx` puts `Gate`'s
+   screen where the sheet would be, as a sibling of the rail. The shells here
+   keep a `.sheet` wrapper so one piece of markup can hold either a door or a
+   pane, so `.first` gives up the margin, radius and ground it would otherwise
+   draw a second time. The result is the app's geometry to the pixel. */
+.win .sheet > .first, .tab .mid > .first { margin: 0; border-radius: 0; }
+.win, .tab { --h: 620px; }
+
+/* ── A collision in the shipped sheet, found by drawing it ────────────────
+   `.steps` names two different components in `styles.css`. At :3110 it is the
+   door's progress rules — a *row* of hairlines saying how far in you are,
+   declared for this feature's ancestor and never drawn. At :5654 it is
+   `Updates.tsx`'s step list — a *column*, and the one that ships.
+
+   The second sets `flex-direction: column`; the first does not set an axis at
+   all. Later wins, so `.first .steps i` — `flex: 1` with no height in the
+   column axis — lays out **3px wide and 0px tall**. The rules are invisible
+   and nothing reports it.
+
+   Fixed here so the door can use them, and reported rather than quietly
+   patched: the door's rule should declare its own axis in `styles.css`, or
+   one of the two should be renamed. */
+.first .steps { flex-direction: row; }
+
+/* The Organisation destination's rail panel, at its real 252px
+   (`--panel`). Drawn because "absent, never greyed" is a claim about a list,
+   and a list is the only way to show it: the hosted tenant's panel simply has
+   fewer rows. */
+.win .opanel {
+  flex: none; width: var(--panel); min-height: 0; display: flex; flex-direction: column;
+  padding: 6px 8px 10px; gap: 1px;
+}
+.win .opanel > .ohead { padding: 6px 9px 10px; font-size: var(--text-ui); color: var(--color-bone); font-weight: 500; }
+.win[data-w="390"] .opanel, .win[data-w="466"] .opanel, .win[data-w="669"] .opanel { display: none; }
+
+/* A switch. `styles.css` has `.sw` and this is it, drawn at its own values;
+   it is listed in the component table as reused rather than new. */
+.togg { margin-left: auto; flex: none; }
+
+/* A sheet over the pane it was opened from. In the app this is `fixed
+   inset-0` over the window; inside a plate it is absolute over the sheet, so
+   one plate can show the pane and the thing it opened at once. Values are
+   `AddPerson.tsx`'s own: the scrim token, a 10vh drop, 29rem wide, 80vh tall. */
+.sheetover {
+  position: absolute; inset: 0; z-index: 5; display: grid; place-items: start center;
+  padding-top: 10vh; background: var(--color-scrim); backdrop-filter: blur(2px);
+}
+.dlgwrap { width: 29rem; max-width: calc(100% - 32px); }
+.sh {
+  display: flex; flex-direction: column; max-height: 70vh; overflow: hidden;
+  border-radius: var(--radius-lg); border: 1px solid var(--color-line);
+  background: var(--color-raise); box-shadow: var(--shadow-float);
+}
+.sh-head { display: flex; align-items: flex-start; gap: 8px; flex: none; padding: 12px 16px; border-bottom: 1px solid var(--color-line); }
+.ph .pway > .g { display: grid; place-items: center; flex: none; width: 22px; color: var(--color-dim); }
+.ph .sep { margin: 18px 0 14px; }
+
+/* Landscape is the pose where the keyboard takes about half the height, so a
+   centred card is a card the field it is about to focus sits underneath. The
+   door top-aligns here and nowhere else — which is the one thing 951 actually
+   changes about these screens, and it should be true in the drawing rather
+   than only in the note beside it. */
+.ph[data-pose="951"] .mid > div { justify-content: flex-start; padding-top: 26px; }
+
+/* ── A second thing in the shipped sheet, found by drawing it narrow ──────
+   `.first .card` is `width: 420px; max-width: 100%`, which reads as "420, or
+   the screen if that is smaller". **It is not**, and the reason is the
+   parent: `.first` is a grid, its single implicit column is `auto` — which
+   is `minmax(auto, max-content)` — and the card's 420 *is* its max-content.
+   So the track grows to 420, the grid area is 420, and `max-width: 100%`
+   resolves to 420 and does nothing.
+
+   Measured at a 390 pose: the card lays out 420 wide inside a 354 content
+   box and the door's text is clipped by the window's own `overflow: hidden`.
+   A browser tab at 390 is a real way to meet this screen — the control plane
+   serves the same bundle — so this is reachable today, and it is silent
+   because the declaration that should have caught it is present and inert.
+
+   One line fixes it: a track that may shrink below its content. Scoped here,
+   and reported — the fix belongs on `.first` in `styles.css`. */
+.first { grid-template-columns: minmax(0, auto); }
+
+/* `.lsec > .note` is a *direct child* selector, and three of this feature's
+   notes sit inside a `[data-of]` wrapper so one plate can switch between
+   deployments. They lose the 72ch cap and run the width of the sheet. Same
+   declarations, one level deeper — not a new component, and a sign that the
+   shipped rule would be better as `.lsec .note`. */
+.lsec > div > .note {
+  margin-top: 3px; max-width: 72ch;
+  font-size: 0.90625rem; line-height: 1.55; color: var(--color-dim);
+}
+
+/* A control on a lifted surface steps up to `--color-overlay`, which is what
+   `.lift .pk` and `.pop .pk` already do in `styles.css`. The code cells are
+   `--color-raise` and so is `.dlg`, so on the step-up they were exactly the
+   colour of the sheet they sit on and vanished. The door is unaffected:
+   `.first` is `--color-panel`, a step below. */
+.dlg .otp input { background: var(--color-overlay); }
+
+/* The refusal tables carry a third column. Capping the string pulls the status
+   back beside the row it is about — at full width it drifts a reader's eye
+   across 900px of nothing. */
+.doc table[data-offscreen] td:nth-child(2) { max-width: 68ch; }

@@ -172,6 +172,12 @@ const PANE_HOME: Record<string, DestinationId> = {
   people: "organisation",
   teams: "organisation",
   directories: "organisation",
+  /* **The administrator's pane, and the reason this table has no tier in
+     it.** Sign-in is listed for an administrator on *both* deployment shapes
+     while `server` is self-hosted only, and neither condition belongs here:
+     this table says which destination owns a pane, and the rail has to light
+     the same one whether or not the panel offered a row to get there. */
+  "sign-in": "organisation",
   /* What the organisation's agents spent. It is the organisation's ledger
      rather than anybody's work surface, and it is everybody's — consumption
      has no role gate on the server, so `panesFor` lists it for every member
