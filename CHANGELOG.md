@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.64.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.63.0...firetower-v0.64.0) (2026-11-30)
+
+
+### Features
+
+* **server:** a lead can remove its own children with `children` `remove` ([0efc2c2](https://github.com/firetower-cloud/firetower/commit/0efc2c27e3b8cb42b911336bee94d941f439691b))
+* **server:** a lead can remove its own children with `children` `remove` ([d28996d](https://github.com/firetower-cloud/firetower/commit/d28996d79d037e805160c89ecb6374791e16f521))
+
 ## [0.63.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.62.0...firetower-v0.63.0) (2026-11-28)
 
 
