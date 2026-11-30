@@ -824,6 +824,7 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
     {picking && row.current && (
       <Pop anchor={row.current} onClose={() => setPicking(false)} width={288}>
         <ProjectPanel
+          as="project-picker"
           projects={projects}
           chosen={inProject}
           onPick={(p) => {

@@ -99,16 +99,35 @@ export function ProjectPanel({
   chosen,
   onPick,
   onNew,
+  as = "home-project",
 }: {
   projects: Project[];
   chosen: Project | null;
   onPick: (project: Project | null) => void;
   onNew: () => void;
+  /**
+   * Which contract this instance answers to.
+   *
+   * **One control, two names.** The composer's shelf and a workspace's own
+   * menu ask the same question — which project — and the design contract
+   * names them separately because they are reached differently. Building two
+   * of this would be the second copy `RowMenu`'s own note warns about, where
+   * the pair drift a half-pixel apart within a release; naming one of them
+   * twice costs a prop.
+   *
+   * The one real difference is `Not in a project`: the shelf offers it as a
+   * value, because a workspace being started has to be able to go nowhere.
+   * The menu does not, because taking a workspace out is its own entry there
+   * and a second way to do it on the same card is a card that disagrees with
+   * itself.
+   */
+  as?: "home-project" | "project-picker";
 }) {
   const ordered = byActivity(projects);
+  const shelf = as === "home-project";
 
   return (
-    <>
+    <div data-testid={shelf ? "home-project-panel" : "project-picker"}>
       <Sift
         items={ordered}
         /* Past five, which is `Sift`'s own rule: a search field over a list
@@ -121,23 +140,30 @@ export function ProjectPanel({
       >
         {(shown) => (
           <>
-            <Opt
-              on={!chosen}
-              onPick={() => onPick(null)}
-              icon={<Icon of={CircleDashed} size={16} />}
-              title={COPY.chip.unset}
-            />
-            <div className="mline" aria-hidden />
+            {shelf && (
+              <>
+                <Opt
+                  on={!chosen}
+                  onPick={() => onPick(null)}
+                  icon={<Icon of={CircleDashed} size={16} />}
+                  title={COPY.chip.unset}
+                />
+                <div className="mline" aria-hidden />
+              </>
+            )}
             <Head>
-              <span data-testid="home-project-scope">{COPY.picker.scope}</span>
+              <span data-testid={`${as}-scope`}>{COPY.picker.scope}</span>
             </Head>
             {ordered.length === 0 && (
-              <p className="px-3 py-2 text-ui text-mute" data-testid="home-project-empty">
+              <p
+                className="px-3 py-2 text-ui text-mute"
+                data-testid={shelf ? "home-project-empty" : "project-picker-none"}
+              >
                 {COPY.picker.none}
               </p>
             )}
             {shown.map((p) => (
-              <span key={p.id} data-testid={`home-project-${p.id}`}>
+              <span key={p.id} data-testid={`${as}-${p.id}`}>
                 <Opt
                   on={chosen?.id === p.id}
                   onPick={() => onPick(p)}
@@ -152,18 +178,13 @@ export function ProjectPanel({
         )}
       </Sift>
       <div className="shrink-0 border-t border-line-soft p-1">
-        <button
-          type="button"
-          onClick={onNew}
-          className="prow tight"
-          data-testid="home-project-new"
-        >
+        <button type="button" onClick={onNew} className="prow tight" data-testid={`${as}-new`}>
           <span className="shrink-0 text-dim">
             <Icon of={Plus} size={16} />
           </span>
           <span className="min-w-0 flex-1 text-left text-ui text-bone">{COPY.picker.new}</span>
         </button>
       </div>
-    </>
+    </div>
   );
 }

@@ -27,11 +27,21 @@ const project = (over: Partial<Project> = {}): Project => ({
   ...over,
 });
 
-function panel(projects: Project[], chosen: Project | null = null) {
+function panel(
+  projects: Project[],
+  chosen: Project | null = null,
+  as?: "home-project" | "project-picker",
+) {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
     <QueryClientProvider client={cache}>
-      <ProjectPanel projects={projects} chosen={chosen} onPick={() => {}} onNew={() => {}} />
+      <ProjectPanel
+        projects={projects}
+        chosen={chosen}
+        onPick={() => {}}
+        onNew={() => {}}
+        as={as}
+      />
     </QueryClientProvider>,
   );
 }
@@ -76,6 +86,34 @@ describe("the project selector", () => {
   it("says how many workspaces each holds, in the list's own words", () => {
     expect(panel([project({ workspaces: 3 })])).toContain("3 workspaces");
     expect(panel([project({ workspaces: 0 })])).toContain("empty");
+  });
+});
+
+/**
+ * One control, reached two ways, and the contract names it twice.
+ *
+ * The shelf and a workspace's own menu ask the same question. Building two of
+ * it is the second copy that drifts; naming one of them twice costs a prop.
+ */
+describe("the same panel, from a workspace's own menu", () => {
+  it("answers to the picker's names", () => {
+    const html = panel([project()], null, "project-picker");
+    expect(html).toContain('data-testid="project-picker"');
+    expect(html).toContain('data-testid="project-picker-scope"');
+    expect(html).toContain('data-testid="project-picker-p_acme"');
+    expect(html).toContain('data-testid="project-picker-new"');
+    expect(panel([], null, "project-picker")).toContain('data-testid="project-picker-none"');
+  });
+
+  /**
+   * **And offers no `Not in a project` row.** Taking a workspace out is its
+   * own entry in the menu this opens from; a second way to do it on the card
+   * is a card that disagrees with itself. The shelf does offer it, because a
+   * workspace being started has to be able to go nowhere.
+   */
+  it("leaves taking it out to the menu that opened it", () => {
+    expect(panel([project()], null, "project-picker")).not.toContain(COPY.chip.unset);
+    expect(panel([project()])).toContain(COPY.chip.unset);
   });
 });
 
