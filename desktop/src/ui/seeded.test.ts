@@ -78,18 +78,50 @@ describe("the branch, shown before it is cut", () => {
     );
   });
 
-  test("no key is the behaviour it has always had — the first line, slugged", () => {
-    expect(branchFor("auth refactor")).toBe("agent/auth-refactor");
-    /* The whole line, capped at 48 characters — not a few words. Shortening
-       every branch in the build was not what was asked for. What did change
-       is the cap's own cut: it was a bare `slice` and ended `…-free-pla`. */
-    expect(branchFor("Quota meter goes amber too early on the free plan")).toBe(
-      "agent/quota-meter-goes-amber-too-early-on-the-free",
+  /**
+   * The same list of cases as `a_slug_is_the_rule_the_composer_draws` in
+   * `crates/ft-core/src/session.rs`. If either rule changes, one of the two
+   * fails, which is the point: the composer previews a branch and the server
+   * derives one, and they have to be the same name.
+   *
+   * **This list used to assert the opposite.** Without a key the branch was
+   * the whole first line, slugged and cut at 48 — and the first line of a
+   * composer is a sentence, so `agent/quota-meter-goes-amber-too-early-on-the
+   * -free` was the *expected* value here. The server has derived a short name
+   * from a filler list since before the composer existed and never got to,
+   * because the composer sends an explicit branch.
+   */
+  test("no key is the server's rule, filler dropped and cut to a name", () => {
+    expect(branchFor("okay so there is a team that is working security design")).toBe(
+      "agent/okay-team-working-security",
     );
+    expect(branchFor("Quota meter goes amber too early on the free plan")).toBe(
+      "agent/quota-meter-goes-amber-early",
+    );
+    expect(branchFor("Reconcile the webhook retries against the ledger-sync mirror")).toBe(
+      "agent/reconcile-webhook-retries",
+    );
+    expect(branchFor("Fix retry handling for the Stripe webhooks!")).toBe("agent/fix-retry-handling-stripe");
+    /* Already short enough: nothing to drop and nothing to cut. */
+    expect(branchFor("auth refactor")).toBe("agent/auth-refactor");
+    /* A name that fits keeps its last word however short it is — the cut is
+       what drops one, and there was no cut here. */
+    expect(branchFor("Add a retry to the queue job")).toBe("agent/add-retry-queue-job");
+    /* Negation is not filler. */
+    expect(branchFor("The webhook does not retry")).toBe("agent/webhook-not-retry");
+  });
+
+  test("the cut is still between words with no key either", () => {
+    const b = branchFor("regenerate the authorization middleware configuration fixtures");
+    expect(b).toBe("agent/regenerate-authorization");
+    expect(b.endsWith("-")).toBe(false);
+    expect(b.length - "agent/".length).toBeLessThanOrEqual(32);
   });
 
   test("a title that slugs to nothing still names something", () => {
     expect(branchFor("···")).toBe("agent/work");
+    expect(branchFor("")).toBe("agent/work");
+    expect(branchFor("the a an of")).toBe("agent/work");
     expect(branchFor("···", "NW-1")).toBe("agent/nw-1");
   });
 

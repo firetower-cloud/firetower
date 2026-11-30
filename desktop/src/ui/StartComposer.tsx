@@ -226,25 +226,72 @@ const fewWords = (s: string, within = 24) => {
 };
 
 /**
+ * The words a derived name is never built out of.
+ *
+ * Articles, prepositions, conjunctions, the copula and its auxiliaries,
+ * pronouns and the intensifiers that pad spoken English. What is left is the
+ * nouns and the verbs, which is the part that says what the work is.
+ *
+ * **Not negations.** `no` and `not` are short and look like filler and are
+ * nothing of the kind: dropping them from *do not retry the webhook* leaves a
+ * name that says the opposite of the work.
+ *
+ * **Not phrasal particles** either — `out`, `up`, `down`, `over`, `into`.
+ * *Roll out the meter* is not *roll the meter*, and a list that cannot tell a
+ * preposition from a particle should keep both.
+ */
+const SKIP = new Set(
+  ("a about am an and any are as at be because been being but by can could did do does for from" +
+    " had has have he her hers him his how i if in is it its just may me might mine must my of on" +
+    " or our ours really she should so some than that the their theirs them then there these they" +
+    " this those to too us very was we were what when where which while who why will with would" +
+    " you your yours").split(" "),
+);
+
+/**
+ * How many significant words a derived name is worth, and how long in
+ * characters whatever those words came to.
+ *
+ * Both are `ft_core::slugify`'s, which is the rule this has to match. A word
+ * count is not a length: five long compound words make a name nobody reads at
+ * a glance, so the count is the ceiling and the width is the cap.
+ */
+const WORDS = 5;
+const WIDTH = 32;
+
+/** Filler dropped, the first few of what is left. */
+const significant = (s: string) =>
+  slug(s)
+    .split("-")
+    .filter((w) => w && !SKIP.has(w))
+    .slice(0, WORDS)
+    .join("-");
+
+/**
  * The branch a workspace will be cut on — shown in the composer's footer
  * before you commit to it, rather than discovered afterwards.
  *
  * **With a task key, the key leads**: `agent/nw-4120-quota-meter-goes-amber`.
  * It is stable, short, greppable and survives the title being edited; a few
  * words of the title follow because a branch list of bare keys tells you
- * nothing about what any of them was.
+ * nothing about what any of them was. That shape is untouched by the rule
+ * below: the key already says what the work is, so the words after it are
+ * there to recognise rather than to name.
  *
- * Without one, this is what it has always been — the first line, slugged.
- * A task with a URL and no key falls back to exactly that.
+ * **Must agree with `ft_core::slugify`.** Without a key this used to be the
+ * whole first line, slugged and cut at 48 — and the first line of a composer
+ * is a sentence, so the branch was one too:
+ * `agent/okay-so-there-is-a-team-that-is-working-security-design`. The server
+ * has derived a name properly since before the composer existed, and never got
+ * to: the composer sends an explicit branch, and
+ * `crates/ft-server/src/api/sessions.rs` only derives one when nobody sent it.
+ * So the rule is the server's rule, here as well as there, pinned by the same
+ * list of cases on both sides — `seeded.test.ts` and
+ * `a_slug_is_the_rule_the_composer_draws`.
  */
 export function branchFor(first: string, taskKey?: string | null): string {
   const key = taskKey ? slug(taskKey) : "";
-  /* **The no-key branch keeps its length and gains the word boundary.**
-     `slug` caps at 48 with a bare `slice`, so a long title has always cut
-     mid-word — `…-on-the-free-pla`. That is the defect `fewWords` exists to
-     prevent, and it was live on every branch this build cuts. Same rule, one
-     function, and nothing gets shorter than it was. */
-  const stem = key ? [key, fewWords(first)].filter(Boolean).join("-") : fewWords(first, 48);
+  const stem = key ? [key, fewWords(first)].filter(Boolean).join("-") : fewWords(significant(first), WIDTH);
   return `agent/${stem || "work"}`;
 }
 
