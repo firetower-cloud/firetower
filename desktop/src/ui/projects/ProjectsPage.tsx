@@ -31,7 +31,6 @@ import {
 import { useMe } from "~/api/generated/auth/auth";
 import type { Project } from "~/api/generated/model";
 import { trouble, why } from "~/data";
-import { useDirectories } from "~/data";
 import { where } from "~/filing";
 import { useConfirm } from "~/ui/Confirm";
 import { RowMenu } from "~/ui/RowMenu";
@@ -43,7 +42,6 @@ export function ProjectsPage() {
   const cache = useQueryClient();
   const confirm = useConfirm();
   const me = useMe();
-  const directories = useDirectories();
   const projects = useListProjects();
   const remove = useDeleteProject();
   const create = useCreateProject();
@@ -133,7 +131,6 @@ export function ProjectsPage() {
              while they are typing it rather than after they press the button.
              The server is what enforces it and says the same sentence. */
           siblings={data}
-          directories={directories.data}
           me={me.data?.user}
           onSave={save}
           onClose={() => setEditing(undefined)}

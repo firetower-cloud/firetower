@@ -4214,7 +4214,7 @@ pub struct WorkspacePlace {
 const SESSION_FIELDS: &str = "\
     s.*, w.host_id, w.repo, w.branch, w.base, w.size, w.share, w.pull_request, \
     w.forgotten_at, w.cleaned_at, w.name, w.task_key, w.task_url, \
-    w.path::text AS path, \
+    w.path::text AS path, w.project_id, \
     (SELECT username FROM users WHERE users.id = s.user_id) AS owner_name";
 
 /// The session's own columns, plus whether the person asking may act in it.
@@ -4256,6 +4256,11 @@ fn session_from_row(r: sqlx::postgres::PgRow) -> Result<Session> {
         // that cannot say whose it is makes a shared directory unreadable.
         owner_name: r.get("owner_name"),
         path: ft_core::ResourcePath::from_stored(r.get::<String, _>("path")),
+        // Null for every workspace that is in no project, which is most of
+        // them. `try_get` so a read against a database the migration has not
+        // reached yet degrades to "no project" rather than failing to decode a
+        // session at all — the same care `team_id` takes below.
+        project_id: r.try_get::<Option<String>, _>("project_id").ok().flatten(),
         // Filled in by `with_checkouts`, which asks for the lot in one query.
         checkouts: Vec::new(),
         // On the workspace, and never absent: the migration that moved it here

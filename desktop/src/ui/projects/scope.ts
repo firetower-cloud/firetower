@@ -15,7 +15,7 @@
  * decides, and the defence here is that both sides say the same sentence, so a
  * race is answered with the sentence somebody was already reading.
  */
-import type { Directory, Project } from "~/api/generated/model";
+import type { Project } from "~/api/generated/model";
 import { rootOf } from "~/filing";
 
 /** `u/kevin/acme` → `u/kevin`. The first two labels and nothing else. */
@@ -43,21 +43,4 @@ export function duplicateIn(
       permissionRoot(p.path) === root &&
       p.name.trim().toLowerCase() === typed,
   );
-}
-
-/**
- * Whose space a root is, in the word a refusal puts in front of "already".
- *
- * `undefined` is your own, which the sentence says as "You". A directory is
- * called what it is called rather than what its slug spells — `d/backend` is
- * `Backend` to everybody reading the screen.
- */
-export function whoseRoot(
-  root: string,
-  directories: Directory[],
-  me: { slug: string } | null | undefined,
-): string | undefined {
-  const [kind, label] = root.split("/");
-  if (kind === "u") return label === me?.slug ? undefined : label;
-  return directories.find((d) => d.slug === label)?.name ?? label;
 }

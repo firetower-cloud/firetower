@@ -16,7 +16,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProjectsPage } from "~/ui/projects/ProjectsPage";
 import { ProjectForm } from "~/ui/projects/ProjectForm";
 import { COPY } from "~/ui/projects/copy";
-import { duplicateIn, permissionRoot, whoseRoot } from "~/ui/projects/scope";
+import { duplicateIn, permissionRoot } from "~/ui/projects/scope";
 import { ConfirmProvider } from "~/ui/Confirm";
 import { getListProjectsQueryKey } from "~/api/generated/projects/projects";
 import { getListDirectoriesQueryKey } from "~/api/generated/access/access";
@@ -78,7 +78,6 @@ function form(project: Project | null, siblings: Project[]) {
     <ProjectForm
       project={project}
       siblings={siblings}
-      directories={[backend]}
       me={ME.user}
       onSave={async () => {}}
       onClose={() => {}}
@@ -198,10 +197,6 @@ describe("the form", () => {
     expect(mine).toContain('data-testid="project-form-duplicate"');
     expect(mine).toContain("You already have a project called Acme.");
 
-    const directorys = form(project({ id: "p_new", name: "Acme", path: "d/backend/x" }), [
-      project({ path: "d/backend/acme" }),
-    ]);
-    expect(directorys).toContain("Backend already has a project called Acme.");
   });
 
   /** Editing a project does not collide with itself. */
@@ -233,12 +228,6 @@ describe("which names a name has to be unique among", () => {
     expect(duplicateIn([acme], "u/kevin", "   ")).toBe(false);
   });
 
-  it("calls a directory what it is called, never what its slug spells", () => {
-    expect(whoseRoot("u/kevin", [backend], ME.user)).toBeUndefined();
-    expect(whoseRoot("d/backend", [backend], ME.user)).toBe("Backend");
-    expect(whoseRoot("d/unknown", [backend], ME.user)).toBe("unknown");
-    expect(whoseRoot("u/ana", [backend], ME.user)).toBe("ana");
-  });
 });
 
 /**
@@ -269,9 +258,6 @@ describe("the words, as the prototype wrote them", () => {
     expect(COPY.form.save).toBe("Save");
     expect(COPY.form.cancel).toBe("Cancel");
     expect(COPY.form.duplicate("Acme")).toBe("You already have a project called Acme.");
-    expect(COPY.form.duplicate("Acme", "Backend")).toBe(
-      "Backend already has a project called Acme.",
-    );
 
     expect(COPY.menu.edit).toBe("Edit project…");
     expect(COPY.menu.delete).toBe("Delete project");

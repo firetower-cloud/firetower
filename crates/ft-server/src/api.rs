@@ -975,6 +975,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(sessions::session_persona))
         .routes(routes!(sessions::rename_session))
         .routes(routes!(sessions::set_share))
+        .routes(routes!(sessions::set_project))
         .routes(routes!(sessions::push_session))
         .routes(routes!(sessions::commit_session))
         .routes(routes!(sessions::describe_session))

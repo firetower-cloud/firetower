@@ -30,7 +30,7 @@ use axum::{
 ///
 /// The sentences come from `projects.rs` and are what the form puts under the
 /// field, so they are written there, together, rather than assembled here.
-fn wrote(e: anyhow::Error) -> ApiError {
+pub(super) fn wrote(e: anyhow::Error) -> ApiError {
     match e.downcast::<Refused>() {
         Ok(no) => ApiError::new(ErrorCode::InvalidRequest, no.to_string()),
         Err(e) => e.into(),
@@ -157,6 +157,7 @@ pub(super) async fn delete_project(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::sessions;
     use crate::projects::NewProject;
     use std::sync::Arc;
 
@@ -356,5 +357,160 @@ mod tests {
             .unwrap_err();
         assert_eq!(refusal.code.status(), StatusCode::BAD_REQUEST);
         assert_eq!(refusal.message, "You already have a project called ACME.");
+    }
+
+    /// A workspace with a session on it, made the way the product makes one.
+    async fn a_workspace(state: &AppState, owner: &str, name: &str) -> (String, String) {
+        let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+        let slug: String = sqlx::query_scalar("SELECT slug FROM principals WHERE id = $1")
+            .bind(owner)
+            .fetch_one(state.db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO hosts (id, org_id, name, state, compute, path, created_by) \
+             VALUES ('h_p', $1, 'mac', 'Online', '{}'::jsonb, $2::ltree, $3) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(org.as_str())
+        .bind(format!("u.{slug}"))
+        .bind(owner)
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+        let session = ft_core::SessionId::new();
+        state
+            .db
+            .insert_session(
+                &session,
+                &ft_core::HostId::from_stored("h_p"),
+                owner,
+                None,
+                name,
+                "do a thing",
+                None,
+                None,
+                "ClaudeCode",
+                ft_core::WorkspaceSize::Medium,
+                ft_core::Share::Equal,
+                &[],
+                Some(name),
+            )
+            .await
+            .unwrap();
+        let workspace: String =
+            sqlx::query_scalar("SELECT workspace_id FROM sessions WHERE id = $1")
+                .bind(session.as_str())
+                .fetch_one(state.db.pool())
+                .await
+                .unwrap();
+        (session.as_str().to_string(), workspace)
+    }
+
+    /// Through the endpoint: in, read back on the session, and out again.
+    #[tokio::test]
+    async fn a_workspace_is_put_in_a_project_and_taken_out_through_the_session() {
+        let (state, me) = fixture().await;
+        let who = me.user.as_ref().unwrap().id.as_str().to_string();
+        let (session, _) = a_workspace(&state, &who, "ledger rounding").await;
+        let (_, Json(project)) = create_project(
+            State(state.clone()),
+            Extension(me.clone()),
+            Json(asked_for("Acme")),
+        )
+        .await
+        .unwrap();
+
+        let before = state
+            .db
+            .session_of(&who, &ft_core::SessionId::from_stored(session.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.project_id, None);
+
+        let Json(now) = sessions::set_project(
+            State(state.clone()),
+            Extension(me.clone()),
+            Path(session.clone()),
+            Json(sessions::SetProject {
+                project_id: Some(project.id.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(now.project_id.as_deref(), Some(project.id.as_str()));
+        // The path is the thing that must not have moved.
+        assert_eq!(now.path, before.path);
+
+        // The project now says it holds one.
+        let Json(listed) = list_projects(State(state.clone()), Extension(me.clone()))
+            .await
+            .unwrap();
+        assert_eq!(listed[0].workspaces, 1);
+
+        let Json(out) = sessions::set_project(
+            State(state.clone()),
+            Extension(me.clone()),
+            Path(session),
+            Json(sessions::SetProject { project_id: None }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.project_id, None);
+        assert_eq!(out.path, before.path);
+    }
+
+    /// Somebody else's project is absent, not refused — the same rule every
+    /// read here follows.
+    #[tokio::test]
+    async fn a_project_somebody_cannot_see_is_a_404_when_they_try_to_file_into_it() {
+        let (state, me) = fixture().await;
+        let bo = colleague(&state, "bo").await;
+        let who = me.user.as_ref().unwrap().id.as_str().to_string();
+        let (session, _) = a_workspace(&state, &who, "ledger rounding").await;
+
+        // Bo's own project, which I hold nothing on.
+        let (_, Json(theirs)) = create_project(
+            State(state.clone()),
+            Extension(bo.clone()),
+            Json(asked_for("Theirs")),
+        )
+        .await
+        .unwrap();
+
+        let refusal = sessions::set_project(
+            State(state.clone()),
+            Extension(me.clone()),
+            Path(session.clone()),
+            Json(sessions::SetProject {
+                project_id: Some(theirs.id),
+            }),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(refusal.code.status(), StatusCode::NOT_FOUND);
+
+        // And my workspace is just as absent to them.
+        let (_, Json(mine)) = create_project(
+            State(state.clone()),
+            Extension(me.clone()),
+            Json(asked_for("Mine")),
+        )
+        .await
+        .unwrap();
+        let refusal = sessions::set_project(
+            State(state.clone()),
+            Extension(bo),
+            Path(session),
+            Json(sessions::SetProject {
+                project_id: Some(mine.id),
+            }),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(refusal.code.status(), StatusCode::NOT_FOUND);
     }
 }

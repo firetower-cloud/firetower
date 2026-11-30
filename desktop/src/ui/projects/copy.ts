@@ -40,13 +40,17 @@ export const COPY = {
      *
      * Scoped, because the rule is: names are unique within a permission root
      * rather than across the organisation, so "that name is taken" would
-     * describe a rule nobody can see the edge of. `whose` is the directory's
-     * name, or absent for your own space.
+     * describe a rule nobody can see the edge of.
+     *
+     * **One sentence, because v1 has one root a project can be in.** A project
+     * is born in its creator's own space and there is nothing that moves one,
+     * so every project a person can reach is theirs. The prototype draws a
+     * second form naming a directory — `Backend already has a project called
+     * Acme.` — and it is not here: it cannot be reached, and a string that
+     * ships without a way to see it is one nobody can check. It comes back
+     * with the thing that makes it true.
      */
-    duplicate: (name: string, whose?: string) =>
-      whose
-        ? `${whose} already has a project called ${name}.`
-        : `You already have a project called ${name}.`,
+    duplicate: (name: string) => `You already have a project called ${name}.`,
   },
 
   menu: {

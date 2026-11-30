@@ -333,23 +333,38 @@ export function seeded(seed?: Seed): string {
 }
 
 export function StartComposer({
-  mid,
+  placement = "dock",
   above,
   bare,
   children,
 }: {
   /**
-   * The composer sits **in the middle of the page** rather than docked to its
-   * foot — the home's arrangement, where a greeting is above it and what is
-   * waiting is below. Same composer either way; only the frame moves.
+   * Where this is drawn. **The composer is the same one in all three; only
+   * the frame around it moves.** Nothing here changes the shelf, the bar, the
+   * payload or `NewSession`.
+   *
+   * `dock` — at the foot of the page, with the page above it as `children`.
+   *
+   * `mid` — the home's arrangement: `.home > .hcol > .air + .mid`, a greeting
+   * above and what is waiting below. This owns the column and the scroller,
+   * which is why it takes the page's content as `children`.
+   *
+   * `inline` — **only `.mid`**, leaving the column, the heading and whatever
+   * is under it to the caller. The project page is a head and one named
+   * section with a composer between them, so it cannot hand its whole body to
+   * this; it draws its own column and drops the composer into it. `children`
+   * is not rendered here, because there is no column of this one's to put it
+   * in.
    */
-  mid?: boolean;
-  /** What goes above it. On the home, the greeting. */
+  placement?: "dock" | "mid" | "inline";
+  /** What goes above it. On the home, the greeting. Only `mid` draws it. */
   above?: React.ReactNode;
   /** Nothing waiting and nothing published: first run, centred. */
   bare?: boolean;
   children: React.ReactNode;
 }) {
+  const mid = placement === "mid";
+  const inline = placement === "inline";
   /* **Read without taking, and dropped when this goes away.** The read is
      idempotent because it happens twice for one press — `StrictMode`
      double-invokes the factory — and because a remount between the navigation
@@ -887,12 +902,24 @@ export function StartComposer({
     /* The surface is this wrapper rather than the scroller inside it: the
        overlay is positioned against it, and an overlay inside a scroller
        slides off the top as soon as the page is scrolled. */
-    <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden" {...surface}>
+    <div
+      /* **Inline does not take the height.** The other two own the page and
+         stretch to it; inline is one block in somebody else's column, and a
+         `flex-1` there would push the section under it off the bottom. The
+         drop surface stays either way — a file dropped on the project page's
+         composer is the same gesture as one dropped on the home's. */
+      className={
+        inline
+          ? "relative min-w-0"
+          : "relative flex min-w-0 flex-1 flex-col overflow-hidden"
+      }
+      {...surface}
+    >
       {over && <Dropping />}
-      {!mid && children}
+      {placement === "dock" && children}
 
-      <div className={mid ? "home" : "dock"}>
-        <div className={mid ? "hcol" : "wrap"} data-bare={mid && bare ? "true" : undefined}>
+      <Frame on={!inline} className={mid ? "home" : "dock"}>
+        <Frame on={!inline} className={mid ? "hcol" : "wrap"} bare={mid && bare}>
           {/* **What the page says, when you arrived carrying something.** The
               greeting is stateless by design, and arriving from a task makes
               the loudest thing on the screen contradict the arrival. It names
@@ -914,7 +941,7 @@ export function StartComposer({
               )}
             </div>
           )}
-          <div className={mid ? "mid" : "contents"}>
+          <div className={placement === "dock" ? "contents" : "mid"}>
           {/* What was not taken — too big, too many, a folder — in the words
               the conversation's composer uses for the same refusals. */}
           {refused && (
@@ -1260,8 +1287,8 @@ export function StartComposer({
           </div>
           {/* The sections the home puts under the composer. */}
           {mid && children}
-        </div>
-      </div>
+        </Frame>
+      </Frame>
 
       {/* ---------- the pill menus ---------- */}
       {open?.which === "profile" && (
@@ -1543,6 +1570,34 @@ function Pill({
  * its own test: the rule is one line and silently wrong if the fold or the
  * trim goes missing.
  */
+/**
+ * One of the frame's two columns, or nothing at all.
+ *
+ * `inline` renders only the composer itself, so both wrappers go. A component
+ * rather than a conditional in the tree because the alternative is drawing the
+ * composer twice — and the one thing this placement must not do is become a
+ * second copy of the composer that drifts from the first.
+ */
+function Frame({
+  on,
+  className,
+  bare,
+  children,
+}: {
+  on: boolean;
+  className: string;
+  /** Nothing waiting and nothing published: first run, centred. */
+  bare?: boolean;
+  children: React.ReactNode;
+}) {
+  if (!on) return <>{children}</>;
+  return (
+    <div className={className} data-bare={bare ? "true" : undefined}>
+      {children}
+    </div>
+  );
+}
+
 export function matching<T extends { slug: string }>(repos: T[], q: string): T[] {
   const query = q.trim().toLowerCase();
   return query ? repos.filter((r) => r.slug.toLowerCase().includes(query)) : repos;

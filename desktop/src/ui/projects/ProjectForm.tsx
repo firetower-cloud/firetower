@@ -6,21 +6,19 @@
  * two columns: a later Context lands as a third field under Description.
  *
  * **The duplicate-name state is live and scoped.** Names are unique within a
- * permission root, so the sentence names the root rather than saying "taken":
- * *You already have a project called Acme* where it would be yours, *Backend
- * already has a project called Acme* where it would be the directory's. It is
- * worked out from the list this screen already has in hand, so somebody reads
- * it while typing instead of after pressing the button — and the server
- * enforces the same rule and says the same sentence, so a race says the right
- * thing too rather than something new.
+ * permission root, so the sentence says whose rather than saying "taken": *You
+ * already have a project called Acme*. It is worked out from the list this
+ * screen already has in hand, so somebody reads it while typing instead of
+ * after pressing the button, and the server enforces the same rule and says
+ * the same sentence — so a race is answered with what they were reading.
  */
 import { useState } from "react";
 import { X } from "lucide-react";
 import { IconButton } from "~/components/ui";
-import type { Directory, Project } from "~/api/generated/model";
+import type { Project } from "~/api/generated/model";
 import { why } from "~/data";
 import { COPY } from "~/ui/projects/copy";
-import { duplicateIn, permissionRoot, whoseRoot } from "~/ui/projects/scope";
+import { duplicateIn, permissionRoot } from "~/ui/projects/scope";
 
 /** What the form sends. The same shape for both verbs. */
 export type Draft = { name: string; description?: string };
@@ -28,7 +26,6 @@ export type Draft = { name: string; description?: string };
 export function ProjectForm({
   project,
   siblings,
-  directories,
   me,
   onSave,
   onClose,
@@ -37,7 +34,6 @@ export function ProjectForm({
   project: Project | null;
   /** Every project this person can see, for the duplicate check. */
   siblings: Project[];
-  directories: Directory[];
   me: { slug: string } | null | undefined;
   onSave: (draft: Draft) => Promise<void>;
   onClose: () => void;
@@ -100,7 +96,7 @@ export function ProjectForm({
             </div>
             {duplicate && (
               <p className="bad" data-testid="project-form-duplicate">
-                {COPY.form.duplicate(name.trim(), whoseRoot(root, directories, me))}
+                {COPY.form.duplicate(name.trim())}
               </p>
             )}
           </div>
