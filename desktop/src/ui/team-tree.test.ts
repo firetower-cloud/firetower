@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { Session } from "~/api/generated/model";
-import { CAP, teamUnder, working } from "./team-tree";
+import { CAP, familyOf, teamUnder, working } from "./team-tree";
 
 /* `HandedBack` by default: a child that did its turn and is waiting, which is
    where an agent that finished its work actually rests. It used to be `Ended`
@@ -219,6 +219,61 @@ describe("the team under a manager", () => {
     expect(teamUnder(sessions, "lead")).toEqual([]);
   });
 
+  it("counts a removed child as family even though it draws no row", () => {
+    /* **The two questions, which stopped having the same answer.** The roster
+       is who to draw. The family is whose work belongs to this piece of work,
+       and a manager removes a child *because* it finished — so what it made is
+       the point of its having existed.
+
+       `Workbench` filtered the Overview's artifacts by the roster, and the
+       first pass of this fix made that lose the artifact at the moment of
+       tidying up: a child publishes, the manager removes it, the card goes.
+       The filter is replayed here as `Workbench.tsx` writes it. */
+    const sessions = [
+      at({ id: "lead", name: "Lead" }),
+      at({ id: "removed", name: "Removed", parentId: "lead", status: "Ended" }),
+      at({ id: "live", name: "Live", parentId: "lead", status: "Working" }),
+      at({ id: "deep", name: "Deep", parentId: "removed", status: "Ended" }),
+      at({ id: "stranger", name: "Stranger", status: "Working" }),
+    ];
+
+    // Drawn: the one that is still there, and nothing under the one that went.
+    expect(teamUnder(sessions, "lead").map((m) => m.session.id)).toEqual(["live"]);
+
+    // Family: the manager and everyone it ever started, however deep. The
+    // very set `Workbench` holds, so the filter below is the real one.
+    const family = familyOf(sessions, "lead");
+    expect([...family].sort()).toEqual(["deep", "lead", "live", "removed"]);
+
+    const artifacts = [
+      { id: "a_1", fromSessionId: "removed" },
+      { id: "a_2", fromSessionId: "live" },
+      { id: "a_3", fromSessionId: "deep" },
+      { id: "a_4", fromSessionId: "stranger" },
+      { id: "a_5", fromSessionId: null },
+    ];
+    const mine = artifacts.filter((a) => a.fromSessionId && family.has(a.fromSessionId));
+    expect(mine.map((a) => a.id)).toEqual(["a_1", "a_2", "a_3"]);
+  });
+
+  it("walks the family to the bottom, from whichever member is asking", () => {
+    // The same reach `teamUnder` has, since it is the same tree.
+    expect([...familyOf(run(), "lead")].sort()).toEqual([
+      "deeper",
+      "designer",
+      "eng",
+      "ios",
+      "lead",
+      "qa",
+      "rev",
+      "sec",
+    ]);
+    expect([...familyOf(run(), "sec")].sort()).toEqual(["deeper", "rev", "sec"]);
+    // A manager with nobody under it is still its own family of one, which is
+    // what keeps a solo workspace's own artifacts on its Overview.
+    expect([...familyOf(run(), "designer")]).toEqual(["designer"]);
+  });
+
   it("cannot loop on a parent that points back into the tree", () => {
     // Not reachable — a parent is set once, at spawn, to something that
     // already exists — but a render loop is a frozen window.
@@ -229,5 +284,6 @@ describe("the team under a manager", () => {
     ];
     (sessions[1] as { parentId: string }).parentId = "b";
     expect(() => teamUnder(sessions, "lead")).not.toThrow();
+    expect(() => familyOf(sessions, "lead")).not.toThrow();
   });
 });

@@ -102,6 +102,17 @@ export type Member = {
   under: string | null;
 };
 
+/** Everything one agent started, under the id that started it. */
+function byTheirManager(sessions: Session[]): Map<string, Session[]> {
+  const byParent = new Map<string, Session[]>();
+  for (const s of sessions) {
+    if (!s.parentId) continue;
+    const group = byParent.get(s.parentId);
+    group ? group.push(s) : byParent.set(s.parentId, [s]);
+  }
+  return byParent;
+}
+
 /**
  * Every agent still on the team under `managerId`, in tree order, each with
  * its depth. The ones that were torn down are not on it — see {@link tornDown}
@@ -113,12 +124,7 @@ export type Member = {
  * frozen window rather than a wrong number.
  */
 export function teamUnder(sessions: Session[], managerId: string): Member[] {
-  const byParent = new Map<string, Session[]>();
-  for (const s of sessions) {
-    if (!s.parentId) continue;
-    const group = byParent.get(s.parentId);
-    group ? group.push(s) : byParent.set(s.parentId, [s]);
-  }
+  const byParent = byTheirManager(sessions);
   for (const group of byParent.values()) {
     group.sort(
       (a, b) => (RANK[a.status] ?? 9) - (RANK[b.status] ?? 9) || a.name.localeCompare(b.name),
@@ -146,6 +152,40 @@ export function teamUnder(sessions: Session[], managerId: string): Member[] {
   };
   walk(managerId, 1, null);
   return out;
+}
+
+/**
+ * The manager and everyone it ever started, torn-down agents included.
+ *
+ * **A different question from {@link teamUnder}, and the two stopped having
+ * the same answer the moment a removed agent came off the roster.** That one
+ * is *who to draw*. This one is *whose work belongs to this piece of work* —
+ * and a removed child's does. A manager removes a child **because** it
+ * finished, so the artifact it left is the point of its having existed;
+ * `artifacts.from_session_id` is copied provenance with no foreign key for
+ * exactly that reason, so the thing outlives the conversation on purpose.
+ * Scoping the Overview's artifacts by the roster lost the deliverable at the
+ * moment of tidying up, which is a worse bug than the dead rows.
+ *
+ * Manager included, rather than the descendants for a caller to add the head
+ * back to, so what this is tested on is what `Workbench` holds. No order, no
+ * depth and no names: the sort that makes a roster readable is work a set has
+ * no use for.
+ */
+export function familyOf(sessions: Session[], managerId: string): Set<string> {
+  const byParent = byTheirManager(sessions);
+  /* Seeded with the manager, which makes it the loop guard as well — the one
+     `teamUnder` keeps as `seen`, for the same reason it gives. */
+  const found = new Set<string>([managerId]);
+  const walk = (parentId: string) => {
+    for (const s of byParent.get(parentId) ?? []) {
+      if (found.has(s.id)) continue;
+      found.add(s.id);
+      walk(s.id);
+    }
+  };
+  walk(managerId);
+  return found;
 }
 
 /** How many of them are doing something right now. */
