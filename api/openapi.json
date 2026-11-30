@@ -3205,6 +3205,215 @@
         }
       }
     },
+    "/api/v1/projects": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Every project this person can see.",
+        "operationId": "list_projects",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Project"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "A new project, in the asker's own space.",
+        "operationId": "create_project",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{id}": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "one_project",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Remove a project. Its workspaces are released, not deleted.",
+        "description": "No emptiness check, and that is the deliberate difference from a directory:\n`workspaces.project_id` is `on delete set null`, so the database releases\nthem itself and no code path can forget to. See the migration's preamble.",
+        "operationId": "delete_project",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Rename a project, or change what it says it is.",
+        "description": "**The path does not follow the name.** `…/q4_launch` is what the project is\nfound at and it outlives every rename, exactly as a directory's slug does.",
+        "operationId": "change_project",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/provider-kinds": {
       "get": {
         "tags": [
@@ -15320,6 +15529,24 @@
           }
         }
       },
+      "NewProject": {
+        "type": "object",
+        "description": "A project somebody is making. Name, and a description if they wrote one.\n\n**No location.** A project is born in its creator's own space; there is no\ncontrol for picking one somewhere else and no field here to carry one.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "NewProvider": {
         "type": "object",
         "description": "A git host to add.",
@@ -17091,6 +17318,72 @@
           "text": {
             "type": "string",
             "description": "The file."
+          }
+        }
+      },
+      "Project": {
+        "type": "object",
+        "description": "A project, as the list reads it.",
+        "required": [
+          "id",
+          "path",
+          "name",
+          "workspaces",
+          "mayWrite",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "mayWrite": {
+            "type": "boolean",
+            "description": "Whether the person asking may rename, describe or delete it."
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Slashes on the wire, dots in the database — `ft_core::ResourcePath` is\nthe only place either spelling is written by hand."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "workspaces": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many workspaces are in it. Mirrors the counts the directories read\nmodel returns, and is what lets the list say \"7 workspaces\" without a\nsecond request. Zero is an ordinary answer: an empty project is one you\nmade before you filled it."
+          }
+        }
+      },
+      "ProjectEdit": {
+        "type": "object",
+        "description": "What an edit may change: the two things a person wrote.\n\n**Not the path.** Renaming a project changes what people read and must never\nrewrite the label in the path, for the same reason renaming a directory does\nnot: a path is an identity, and rewriting one moves everything that found it\nthere. `ft_core::slug` runs once, at creation.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
           }
         }
       },

@@ -137,9 +137,9 @@ export function Rows<T>({
  * shape both candidates share is this one. A title there would be naming a
  * pane nobody has established is theirs.
  */
-export function Settling() {
+export function Settling({ testId }: { testId?: string } = {}) {
   return (
-    <div className="lrows mt-5">
+    <div className="lrows mt-5" data-testid={testId}>
       {[70, 45, 60, 38, 55].map((w, i) => (
         <div key={i} className="r">
           <span className="settling h-6 w-6 !rounded-full" />
@@ -170,6 +170,8 @@ export function Section({
   error,
   onRetry,
   settling,
+  testId,
+  settlingTestId,
   children,
 }: {
   title: string;
@@ -191,10 +193,14 @@ export function Section({
   onRetry?: () => void;
   /** Nothing has arrived yet. The body is five rows the shape of the rows. */
   settling?: boolean;
+  /** The name a contract knows this page by. See `Blank`. */
+  testId?: string;
+  /** The name a contract knows the settling body by, where it has one. */
+  settlingTestId?: string;
   children: React.ReactNode;
 }) {
   return (
-    <div className="pg">
+    <div className="pg" data-testid={testId}>
       {/* **Above the head, and outside everything `trouble` swaps.** Settings
           has no rail icon to leave a pane by, so the one way between the panes
           it owns is in here — and a pane that cannot be read is the pane you
@@ -209,7 +215,7 @@ export function Section({
         {action && <div className="acts">{action}</div>}
       </div>
       {settling ? (
-        <Settling />
+        <Settling testId={settlingTestId} />
       ) : bad ? (
         <Trouble kind={bad} error={error} onRetry={onRetry} />
       ) : (
@@ -279,11 +285,14 @@ export function Group({
   count,
   note,
   empty,
+  testId,
   children,
 }: {
   title?: string;
   count?: number;
   note?: string;
+  /** The name a contract knows this run of rows by. See `Blank`. */
+  testId?: string;
   /**
    * What the section says instead of rows: a `Note`, never a `Blank`.
    *
@@ -305,7 +314,11 @@ export function Group({
         </h2>
       )}
       {note && <p className="note">{note}</p>}
-      {empty ?? <div className="lrows">{children}</div>}
+      {empty ?? (
+        <div className="lrows" data-testid={testId}>
+          {children}
+        </div>
+      )}
     </section>
   );
 }

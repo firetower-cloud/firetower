@@ -37,6 +37,7 @@ export function IconButton({
   round,
   disabled,
   glyph,
+  testId,
   className = "",
 }: {
   /** The icon. Omit it and pass `glyph` for the one control that is a shape. */
@@ -60,6 +61,8 @@ export function IconButton({
   round?: boolean;
   disabled?: boolean;
   glyph?: React.ReactNode;
+  /** The name a contract knows this control by. See `config/bits.tsx`'s `Blank`. */
+  testId?: string;
   className?: string;
 }) {
   return (
@@ -69,6 +72,7 @@ export function IconButton({
       disabled={disabled}
       aria-label={label}
       title={hint ?? label}
+      data-testid={testId}
       className={`gbtn ${round ? "rounded-full" : ""} disabled:cursor-not-allowed ${SIZE[size]} ${VARIANT[variant]} ${className}`}
     >
       {of ? <Icon of={of} size={16} /> : glyph}

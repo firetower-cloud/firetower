@@ -93,6 +93,11 @@ id_type!(
     "Identifies a directory — the things a grant is held over."
 );
 id_type!(
+    ProjectId,
+    "p",
+    "Identifies a project — what a workspace belongs with, as against who can reach it."
+);
+id_type!(
     SkillId,
     "sk",
     "Identifies a skill — a folder of instructions an agent loads when it needs one."

@@ -13,6 +13,7 @@ export * from './library/library';
 export * from './marketplaces/marketplaces';
 export * from './meta/meta';
 export * from './organization/organization';
+export * from './projects/projects';
 export * from './providers/providers';
 export * from './repos/repos';
 export * from './roles/roles';
