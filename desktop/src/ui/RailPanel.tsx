@@ -17,7 +17,7 @@
  * matters enough to be in a row has to earn the space against the name, and
  * otherwise belongs in the thing the row opens.
  */
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
 import {
   Blocks,
   ChartNoAxesColumn,
@@ -46,6 +46,10 @@ import {
 } from "lucide-react";
 import { Icon } from "~/components/ui";
 import { BeatMark } from "~/components/BeatMark";
+import { useListProjects } from "~/api/generated/projects/projects";
+import { Pop } from "~/ui/Pop";
+import { ProjectPanel } from "~/ui/projects/ProjectChip";
+import { COPY } from "~/ui/projects/copy";
 import { useListArtifacts } from "~/api/generated/artifacts/artifacts";
 import { useAllRuns, useListSchedules } from "~/api/generated/schedules/schedules";
 import type { Schedule } from "~/api/generated/model";
@@ -64,7 +68,11 @@ import { ContextMenu, useMenu } from "~/ui/ContextMenu";
 import { usePrompt } from "~/ui/Confirm";
 import { useEndWorkspace } from "~/ui/end";
 import { useQueryClient } from "@tanstack/react-query";
-import { getListSessionsQueryKey, renameSession } from "~/api/generated/sessions/sessions";
+import {
+  getListSessionsQueryKey,
+  renameSession,
+  setProject,
+} from "~/api/generated/sessions/sessions";
 
 /**
  * Whether the panel is pinned open, and the one control that changes it.
@@ -425,6 +433,19 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
   const prompt = usePrompt();
   const endWorkspace = useEndWorkspace();
   const cache = useQueryClient();
+  /* **Which project this belongs with, and the panel that changes it.** The
+     panel opens from the row rather than at the pointer: a card that appears
+     under the cursor leaves nothing on screen saying which workspace it is
+     about. `RowMenu` makes the same argument about `ContextMenu`. */
+  const row = useRef<HTMLButtonElement>(null);
+  const [picking, setPicking] = useState(false);
+  const projects = useListProjects().data ?? [];
+  const inProject = projects.find((p) => place.runs.some((r) => r.projectId === p.id)) ?? null;
+
+  const file = async (project: string | null) => {
+    await setProject(place.runs[0].id, { projectId: project });
+    await cache.invalidateQueries({ queryKey: getListSessionsQueryKey() });
+  };
 
   /* **`mayWrite`, not `maySpeak`.** `Chat.tsx` separates them: `mayWrite` is
      *the place* — may I work in this workspace at all — and `maySpeak` is
@@ -461,6 +482,31 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
           { label: "Open", onPick: () => navigate(`/sessions/${place.id}`) },
           { label: "Rename…", onPick: () => void rename() },
           "-",
+          /* **What it belongs with, in its own band.** There is no directory
+             entry here and there never was: who can reach a workspace is the
+             location chip's question, and it is asked on the toolbar, in
+             mono, on the right. These two are a different question. */
+          inProject
+            ? {
+                label: COPY.workspace.move,
+                testId: "ws-menu-move-project",
+                onPick: () => setPicking(true),
+              }
+            : {
+                label: COPY.workspace.add,
+                testId: "ws-menu-add-project",
+                onPick: () => setPicking(true),
+              },
+          ...(inProject
+            ? [
+                {
+                  label: COPY.workspace.takeOut(inProject.name),
+                  testId: "ws-menu-take-out",
+                  onPick: () => void file(null),
+                } as const,
+              ]
+            : []),
+          "-",
           /* No second question. `ui/end.ts` already confirms, and builds its
              body out of `sessionWork` — the uncommitted files, the unpushed
              commits, how many agents stop. Asking again here would be the
@@ -476,7 +522,24 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
         ]}
       />
     )}
+    {picking && row.current && (
+      <Pop anchor={row.current} onClose={() => setPicking(false)} width={288}>
+        <ProjectPanel
+          projects={projects}
+          chosen={inProject}
+          onPick={(p) => {
+            setPicking(false);
+            void file(p?.id ?? null);
+          }}
+          onNew={() => {
+            setPicking(false);
+            navigate("/projects");
+          }}
+        />
+      </Pop>
+    )}
     <button
+      ref={row}
       onClick={() => navigate(`/sessions/${place.id}`)}
       onContextMenu={mayAct ? (e) => menu.show(e, null) : undefined}
       aria-current={on}

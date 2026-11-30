@@ -44,3 +44,21 @@ export function duplicateIn(
       p.name.trim().toLowerCase() === typed,
   );
 }
+
+/**
+ * Most recently active first, and an empty project last.
+ *
+ * **A4.** The project you are working in rises to the top with nothing to
+ * maintain, which is why there is no pinning concept: a pinned list is a thing
+ * somebody has to keep, and this answers the same question for free.
+ *
+ * Activity is the project's own `updatedAt` as a stand-in until the rail needs
+ * finer ordering: a project with no workspaces has never been worked in, and
+ * sorts last whatever its date says.
+ */
+export function byActivity(projects: Project[]): Project[] {
+  return projects.slice().sort((a, b) => {
+    if ((a.workspaces === 0) !== (b.workspaces === 0)) return a.workspaces === 0 ? 1 : -1;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+}

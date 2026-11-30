@@ -1,0 +1,161 @@
+/**
+ * Putting workspaces in projects, as the screens draw it.
+ *
+ * **The rule these are written around is D3**: a workspace may only join a
+ * project filed under its own permission root. The server enforces it; what
+ * these check is that the client never *offers* the thing the server would
+ * refuse — §8's "deciding in the client what the server decides" read the
+ * right way round, where the client asks the rule rather than guessing at the
+ * answer afterwards.
+ */
+import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ProjectPanel } from "~/ui/projects/ProjectChip";
+import { COPY } from "~/ui/projects/copy";
+import { byActivity, permissionRoot } from "~/ui/projects/scope";
+import type { Project, Session } from "~/api/generated/model";
+
+const project = (over: Partial<Project> = {}): Project => ({
+  id: "p_acme",
+  path: "u/kevin/acme",
+  name: "Acme",
+  workspaces: 0,
+  mayWrite: true,
+  createdAt: "2026-11-01T00:00:00Z",
+  updatedAt: "2026-11-01T00:00:00Z",
+  ...over,
+});
+
+function panel(projects: Project[], chosen: Project | null = null) {
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={cache}>
+      <ProjectPanel projects={projects} chosen={chosen} onPick={() => {}} onNew={() => {}} />
+    </QueryClientProvider>,
+  );
+}
+
+describe("the project selector", () => {
+  /**
+   * The scope is named rather than refused after the fact. Every project is
+   * personal in v1, so it always reads this — and it stays a heading so the
+   * day a project can be filed in a directory it has somewhere true to say
+   * so.
+   */
+  it("names the scope in its heading", () => {
+    const html = panel([project()]);
+    expect(html).toContain('data-testid="home-project-scope"');
+    expect(html).toContain("Your projects");
+  });
+
+  it("offers being in none at all, and says it in words", () => {
+    const html = panel([project()]);
+    expect(html).toContain(COPY.chip.unset);
+    expect(html).toContain('data-testid="home-project-p_acme"');
+  });
+
+  /** `New project…` is pinned beside the scroller, never inside it. */
+  it("always offers making one", () => {
+    expect(panel([])).toContain('data-testid="home-project-new"');
+    expect(panel([])).toContain(COPY.picker.new);
+    expect(panel([])).toContain('data-testid="home-project-empty"');
+    expect(panel([])).toContain(COPY.picker.none);
+  });
+
+  /**
+   * `Sift`'s own rule: a search field over a list you can read is furniture
+   * pretending to be a control.
+   */
+  it("offers a search only past five", () => {
+    const five = [1, 2, 3, 4, 5].map((n) => project({ id: `p_${n}`, name: `P${n}` }));
+    expect(panel(five)).not.toContain(COPY.picker.find);
+    expect(panel([...five, project({ id: "p_6", name: "P6" })])).toContain(COPY.picker.find);
+  });
+
+  it("says how many workspaces each holds, in the list's own words", () => {
+    expect(panel([project({ workspaces: 3 })])).toContain("3 workspaces");
+    expect(panel([project({ workspaces: 0 })])).toContain("empty");
+  });
+});
+
+describe("what order projects come in", () => {
+  const busy = project({ id: "p_busy", workspaces: 2, updatedAt: "2026-11-01T00:00:00Z" });
+  const newer = project({ id: "p_new", workspaces: 1, updatedAt: "2026-11-20T00:00:00Z" });
+  const empty = project({ id: "p_empty", workspaces: 0, updatedAt: "2026-11-30T00:00:00Z" });
+
+  /** A4 — the one you are working in rises with nothing to maintain. */
+  it("puts the most recently active first", () => {
+    expect(byActivity([busy, newer]).map((p) => p.id)).toEqual(["p_new", "p_busy"]);
+  });
+
+  /** A5 — an empty project still appears, and sorts last whatever its date. */
+  it("sorts an empty one last without hiding it", () => {
+    expect(byActivity([empty, busy]).map((p) => p.id)).toEqual(["p_busy", "p_empty"]);
+  });
+});
+
+describe("the scope a workspace may be filed into", () => {
+  /**
+   * D3, as the client reads it. The `Add workspaces` list offers only
+   * workspaces under the project's own root, so the control the server would
+   * refuse is never drawn.
+   */
+  it("is the first two labels of the path and nothing deeper", () => {
+    expect(permissionRoot("u/kevin/ledger_rounding")).toBe("u/kevin");
+    expect(permissionRoot("d/backend/eu/west/fire_01")).toBe("d/backend");
+  });
+
+  it("does not match a workspace filed in a directory against a personal project", () => {
+    const workspace: Pick<Session, "path"> = { path: "d/backend/ledger_rounding" };
+    expect(permissionRoot(String(workspace.path))).not.toBe(
+      permissionRoot(project().path),
+    );
+  });
+});
+
+/** Every string P2 adds, against the prototype's §07 table. */
+describe("the words, as the prototype wrote them", () => {
+  it("matches the string table", () => {
+    expect(COPY.chip.unset).toBe("Not in a project");
+    expect(COPY.chip.set("Acme")).toBe("In Acme");
+    expect(COPY.chip.title).toBe("Which project this workspace belongs with");
+
+    expect(COPY.picker.scope).toBe("Your projects");
+    expect(COPY.picker.none).toBe("None yet.");
+    expect(COPY.picker.find).toBe("Find a project");
+    expect(COPY.picker.new).toBe("New project…");
+
+    expect(COPY.workspace.add).toBe("Add to a project…");
+    expect(COPY.workspace.move).toBe("Move to another project…");
+    expect(COPY.workspace.takeOut("Acme")).toBe("Take out of Acme");
+
+    expect(COPY.one.workspaces).toBe("Workspaces");
+    expect(COPY.one.add).toBe("Add workspaces");
+    expect(COPY.one.takeOut("Ledger rounding", "Acme")).toBe(
+      "Take Ledger rounding out of Acme",
+    );
+    expect(COPY.one.emptyTitle).toBe("No workspaces in it yet");
+    expect(COPY.one.emptyNote).toBe("Start one above, or move one in.");
+    expect(COPY.one.open("Acme")).toBe("Open Acme");
+
+    expect(COPY.add.head).toBe("Not in a project");
+    expect(COPY.add.find).toBe("Find a workspace");
+    expect(COPY.add.none).toBe("Every workspace is already in a project.");
+
+    expect(COPY.filing.leaving("Acme", "Backend")).toBe(
+      "It leaves Acme too. That project is yours, and this will be Backend’s.",
+    );
+  });
+
+  /**
+   * **A location chip is a bare value in mono and never contains a
+   * preposition.** That is categorical, not stylistic: `In Acme` cannot be
+   * parsed as a location, which is what keeps the two pill-shaped controls
+   * from reading as the same one.
+   */
+  it("says a relation in the chip and never a bare value", () => {
+    expect(COPY.chip.set("Acme")).toMatch(/^In /);
+    expect(COPY.chip.unset).toMatch(/^Not in /);
+  });
+});

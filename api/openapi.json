@@ -7633,6 +7633,69 @@
         }
       }
     },
+    "/api/v1/sessions/{id}/project": {
+      "patch": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Put this workspace in a project, or take it out.",
+        "description": "**The workspace's `path` is not touched**, which is the whole of the\northogonality claim: a project says what a thing belongs with and a path\nsays who can reach it, and moving between projects changes nobody's access\nto anything. The reviewer's first check.\n\nAddressed by session for the same reason `share` is: a workspace is what\nthe column is on, and the session is what a client holds.",
+        "operationId": "set_project",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sessions/{id}/pty": {
       "get": {
         "tags": [
@@ -15977,6 +16040,17 @@
             ],
             "description": "The profile to start as, by id. Omit for a plain agent with no persona.\n\nIt shapes the agent's system prompt and pins the engine when it names\none. It no longer decides whether this session may delegate: that is\n`team` below, and a profile started on its own cannot hand work to\nanybody."
           },
+          "projectId": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProjectId",
+                "description": "Which project the workspace belongs with. Omit for none.\n\n**Beside `directory_id` and not instead of it.** They answer different\nquestions — one is who can reach this, the other is what it belongs\nwith — and a workspace can have both. What it cannot have is a project\nunder a different permission root, so naming a directory here *and* a\nproject of your own is refused rather than silently resolved."
+              }
+            ]
+          },
           "prompt": {
             "type": [
               "string",
@@ -17386,6 +17460,10 @@
             "type": "string"
           }
         }
+      },
+      "ProjectId": {
+        "type": "string",
+        "description": "Identifies a project — what a workspace belongs with, as against who can reach it."
       },
       "Proposal": {
         "type": "object",
@@ -19122,6 +19200,13 @@
             ],
             "description": "The profile this session was started as, by id, when it was started as\none. What decides whether it may delegate — a Manager may — and what the\nrail reads to say which kind of agent a workspace holds."
           },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which project this workspace belongs with, if any.\n\nOrthogonal to `path`, which is the whole of the claim: joining or\nleaving a project leaves the path byte-identical, and being in one\nchanges nobody's access to anything.\n\n**The id, never the name.** A project shares its workspaces' permission\nroot, so anybody who reaches this workspace *through its path* can\nreach the project too — but somebody named on this one workspace by an\nexception holds nothing on the project, and a name here would be a name\nthey were never granted. An id discloses nothing: a client that can\nread the project names it, and a client that cannot shows nothing."
+          },
           "prompt": {
             "type": "string"
           },
@@ -19332,6 +19417,18 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "SetProject": {
+        "type": "object",
+        "description": "Which project this workspace belongs with. `null` takes it out of the one\nit is in.\n\n**Nullable rather than two endpoints.** A workspace is in zero or one\nproject, so this is one field with one value, and \"none\" is a value it can\nhave rather than a second verb. The menu that draws it says *Take out of\nAcme* and sends the same request *Move to another project…* does.",
+        "properties": {
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

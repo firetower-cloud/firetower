@@ -66,6 +66,7 @@ import type {
   SessionDiffParams,
   SessionPtyParams,
   SessionTokens,
+  SetProject,
   SetShare,
   Turn,
   UsageQuery
@@ -3041,7 +3042,102 @@ export const useGetPreviewAddressQueryData = () => {
 }
 
 
-export const getSessionPtyUrl = (id: string,
+export const getSetProjectUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/sessions/${id}/project`
+}
+
+/**
+ * **The workspace's `path` is not touched**, which is the whole of the
+ * orthogonality claim: a project says what a thing belongs with and a path
+ * says who can reach it, and moving between projects changes nobody's access
+ * to anything. The reviewer's first check.
+ *
+ * Addressed by session for the same reason `share` is: a workspace is what
+ * the column is on, and the session is what a client holds.
+ * @summary Put this workspace in a project, or take it out.
+ */
+export const setProject = async (id: string,
+    setProjectBody: SetProject, options?: Parameters<typeof http>[1]): Promise<Session> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<Session>(getSetProjectUrl(id),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(setProjectBody)
+  }
+);}
+
+
+
+
+
+export const getSetProjectMutationKey = () => ['setProject'] as const;
+
+export const getSetProjectMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setProject>>, TError,SetProjectMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof setProject>>, TError,SetProjectMutationVariables, TContext> => {
+
+const mutationKey = getSetProjectMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof setProject>>, SetProjectMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  setProject(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SetProjectMutationResult = NonNullable<Awaited<ReturnType<typeof setProject>>>
+    export type SetProjectMutationBody = SetProject
+    export type SetProjectMutationError = ApiError
+    export type SetProjectMutationVariables = {id: string;data: SetProject}
+
+    /**
+ * @summary Put this workspace in a project, or take it out.
+ */
+export const useSetProject = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setProject>>, TError,SetProjectMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof setProject>>,
+        TError,
+        SetProjectMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSetProjectMutationOptions(options), queryClient);
+    }
+    export const getSessionPtyUrl = (id: string,
     params?: SessionPtyParams,) => {
   const normalizedParams = new URLSearchParams();
 

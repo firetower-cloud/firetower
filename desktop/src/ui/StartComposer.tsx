@@ -57,6 +57,15 @@ import { Head, Menu, Opt, Sift, looselyMatches } from "~/ui/menus";
 import { Readout, isReady } from "~/components/HostReadiness";
 import { useHostReadiness } from "~/api/generated/hosts/hosts";
 import { useListRoles } from "~/api/generated/roles/roles";
+import {
+  createProject,
+  getListProjectsQueryKey,
+  useListProjects,
+} from "~/api/generated/projects/projects";
+import { useMe } from "~/api/generated/auth/auth";
+import { useQueryClient } from "@tanstack/react-query";
+import { ProjectChip } from "~/ui/projects/ProjectChip";
+import { ProjectForm } from "~/ui/projects/ProjectForm";
 import { useCreateSession } from "~/api/generated/sessions/sessions";
 import { machineLabel, machines } from "~/api/environments";
 import { canRun, NoMachine, resolve, type Where } from "~/components/WhereItRuns";
@@ -334,6 +343,7 @@ export function seeded(seed?: Seed): string {
 
 export function StartComposer({
   placement = "dock",
+  into,
   above,
   bare,
   children,
@@ -357,6 +367,17 @@ export function StartComposer({
    * in.
    */
   placement?: "dock" | "mid" | "inline";
+  /**
+   * The project this composer starts work in, fixed by where it is drawn.
+   *
+   * **R10 — the project page draws no project chip.** The `h1` is the
+   * project and the composer is under it; a chip repeating the heading four
+   * inches below is the heading said twice. Containment is what says where
+   * this is going, and it does its own job rather than being narrated.
+   *
+   * The home has no such containment, so it carries the selector instead.
+   */
+  into?: string | null;
   /** What goes above it. On the home, the greeting. Only `mid` draws it. */
   above?: React.ReactNode;
   /** Nothing waiting and nothing published: first run, centred. */
@@ -399,6 +420,14 @@ export function StartComposer({
      the pair here is what lets the chip say "Product" while the engine pill
      reads the lead's pinned engine. */
   const [teamId, setTeamId] = useState<string | null>(null);
+  /* Which project this is going into, when the shelf is what decides. A page
+     that fixes it — the project's own — passes `into` and draws no chip. */
+  const cache = useQueryClient();
+  const me = useMe().data?.user;
+  const projects = useListProjects().data ?? [];
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [makingProject, setMakingProject] = useState(false);
+  const project = into ?? projectId;
   // Start as the profile the person marked default, once the list is in — but
   // only the first time, so changing it here afterwards sticks.
   const defaulted = useRef(false);
@@ -823,6 +852,11 @@ export function StartComposer({
           accountId: account.id,
           branch,
           hostId: host?.id,
+          // What it belongs with, which the server files it into once the
+          // workspace exists. Undefined rather than null for a workspace
+          // going nowhere in particular: the field is optional and "no
+          // project" is its absence.
+          projectId: project ?? undefined,
           skills: skillsKnown ? selectedSkills : undefined,
           settings: {
             model: chosen.model,
@@ -1025,6 +1059,19 @@ export function StartComposer({
                 <span className="lbl">{seed?.taskKey ?? seed?.issue ?? "The task"}</span>
                 {seed?.taskUrl && <Icon of={ExternalLink} size={12} className="text-mute" />}
               </button>
+            )}
+            {/* **Leftmost, before Repository.** What this belongs with is a
+                fact about the work; what it checks out and where it runs are
+                facts about the machine. The one a person decides first reads
+                first. The project page passes `into` and draws none of this —
+                R10. */}
+            {placement !== "inline" && (
+              <ProjectChip
+                projects={projects}
+                chosen={projects.find((p) => p.id === projectId) ?? null}
+                onPick={(p) => setProjectId(p?.id ?? null)}
+                onNew={() => setMakingProject(true)}
+              />
             )}
             <button
               onClick={(e) => toggle("repo", e.currentTarget)}
@@ -1289,6 +1336,23 @@ export function StartComposer({
           {mid && children}
         </Frame>
       </Frame>
+
+      {/* Making a project without leaving what you were starting — the
+          precedent `Sharing.tsx` set for making a container in the middle of
+          filing something into it. */}
+      {makingProject && (
+        <ProjectForm
+          project={null}
+          siblings={projects}
+          me={me}
+          onSave={async (draft) => {
+            const made = await createProject(draft);
+            setProjectId(made.id);
+            await cache.invalidateQueries({ queryKey: getListProjectsQueryKey() });
+          }}
+          onClose={() => setMakingProject(false)}
+        />
+      )}
 
       {/* ---------- the pill menus ---------- */}
       {open?.which === "profile" && (

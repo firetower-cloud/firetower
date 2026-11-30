@@ -32,6 +32,7 @@ import { useMe } from "~/api/generated/auth/auth";
 import type { Project } from "~/api/generated/model";
 import { trouble, why } from "~/data";
 import { where } from "~/filing";
+import { navigate } from "~/shims/next-navigation";
 import { useConfirm } from "~/ui/Confirm";
 import { RowMenu } from "~/ui/RowMenu";
 import { Blank, Group, Section } from "~/ui/config/bits";
@@ -152,14 +153,25 @@ function One({
   onRemove: () => void;
 }) {
   return (
+    /* **The name is the way in, rather than the whole row.** The row carries
+       a `⋯`, and a button inside a button is not a thing the parser keeps —
+       Directories' row is a button precisely because it holds none. The part
+       that opens the project is the part that names it, which is also what a
+       screen reader is given rather than a row of mixed content. */
     <div className="r" data-testid={`projects-row-${project.id}`}>
       <span className="g">
         <Icon of={Layers} size={16} />
       </span>
-      <span className="tx">
+      <button
+        type="button"
+        onClick={() => navigate(`/projects/${project.id}`)}
+        title={COPY.one.open(project.name)}
+        className="tx text-left"
+        data-testid={`projects-row-${project.id}-open`}
+      >
         <b>{project.name}</b>
         {project.description && <s>{project.description}</s>}
-      </span>
+      </button>
       <span className="said">{COPY.page.holds(project.workspaces)}</span>
       {/* Where it is, in the location chip's own face, as a fact rather than
           a control: this row is already a button's worth of target, and a

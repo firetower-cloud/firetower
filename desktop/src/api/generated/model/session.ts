@@ -167,6 +167,22 @@ export interface Session {
      * @nullable
      */
   profileId?: string | null;
+  /**
+     * Which project this workspace belongs with, if any.
+     *
+     * Orthogonal to `path`, which is the whole of the claim: joining or
+     * leaving a project leaves the path byte-identical, and being in one
+     * changes nobody's access to anything.
+     *
+     * **The id, never the name.** A project shares its workspaces' permission
+     * root, so anybody who reaches this workspace *through its path* can
+     * reach the project too — but somebody named on this one workspace by an
+     * exception holds nothing on the project, and a name here would be a name
+     * they were never granted. An id discloses nothing: a client that can
+     * read the project names it, and a client that cannot shows nothing.
+     * @nullable
+     */
+  projectId?: string | null;
   prompt: string;
   /** @nullable */
   proposedBody?: string | null;

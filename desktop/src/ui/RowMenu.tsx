@@ -56,6 +56,7 @@ export function RowMenu({
   items,
   width = 232,
   testId,
+  className = "hov",
 }: {
   /** What this menu is *about*, named for a screen reader: "What to do with ana". */
   label: string;
@@ -63,6 +64,15 @@ export function RowMenu({
   width?: number;
   /** The name a contract knows the button by. */
   testId?: string;
+  /**
+   * How the button carries itself.
+   *
+   * `hov` is the default and is what a row wants: the control arrives on
+   * hover **and on focus**, so it is not drawn on forty rows at once. A page
+   * head is not a row — there is one of it and nothing to reveal — so it
+   * passes nothing and the button is simply there.
+   */
+  className?: string;
 }) {
   const [open, setOpen] = useState<HTMLElement | null>(null);
   /* Nothing to offer, nothing drawn. The alternative — a ⋯ that opens on an
@@ -78,7 +88,7 @@ export function RowMenu({
         onClick={(e) => setOpen(open ? null : e.currentTarget)}
         label={label}
         testId={testId}
-        className="hov"
+        className={className}
       />
       {open && (
         <Pop anchor={open} onClose={() => setOpen(null)} width={width}>

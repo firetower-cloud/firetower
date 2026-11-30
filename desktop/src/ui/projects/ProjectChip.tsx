@@ -1,0 +1,169 @@
+/**
+ * Which project a workspace is going into, on the composer's shelf.
+ *
+ * **It says a relation, never a value.** `In Acme`, and `Not in a project`
+ * when there is none. That is categorical rather than stylistic: a location
+ * chip says a bare value in mono — `yours`, `d/backend` — and never contains
+ * a preposition, so the two cannot be read as the same control even though
+ * both are pill-shaped. The glyph is the one that means a group of things and
+ * not the one that means people, and the face is the text face and not mono.
+ *
+ * `.locchip` never appears on this shelf: `StartComposer` has no directory
+ * control at all, so the two are never in one row. Where they *are* in one row
+ * — the workbench header — the project is above the name in the text face and
+ * the location chip is among the controls on the right, in mono.
+ *
+ * The unset state is the other half of the same argument. A control reading
+ * `Not in a project` is legible; one reading nothing is furniture.
+ */
+import { useState } from "react";
+import { ChevronDown, CircleDashed, Layers, Plus } from "lucide-react";
+import { Icon } from "~/components/ui";
+import type { Project } from "~/api/generated/model";
+import { Pop } from "~/ui/Pop";
+import { Head, Opt, Sift } from "~/ui/menus";
+import { COPY } from "~/ui/projects/copy";
+import { byActivity } from "~/ui/projects/scope";
+
+export function ProjectChip({
+  projects,
+  chosen,
+  onPick,
+  onNew,
+}: {
+  projects: Project[];
+  chosen: Project | null;
+  onPick: (project: Project | null) => void;
+  /** Making one in the middle of filing something into it. */
+  onNew: () => void;
+}) {
+  const [open, setOpen] = useState<HTMLElement | null>(null);
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={(e) => setOpen(open ? null : e.currentTarget)}
+        data-set={!!chosen}
+        data-which="project"
+        className="chip"
+        title={COPY.chip.title}
+        data-testid="home-project-chip"
+      >
+        <span className="grid place-items-center text-mute">
+          <Icon of={Layers} size={14} />
+        </span>
+        <span className="lbl">{chosen ? COPY.chip.set(chosen.name) : COPY.chip.unset}</span>
+        <Icon of={ChevronDown} size={12} className="text-mute" />
+      </button>
+      {open && (
+        <Pop anchor={open} onClose={() => setOpen(null)} width={288}>
+          <ProjectPanel
+            projects={projects}
+            chosen={chosen}
+            onPick={(p) => {
+              setOpen(null);
+              onPick(p);
+            }}
+            onNew={() => {
+              setOpen(null);
+              onNew();
+            }}
+          />
+        </Pop>
+      )}
+    </>
+  );
+}
+
+/**
+ * The panel behind the chip.
+ *
+ * **The scope is named in the heading rather than refused afterwards.** A
+ * workspace may only join a project filed under its own root, and the heading
+ * is what says which that is — the client asks rather than guessing, which is
+ * §8's "deciding in the client what the server decides" read the right way
+ * round. Every project is personal in v1, so the heading always reads *Your
+ * projects*; it stays a heading so that the day a project can be filed in a
+ * directory it has somewhere true to say so.
+ *
+ * **No pinning.** Order is most recently active workspace first, which puts
+ * the one you are working in at the top with nothing to maintain.
+ *
+ * `New project…` is pinned beside the scroller rather than inside it. With
+ * eight projects it was below the fold, and it is the one row that must never
+ * be.
+ */
+export function ProjectPanel({
+  projects,
+  chosen,
+  onPick,
+  onNew,
+}: {
+  projects: Project[];
+  chosen: Project | null;
+  onPick: (project: Project | null) => void;
+  onNew: () => void;
+}) {
+  const ordered = byActivity(projects);
+
+  return (
+    <>
+      <Sift
+        items={ordered}
+        /* Past five, which is `Sift`'s own rule: a search field over a list
+           you can read is furniture pretending to be a control. */
+        when={ordered.length > 5}
+        match={(p, q) => p.name.toLowerCase().includes(q.trim().toLowerCase())}
+        placeholder={COPY.picker.find}
+        noun="project"
+        onlyOne={onPick}
+      >
+        {(shown) => (
+          <>
+            <Opt
+              on={!chosen}
+              onPick={() => onPick(null)}
+              icon={<Icon of={CircleDashed} size={16} />}
+              title={COPY.chip.unset}
+            />
+            <div className="mline" aria-hidden />
+            <Head>
+              <span data-testid="home-project-scope">{COPY.picker.scope}</span>
+            </Head>
+            {ordered.length === 0 && (
+              <p className="px-3 py-2 text-ui text-mute" data-testid="home-project-empty">
+                {COPY.picker.none}
+              </p>
+            )}
+            {shown.map((p) => (
+              <span key={p.id} data-testid={`home-project-${p.id}`}>
+                <Opt
+                  on={chosen?.id === p.id}
+                  onPick={() => onPick(p)}
+                  icon={<Icon of={Layers} size={16} />}
+                  title={p.name}
+                  sub={p.description ?? undefined}
+                  chip={COPY.page.holds(p.workspaces)}
+                />
+              </span>
+            ))}
+          </>
+        )}
+      </Sift>
+      <div className="shrink-0 border-t border-line-soft p-1">
+        <button
+          type="button"
+          onClick={onNew}
+          className="prow tight"
+          data-testid="home-project-new"
+        >
+          <span className="shrink-0 text-dim">
+            <Icon of={Plus} size={16} />
+          </span>
+          <span className="min-w-0 flex-1 text-left text-ui text-bone">{COPY.picker.new}</span>
+        </button>
+      </div>
+    </>
+  );
+}

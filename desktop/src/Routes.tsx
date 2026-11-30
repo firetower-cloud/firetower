@@ -11,6 +11,7 @@ import { Home } from "~/ui/Home";
 import { TasksPage } from "~/ui/TasksPage";
 import { ArtifactsPage } from "~/ui/ArtifactsPage";
 import { ProjectsPage } from "~/ui/projects/ProjectsPage";
+import { ProjectPage } from "~/ui/projects/ProjectPage";
 import { SchedulesPage } from "~/ui/schedules/SchedulesPage";
 import { Workbench } from "~/ui/Workbench";
 import { Configuration } from "~/ui/Configuration";
@@ -46,7 +47,10 @@ export function Routes({ backend, onSwitch, onForgot }: { backend: Backend; onSw
      eight and leaves exactly one escape hatch unspent; this does not spend it.
      Projects lives under Dashboard, where workspaces already list, and the
      panel there is what links here. */
-  if (path.startsWith("/projects")) return <ProjectsPage />;
+  if (path.startsWith("/projects")) {
+    const asked = askedFor(path, 1);
+    return asked ? <ProjectPage id={asked} /> : <ProjectsPage />;
+  }
   if (path.startsWith("/configuration")) return <Configuration />;
   if (path.startsWith("/updates")) return <Updates />;
   if (path.startsWith("/account")) return <Account backend={backend} onForgot={onForgot} />;

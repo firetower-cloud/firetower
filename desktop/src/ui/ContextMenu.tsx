@@ -9,7 +9,17 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-export type MenuItem = { label: string; shortcut?: string; tone?: "danger"; disabled?: boolean; onPick: () => void } | "-";
+export type MenuItem =
+  | {
+      label: string;
+      shortcut?: string;
+      tone?: "danger";
+      disabled?: boolean;
+      /** The name a contract knows this entry by. See `config/bits.tsx`'s `Blank`. */
+      testId?: string;
+      onPick: () => void;
+    }
+  | "-";
 export type MenuAt = { x: number; y: number };
 
 const W = 224;
@@ -79,6 +89,7 @@ export function ContextMenu({ at, items, onClose }: { at: MenuAt; items: MenuIte
             }}
             data-on={cursor === n}
             data-harm={item.tone === "danger"}
+            data-testid={item.testId}
             className="transition-colors disabled:opacity-40"
           >
             <span>{item.label}</span>

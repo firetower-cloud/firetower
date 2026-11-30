@@ -61,6 +61,74 @@ export const COPY = {
   },
 
   /**
+   * The composer's project control.
+   *
+   * **A relation, never a value.** `In Acme` cannot be parsed as a location,
+   * which is the whole point: the location chip beside it elsewhere says a
+   * bare value in mono and never contains a preposition, so the two cannot be
+   * read as the same control.
+   */
+  chip: {
+    unset: "Not in a project",
+    set: (name: string) => `In ${name}`,
+    title: "Which project this workspace belongs with",
+  },
+
+  /** Picking one, from the composer's shelf or from a workspace's own menu. */
+  picker: {
+    /**
+     * The scope, named rather than refused afterwards.
+     *
+     * A workspace may only join a project filed under its own root, and this
+     * is what says which that is — the client asks instead of guessing and
+     * then being told no. Every project is personal in v1, so it is always
+     * this sentence; it stays a heading so the day a project can be filed in
+     * a directory it has somewhere true to say so.
+     */
+    scope: "Your projects",
+    none: "None yet.",
+    find: "Find a project",
+    new: "New project…",
+  },
+
+  /** A workspace's own menu. */
+  workspace: {
+    add: "Add to a project…",
+    move: "Move to another project…",
+    takeOut: (project: string) => `Take out of ${project}`,
+  },
+
+  /** One project's page: what it holds, and the way to put more in it. */
+  one: {
+    workspaces: "Workspaces",
+    add: "Add workspaces",
+    takeOut: (workspace: string, project: string) => `Take ${workspace} out of ${project}`,
+    emptyTitle: "No workspaces in it yet",
+    emptyNote: "Start one above, or move one in.",
+    open: (project: string) => `Open ${project}`,
+  },
+
+  /** Choosing which workspaces to put in, from the project's own page. */
+  add: {
+    head: "Not in a project",
+    find: "Find a workspace",
+    none: "Every workspace is already in a project.",
+  },
+
+  /**
+   * Filing a workspace into a directory takes it out of its project.
+   *
+   * **It is not a warning and is not drawn as one.** The project is lost as a
+   * consequence of the move, and this is the last thing somebody reads before
+   * it happens, so it belongs in the sentence that describes the move rather
+   * than in a box beside it.
+   */
+  filing: {
+    leaving: (project: string, directory: string) =>
+      `It leaves ${project} too. That project is yours, and this will be ${directory}’s.`,
+  },
+
+  /**
    * Deleting a project releases its workspaces. The copy has to be
    * unmistakable, and it is three sentences rather than one with a number in
    * it: "1 workspaces" is the kind of thing that makes somebody distrust the
