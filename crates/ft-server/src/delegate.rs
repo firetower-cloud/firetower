@@ -1682,7 +1682,7 @@ async fn update(state: &AppState, request: &AgentRequest) -> Result<String> {
     ))
 }
 
-/// List, steer or stop the children of the session that asked.
+/// List, steer, stop, switch or remove the children of the session that asked.
 async fn children(state: &AppState, request: &AgentRequest) -> Result<String> {
     let lead = state
         .db
@@ -1747,8 +1747,101 @@ async fn children(state: &AppState, request: &AgentRequest) -> Result<String> {
             )?;
             reroute(state, &lead, child, &account).await
         }
-        other => bail!("action must be list, steer, stop or switch, not \"{other}\""),
+        "remove" => {
+            let id = text(&request.input, "id").context("`id` says which child")?;
+            // A child whose workspace has gone is no longer a row, so it is
+            // not in `mine` either — and from here that looks the same as an
+            // id that was never this lead's. Said as both.
+            let child = mine.iter().find(|c| c.id.as_str() == id).with_context(|| {
+                format!("{id} is not a child of this session, or it was removed already")
+            })?;
+            remove(state, &lead, child).await
+        }
+        other => bail!("action must be list, steer, stop, switch or remove, not \"{other}\""),
     }
+}
+
+/// Remove a child the way a person removes it: through `destroy_as`, the
+/// in-process body of `DELETE /sessions/{id}`, exactly as `schedules/settle.rs`
+/// ends a scheduled run. Not a teardown of its own.
+///
+/// **Which of the two removals is decided by where the child lives, never by
+/// what it was asked.** A child started `placement: "new"` cut a workspace of
+/// its own, and removing it is the toolbar's *End workspace*: every agent in
+/// that place, then the place. A child started `"here"` is an agent in the
+/// lead's own workspace, and removing it is *End this agent*: that agent only,
+/// with the worker keeping the worktree for whoever is still in it. Asking the
+/// whole-place question of a child that shares the lead's workspace would end
+/// the lead and everybody beside it, so that answer cannot be reached from
+/// here.
+///
+/// What `destroy_as` does beyond that is what the interface gets too: a child
+/// mid-turn is told to tear down like any other, and the children it started
+/// are ended with it (`end_children`, one level, the same as for a person).
+/// It never forces — a machine that is away is a person's call, not a lead's.
+async fn remove(state: &AppState, lead: &Session, child: &Session) -> Result<String> {
+    // A workspace is named by the session that cut it.
+    let place = |s: &Session| {
+        s.workspace_id
+            .as_ref()
+            .map(|w| w.as_str().to_string())
+            .unwrap_or_else(|| s.id.as_str().to_string())
+    };
+    let shares = place(child) == place(lead);
+    // A child sharing the lead's workspace shares its name too, and carries
+    // its own as the title — see `spawn`.
+    let called = match shares {
+        true => &child.title,
+        false => &child.name,
+    };
+
+    // Ending one agent twice is nothing to do. A child with a workspace of its
+    // own goes on through, ended or not: a finished place whose row is still
+    // there is exactly what *End workspace* clears on the spot.
+    if shares && child.status == SessionStatus::Ended {
+        return Ok(format!(
+            "{called} ({}) had already ended. Nothing to remove.",
+            child.id
+        ));
+    }
+
+    // Counted before, because `destroy_as` ends them and the lead should be
+    // told what went besides the one it named.
+    let started = state
+        .db
+        .children_of(&child.id)
+        .await?
+        .iter()
+        .filter(|c| c.status != SessionStatus::Ended)
+        .count();
+
+    let me = state
+        .accounts
+        .user_by_id(&lead.owner)
+        .await?
+        .context("the account this session runs as no longer exists")?;
+    let how = match shares {
+        true => crate::api::sessions::Removal::default(),
+        false => crate::api::sessions::Removal::the_workspace(),
+    };
+    crate::api::sessions::destroy_as(state.clone(), &me, child.id.clone(), how)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+
+    let mut said = match shares {
+        true => format!(
+            "Removed {called} ({}). It shared your workspace, so only its conversation ended; \
+             the workspace stays.",
+            child.id
+        ),
+        false => format!("Removed {called} ({}) and its workspace.", child.id),
+    };
+    match started {
+        0 => {}
+        1 => said.push_str(" The agent it started was ended too."),
+        n => said.push_str(&format!(" The {n} agents it started were ended too.")),
+    }
+    Ok(said)
 }
 
 /// Move a spent child onto another subscription, if its profile allows it.
