@@ -78,31 +78,59 @@ jobs:
       version: ${{ needs.please.outputs.mobile_version }}
       ref: ${{ github.sha }}
 
-  # Every released version is on beta, and this is what says so.
+  # Every released version is on beta, and the two jobs below are what say so.
   #
   # Beta is continuous: merging release-please's pull request *is* the beta
   # deploy. There is no second gate and no way to hold a release back from it,
-  # which is why this job has no condition of its own beyond "something was
-  # released" — the `beta` image tag and the `desktop-beta` address are moved
-  # by the jobs above, and this records the same fact in the one document every
-  # installation reads.
+  # which is why neither job has a condition of its own beyond "this package
+  # was released" — the `beta` image tag and the `desktop-beta` address are
+  # moved by the jobs above, and these record the same fact in the one document
+  # every installation reads.
   #
   # The `general` pins are not touched here and never are by a release.
   # General access is a pin moved by `promote.yml`, by hand, and that
   # separation is the whole of the design.
   #
-  # After the jobs that publish the artifacts, and only for the packages whose
+  # After the jobs that publish the artifacts, and only for the package whose
   # job actually succeeded: a manifest saying 0.57.0 is on beta when the image
   # never pushed would point every beta installation at something that is not
-  # there. `!cancelled()` rather than `always()` so a cancelled run does not
-  # publish half a release, and `result == 'success'` per package rather than
-  # one condition for both, because the two release independently.
-  channels:
-    needs: [please, image, desktop]
-    if: >-
-      ${{ !cancelled()
-          && (needs.please.outputs.released == 'true'
-              || needs.please.outputs.desktop_released == 'true') }}
+  # there. `!cancelled()` rather than `always()`, so a cancelled run does not
+  # publish half a release.
+  #
+  # ## Why this is two jobs and not one
+  #
+  # **One job waiting on both packages makes one package's approval gate the
+  # other's release gate.** It was a single `channels` job needing
+  # `[please, image, desktop]` with a `result == 'success'` check per package.
+  # The per-package checks were right, but `needs:` is not a condition — a job
+  # does not start until every job it needs has *finished*, whatever it then
+  # decides about each one. `desktop-release.yml` signs in the `release`
+  # environment behind a manual approval, so `needs: desktop` meant the control
+  # plane's pin waited on a human.
+  #
+  # Observed, 2026-11-30: release run 46449269513 cut firetower-v0.65.0 at
+  # 15:20 UTC and published both control-plane images successfully, and the pin
+  # did not move, because three `desktop / build` jobs were `waiting` on
+  # somebody to approve desktop code signing. The image was live in the
+  # registry and the document every installation reads still said 0.64.0. That
+  # is the second half of the same drift `images.yml` describes, and nothing
+  # about it needed an image to fail.
+  #
+  # So each package's pin is written by a job that waits only on that package's
+  # own artifacts. The desktop's approval still gates the desktop's pin, which
+  # is correct — its artifacts genuinely are not published until it is given.
+  #
+  # **Two writers of the channel manifest at once is the designed-for case, not
+  # a new hazard.** `publish-channel-pin.sh` reads, decides, writes, then reads
+  # back what landed, and goes round again on top of whatever another writer put
+  # there — the pins commute, being different packages, and never move
+  # backwards, so both survive. Its header explains why that rather than a
+  # shared Actions concurrency group, and this is the same shape `promote.yml`
+  # already runs as `pin_first` and `pin_last`: one package, one spec, one
+  # invocation.
+  channels_control_plane:
+    needs: [please, image]
+    if: ${{ !cancelled() && needs.please.outputs.released == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -113,24 +141,51 @@ jobs:
           node-version: 22
       - env:
           GH_TOKEN: ${{ github.token }}
-          CONTROL_PLANE: ${{ needs.please.outputs.released == 'true' && needs.image.result == 'success' && needs.please.outputs.version || '' }}
-          DESKTOP: ${{ needs.please.outputs.desktop_released == 'true' && needs.desktop.result == 'success' && needs.please.outputs.desktop_version || '' }}
+          VERSION: ${{ needs.image.result == 'success' && needs.please.outputs.version || '' }}
         run: |
           set -euo pipefail
-          pins=()
+          # Still a per-package `result == 'success'` check, and it is still
+          # read here rather than in the job's `if:` — a skipped job says
+          # nothing in the log, and the one thing somebody reading a lagging
+          # channel needs to know is that the pin was withheld on purpose.
+          #
           # `if` rather than `[ … ] && …`: under `set -e` a bare test that is
-          # false is the statement's exit status, so a desktop-only release
-          # would end this step successfully having published nothing.
-          if [ -n "$CONTROL_PLANE" ]; then pins+=("control_plane:beta=$CONTROL_PLANE"); fi
-          if [ -n "$DESKTOP" ]; then pins+=("desktop:beta=$DESKTOP"); fi
-          if [ ${#pins[@]} -eq 0 ]; then
-            echo "::warning::Nothing published, so nothing is going on beta." \
+          # false is the statement's exit status, so this step would end
+          # successfully having published nothing.
+          if [ -z "$VERSION" ]; then
+            echo "::warning::The images did not publish, so nothing is going on beta." \
                  "A package that released but whose artifacts did not build is" \
                  "deliberately left off the manifest: pointing beta at a build" \
                  "that is not in the registry is worse than lagging by one release."
             exit 0
           fi
-          .github/scripts/publish-channel-pin.sh "${pins[@]}"
+          .github/scripts/publish-channel-pin.sh "control_plane:beta=$VERSION"
+
+  # The desktop's, on the same terms and waiting only on the desktop.
+  channels_desktop:
+    needs: [please, desktop]
+    if: ${{ !cancelled() && needs.please.outputs.desktop_released == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.desktop.result == 'success' && needs.please.outputs.desktop_version || '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$VERSION" ]; then
+            echo "::warning::The installers did not publish, so nothing is going on beta." \
+                 "A package that released but whose artifacts did not build is" \
+                 "deliberately left off the manifest: pointing beta at a build" \
+                 "that is not in the registry is worse than lagging by one release."
+            exit 0
+          fi
+          .github/scripts/publish-channel-pin.sh "desktop:beta=$VERSION"
 
   # The worker, as a binary a machine installs: one per shape it runs on, plus
   # the installer script and a checksum file, all on the release the job
