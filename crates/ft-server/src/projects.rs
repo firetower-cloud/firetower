@@ -1090,11 +1090,27 @@ mod tests {
 
         // Filed into a directory by hand: what matters here is the root it
         // ends up at, not how it got there.
+        //
+        // **With a grant on it, and that is not scene-setting.** Writing the
+        // path alone left the asker unable to write the workspace at its new
+        // root, so `assign` answered "no such workspace" — correctly — and the
+        // D3 refusal was never reached. The test was wrong and the code was
+        // right; a grant is what makes the question this test asks the
+        // question it gets answered. Being an administrator of the
+        // organisation deliberately grants nothing inside a directory.
         sqlx::query(
             "INSERT INTO directories (id, org_id, name, slug) \
              VALUES ('d_b', $1, 'Backend', 'backend')",
         )
         .bind(org.as_str())
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+             VALUES ('d_b', 'person', $1, 'writer')",
+        )
+        .bind(me.as_str())
         .execute(db.pool())
         .await
         .unwrap();
@@ -1122,6 +1138,43 @@ mod tests {
         );
 
         // And nothing was written.
+        assert_eq!(placed(&db, &w).await.1, None);
+    }
+
+    /// The other answer the same move can get, and the two must not be
+    /// confused: somebody who cannot write the workspace is told nothing about
+    /// it at all, rather than being told which rule they fell foul of.
+    #[tokio::test]
+    async fn a_workspace_somebody_cannot_write_is_absent_rather_than_refused() {
+        let (db, projects, _accounts, org, me, my_slug) = set_up().await;
+        let root = format!("u.{my_slug}");
+        let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
+        let id = projects
+            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO directories (id, org_id, name, slug) \
+             VALUES ('d_b', $1, 'Backend', 'backend')",
+        )
+        .bind(org.as_str())
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE workspaces SET path = 'd.backend.ledger_rounding'::ltree WHERE id = $1",
+        )
+        .bind(&w)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        // No grant on `d_b`, so the workspace is not theirs to decide about —
+        // and an organisation administrator is deliberately not an exception.
+        assert!(
+            !projects.assign(me.as_str(), &w, id.as_str()).await.unwrap(),
+            "absent, not refused",
+        );
         assert_eq!(placed(&db, &w).await.1, None);
     }
 
