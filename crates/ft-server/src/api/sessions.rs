@@ -1183,30 +1183,47 @@ pub(crate) async fn create_session_as(
     // somebody can fix in one click; one that refuses to start because a
     // default could not be read is not.
     let on_these: Vec<ft_core::RepoId> = repos.iter().map(|(r, _)| r.id.clone()).collect();
-    // What this session reads: a profile's own resolved set when it runs as one,
-    // and otherwise the explicit selection the New page sent or this person's
-    // defaults for these repositories.
+    // What this session reads — [`SkillsSource`], which both placements share
+    // now rather than deciding this twice and differently.
     //
-    // **A profile replaces that selection rather than narrowing it**, which is
-    // the shape the composer already assumes: it draws no skills chip, because
-    // "starting something, the profile decides what it reads" — so a selection
-    // arriving beside a profile is the client's own copy of these same
-    // defaults, which is what the profile is resolving in the first place. This
-    // used to intersect the two, and an empty intersection meant a scoped
-    // profile started with nothing at all.
-    let wanted: Vec<String> = match profile.as_ref() {
-        Some(p) => crate::roles::skills_at_spawn(&state.skills, p, &owner, &on_these).await?,
-        None => match &req.skills {
-            Some(chosen) => chosen.clone(),
-            None => state
-                .skills
-                .defaults_for(&owner, &on_these)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!("reading default skills: {e:#}");
-                    Vec::new()
-                }),
-        },
+    // **A list that was handed over wins, profile or no profile.** This arm
+    // did not exist: a profile resolved its own set and `req.skills` was
+    // dropped on the floor, so the composer's picker was decoration whenever
+    // a profile was selected. Unticking one of a profile's skills did
+    // nothing, and there was no way at all to add one for a single run —
+    // which is the whole of what the picker is for. `start_another_agent` has
+    // always honoured a handed list over the profile, so the two placements
+    // disagreed about the same request depending on whether the workspace
+    // already existed.
+    //
+    // **Absent and empty are different answers, and the distinction is the
+    // dangerous part.** `None` asks the server to resolve a set — a schedule,
+    // an API caller or any client that names a profile and nothing else still
+    // gets that profile's own set, exactly as before. `Some([])` is a
+    // decision: a profile with both switches off and nothing named resolves
+    // to none, and that has to survive the trip rather than falling through
+    // to the defaults. `SkillsSource` is where that is written down, and
+    // `a_second_agent_reads_what_it_was_handed` now guards it for both paths.
+    //
+    // Nothing is escalated by honouring it: `set_for_session` pins only what
+    // the person starting the run can see, and re-adds the required built-ins
+    // whatever the list said.
+    let wanted: Vec<String> = match skills_source(req.skills.as_ref(), profile.as_ref()) {
+        SkillsSource::Handed(chosen) => chosen.clone(),
+        SkillsSource::Profile(p) => {
+            crate::roles::skills_at_spawn(&state.skills, p, &owner, &on_these).await?
+        }
+        // The repositories *this run* picked, which is the one thing that
+        // differs from the other placement: there, the checkouts belong to a
+        // workspace that already exists and this run did not choose them.
+        SkillsSource::AlwaysOn => state
+            .skills
+            .defaults_for(&owner, &on_these)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("reading default skills: {e:#}");
+                Vec::new()
+            }),
     };
     // Named versions where the caller was approved against particular ones,
     // and whatever is current otherwise.
@@ -2017,17 +2034,24 @@ pub(crate) async fn relaunch(
 /// Deliberately not a flag on the path above. That one decides where to put a
 /// workspace and then builds it; this one decides nothing and builds nothing,
 /// and the two share only the launch at the end.
-/// Where a second agent in an existing workspace gets its skills.
+/// Where a session gets its skills.
 ///
 /// A named decision rather than a match buried in a 200-line function, because
 /// this is the one that was wrong: every arm but the last was missing, so a
 /// delegated child in its lead's workspace — the default placement — was seeded
 /// from `defaults_for(&owner, &[])` and nothing it was handed was read at all.
 /// Pure, so `a_second_agent_reads_what_it_was_handed` fails if an arm goes back.
+///
+/// **Both placements read it.** `create_session_as` had its own copy of this
+/// decision with the first arm missing, which is how a profile came to ignore
+/// the selection the composer sent it in a new workspace while honouring it in
+/// one that already existed. Only what the last arm resolves against differs,
+/// and each caller says so where it calls.
 enum SkillsSource<'a> {
     /// A set somebody handed over: a delegated child's already-resolved set, or
     /// an explicit selection. It wins — whoever built it knew the lead's
-    /// checkouts, which this function does not.
+    /// checkouts, which this function does not, and a person at the composer
+    /// knows which of a profile's skills they want for this one run.
     Handed(&'a Vec<String>),
     /// The profile this agent runs as, resolving its own three sources.
     Profile(&'a crate::roles::Role),

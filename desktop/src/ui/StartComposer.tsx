@@ -24,7 +24,7 @@
  * and the `NewSession` payload are shared with the rest of the client; only
  * the shape on screen is this one's own.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -104,6 +104,74 @@ export function defaultSkills<S extends { alwaysOn: boolean; defaultIn: string[]
 ): S[] {
   void checkouts;
   return skills.filter((s) => s.alwaysOn);
+}
+
+/** One row of the "+" menu's skills list, and whether it is on. */
+export type SkillChoice<S> = {
+  skill: S;
+  /**
+   * Beyond what the profile or team brings. Off until somebody switches it
+   * on, and on for the one session they are starting.
+   */
+  extra: boolean;
+  /** Whether this session starts with it. */
+  on: boolean;
+  /** On and immovable: a required built-in a Firetower feature is built on. */
+  locked: boolean;
+  /** A server nobody has authorized, so the warning takes the switch's place. */
+  short: boolean;
+};
+
+/**
+ * Every skill the "+" menu offers, in the order it draws them.
+ *
+ * **A profile narrows what is *on*, not what is *offered*.** It used to decide
+ * both: with a profile picked the menu was built from `skillScope` alone, so
+ * the rest of the person's library was unreachable by construction and there
+ * was no way to hand one agent one extra skill for one run. The profile's set
+ * comes first and on, as it did; the rest of the library follows it, off, and
+ * switching one on lasts exactly as long as the session being started.
+ *
+ * **Selection is both additive and subtractive, which is why it is two sets.**
+ * `muted` was the whole model — the offered list minus what was unticked — and
+ * that cannot say "additionally on". Neither is persisted: nothing here edits
+ * the profile, the team or the library.
+ *
+ * **One list, read three times.** The menu draws it, the payload is the `on`
+ * rows, and anything that counts them counts the same rows. The count and the
+ * list beside it have disagreed here before, which is what one source fixes.
+ *
+ * `scope` is `null` when nothing is picked: then there is one group, the
+ * person's whole library, on by default, and the menu reads as it always has.
+ * A profile's own set is **not** filtered by `installed` — a profile may name
+ * a skill its starter never added, and that is the profile's to decide.
+ *
+ * Exported for its own test.
+ */
+export function skillChoices<S extends { id: string }>(
+  /** Everything reachable, in the library's order. */
+  all: S[],
+  /** The profile's or team's own set, or `null` when neither is picked. */
+  scope: string[] | null,
+  /** What the library says about each row. */
+  seen: { installed: Set<string>; required: Set<string>; unconnected: Set<string> },
+  /** This session's own edits, and nothing anybody saved. */
+  session: { muted: Set<string>; added: Set<string> },
+): SkillChoice<S>[] {
+  const row = (skill: S, extra: boolean): SkillChoice<S> => {
+    const locked = seen.required.has(skill.id);
+    const short = seen.unconnected.has(skill.id);
+    /* The default is the group: what a profile brings is on until it is
+       muted, and what the library adds is off until it is added. */
+    const chose = extra ? session.added.has(skill.id) : !session.muted.has(skill.id);
+    return { skill, extra, locked, short, on: locked || (chose && !short) };
+  };
+  const mine = all.filter((s) => seen.installed.has(s.id));
+  if (scope === null) return mine.map((s) => row(s, false));
+  return [
+    ...all.filter((s) => scope.includes(s.id)).map((s) => row(s, false)),
+    ...mine.filter((s) => !scope.includes(s.id)).map((s) => row(s, true)),
+  ];
 }
 
 /* The engine and account last started with, kept on this machine so the New
@@ -244,7 +312,8 @@ export function StartComposer({
   useEffect(() => (seed ? () => dropSeed(seed) : undefined), [seed]);
 
   const { data: repos } = useRepos();
-  const { data: allSkills } = useSkills();
+  const skillsQ = useSkills();
+  const allSkills = skillsQ.data;
   const { data: hosts } = useHosts();
   const { data: agents } = useAgents();
   const { data: accounts } = useAccounts();
@@ -453,14 +522,19 @@ export function StartComposer({
         .map((s) => s.id),
     [allSkills, checkouts],
   );
-  /* **Unticked here, for this conversation only.** The prefill is a default
+  /* **Switched here, for this conversation only.** The prefill is a default
      and not a decision: nothing in it is edited, nothing persists, and the
-     next session opens the same way. Held as what is *off* rather than as
+     next session opens the same way. Held as the two *edits* rather than as
      the set, so a plugin turned on in the library while this page is open
      still arrives — the alternative is a snapshot that silently goes stale
-     between opening the page and sending. */
+     between opening the page and sending.
+
+     `muted` is what was switched off and `added` what was switched on, and
+     both are needed: the model was `muted` alone, which can only ever
+     subtract from what was offered. */
   const library = useListLibrary({ query: { select: (r) => r ?? [] } });
   const [muted, setMuted] = useState<Set<string>>(new Set());
+  const [added, setAdded] = useState<Set<string>>(new Set());
   const [look, setLook] = useState("");
   const team = teams.find((t) => t.id === teamId);
   const lead = team?.positions.find((p) => !p.parent);
@@ -478,11 +552,13 @@ export function StartComposer({
      switch gone nothing wrote it and a thing installed a minute ago never
      reached the composer at all. Having something *is* the decision; which
      run uses it is the question asked here. */
-  const prefilled = !profileId && !teamId
-    ? allSkills.filter((s) => (library.data ?? []).some((i) => i.skillId === s.id))
-    : allSkills.filter((s) => (profile?.skillScope ?? []).includes(s.id));
-  /* What a profile decided, named, so nobody wonders what chose it — on the
-     "+"'s tooltip, now that the chip that said it is in its menu. */
+  /* `null` is "nothing picked", which is the whole library on by default.
+     A profile or a team names its own set, and the rest of the library is
+     offered under it rather than hidden — see `skillChoices`. */
+  const scope = !profileId && !teamId ? null : (profile?.skillScope ?? []);
+  /* What a profile decided, named, so nobody wonders what chose it — now on
+     the heading over its own rows rather than on the "+"'s tooltip, where it
+     also had to claim those were the only skills on offer. */
   const decidedBy = teamId ? team?.name : profileId ? profile?.name : null;
   /* The only thing that can actually block a start: tools the agent would be
      handed and cannot call, because nobody has authorized them. Read from the
@@ -498,12 +574,38 @@ export function StartComposer({
       .filter((i) => i.kind === "server" && i.connected === false)
       .map((i) => i.skillId),
   );
+  const installed = new Set((library.data ?? []).map((i) => i.skillId));
   /* **Counted from what is shown, not from the person's own defaults.** The
      chip read `8 — Engineer` for a profile holding two, because the number
-     came from one source and the list beside it from another. One source. */
-  const selectedSkills = prefilled
-    .map((s) => s.id)
-    .filter((id) => required.has(id) || (!muted.has(id) && !unconnected.has(id)));
+     came from one source and the list beside it from another. One source —
+     and this is it, for the menu below and for the payload alike. */
+  const choices = skillChoices(allSkills, scope, { installed, required, unconnected }, { muted, added });
+  const selectedSkills = choices.filter((c) => c.on).map((c) => c.skill.id);
+  /* **Sent only once the lists it was read from have answered.** An absent
+     list asks the server to resolve one — the profile's own set, or this
+     person's defaults — and an empty list says "none", which it honours. Both
+     are right answers to different questions, and a start pressed in the
+     half-second before these two queries land would send the second while
+     meaning the first.
+
+     **And not while the thing that scopes them is unresolved.** A profile or
+     a team that is picked but not in `profiles` leaves `scope` empty, which
+     draws every row off and would say "none" — so that case asks the server
+     for the profile's own set rather than sending it a list built out of not
+     knowing. */
+  const skillsKnown = !skillsQ.loading && !library.isPending && (scope === null || !!profile);
+  /* What the search box leaves. Both fields, because the readable name is
+     what somebody sees and the slug is what they may have read in a
+     manifest — and across both groups, which is the point of the box now. */
+  const shownSkills = choices.filter((c) => {
+    const t = look.trim().toLowerCase();
+    return !t || `${c.skill.displayName ?? ""} ${c.skill.name}`.toLowerCase().includes(t);
+  });
+  /* Headings only where there are two groups to tell apart, and only while
+     the first of them can be named. Nothing picked is one group — everything
+     this person has — and that list needs no heading, which is how the menu
+     has always read. */
+  const grouped = scope !== null && !!decidedBy;
 
   const pinned = (profile?.agent ?? undefined) as Agent | undefined;
   // A saved engine is used only while it still exists and is supported — one
@@ -659,7 +761,7 @@ export function StartComposer({
           accountId: account.id,
           branch,
           hostId: host?.id,
-          skills: selectedSkills,
+          skills: skillsKnown ? selectedSkills : undefined,
           settings: {
             model: chosen.model,
             effort: chosen.effort,
@@ -1019,7 +1121,7 @@ export function StartComposer({
                 aria-haspopup="menu"
                 aria-expanded={open?.which === "plus"}
                 aria-label="Add files and skills"
-                title={decidedBy ? `Add files and skills — the skills are what ${decidedBy} has` : "Add files and skills"}
+                title="Add files and skills"
                 className={`grid aspect-square h-(--send) shrink-0 place-items-center rounded-full text-mute transition-colors hover:bg-raise hover:text-bone ${
                   open?.which === "plus" ? "bg-raise text-bone" : ""
                 }`}
@@ -1154,14 +1256,14 @@ export function StartComposer({
               </span>
               <span className="lbl flex-1">Add a file</span>
             </button>
-            {prefilled.length > 0 && (
+            {choices.length > 0 && (
               <div className="mt-1 border-t border-line pt-1">
-                {prefilled.length > 5 && (
+                {choices.length > 5 && (
                   <input
                     value={look}
                     onChange={(e) => setLook(e.target.value)}
                     placeholder="Search"
-                    aria-label="Search what this agent gets"
+                    aria-label="Search skills"
                     className="mb-1 w-full border-b border-line bg-transparent px-3 pb-2 pt-1 text-ui text-bone outline-none placeholder:text-mute"
                   />
                 )}
@@ -1178,19 +1280,27 @@ export function StartComposer({
                     of it scrolled off. The search and the way out stay put; only
                     the rows move. */}
                 <div className="max-h-[264px] overflow-y-auto">
-                {prefilled
-                  /* Both, because the readable name is what somebody sees and the
-                     slug is what they may have read in a manifest. */
-                  .filter((s) => {
-                    const t = look.trim().toLowerCase();
-                    return !t || `${s.displayName ?? ""} ${s.name}`.toLowerCase().includes(t);
-                  })
-                  .map((s) => {
-                    const always = required.has(s.id);
-                    const on = always || !muted.has(s.id);
-                    const short = unconnected.has(s.id);
+                {shownSkills.length === 0 && (
+                  <div className="px-3 py-3 text-center text-micro text-mute">
+                    No skill matches “{look.trim()}”.
+                  </div>
+                )}
+                {shownSkills
+                  .map((c, i) => {
+                    const s = c.skill;
+                    const { on, locked: always, short } = c;
                     return (
-                      <div key={s.id} className="prow tight">
+                      <Fragment key={s.id}>
+                      {/* **A heading only where the list is in two parts.**
+                          Nothing picked is one group — everything this person
+                          has, on — and a heading over the whole of it would
+                          name nothing. Drawn at the group's first surviving
+                          row, so searching moves it rather than leaving it
+                          over a gap. */}
+                      {grouped && (i === 0 || shownSkills[i - 1].extra !== c.extra) && (
+                        <Head>{c.extra ? "Your other skills" : `From ${decidedBy}`}</Head>
+                      )}
+                      <div className="prow tight">
                         <Mark logo={s.logo} name={s.displayName || s.name} />
                         {/* **The name for people, which this screen was still
                             missing.** The library and the detail screens were
@@ -1219,21 +1329,40 @@ export function StartComposer({
                             aria-checked={on}
                             aria-label={s.name}
                             disabled={always}
-                            title={always ? "Always on — it loads every time" : undefined}
+                            title={
+                              always
+                                ? "Always on — it loads every time"
+                                : c.extra
+                                  ? "On for this session only"
+                                  : undefined
+                            }
                             className="tog shrink-0"
+                            /* Which set the switch writes to is which group it
+                               is in: the profile's rows start on and are
+                               muted, the library's start off and are added.
+                               One of them subtracts and the other adds, and
+                               neither leaves this page. */
                             onClick={() =>
-                              setMuted((m) => {
-                                const next = new Set(m);
-                                if (on) next.add(s.id);
-                                else next.delete(s.id);
-                                return next;
-                              })
+                              c.extra
+                                ? setAdded((a) => {
+                                    const next = new Set(a);
+                                    if (on) next.delete(s.id);
+                                    else next.add(s.id);
+                                    return next;
+                                  })
+                                : setMuted((m) => {
+                                    const next = new Set(m);
+                                    if (on) next.add(s.id);
+                                    else next.delete(s.id);
+                                    return next;
+                                  })
                             }
                           >
                             <i />
                           </button>
                         )}
                       </div>
+                      </Fragment>
                     );
                   })}
                 </div>
