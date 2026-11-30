@@ -4214,8 +4214,36 @@ pub struct WorkspacePlace {
 const SESSION_FIELDS: &str = "\
     s.*, w.host_id, w.repo, w.branch, w.base, w.size, w.share, w.pull_request, \
     w.forgotten_at, w.cleaned_at, w.name, w.task_key, w.task_url, \
-    w.path::text AS path, w.project_id, \
+    w.path::text AS path, \
     (SELECT username FROM users WHERE users.id = s.user_id) AS owner_name";
+
+/// Which project this workspace is in — **only when they can see the project**.
+///
+/// It was once selected flat, on the argument that a project shares its
+/// workspaces' permission root so anybody reaching the workspace reaches the
+/// project too. That is false, and `extra_perms` is why: an exception names a
+/// person on **one row**, so two workspaces under one root can have different
+/// audiences. Somebody given a viewer exception on one of my workspaces holds
+/// nothing on the project it belongs to.
+///
+/// An opaque id is not nothing. It is a correlation handle: it says a project
+/// exists that they cannot read, which of the workspaces they *can* reach are
+/// grouped together, and when one joins or leaves.
+///
+/// So the project is resolved through `filed_where` at `Viewer` — the same
+/// predicate that decides every other read, never a hand-written `path <@` —
+/// and the column comes back NULL when they may not see it. **Absent, not
+/// refused**, which is the rule for a thing somebody was not meant to learn
+/// exists. Written generally rather than as "is it their own space": projects
+/// are personal-only in v1, and the reduced form becomes a privilege boundary
+/// failure the day one can be filed in a directory.
+fn visible_project_id(person: usize) -> String {
+    format!(
+        "(SELECT p.id FROM projects p \
+           WHERE p.id = w.project_id AND {visible}) AS project_id",
+        visible = filed_where("p", person, Level::Viewer)
+    )
+}
 
 /// The session's own columns, plus whether the person asking may act in it.
 ///
@@ -4229,14 +4257,22 @@ const SESSION_FIELDS: &str = "\
 /// `None` for the reads that have nobody to ask about: the internal lookup a
 /// reconnecting worker does, and "every session of mine", which is already
 /// filtered to the owner. Both are a writer by construction.
+///
+/// `project_id` goes the same way, through [`visible_project_id`]. The `None`
+/// reads keep it flat because there is no person to resolve it against — a
+/// supervisor reconnecting is not acting for anybody — and none of them answer
+/// a request: `child_by_req` and `session` are the fleet's, `children_of` is
+/// the control plane acting for a lead, and `live_sessions` is consumed by
+/// "end all", which sends back a count rather than the rows.
 fn session_columns(person: Option<usize>) -> String {
     match person {
         Some(n) => format!(
-            "{SESSION_FIELDS}, ({visible}) AS may_write, \
+            "{SESSION_FIELDS}, {project}, ({visible}) AS may_write, \
              (({visible}) AND s.user_id = ${n}) AS may_speak",
+            project = visible_project_id(n),
             visible = filed_where("w", n, Level::Writer)
         ),
-        None => format!("{SESSION_FIELDS}, TRUE AS may_write, TRUE AS may_speak"),
+        None => format!("{SESSION_FIELDS}, w.project_id, TRUE AS may_write, TRUE AS may_speak"),
     }
 }
 
@@ -4257,7 +4293,11 @@ fn session_from_row(r: sqlx::postgres::PgRow) -> Result<Session> {
         owner_name: r.get("owner_name"),
         path: ft_core::ResourcePath::from_stored(r.get::<String, _>("path")),
         // Null for every workspace that is in no project, which is most of
-        // them. `try_get` so a read against a database the migration has not
+        // them — and also where the asker may not see the project it is in,
+        // which `visible_project_id` is what decides. The two are one value
+        // here on purpose: absent and not-allowed read the same to a client,
+        // because telling them apart is telling them the project exists.
+        // `try_get` so a read against a database the migration has not
         // reached yet degrades to "no project" rather than failing to decode a
         // session at all — the same care `team_id` takes below.
         project_id: r.try_get::<Option<String>, _>("project_id").ok().flatten(),
@@ -8921,6 +8961,82 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+    }
+
+    /// An exception is on **one row**, so a project id is not free to give.
+    ///
+    /// The regression this pins: `project_id` was selected flat, on the
+    /// argument that a project shares its workspaces' permission root so
+    /// anybody who reaches the workspace reaches the project too. `extra_perms`
+    /// is what makes that false — it names a person on a single workspace, and
+    /// they hold nothing on the project it belongs to. An id is not nothing to
+    /// them: it says a project exists they cannot read, and which of the
+    /// workspaces they can reach are grouped together.
+    #[tokio::test]
+    async fn an_exception_on_a_workspace_does_not_hand_over_its_project() {
+        let (db, mine) = db_with_user().await;
+        let projects = crate::projects::Projects::new(db.pool().clone());
+        let org = db.org().await.unwrap();
+        let my_slug = db.slug_of(&mine).await.unwrap();
+
+        let ana = a_colleague(&db, "ana").await;
+        let ana_slug = db.slug_of(&ana).await.unwrap();
+
+        // Mine, in my own space, with a workspace of mine in it.
+        let project = projects
+            .create(
+                &org,
+                &mine,
+                &my_slug,
+                &crate::projects::NewProject {
+                    name: "Acme".into(),
+                    description: None,
+                },
+            )
+            .await
+            .unwrap();
+        let host = db.ensure_test_host("fire-01", &mine).await.unwrap();
+        let id = a_run(&db, &host.id, &mine).await;
+        let workspace = workspace_of(&db, &id).await;
+        assert!(projects
+            .assign(&mine, workspace.as_str(), project.as_str())
+            .await
+            .unwrap());
+
+        // Ana is named on the workspace and on nothing else — no grant, no
+        // directory, and nothing at all on the project. The fourth route into
+        // `filed_where`, and the one that breaks the subset claim.
+        sqlx::query("UPDATE workspaces SET extra_perms = $2::jsonb WHERE id = $1")
+            .bind(workspace.as_str())
+            .bind(format!(r#"{{"u/{ana_slug}": "viewer"}}"#))
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let hers = db
+            .session_of(&ana, &id)
+            .await
+            .unwrap()
+            .expect("the exception is what lets her read the workspace at all");
+        assert_eq!(
+            hers.project_id, None,
+            "and it tells her nothing about the project the workspace is in"
+        );
+
+        // The dashboard's list is the other read a person makes, and the one
+        // where ids would actually correlate.
+        let listed = db.sessions_page(&ana, None, None).await.unwrap();
+        assert_eq!(listed.len(), 1, "the one workspace she was named on");
+        assert_eq!(listed[0].project_id, None, "and still no project with it");
+
+        // Absent, not refused: the same read answers me, because I can reach
+        // the project.
+        let ours = db.session_of(&mine, &id).await.unwrap().unwrap();
+        assert_eq!(
+            ours.project_id.as_deref(),
+            Some(project.as_str()),
+            "whoever can reach the project is still told which one it is"
+        );
     }
 
     #[tokio::test]
