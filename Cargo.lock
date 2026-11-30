@@ -3061,6 +3061,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "spike-r"
+version = "0.65.0"
+dependencies = [
+ "futures",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

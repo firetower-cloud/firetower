@@ -1,0 +1,16 @@
+name: ft-s_01m8pw71tvpknz8tvd6m9hwsdx
+services:
+  rlsdb:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: firetower
+    command: ["postgres", "-c", "max_connections=300", "-c", "shared_buffers=256MB", "-c", "max_locks_per_transaction=4096"]
+    ports:
+      - "127.0.0.1:55601:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d firetower"]
+      interval: 2s
+      timeout: 3s
+      retries: 40

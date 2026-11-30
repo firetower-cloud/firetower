@@ -1,0 +1,15 @@
+# **Throwaway spike. Not a crate. Do not merge.**
+#
+# It exists so the measurements in `SPIKE-row-per-tenant.md` can be run
+# without waiting for `ft-server` to build. It depends on nothing in the
+# product.
+[package]
+name = "spike-r"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+sqlx.workspace = true
+tokio.workspace = true
+futures.workspace = true

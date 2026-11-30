@@ -1,0 +1,153 @@
+########## session_guc ##########
+running 21 tests
+test a_failed_query_returns_a_scrubbed_connection ... AFTER A FAILED QUERY: next unscoped borrower saw []
+ok
+test a_held_connection_keeps_the_org_it_was_checked_out_with ... A HELD CONNECTION (sg_held_1): work claiming to be org-b, on a connection checked out for org-a, read ["org-a-github-token"]. The GUC follows the checkout, not the caller.
+ok
+test a_lazy_response_body_runs_outside_the_scope ... A LAZILY-PRODUCED BODY: read [] after the request scope ended
+ok
+test a_listener_holds_one_checkout_for_its_whole_life ... PgListener: checked out once at creation (hooks before=0, after=2); it is pinned to whichever org was ambient when it was built
+ok
+test a_panic_between_acquire_and_release_still_scrubs ... 
+thread 'a_panic_between_acquire_and_release_still_scrubs' (39667344) panicked at crates/spike-r/tests/session_guc.rs:781:13:
+spike: a handler panicking with a connection checked out
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+PANIC BETWEEN ACQUIRE AND RELEASE: next unscoped borrower saw []
+ok
+test a_rollback_does_not_undo_an_org_set_before_begin ... ROLLBACK, ORG SET BEFORE BEGIN: still ["org-a-github-token"] afterwards
+ok
+test a_savepoint_rollback_undoes_an_org_set_after_it ... SAVEPOINT ROLLBACK: was org-b, reverted to org-a
+ok
+test after_connect_closes_the_fresh_connection_hole ... after_connect ON THE ACQUIRING TASK: first-ever read saw ["org-a-github-token"] (after_connect 1, unscoped 0)
+ok
+test an_aborted_transaction_returns_a_scrubbed_connection ... AFTER AN ABORTED TRANSACTION: next unscoped borrower saw []
+ok
+test an_empty_org_is_not_the_same_as_no_org ... EMPTY-STRING ORG: `set_config(..., '')` with the naive policy read ["a-row-with-no-org"] — write `nullif(current_setting('app.current_org', true), '')` instead
+ok
+test an_org_set_inside_a_transaction_is_undone_by_rollback ... SET INSIDE A TRANSACTION, THEN ROLLBACK: was org-b inside, org-a after — the previous tenant's value came back
+ok
+test before_acquire_never_runs_on_a_freshly_opened_connection ... FRESH CONNECTION SKIPS before_acquire: first read saw [] (hook ran 0 times), second saw ["org-a-github-token"] (hook ran 1 times)
+ok
+test cancellation_mid_flight_still_scrubs ... CANCELLED MID-FLIGHT: next unscoped borrower saw []
+ok
+test interleaved_requests_never_cross ... 800 INTERLEAVED READS, 4 CONNECTIONS: 0 crossings (before_acquire 796, after_connect 4, after_release 800)
+ok
+test min_connections_opens_connections_with_no_request_behind_them ... min_connections: 4 connections opened, 4 of them with no ambient org
+ok
+test reset_all_destroys_a_search_path_set_in_after_connect ... after_release `RESET ALL` → next borrower's search_path is `"$user", public`
+after_release `RESET app.current_org` → next borrower's search_path is `pg_catalog, public`
+ok
+test session_scope_works_inside_a_transaction ... INSIDE A TRANSACTION: ["org-b-github-token"] — `begin()` acquires, so the hook has already run
+ok
+test session_scope_works_outside_a_transaction ... OUTSIDE A TRANSACTION: org-a saw ["org-a-github-token"], org-b saw ["org-b-github-token"] (after_connect 1, before_acquire 1)
+ok
+test the_cost_of_scoping_every_checkout ... COST, 500 round trips each, median / p99 in ms:
+  today, no hooks, no policy       0.246 / 0.936
+  set_config on acquire, no reset  0.341 / 1.324
+  set_config + RESET + RLS policy  0.355 / 0.598
+  added by the full arrangement    0.109 ms median
+ok
+test the_leak_test_against_session_scope ... LEAK TEST, SESSION SCOPE: a=["org-a-github-token"] b=["org-b-github-token"] unscoped=[] (after_release fired 2 times)
+ok
+test work_the_handler_spawns_loses_the_ambient_org ... SPAWNED WORK: in the handler ["org-a-github-token"]; in a task it spawned [] (unscoped checkouts: 1)
+ok
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.79s
+########## rls_privileges ##########
+running 14 tests
+test a_foreign_key_reaches_across_the_tenant_boundary ... FK ORACLE: org-a sees 0 parent rows. Referencing org-b's id: ACCEPTED. Referencing an id that does not exist: error returned from database: insert or update on table "rp_fkchild_1" violates foreign key constraint "rp_fkchild_1_parent_fkey"
+ok
+test a_shared_sequence_counts_across_tenants ... SHARED SEQUENCE: org-a drew 1 then 11. The gap of 10 is exactly what org-b did in between.
+ok
+test a_table_nobody_enabled_rls_on_is_wide_open ... A TABLE WITH NO POLICY: org-a saw 2 of 2 rows. The catalogue query names it: ["rp_forgot_3"]
+ok
+test a_unique_index_that_carries_org_id_leaks_nothing ... UNIQUE (org_id, slug): the same slug inserts cleanly. No channel.
+ok
+test a_unique_violation_confirms_a_row_the_policy_hides ... UNIQUE LEAK: org-a sees 0 rows of that table.
+             code    23505
+    message duplicate key value violates unique constraint "rp_unique_5_slug_key"
+    detail  (suppressed)
+    constraint rp_unique_5_slug_key
+    same table with NO policy: detail  Key (slug)=(acme-production) already exists.
+ok
+test a_view_bypasses_the_policies_of_its_tables ... A VIEW OWNED BY THE TABLE OWNER, READ BY THE APP ROLE AS org-a (2 rows in the table):
+  ENABLE only        direct 1 | plain view 2 | security_invoker view 1
+  ENABLE + FORCE     direct 1 | plain view 1 | security_invoker view 1
+ok
+test default_privileges_cover_tables_added_later ... ALTER DEFAULT PRIVILEGES: a table created afterwards was readable by the app role without a new GRANT.
+ok
+test enable_without_force_is_inert_for_the_owner ... ENABLE, non-superuser OWNER, no org set: 2 of 2 rows. RLS is inert.
+ok
+test force_binds_the_owner ... FORCE, non-superuser OWNER, no org set: 0 of 2 rows. Fails closed.
+ok
+test superuser_and_bypassrls_both_walk_through_force ... SUPERUSER saw 2 of 2; BYPASSRLS saw 2 of 2. Neither is bound by FORCE.
+ok
+test the_application_role_cannot_disarm_the_policy ... WHAT THE APPLICATION ROLE CANNOT DO:
+  ALTER TABLE                                        error returned from database: must be owner of table rp_disarm_13
+  ALTER TABLE                                        error returned from database: must be owner of table rp_disarm_13
+  DROP POLICY one_org ON                             error returned from database: must be owner of relation rp_disarm_13
+  CREATE POLICY mine ON                              error returned from database: must be owner of table rp_disarm_13
+  ALTER TABLE                                        error returned from database: must be owner of table rp_disarm_13
+  CREATE TABLE                                       error returned from database: permission denied for schema public
+  TRUNCATE                                           error returned from database: permission denied for table rp_disarm_13
+ok
+test the_application_role_is_denied_by_default ... APP ROLE: no org → 0 rows; org-a → 1 row. Deny by default holds.
+ok
+test the_policy_forms_that_fail_open ... POLICY FORMS, 3 rows in the table (org-a, org-b, and one with org_id = ''):
+  strict         | GUC never set: ERROR: error returned from database: unrecognized configuration parameter "app.current_org" | GUC = '': 1 rows
+  missing_ok     | GUC never set: 0 rows                                   | GUC = '': 1 rows
+  nullif + ok    | GUC never set: 0 rows                                   | GUC = '': 0 rows
+  coalesce-self  | GUC never set: 3 rows                                   | GUC = '': 1 rows
+  or-is-null     | GUC never set: 3 rows                                   | GUC = '': 1 rows
+ok
+test with_check_blocks_writing_into_another_org ... WRITES AS org-a, TARGETING org-b:
+  FOR ALL USING only                   INSERT: refused (error returned from database: new row violates row-level security policy for table "rp_write_20") UPDATE→org-b: refused (error returned from database: new row violates row-level security policy for table "rp_write_20") rows planted: 0
+  FOR ALL USING + WITH CHECK           INSERT: refused (error returned from database: new row violates row-level security policy for table "rp_write_21") UPDATE→org-b: refused (error returned from database: new row violates row-level security policy for table "rp_write_21") rows planted: 0
+  split, FOR INSERT WITH CHECK (true)  INSERT: ACCEPTED                       UPDATE→org-b: 0 rows moved                 rows planted: 1
+ok
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.31s
+########## acl_paths ##########
+running 4 tests
+test alice_of_org_a_reaches_three_of_org_bs_machines ... ALICE OF org-a, `filed_where` as written:        ["org-a/a-builder", "org-b/b-builder", "org-b/b-named", "org-b/b-personal", "org-b/b-team"]
+ALICE OF org-a, with one org conjunct added:     ["org-a/a-builder"]
+ok
+test the_resolved_once_form_crosses_the_same_way ... `reachable` + `filed_within`: ["org-a/a-builder", "org-b/b-builder", "org-b/b-named"]
+ok
+test two_orgs_cannot_both_name_a_machine_the_same_thing ... PATH COLLISION ACROSS TENANTS: error returned from database: duplicate key value violates unique constraint "hosts_path_unique"
+UNIQUE PATH INDEXES WITH NO ORG IN THEM:
+  agent_accounts :: agent_accounts_path_unique ON acl_44456.agent_accounts (path)
+  agent_teams :: agent_teams_by_path ON acl_44456.agent_teams (path)
+  artifact_files :: artifact_files_pkey ON acl_44456.artifact_files (version_id, path)
+  artifacts :: artifacts_by_path ON acl_44456.artifacts (path)
+  component_off :: component_off_pkey ON acl_44456.component_off (skill_id, person_id, path)
+  hosts :: hosts_path_unique ON acl_44456.hosts (path)
+  repos :: repos_org_id_remote_path_key ON acl_44456.repos (org_id, remote, path)
+  roles :: roles_author_key ON acl_44456.roles (subpath(path, 0, (nlevel(path) - 1)), author_key) WHERE (author_key IS NOT NULL)
+  roles :: roles_by_path ON acl_44456.roles (path)
+  secrets :: secrets_path_unique ON acl_44456.secrets (path) WHERE (path IS NOT NULL)
+  skill_files :: skill_files_pkey ON acl_44456.skill_files (version_id, path)
+  skills :: skills_by_path ON acl_44456.skills (path)
+  skills :: skills_one_name_per_owner ON acl_44456.skills (org_id, subpath(path, 0, 2), name)
+  workspaces :: workspaces_path_unique ON acl_44456.workspaces (path)
+ok
+test what_the_fix_has_to_reach ... TABLES WITH AN ACL `path`, AND WHETHER THEY COULD ANSWER `org_id = $me`:
+  agent_accounts         org_id: NO — the fix cannot be written
+  agent_teams            org_id: yes
+  artifact_files         org_id: NO — the fix cannot be written
+  artifacts              org_id: yes
+  component_off          org_id: NO — the fix cannot be written
+  consumption_events     org_id: yes
+  hosts                  org_id: yes
+  repos                  org_id: yes
+  roles                  org_id: yes
+  secrets                org_id: NO — the fix cannot be written
+  skill_files            org_id: NO — the fix cannot be written
+  skills                 org_id: yes
+  workspace_repos        org_id: NO — the fix cannot be written
+  workspaces             org_id: NO — the fix cannot be written
+ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 2.83s
+########## acl_paths, the drift check (not ignored) ##########
+running 1 test
+CONFIRMED IN SOURCE: neither `reachable` nor `filed_where` mentions org_id.
+test the_copy_above_still_matches_access_rs ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
