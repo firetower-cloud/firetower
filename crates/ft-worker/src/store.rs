@@ -408,6 +408,26 @@ impl Store {
             .collect())
     }
 
+    /// Move one checkout's branch, after git has moved it on disk.
+    ///
+    /// By `path`, which is what identifies a checkout inside a workspace — a
+    /// session can hold the same repository twice and `slug` would match both.
+    /// What is on disk is the authority; this is it being written down.
+    pub async fn set_checkout_branch(
+        &self,
+        session_id: &SessionId,
+        path: &str,
+        branch: &str,
+    ) -> Result<()> {
+        sqlx::query("UPDATE session_repos SET branch = ? WHERE session_id = ? AND path = ?")
+            .bind(branch)
+            .bind(session_id.as_str())
+            .bind(path)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Which repository a session came from, for finding its mirror again.
     pub async fn repo_of(&self, session_id: &SessionId) -> Result<Option<String>> {
         let row = sqlx::query("SELECT repo FROM sessions WHERE id = ?")

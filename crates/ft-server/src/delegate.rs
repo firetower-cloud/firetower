@@ -1629,10 +1629,22 @@ async fn rename_workspace(state: &AppState, request: &AgentRequest) -> Result<St
         .rename_session(&session.id, &name, ft_core::NamedBy::Agent)
         .await?
     {
-        None => Ok(format!(
-            "This workspace is now called \"{name}\". It appears in the rail within a few \
-             seconds; nothing else to do, and nothing to tell the person."
-        )),
+        None => {
+            // After the name is written, never before: the branch follows the
+            // workspace's name, and a branch moved for a rename that was then
+            // refused would be a branch named after nothing.
+            //
+            // **Not awaited, and nothing it does reaches this answer.** The
+            // sentence below is built from the write that has already
+            // happened, so a branch that never moves still leaves a correctly
+            // renamed workspace — and the agent is never held up by a machine
+            // it is not waiting for. See `move_branch_later`.
+            move_branch_later(state, &session, &name);
+            Ok(format!(
+                "This workspace is now called \"{name}\". It appears in the rail within a few \
+                 seconds; nothing else to do, and nothing to tell the person."
+            ))
+        }
         // Said as a fact with no suggestion of a remedy, deliberately. Any
         // hint that there might be a way round it is an invitation to spend
         // another turn looking for one.
@@ -1647,6 +1659,155 @@ async fn rename_workspace(state: &AppState, request: &AgentRequest) -> Result<St
                 .into(),
         ),
     }
+}
+
+/// Move this session's branch to match the name it has just been given.
+///
+/// **A branch is cut before anybody knows what the work is.** The composer has
+/// one thing to go on at `t=0` — the first line of a prompt — so a workspace
+/// started from a paragraph used to be cut on a branch that was a sentence.
+/// The agent's first turn is where the work finally has a short name, and
+/// [`rename_workspace`] is where it says it. The branch follows it there.
+///
+/// **Spawned and not awaited, which is the whole shape of this.** The agent is
+/// not waiting on a branch name and has nothing to do with the answer, so it
+/// must not be made to wait for one. [`Fleet::run_action`] gives every action
+/// a flat two minutes — written for a push, which reaches across a network —
+/// and a worker that cannot read this frame never resolves it: it answers
+/// `ToServer::Error`, which satisfies no pending action. Awaited, that is a
+/// two-minute stall on turn one of every lead agent, on every worker built
+/// before this frame existed. Which is all of them at protocol 24, so it would
+/// have been the common case and not the edge one. Nothing here can hold up a
+/// turn, cost an agent anything, or fail a rename that has already happened.
+///
+/// It also fixes the honest version of the same problem: a worker that is
+/// simply busy or slow. There is no deadline worth choosing, because nobody is
+/// waiting.
+///
+/// **The name is already written when this is called.** `rename_session`
+/// committed it and the answer to the agent is built from that and nothing
+/// else — a branch that never moves leaves a correctly renamed workspace, and
+/// so does a worker that is never heard from again.
+///
+/// **The directory does not follow.** It was derived from the branch when the
+/// workspace was built, and an agent keys its conversation history by working
+/// directory — see the doc comment on `ft_core::workspace_name`. Renaming it
+/// would cost the agent its memory of the session it is in the middle of. The
+/// branch moves; the directory keeps the name it was born with.
+///
+/// **What refuses it here, and what refuses it on the worker.** This end holds
+/// two facts: whether the session has a lead, and whether a pull request has
+/// been opened. Whether a branch has been pushed, whether it carries commits,
+/// and whether it is even still the branch checked out in that worktree are
+/// facts about the machine holding it, so the worker decides those — see
+/// [`ft_proto::Action::RenameBranch`]. Every outcome goes to the log, which is
+/// the only place it is of use to anybody: the agent is told nothing about any
+/// of it, because there is nothing it could usefully do with it.
+fn move_branch_later(state: &AppState, session: &ft_core::Session, name: &str) {
+    match may_move(session) {
+        Moving::Nothing => return,
+        Moving::Kept(why) => {
+            tracing::debug!(session = %session.id, "the branch stays as it is: {why}");
+            return;
+        }
+        Moving::Ask => {}
+    }
+
+    // Its own task, as every delegation call already gets in `serve` above.
+    let state = state.clone();
+    let id = session.id.clone();
+    let host = session.host_id.clone();
+    let name = name.to_string();
+
+    tokio::spawn(async move {
+        let answer = state
+            .fleet
+            .run_action(&host, &id, ft_proto::Action::RenameBranch { name }, None)
+            .await;
+
+        // A worker that could not be reached, refused, or is older than this
+        // frame. One line, at `debug`: a branch that did not move is the
+        // ordinary outcome on half the fleet until it is upgraded, and it is
+        // not a fault.
+        let said = match answer {
+            Ok(Ok(said)) => said,
+            Ok(Err(why)) => {
+                tracing::debug!(session = %id, "the branch did not move: {why}");
+                return;
+            }
+            Err(e) => {
+                tracing::debug!(session = %id, "nobody moved the branch: {e:#}");
+                return;
+            }
+        };
+        let Ok(renamed) = serde_json::from_str::<ft_proto::Renamed>(&said) else {
+            tracing::warn!(session = %id, "a worker answered a branch move with {said:?}");
+            return;
+        };
+
+        for c in renamed.checkouts.iter() {
+            if let Some(why) = &c.kept {
+                tracing::debug!(session = %id, slug = %c.slug, "the branch stays as it is: {why}");
+            }
+        }
+
+        let moved: Vec<(String, String)> = renamed
+            .checkouts
+            .iter()
+            .filter(|c| c.kept.is_none())
+            .map(|c| (c.path.clone(), c.branch.clone()))
+            .collect();
+
+        // What is on disk is the authority, so this is written from what the
+        // worker reported. A branch git moved and a database that does not
+        // know is a caption naming a branch nothing is on, and a push that
+        // would then push the wrong name.
+        if let Err(e) = state.db.rename_branches(&id, &moved).await {
+            tracing::warn!(session = %id, "recording a renamed branch: {e:#}");
+        }
+    });
+}
+
+/// What this end knows about whether a session's branch may move.
+///
+/// Pure, and separate from the asking, because these are the two refusals the
+/// control plane owns and they are the ones worth pinning: a child must never
+/// move its lead's branch, and a branch with a pull request open on it must
+/// never move at all. Everything else is a fact about the machine holding the
+/// worktree — see [`ft_proto::Action::RenameBranch`].
+#[derive(Debug, PartialEq, Eq)]
+enum Moving {
+    /// Nothing to move.
+    Nothing,
+    /// Already decided here, and this is why. For the log; nothing is told to
+    /// the agent, which is not waiting on a branch name.
+    Kept(&'static str),
+    /// Ask the worker, which holds the rest of the facts.
+    Ask,
+}
+
+fn may_move(session: &ft_core::Session) -> Moving {
+    // A bare agent: somewhere to work, nothing checked out, no branch.
+    if session.checkouts.is_empty() {
+        return Moving::Nothing;
+    }
+
+    // The backstop, as in [`rename_workspace`] itself: a child shares its
+    // lead's branch, so moving it would move the branch the person is
+    // watching. The caller already refuses a child the rename at all.
+    if session.parent_id.is_some() {
+        return Moving::Nothing;
+    }
+
+    // Wholesale rather than per checkout. One change across two repositories
+    // is one branch name in both — that is what makes it reviewable — so a
+    // session with a request open against either keeps the name both are
+    // called.
+    if session.checkouts.iter().any(|c| c.pull_request.is_some()) {
+        return Moving::Kept("a pull request is open on it");
+    }
+
+    Moving::Ask
 }
 
 /// A child's progress note to its lead, mid-task.
@@ -4344,6 +4505,80 @@ mod tests {
             "branch": said_branch, "createdAt": "2026-10-28T12:00:00Z", "updatedAt": "2026-10-28T12:00:00Z",
         }))
         .unwrap()
+    }
+
+    /// The two refusals the control plane owns, and the two cases that are not
+    /// refusals at all.
+    ///
+    /// The branch is cut at `t=0` from the first line of a prompt; the agent's
+    /// first turn is where the work gets a short name, and
+    /// [`rename_workspace`] is where the branch catches up to it. These are
+    /// the sessions where it must not.
+    mod whether_a_branch_may_move {
+        use super::*;
+
+        fn lead(checkouts: serde_json::Value) -> Session {
+            serde_json::from_value(json!({
+                "id": "s_lead", "owner": "u_kevin", "path": "u/kevin/lead", "number": 1,
+                "name": "Okay so there is a team", "title": "Okay so there is a team",
+                "prompt": "okay so there is a team that is working security design",
+                "agent": "ClaudeCode", "size": "Medium", "status": "Working",
+                "hostId": "h_1", "workspaceId": "w_1",
+                "branch": "agent/okay-team-working-security",
+                "checkouts": checkouts,
+                "createdAt": "2026-11-30T12:00:00Z", "updatedAt": "2026-11-30T12:00:00Z",
+            }))
+            .unwrap()
+        }
+
+        fn one_checkout() -> serde_json::Value {
+            json!([{
+                "slug": "acme/backend", "base": "main",
+                "branch": "agent/okay-team-working-security", "path": "backend",
+            }])
+        }
+
+        #[test]
+        fn a_lead_on_a_branch_of_its_own_is_asked_about() {
+            assert_eq!(may_move(&lead(one_checkout())), Moving::Ask);
+        }
+
+        /// A child placed `here` works in its lead's workspace and on its
+        /// lead's branch. Moving it would move the branch the person is
+        /// watching, so a child gets nothing — not a refusal to read, which
+        /// would be a turn spent on somebody else's label.
+        #[test]
+        fn a_child_moves_nothing_and_is_told_nothing() {
+            let mut child = lead(one_checkout());
+            child.parent_id = Some(ft_core::SessionId::from_stored("s_lead".to_string()));
+            assert_eq!(may_move(&child), Moving::Nothing);
+        }
+
+        /// A branch with a request open on it is in somebody's review queue
+        /// under a name. Refused for the whole session rather than per
+        /// repository: one change across two of them is one branch name in
+        /// both, which is what makes it reviewable.
+        #[test]
+        fn a_pull_request_anywhere_keeps_every_branch() {
+            let with_request = json!([
+                { "slug": "acme/backend", "base": "main",
+                  "branch": "agent/okay-team-working-security", "path": "backend" },
+                { "slug": "acme/web", "base": "main",
+                  "branch": "agent/okay-team-working-security", "path": "web",
+                  "pullRequest": "https://github.invalid/acme/web/pull/3" },
+            ]);
+            assert_eq!(
+                may_move(&lead(with_request)),
+                Moving::Kept("a pull request is open on it")
+            );
+        }
+
+        /// A bare agent: somewhere to work, nothing checked out, no branch to
+        /// move and nothing to say about one.
+        #[test]
+        fn nothing_checked_out_is_nothing_to_move() {
+            assert_eq!(may_move(&lead(json!([]))), Moving::Nothing);
+        }
     }
 
     #[test]

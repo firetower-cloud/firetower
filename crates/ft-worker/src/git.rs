@@ -609,6 +609,120 @@ impl GitRoot {
         taken
     }
 
+    /// Whether a worktree's branch can be moved, and why not when it cannot.
+    ///
+    /// A branch is cut before anybody has said what the work is — the first
+    /// line of a prompt is all there is at `t=0` — and the agent's first turn
+    /// is where that is finally known. This is what decides whether the branch
+    /// may still catch up.
+    ///
+    /// **Local, on its first commit, and still the one checked out here.** Each
+    /// of the three is a way the move would surprise somebody rather than help
+    /// them:
+    ///
+    /// * **Pushed** — the name is on a remote, in somebody's clone, and
+    ///   possibly in a pull request. Moving the local one leaves the pushed
+    ///   branch behind as a copy nothing updates.
+    /// * **Carries commits** — `git branch -m` takes them with it and loses
+    ///   nothing, so this is not about safety. It is about the branch having
+    ///   become something somebody has worked on and looked at under a name.
+    ///   At turn one there are none, which is when this is meant to happen.
+    /// * **Not the branch we recorded** — somebody checked something else out
+    ///   in here. Moving the current branch would then move *theirs*, and
+    ///   moving the recorded one would move a branch that is not checked out.
+    pub async fn branch_can_move(
+        &self,
+        dest: &Path,
+        from: &str,
+        base: &Base,
+    ) -> Result<Option<&'static str>> {
+        let on = run(dest, "git", &["symbolic-ref", "--short", "HEAD"])
+            .await
+            .map(|out| out.trim().to_string())
+            .unwrap_or_default();
+        if on != from {
+            return Ok(Some("the worktree is on a different branch"));
+        }
+
+        if self.on_the_remote(dest, from).await {
+            return Ok(Some("it has been pushed"));
+        }
+        if self.summary(dest, from, base).await?.commits.unwrap_or(0) > 0 {
+            return Ok(Some("it has commits on it"));
+        }
+        Ok(None)
+    }
+
+    /// Whether a branch of this name is on the remote.
+    ///
+    /// Deliberately not [`WorkSummary::pushed`], which asks whether the branch
+    /// has an upstream at all — and `git worktree add -b` from `origin/main`
+    /// gives a branch one the moment it is cut, before anybody has pushed
+    /// anything. The question that matters here is whether *this name* is on
+    /// the far end, because that is the name a move would leave behind as a
+    /// copy nothing updates.
+    ///
+    /// Read from the worktree, which shares the mirror's refs: a push sets
+    /// `refs/remotes/origin/<branch>` and so does a fetch that finds somebody
+    /// else's branch of the same name, and either is a reason to leave it.
+    async fn on_the_remote(&self, dest: &Path, branch: &str) -> bool {
+        run(
+            dest,
+            "git",
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/remotes/origin/{branch}"),
+            ],
+        )
+        .await
+        .is_ok()
+    }
+
+    /// Move a worktree's branch, numbering the name if it is taken.
+    ///
+    /// Numbered by the rule [`Self::add_worktree_at`] already uses — the first
+    /// session to want a name gets it and the rest are `-2`, `-3`. Reused
+    /// rather than restated: two schemes for the same collision is two answers
+    /// to "what is my branch called".
+    ///
+    /// An unborn branch moves with `symbolic-ref` rather than `branch -m`. It
+    /// has no ref to rename — `add_worktree_at` deleted it on purpose, so the
+    /// first commit is a root commit — and `branch -m` fails on one.
+    ///
+    /// Call [`Self::branch_can_move`] first. This does not ask again.
+    pub async fn move_branch(&self, mirror: &Path, dest: &Path, to: &str) -> Result<String> {
+        let taken = self.branches_in_use(mirror).await;
+        let name = (1..=20u32)
+            .map(|n| {
+                if n == 1 {
+                    to.to_string()
+                } else {
+                    format!("{to}-{n}")
+                }
+            })
+            .find(|candidate| !taken.contains(candidate))
+            .context("every name from that one onwards is already taken")?;
+
+        if born(dest).await {
+            run(dest, "git", &["branch", "-m", &name]).await
+        } else {
+            // Nothing to rename: the ref was deleted to leave this worktree
+            // where `git worktree add --orphan` would have. Point HEAD at the
+            // new name instead, and the first commit creates it.
+            run(
+                dest,
+                "git",
+                &["symbolic-ref", "HEAD", &format!("refs/heads/{name}")],
+            )
+            .await
+        }
+        .with_context(|| format!("moving a branch to {name}"))?;
+
+        Ok(name)
+    }
+
     /// Remove a worktree and forget it. Safe to call when it's already gone.
     pub async fn remove_worktree(&self, mirror: &Path, name: &str) -> Result<()> {
         let dest = self.worktree_path(name);
@@ -1785,6 +1899,239 @@ mod tests {
         assert_eq!(after.uncommitted, 0);
         assert_eq!(after.ahead, 0, "nothing should be left behind");
         assert!(after.pushed);
+    }
+
+    /// The branch is cut at `t=0` from the first line of a prompt, which is
+    /// the only thing anybody has said at that point. The agent's first turn
+    /// is where the work gets a short name, and this is the branch catching up
+    /// to it.
+    #[tokio::test]
+    async fn a_branch_moves_on_the_turn_the_work_is_named() {
+        let (_origin, remote) = origin().await;
+        let home = TempDir::new().unwrap();
+        let git = GitRoot::new(home.path());
+        let (mirror, _) = git
+            .ensure_mirror(&remote, "acme/backend", None, None)
+            .await
+            .unwrap();
+
+        let Cut {
+            path: dest, branch, ..
+        } = git
+            .add_worktree(
+                &mirror,
+                "agent/okay-so-there-is-a-team-that-is-working-security",
+                "main",
+                "s_rename",
+            )
+            .await
+            .unwrap();
+
+        let base = Base::named("main");
+        assert_eq!(
+            git.branch_can_move(&dest, &branch, &base).await.unwrap(),
+            None,
+            "a local branch on its first commit is the case this exists for"
+        );
+
+        let moved = git
+            .move_branch(&mirror, &dest, "agent/security-design-review")
+            .await
+            .unwrap();
+        assert_eq!(moved, "agent/security-design-review");
+
+        // What is on disk is the authority, so that is what is asked.
+        let on = run(&dest, "git", &["symbolic-ref", "--short", "HEAD"])
+            .await
+            .unwrap();
+        assert_eq!(on.trim(), "agent/security-design-review");
+
+        // And the old name is gone rather than left behind as a copy.
+        let left = git.branches_in_use(&mirror).await;
+        assert!(!left.contains(&branch), "{branch} should not still be here");
+
+        // The directory did not move. It is derived from the branch at
+        // creation and an agent keys its conversation history by working
+        // directory, so renaming it would cost the agent its memory of the
+        // session — see `ft_core::workspace_name`.
+        assert!(dest.ends_with("s_rename"), "{}", dest.display());
+        assert!(dest.is_dir());
+    }
+
+    /// Two sessions named the same thing want the same branch, and only the
+    /// first can have it. The same numbering `add_worktree_at` uses, because
+    /// two schemes for one collision is two answers to "what is my branch
+    /// called".
+    #[tokio::test]
+    async fn a_name_already_taken_is_numbered_rather_than_refused() {
+        let (_origin, remote) = origin().await;
+        let home = TempDir::new().unwrap();
+        let git = GitRoot::new(home.path());
+        let (mirror, _) = git
+            .ensure_mirror(&remote, "acme/backend", None, None)
+            .await
+            .unwrap();
+
+        // Somebody else is already on the name this session is about to want.
+        git.add_worktree(&mirror, "agent/hello", "main", "s_first")
+            .await
+            .unwrap();
+
+        let Cut { path: dest, .. } = git
+            .add_worktree(&mirror, "agent/second-prompt", "main", "s_second")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            git.move_branch(&mirror, &dest, "agent/hello")
+                .await
+                .unwrap(),
+            "agent/hello-2"
+        );
+
+        // And a third, so the number really is being counted.
+        let Cut { path: third, .. } = git
+            .add_worktree(&mirror, "agent/third-prompt", "main", "s_third")
+            .await
+            .unwrap();
+        assert_eq!(
+            git.move_branch(&mirror, &third, "agent/hello")
+                .await
+                .unwrap(),
+            "agent/hello-3"
+        );
+    }
+
+    /// A pushed branch is in somebody's clone and possibly in a pull request.
+    /// Moving the local one leaves the pushed name behind as a copy nothing
+    /// updates.
+    #[tokio::test]
+    async fn a_pushed_branch_stays_where_it_was() {
+        let (_origin, remote) = origin().await;
+        let home = TempDir::new().unwrap();
+        let git = GitRoot::new(home.path());
+        let (mirror, _) = git
+            .ensure_mirror(&remote, "acme/backend", None, None)
+            .await
+            .unwrap();
+
+        let Cut {
+            path: dest, branch, ..
+        } = git
+            .add_worktree(&mirror, "agent/work", "main", "s_pushed")
+            .await
+            .unwrap();
+        let base = Base::named("main");
+
+        tokio::fs::write(dest.join("new.txt"), "from the agent\n")
+            .await
+            .unwrap();
+        git.commit(&dest, "Add a file", &[], None).await.unwrap();
+
+        // Committed and not pushed is already a refusal: the branch has become
+        // something somebody has worked on under a name.
+        assert_eq!(
+            git.branch_can_move(&dest, &branch, &base).await.unwrap(),
+            Some("it has commits on it")
+        );
+
+        git.push(&dest, &branch, &base, None).await.unwrap();
+        assert_eq!(
+            git.branch_can_move(&dest, &branch, &base).await.unwrap(),
+            Some("it has been pushed")
+        );
+    }
+
+    /// Somebody checked something else out in here. Moving the current branch
+    /// would move theirs; moving the recorded one would move a branch that is
+    /// not checked out.
+    #[tokio::test]
+    async fn a_worktree_on_a_different_branch_stays_where_it_was() {
+        let (_origin, remote) = origin().await;
+        let home = TempDir::new().unwrap();
+        let git = GitRoot::new(home.path());
+        let (mirror, _) = git
+            .ensure_mirror(&remote, "acme/backend", None, None)
+            .await
+            .unwrap();
+
+        let Cut {
+            path: dest, branch, ..
+        } = git
+            .add_worktree(&mirror, "agent/work", "main", "s_switched")
+            .await
+            .unwrap();
+
+        run(&dest, "git", &["checkout", "-q", "-b", "scratch"])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            git.branch_can_move(&dest, &branch, &Base::named("main"))
+                .await
+                .unwrap(),
+            Some("the worktree is on a different branch")
+        );
+    }
+
+    /// A repository with no commits in it. The branch ref was deleted on
+    /// purpose, so `git branch -m` has nothing to rename and fails — HEAD is
+    /// pointed at the new name instead, and the first commit creates it.
+    #[tokio::test]
+    async fn an_unborn_branch_moves_too() {
+        let (_origin, remote) = empty_origin_on_branch("main").await;
+        let home = TempDir::new().unwrap();
+        let git = GitRoot::new(home.path());
+        let (mirror, _) = git
+            .ensure_mirror(&remote, "acme/fresh", None, None)
+            .await
+            .unwrap();
+
+        let Cut {
+            path: dest,
+            branch,
+            unborn,
+        } = git
+            .add_worktree(
+                &mirror,
+                "agent/first-thing-anybody-said",
+                "main",
+                "s_unborn",
+            )
+            .await
+            .unwrap();
+        assert!(unborn, "a repository with no commits has no trunk");
+
+        let base = Base {
+            name: "main".into(),
+            unborn: true,
+        };
+        assert_eq!(
+            git.branch_can_move(&dest, &branch, &base).await.unwrap(),
+            None
+        );
+
+        let moved = git
+            .move_branch(&mirror, &dest, "agent/seed-the-repository")
+            .await
+            .unwrap();
+        assert_eq!(moved, "agent/seed-the-repository");
+
+        let on = run(&dest, "git", &["symbolic-ref", "--short", "HEAD"])
+            .await
+            .unwrap();
+        assert_eq!(on.trim(), "agent/seed-the-repository");
+
+        // Still unborn, which is the whole point: the first commit on it is a
+        // root commit and the first push is what creates the trunk.
+        tokio::fs::write(dest.join("README.md"), "# new\n")
+            .await
+            .unwrap();
+        git.commit(&dest, "First", &[], None).await.unwrap();
+        let on = run(&dest, "git", &["rev-parse", "--abbrev-ref", "HEAD"])
+            .await
+            .unwrap();
+        assert_eq!(on.trim(), "agent/seed-the-repository");
     }
 
     #[tokio::test]

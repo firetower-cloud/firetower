@@ -600,40 +600,142 @@ pub struct Workspace {
     pub size: WorkspaceSize,
 }
 
-/// Derive a branch-safe slug from what the user typed.
+/// The words a derived name is never built out of.
 ///
-/// Firetower names the branch; naming branches is a chore and the prompt already
-/// says what the work is.
-pub fn slugify(prompt: &str) -> String {
-    const SKIP: &[&str] = &[
-        "the", "a", "an", "for", "to", "in", "and", "of", "on", "with",
-    ];
+/// Articles, prepositions, conjunctions, the copula and its auxiliaries,
+/// pronouns and the intensifiers that pad spoken English. What is left is the
+/// nouns and the verbs, which is the part that says what the work is.
+///
+/// **Not negations.** `no` and `not` are short and look like filler and are
+/// nothing of the kind: dropping them from *do not retry the webhook* leaves a
+/// name that says the opposite of the work.
+///
+/// **Not phrasal particles** either — `out`, `up`, `down`, `over`, `into`.
+/// *Roll out the meter* is not *roll the meter*, and a list that cannot tell a
+/// preposition from a particle should keep both.
+const SKIP: &[&str] = &[
+    "a", "about", "am", "an", "and", "any", "are", "as", "at", "be", "because", "been", "being",
+    "but", "by", "can", "could", "did", "do", "does", "for", "from", "had", "has", "have", "he",
+    "her", "hers", "him", "his", "how", "i", "if", "in", "is", "it", "its", "just", "may", "me",
+    "might", "mine", "must", "my", "of", "on", "or", "our", "ours", "really", "she", "should",
+    "so", "some", "than", "that", "the", "their", "theirs", "them", "then", "there", "these",
+    "they", "this", "those", "to", "too", "us", "very", "was", "we", "were", "what", "when",
+    "where", "which", "while", "who", "why", "will", "with", "would", "you", "your", "yours",
+];
 
-    let slug: Vec<String> = prompt
+/// How many significant words a derived name is worth.
+///
+/// Five is enough to tell two branches apart in `git branch` and few enough
+/// that the list is still readable down its left-hand side.
+const WORDS: usize = 5;
+
+/// And how long, in characters, whatever those five words came to.
+///
+/// A word count is not a length: five long compound words make a name nobody
+/// reads at a glance. The count is the ceiling and this is the cap.
+///
+/// **A branch's constraint, not a name's.** It exists because a branch is read
+/// in a column of `git branch` output and on a pull request, where a long one
+/// pushes everything beside it off the line. A title has the width of the rail
+/// to sit in, so [`title_from`] does not apply this — the word count is the
+/// whole of its budget.
+const WIDTH: usize = 32;
+
+/// The significant words of a prompt, in order, at most [`WORDS`] of them.
+///
+/// Where the branch and the title agree, and the only place either of them
+/// decides what the work is called. What they do with the answer differs by
+/// exactly one thing: the branch is then cut to [`WIDTH`].
+fn significant(prompt: &str) -> Vec<String> {
+    prompt
         .to_lowercase()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
         .collect::<String>()
         .split_whitespace()
         .filter(|w| !SKIP.contains(w))
-        .take(4)
+        .take(WORDS)
         .map(|w| w.to_string())
-        .collect();
+        .collect()
+}
 
-    if slug.is_empty() {
-        "session".to_string()
-    } else {
-        slug.join("-")
+/// Derive a branch-safe slug from what the user typed.
+///
+/// Firetower names the branch; naming branches is a chore and the prompt already
+/// says what the work is.
+///
+/// **Must agree with `branchFor` in `desktop/src/ui/StartComposer.tsx`.** The
+/// composer draws the branch in its footer before anybody commits to it and
+/// then sends that name, so this is only reached by a client that sent none —
+/// but a footer previewing one answer while this produces another is worse
+/// than a footer previewing nothing. The cases both are written for are in
+/// `a_slug_is_the_rule_the_composer_draws` below and in
+/// `desktop/src/ui/seeded.test.ts`: the same list, on both sides.
+///
+/// *Okay so there is a team that is working security design* is the shape this
+/// exists for — filler dropped, five significant words at most, cut on a word
+/// boundary, and `okay-team-working-security` at the end of it.
+pub fn slugify(prompt: &str) -> String {
+    let kept = significant(prompt);
+    if kept.is_empty() {
+        return "work".to_string();
+    }
+    few_words(&kept.join("-"), WIDTH)
+}
+
+/// A slug cut to a length, on a word boundary.
+///
+/// The twin of `fewWords` in the composer, and the rules are its rules: cut
+/// between words rather than mid-word, because a branch ending in `…-ea` reads
+/// as a typo; and when the cut lands on a word of three letters or fewer, drop
+/// it, because `quota-meter-rounds-the` reads as a sentence that was
+/// interrupted while `quota-meter-rounds` reads as a name.
+///
+/// Only when it had to cut. A name that already fits keeps its last word
+/// whatever its length — `add-retry-queue-job` ends on three letters that are
+/// the whole point of it.
+///
+/// Byte indexing is safe: everything that reaches here has been through the
+/// mapping above, so it holds nothing but `a-z`, `0-9` and `-`.
+fn few_words(full: &str, within: usize) -> String {
+    if full.len() <= within {
+        return full.to_string();
+    }
+    let cut = &full[..=within];
+    let kept = match cut.rfind('-') {
+        Some(at) if at > 0 => &cut[..at],
+        _ => &full[..within],
+    };
+    match kept.rsplit_once('-') {
+        Some((head, last)) if last.len() <= 3 => head.to_string(),
+        _ => kept.to_string(),
     }
 }
 
-/// A short human title, from the same derivation as the branch.
+/// A short human title, from the same words as the branch.
+///
+/// The same [`significant`] words, and **not** the branch's character cap.
+/// That cap is there because a branch sits in a column of `git branch` output;
+/// a title sits in the rail with the width of a row, and cutting it to 32
+/// characters loses a word for a constraint that is not its own —
+/// *Regenerate authorization* where the work was *regenerate authorization
+/// middleware configuration fixtures*. The word count is the whole budget
+/// here.
+///
+/// So the two can differ, and `slugify` is not called: a title that went
+/// through it would inherit the cut. What they share is the list above and
+/// [`significant`], which is the part that decides what the work is called.
 pub fn title_from(prompt: &str) -> String {
-    let slug = slugify(prompt).replace('-', " ");
-    let mut chars = slug.chars();
+    let kept = significant(prompt);
+    let words = if kept.is_empty() {
+        "work".to_string()
+    } else {
+        kept.join(" ")
+    };
+    let mut chars = words.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => slug,
+        None => words,
     }
 }
 
@@ -698,11 +800,76 @@ mod tests {
         );
     }
 
+    /// The same list of cases as `the branch, shown before it is cut` in
+    /// `desktop/src/ui/seeded.test.ts`. If either rule changes, one of the two
+    /// fails, which is the point: the composer previews a branch and the
+    /// server derives one, and they have to be the same name.
+    #[test]
+    fn a_slug_is_the_rule_the_composer_draws() {
+        // The sentence this was written for. A whole first message, slugged
+        // verbatim, is what put `agent/okay-so-there-is-a-team-that-is-working
+        // -security-design` on a branch list.
+        assert_eq!(
+            slugify("okay so there is a team that is working security design"),
+            "okay-team-working-security"
+        );
+        // Long enough to be cut, and cut between words.
+        assert_eq!(
+            slugify("Quota meter goes amber too early on the free plan"),
+            "quota-meter-goes-amber-early"
+        );
+        assert_eq!(
+            slugify("Reconcile the webhook retries against the ledger-sync mirror"),
+            "reconcile-webhook-retries"
+        );
+        assert_eq!(
+            slugify("Fix retry handling for the Stripe webhooks!"),
+            "fix-retry-handling-stripe"
+        );
+        // Already short enough: nothing to drop and nothing to cut.
+        assert_eq!(slugify("auth refactor"), "auth-refactor");
+        // A name that fits keeps its last word however short it is — the cut
+        // is what drops one, and there was no cut here.
+        assert_eq!(
+            slugify("Add a retry to the queue job"),
+            "add-retry-queue-job"
+        );
+        // Negation is not filler.
+        assert_eq!(slugify("The webhook does not retry"), "webhook-not-retry");
+        assert_eq!(slugify("the a an of"), "work");
+        assert_eq!(slugify("···"), "work");
+        assert_eq!(slugify(""), "work");
+    }
+
+    #[test]
+    fn slug_never_cuts_mid_word() {
+        // The defect `few_words` exists to prevent: a bare cut at the width
+        // leaves `…-free-pla`, which reads as a typo rather than as a name.
+        for prompt in [
+            "Quota meter goes amber too early on the free plan",
+            "Reconcile the webhook retries against the ledger-sync mirror",
+            "regenerate the authorization middleware configuration fixtures",
+        ] {
+            let s = slugify(prompt);
+            assert!(s.len() <= 32, "{s} is {} characters", s.len());
+            assert!(!s.ends_with('-'), "{s}");
+            assert!(
+                prompt
+                    .to_lowercase()
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|w| w == s.rsplit('-').next().unwrap()),
+                "{s} ends mid-word"
+            );
+        }
+    }
+
     #[test]
     fn slug_survives_a_prompt_with_nothing_usable() {
-        assert_eq!(slugify("!!!"), "session");
-        assert_eq!(slugify(""), "session");
-        assert_eq!(slugify("the a an of"), "session");
+        // `work`, which is what `sanitize_branch` already answers with when
+        // there is nothing left of a name — one fallback rather than two.
+        assert_eq!(slugify("!!!"), "work");
+        assert_eq!(slugify(""), "work");
+        assert_eq!(slugify("the a an of"), "work");
     }
 
     #[test]
@@ -714,12 +881,83 @@ mod tests {
         );
     }
 
+    /// What the rail shows, on its own cases.
+    ///
+    /// This had one assertion, and it passed by coincidence: five words then a
+    /// 32-character cut landed on the same answer the old four-word take did,
+    /// so nothing here was actually pinned. A title is a second consumer of
+    /// the word list and it deserves its own.
     #[test]
-    fn title_reads_like_a_sentence() {
+    fn a_title_is_the_words_without_the_branch_s_cap() {
+        // The prompt this whole change exists for. The rail used to say
+        // "Okay so there is a team that is working se…" — the first line of
+        // the prompt, cut at 80.
+        assert_eq!(
+            title_from("okay so there is a team that is working security design"),
+            "Okay team working security design"
+        );
         assert_eq!(
             title_from("fix retry handling for stripe webhooks"),
-            "Fix retry handling stripe"
+            "Fix retry handling stripe webhooks"
         );
+        // Already short enough that nothing is dropped.
+        assert_eq!(title_from("auth refactor"), "Auth refactor");
+        // Only the first letter is raised: this is a title, not a heading.
+        assert_eq!(
+            title_from("Reconcile the webhook retries"),
+            "Reconcile webhook retries"
+        );
+    }
+
+    /// **The one place a title and a branch deliberately differ.**
+    ///
+    /// `WIDTH` is a branch's constraint — it sits in a column of `git branch`
+    /// output and on a pull request. A title has the width of a row, and
+    /// cutting it to 32 characters spends a word on somebody else's problem.
+    #[test]
+    fn a_title_keeps_words_the_branch_has_no_room_for() {
+        let prompt = "regenerate the authorization middleware configuration fixtures";
+        assert_eq!(
+            title_from(prompt),
+            "Regenerate authorization middleware configuration fixtures"
+        );
+        assert_eq!(slugify(prompt), "regenerate-authorization");
+        // Same words underneath, which is the half that is shared.
+        assert!(title_from(prompt)
+            .to_lowercase()
+            .starts_with("regenerate authorization"));
+    }
+
+    #[test]
+    fn a_title_survives_a_prompt_with_nothing_usable() {
+        // `Work`, from the same fallback the branch uses, rather than an empty
+        // row in the rail.
+        assert_eq!(title_from(""), "Work");
+        assert_eq!(title_from("!!!"), "Work");
+        assert_eq!(title_from("the a an of"), "Work");
+    }
+
+    /// Two warts, pinned as they are rather than quietly fixed.
+    ///
+    /// Both predate this and both belong to the word list, which the branch
+    /// shares — so changing either means changing `branchFor` in the composer
+    /// in the same breath and adding cases to the parity test on both sides.
+    /// Worth doing; not worth doing inside a change about branch names.
+    ///
+    /// `API` lowercases to `Api`, because every word goes through
+    /// `to_lowercase` and nothing knows an initialism from a word. And an
+    /// apostrophe is punctuation like any other, so `webhook's` becomes two
+    /// words and the second is a bare `s`.
+    #[test]
+    fn a_title_inherits_the_word_list_s_rough_edges() {
+        assert_eq!(title_from("API gateway times out"), "Api gateway times out");
+        assert_eq!(
+            title_from("Fix the webhook's retry count"),
+            "Fix webhook s retry count"
+        );
+        // And the branch has them too, which is why they are one fix and not
+        // two.
+        assert_eq!(slugify("API gateway times out"), "api-gateway-times-out");
     }
 
     #[test]
