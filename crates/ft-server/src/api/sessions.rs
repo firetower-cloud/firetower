@@ -2465,10 +2465,26 @@ pub(crate) async fn destroy_as(
     // running with no lead and nothing above it to find it by. Read first,
     // because afterwards there is no way back to them; ended only if the
     // purge happened, because otherwise the teardown below ends them anyway.
+    //
+    // **Whose descendants end with this is not the same list as what is torn
+    // down.** Ending the place roots the walk at every agent in it, ended ones
+    // included: one that exited or crashed on its own may have left a child
+    // running, and the row going — inline here, or by the sweep once the rest
+    // have ended — cuts the link to it just the same. Ending one agent roots it
+    // at that agent.
+    let roots: Vec<SessionId> = match (the_whole_place, session.workspace_id.is_some()) {
+        (true, true) => {
+            let mut everyone = state.db.sessions_in_workspace_of(&id).await?;
+            if !everyone.contains(&id) {
+                everyone.push(id.clone());
+            }
+            everyone
+        }
+        _ => vec![id.clone()],
+    };
     if the_whole_place {
         if let Some(workspace) = session.workspace_id.as_ref() {
-            let everyone = state.db.sessions_in_workspace_of(&id).await?;
-            let below = descendants(&state, &everyone).await?;
+            let below = descendants(&state, &roots).await?;
             if state.db.purge_finished_workspace(workspace).await? {
                 tracing::info!(
                     workspace = %workspace,
@@ -2480,9 +2496,9 @@ pub(crate) async fn destroy_as(
         }
     }
 
-    // Who else this ends: the other agents in the place, when it is the place
-    // being ended. Read once, for both the paths below, so that what they end
-    // and whose descendants they end are the same list.
+    // Who else is torn down: the other agents in the place that are still
+    // running, when it is the place being ended. Read once, for both the paths
+    // below. Only what is live is told to stop; the walk above is wider.
     let beside = match (the_whole_place, session.workspace_id.as_ref()) {
         (true, Some(workspace)) => {
             state
@@ -2492,10 +2508,6 @@ pub(crate) async fn destroy_as(
         }
         _ => Vec::new(),
     };
-    // Everything ending here, whose descendants end with it.
-    let ending: Vec<SessionId> = std::iter::once(id.clone())
-        .chain(beside.iter().cloned())
-        .collect();
 
     // Ending is normally the worker's word: it tears the workspace down and
     // reports it, and the row follows. With nobody listening there is no such
@@ -2549,9 +2561,9 @@ pub(crate) async fn destroy_as(
         // Ending a lead ends what it delegated, and only once we are past the
         // point of turning back: a lead whose own host is away but which the
         // caller did not force stays, so its children must stay too. Here it
-        // is forced, so they go — each the way this one is going. So do the
-        // descendants of every other agent this ends in the place.
-        end_children(&state, descendants(&state, &ending).await?).await?;
+        // is forced, so they go — each the way this one is going. Ending the
+        // place, so do those of every agent in it, ended or not.
+        end_children(&state, descendants(&state, &roots).await?).await?;
 
         // Removed here, and owed a teardown there. The debt is paid the next
         // time that host connects; see `Fleet`'s reconnect.
@@ -2571,11 +2583,11 @@ pub(crate) async fn destroy_as(
     }
 
     // Its host answers, so it is being torn down for real: end what it
-    // delegated the same way, and what every other agent ending with it
-    // delegated. A child in this very workspace is also a sibling, and the
-    // walk starts from the siblings, so the sibling teardown below is the one
-    // that reaches it — the same end, asked once.
-    end_children(&state, descendants(&state, &ending).await?).await?;
+    // delegated the same way — and, ending the place, what every agent in it
+    // delegated, ended or not. A child in this very workspace is also a
+    // sibling, and the walk starts from everyone in the place, so the sibling
+    // teardown below is the one that reaches it — the same end, asked once.
+    end_children(&state, descendants(&state, &roots).await?).await?;
 
     // Ending the *place* takes the other agents in it with it. They share its
     // directory, and it is about to be reclaimed; left running they would be
