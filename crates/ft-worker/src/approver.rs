@@ -200,10 +200,9 @@ whose profile says to wait for a person is refused, and so is a subscription \
 on another engine unless its profile allows that too. \
 `remove` tears a child down the way a person removing it would. A child with a \
 workspace of its own takes that workspace with it, and anything uncommitted \
-there is lost; a child sharing your workspace ends alone and your workspace \
-stays. Any agents it started end with it. Remove only a child whose work is \
-finished or that the person asked you to remove. When told to clean up, `list` \
-first.";
+there is lost; a child sharing your workspace leaves it standing. Either way, \
+every agent below it ends too. Remove only a child whose work is finished or \
+that the person asked you to remove. When told to clean up, `list` first.";
 
 /// What `update` does, as a child reads it. Only a child may call it — the
 /// control plane refuses it from a lead — so the text speaks to a child

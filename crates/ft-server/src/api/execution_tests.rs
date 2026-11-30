@@ -5861,10 +5861,7 @@ async fn removing_a_child_ends_the_agents_it_started() {
     let said = removes(&state, &host, &lead, "rm-mid-1", &child.id)
         .await
         .expect("a lead removes its own child");
-    assert!(
-        said.contains("The agent it started was ended too."),
-        "{said}"
-    );
+    assert!(said.contains("The agent below it was ended too."), "{said}");
 
     let told = told_to_tear_down(&frames.destroyed, 3).await;
     assert_eq!(told.len(), 2, "{told:?}");
@@ -5919,6 +5916,439 @@ async fn removing_a_child_that_was_already_removed_says_so() {
         .await
         .expect("an ended agent is nothing to remove, and says so");
     assert!(again.contains("had already ended"), "{again}");
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+// ─── Removing a session ends everything below it ────────────────────────────
+
+/// A session in a workspace of its own, started by `parent` if one is named.
+///
+/// Inserted and linked by hand rather than spawned: the tree is the subject,
+/// and three levels of real spawns would be three levels of leads that may
+/// delegate. Named by the number `insert_session` hands out, so no two
+/// collide on `workspaces_path_unique`.
+async fn a_session_under(
+    state: &AppState,
+    host: &Host,
+    owner: &str,
+    parent: Option<&ft_core::SessionId>,
+) -> ft_core::SessionId {
+    let id = ft_core::SessionId::new();
+    state
+        .db
+        .insert_session(
+            &id,
+            &host.id,
+            owner,
+            None,
+            "Somewhere in a tree",
+            "do a thing",
+            None,
+            None,
+            "Shell",
+            ft_core::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &ft_core::Step::plan(true, false),
+            None,
+        )
+        .await
+        .unwrap();
+    if let Some(parent) = parent {
+        sqlx::query("UPDATE sessions SET parent_id=$1 WHERE id=$2")
+            .bind(parent.as_str())
+            .bind(id.as_str())
+            .execute(state.db.pool())
+            .await
+            .unwrap();
+    }
+    id
+}
+
+/// What the interface's delete asks, with `how` as its query string.
+async fn removed_in_the_ui(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    id: &ft_core::SessionId,
+    how: serde_json::Value,
+) {
+    sessions::destroy_session(
+        State(state.clone()),
+        Extension(principal.clone()),
+        Path(id.as_str().to_string()),
+        axum::extract::Query(serde_json::from_value::<sessions::Removal>(how).unwrap()),
+    )
+    .await
+    .expect("removed");
+}
+
+async fn status_of(state: &AppState, id: &ft_core::SessionId) -> ft_core::SessionStatus {
+    state.db.session(id).await.unwrap().unwrap().status
+}
+
+/// Told to tear down, as a set, waited for one past `expected` so that a
+/// frame that should not have been sent is caught rather than raced.
+async fn torn_down(destroyed: &Destroyed, expected: usize) -> Vec<String> {
+    let mut told: Vec<String> = told_to_tear_down(destroyed, expected + 1)
+        .await
+        .iter()
+        .map(|s| s.as_str().to_string())
+        .collect();
+    told.sort();
+    told
+}
+
+fn sorted(ids: &[&ft_core::SessionId]) -> Vec<String> {
+    let mut ids: Vec<String> = ids.iter().map(|s| s.as_str().to_string()).collect();
+    ids.sort();
+    ids
+}
+
+/// A → B → C → D, removed in the interface: every level goes, and nothing
+/// beside the tree — A's lead, A's sibling, a session nobody delegated.
+#[tokio::test]
+async fn removing_a_session_ends_its_whole_subtree() {
+    let (state, principal, host, _ready, owner, _created, frames) = frames_fixture().await;
+    let lead = a_session_under(&state, &host, &owner, None).await;
+    let a = a_session_under(&state, &host, &owner, Some(&lead)).await;
+    let b = a_session_under(&state, &host, &owner, Some(&a)).await;
+    let c = a_session_under(&state, &host, &owner, Some(&b)).await;
+    let d = a_session_under(&state, &host, &owner, Some(&c)).await;
+    let sibling = a_session_under(&state, &host, &owner, Some(&lead)).await;
+    let unrelated = a_session_under(&state, &host, &owner, None).await;
+
+    removed_in_the_ui(
+        &state,
+        &principal,
+        &a,
+        serde_json::json!({ "workspace": true }),
+    )
+    .await;
+
+    assert_eq!(
+        torn_down(&frames.destroyed, 4).await,
+        sorted(&[&a, &b, &c, &d]),
+        "A and all three levels below it, and nothing else"
+    );
+    for untouched in [&lead, &sibling, &unrelated] {
+        assert_ne!(
+            status_of(&state, untouched).await,
+            ft_core::SessionStatus::Ended
+        );
+    }
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// The same tree, removed by A's lead through `children` `remove`.
+#[tokio::test]
+async fn a_lead_removing_a_child_ends_everything_below_it() {
+    let (state, _principal, host, ready, owner, _created, frames) = frames_fixture().await;
+    let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
+    let a = a_finished_child(&state, &host, &lead, "tree-a", "new")
+        .await
+        .id;
+    let b = a_session_under(&state, &host, &owner, Some(&a)).await;
+    let c = a_session_under(&state, &host, &owner, Some(&b)).await;
+    let d = a_session_under(&state, &host, &owner, Some(&c)).await;
+    let sibling = a_finished_child(&state, &host, &lead, "tree-a2", "new")
+        .await
+        .id;
+    let unrelated = a_session_under(&state, &host, &owner, None).await;
+
+    let said = removes(&state, &host, &lead, "tree-rm", &a)
+        .await
+        .expect("a lead removes its own child");
+    assert!(
+        said.contains("The 3 agents below it were ended too."),
+        "{said}"
+    );
+
+    assert_eq!(
+        torn_down(&frames.destroyed, 4).await,
+        sorted(&[&a, &b, &c, &d]),
+        "A and all three levels below it, and nothing else"
+    );
+    for untouched in [&lead, &sibling, &unrelated] {
+        assert_ne!(
+            status_of(&state, untouched).await,
+            ft_core::SessionStatus::Ended
+        );
+    }
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// An ended B does not stop the walk: its live C is still ended with A.
+#[tokio::test]
+async fn an_ended_child_does_not_hide_a_live_one_below_it() {
+    let (state, principal, host, _ready, owner, _created, frames) = frames_fixture().await;
+    let a = a_session_under(&state, &host, &owner, None).await;
+    let b = a_session_under(&state, &host, &owner, Some(&a)).await;
+    let c = a_session_under(&state, &host, &owner, Some(&b)).await;
+    state
+        .fleet
+        .set_status(&b, ft_core::SessionStatus::Ended, None)
+        .await;
+
+    removed_in_the_ui(&state, &principal, &a, serde_json::json!({})).await;
+
+    assert_eq!(
+        torn_down(&frames.destroyed, 2).await,
+        sorted(&[&a, &c]),
+        "C is ended; B had already ended and is not asked again"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// The tree a whole-workspace removal reaches: A's place holds a sibling S,
+/// and S started T in a workspace of its own. Built for both paths below.
+struct APlaceWithASiblingsChild {
+    lead: ft_core::SessionId,
+    a: ft_core::SessionId,
+    s: ft_core::SessionId,
+    t: ft_core::SessionId,
+    outside_sibling: ft_core::SessionId,
+    unrelated: ft_core::SessionId,
+}
+
+async fn a_place_with_a_siblings_child(
+    state: &AppState,
+    host: &Host,
+    owner: &str,
+) -> APlaceWithASiblingsChild {
+    let lead = a_session_under(state, host, owner, None).await;
+    let a = a_session_under(state, host, owner, Some(&lead)).await;
+    let place = state
+        .db
+        .session(&a)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id
+        .unwrap();
+    let s = ft_core::SessionId::new();
+    state
+        .db
+        .insert_run(crate::db::NewRun {
+            id: &s,
+            workspace_id: &place,
+            owner,
+            title: "Beside A",
+            prompt: "and another thing",
+            agent: "Shell",
+            steps: &ft_core::Step::plan(true, false),
+        })
+        .await
+        .unwrap();
+    let t = a_session_under(state, host, owner, Some(&s)).await;
+    let outside_sibling = a_session_under(state, host, owner, Some(&lead)).await;
+    let unrelated = a_session_under(state, host, owner, None).await;
+    APlaceWithASiblingsChild {
+        lead,
+        a,
+        s,
+        t,
+        outside_sibling,
+        unrelated,
+    }
+}
+
+/// Ending A's whole workspace ends S beside it, and T, which S started.
+#[tokio::test]
+async fn ending_a_whole_workspace_ends_what_every_agent_in_it_started() {
+    let (state, principal, host, _ready, owner, _created, frames) = frames_fixture().await;
+    let tree = a_place_with_a_siblings_child(&state, &host, &owner).await;
+
+    removed_in_the_ui(
+        &state,
+        &principal,
+        &tree.a,
+        serde_json::json!({ "workspace": true }),
+    )
+    .await;
+
+    assert_eq!(
+        torn_down(&frames.destroyed, 3).await,
+        sorted(&[&tree.a, &tree.s, &tree.t]),
+        "A, S beside it, and T below S — and nothing else"
+    );
+    for untouched in [&tree.lead, &tree.outside_sibling, &tree.unrelated] {
+        assert_ne!(
+            status_of(&state, untouched).await,
+            ft_core::SessionStatus::Ended
+        );
+    }
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// The same with the machine away and the removal forced: T is forgotten
+/// here and owed a teardown there, like A and S.
+#[tokio::test]
+async fn ending_a_whole_workspace_with_its_machine_away_ends_what_its_agents_started() {
+    let (state, principal, host, _ready, owner, _created, frames) = frames_fixture().await;
+    let tree = a_place_with_a_siblings_child(&state, &host, &owner).await;
+    state.fleet.stop_supervising(&host.id).await;
+
+    removed_in_the_ui(
+        &state,
+        &principal,
+        &tree.a,
+        serde_json::json!({ "workspace": true, "force": true }),
+    )
+    .await;
+
+    for ended in [&tree.a, &tree.s, &tree.t] {
+        assert_eq!(
+            status_of(&state, ended).await,
+            ft_core::SessionStatus::Ended,
+            "{ended} is ended"
+        );
+    }
+    let owed: i64 = sqlx::query_scalar("SELECT count(*) FROM owed_teardowns WHERE session_id = $1")
+        .bind(tree.t.as_str())
+        .fetch_one(state.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(owed, 1, "T is owed a teardown on that machine");
+    for untouched in [&tree.lead, &tree.outside_sibling, &tree.unrelated] {
+        assert_ne!(
+            status_of(&state, untouched).await,
+            ft_core::SessionStatus::Ended
+        );
+    }
+    assert!(
+        frames.destroyed.lock().unwrap().is_empty(),
+        "nothing reached a machine that is away"
+    );
+}
+
+/// A place whose agents have all ended is purged on the spot — and the purge
+/// cuts `parent_id` (`on delete set null`), so a live child of an ended agent
+/// in it has to be found before the row goes and ended after.
+#[tokio::test]
+async fn a_finished_place_still_ends_what_its_agents_started() {
+    let (state, principal, host, _ready, owner, _created, frames) = frames_fixture().await;
+    let a = a_session_under(&state, &host, &owner, None).await;
+    let b = a_session_under(&state, &host, &owner, Some(&a)).await;
+    state
+        .fleet
+        .set_status(&a, ft_core::SessionStatus::Ended, None)
+        .await;
+
+    removed_in_the_ui(
+        &state,
+        &principal,
+        &a,
+        serde_json::json!({ "workspace": true }),
+    )
+    .await;
+
+    assert!(
+        state.db.session(&a).await.unwrap().is_none(),
+        "the finished place is purged inline"
+    );
+    let orphan = state
+        .db
+        .session(&b)
+        .await
+        .unwrap()
+        .expect("B's own place stays");
+    assert_eq!(orphan.parent_id, None, "the purge cut the link to A");
+    assert_eq!(
+        torn_down(&frames.destroyed, 1).await,
+        sorted(&[&b]),
+        "B is ended all the same"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// A `parent_id` cycle is not something anything writes, but nothing stops
+/// one either, and a walk that followed it would never return. The visited
+/// set ends it: each session is reached once.
+#[tokio::test]
+async fn a_cycle_in_parent_links_is_walked_once() {
+    let (state, principal, host, _ready, owner, _created, frames) = frames_fixture().await;
+    let a = a_session_under(&state, &host, &owner, None).await;
+    let b = a_session_under(&state, &host, &owner, Some(&a)).await;
+    let c = a_session_under(&state, &host, &owner, Some(&b)).await;
+    sqlx::query("UPDATE sessions SET parent_id=$1 WHERE id=$2")
+        .bind(c.as_str())
+        .bind(a.as_str())
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        removed_in_the_ui(&state, &principal, &a, serde_json::json!({})),
+    )
+    .await
+    .expect("the walk ends");
+
+    assert_eq!(
+        torn_down(&frames.destroyed, 3).await,
+        sorted(&[&a, &b, &c]),
+        "each once"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// A child sharing A's workspace is both a sibling and a descendant when the
+/// whole place ends. It is told to tear down once, not once for each.
+#[tokio::test]
+async fn a_child_that_is_also_a_sibling_is_ended_once() {
+    let (state, principal, host, _ready, owner, _created, frames) = frames_fixture().await;
+    let a = a_session_under(&state, &host, &owner, None).await;
+    let place = state
+        .db
+        .session(&a)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id
+        .unwrap();
+    let here = ft_core::SessionId::new();
+    state
+        .db
+        .insert_run(crate::db::NewRun {
+            id: &here,
+            workspace_id: &place,
+            owner: &owner,
+            title: "A's child, beside it",
+            prompt: "and another thing",
+            agent: "Shell",
+            steps: &ft_core::Step::plan(true, false),
+        })
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET parent_id=$1 WHERE id=$2")
+        .bind(a.as_str())
+        .bind(here.as_str())
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    let below = a_session_under(&state, &host, &owner, Some(&here)).await;
+
+    removed_in_the_ui(
+        &state,
+        &principal,
+        &a,
+        serde_json::json!({ "workspace": true }),
+    )
+    .await;
+
+    let told = told_to_tear_down(&frames.destroyed, 4).await;
+    assert_eq!(told.len(), 3, "{told:?}");
+    assert_eq!(
+        torn_down(&frames.destroyed, 3).await,
+        sorted(&[&a, &here, &below]),
+        "A, its child beside it, and that child's own"
+    );
 
     state.fleet.stop_supervising(&host.id).await;
 }
