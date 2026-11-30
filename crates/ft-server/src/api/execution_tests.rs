@@ -6353,6 +6353,102 @@ async fn a_child_that_is_also_a_sibling_is_ended_once() {
     state.fleet.stop_supervising(&host.id).await;
 }
 
+/// A workspace W with a live agent L and an agent E that ended on its own,
+/// and C, which E started, still running in a workspace of its own. L is the
+/// one named, so removing the place is a teardown and not a purge.
+async fn a_place_with_an_ended_agents_live_child(
+    state: &AppState,
+    host: &Host,
+    owner: &str,
+) -> (ft_core::SessionId, ft_core::SessionId, ft_core::SessionId) {
+    let l = a_session_under(state, host, owner, None).await;
+    let place = state
+        .db
+        .session(&l)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id
+        .unwrap();
+    let e = ft_core::SessionId::new();
+    state
+        .db
+        .insert_run(crate::db::NewRun {
+            id: &e,
+            workspace_id: &place,
+            owner,
+            title: "Exited on its own",
+            prompt: "and another thing",
+            agent: "Shell",
+            steps: &ft_core::Step::plan(true, false),
+        })
+        .await
+        .unwrap();
+    let c = a_session_under(state, host, owner, Some(&e)).await;
+    state
+        .fleet
+        .set_status(&e, ft_core::SessionStatus::Ended, None)
+        .await;
+    (l, e, c)
+}
+
+/// An agent that ended on its own is not torn down again, but what it
+/// started still is: the walk is rooted at every agent in the place.
+#[tokio::test]
+async fn ending_a_place_ends_what_an_already_ended_agent_in_it_started() {
+    let (state, principal, host, _ready, owner, _created, frames) = frames_fixture().await;
+    let (l, _e, c) = a_place_with_an_ended_agents_live_child(&state, &host, &owner).await;
+
+    removed_in_the_ui(
+        &state,
+        &principal,
+        &l,
+        serde_json::json!({ "workspace": true }),
+    )
+    .await;
+
+    assert_eq!(
+        torn_down(&frames.destroyed, 2).await,
+        sorted(&[&l, &c]),
+        "L, and C below the ended E; E itself is not asked again"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// The same with the machine away and the removal forced.
+#[tokio::test]
+async fn ending_a_place_with_its_machine_away_ends_what_an_already_ended_agent_started() {
+    let (state, principal, host, _ready, owner, _created, frames) = frames_fixture().await;
+    let (l, _e, c) = a_place_with_an_ended_agents_live_child(&state, &host, &owner).await;
+    state.fleet.stop_supervising(&host.id).await;
+
+    removed_in_the_ui(
+        &state,
+        &principal,
+        &l,
+        serde_json::json!({ "workspace": true, "force": true }),
+    )
+    .await;
+
+    assert_eq!(status_of(&state, &l).await, ft_core::SessionStatus::Ended);
+    assert_eq!(
+        status_of(&state, &c).await,
+        ft_core::SessionStatus::Ended,
+        "C, below the ended E, is ended"
+    );
+    let owed: i64 = sqlx::query_scalar("SELECT count(*) FROM owed_teardowns WHERE session_id = $1")
+        .bind(c.as_str())
+        .fetch_one(state.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(owed, 1, "and owed a teardown on that machine");
+    assert!(
+        frames.destroyed.lock().unwrap().is_empty(),
+        "nothing reached a machine that is away"
+    );
+}
+
 // ─── Reading a whole profile, and copying it ────────────────────────────────
 
 /// A skill of this owner's, live, so `skill_scope` has something real to name.
