@@ -5702,6 +5702,72 @@ async fn a_lead_removing_a_child_that_shares_its_workspace_keeps_its_own_workspa
     state.fleet.stop_supervising(&host.id).await;
 }
 
+/// **What tells a removed child from one that finished its work.**
+///
+/// `desktop/src/ui/team-tree.ts` keeps a child off the Team panel's roster
+/// when it is `Ended`, because the row above is all a removed `here` child
+/// leaves behind and it opens nothing. That rests on `Ended` only ever being a
+/// teardown, and this is the half of it that lives here: a child that did what
+/// it was asked rests at `HandedBack`, and the rest of what a lead can ask of
+/// a resting child — list it, steer it, stop the turn it is in — leaves it
+/// there. Only the removal reaches a worker, with the `Destroy` that is the
+/// one frame a worker writes `Ended` for.
+///
+/// Asserted rather than read off the state machine, because if a finished
+/// child ever starts arriving `Ended` the panel stops drawing it, and the
+/// failure is a row quietly missing rather than anything throwing.
+#[tokio::test]
+async fn only_a_removal_ends_a_child_that_finished_its_work() {
+    let (state, _principal, host, ready, owner, _created, frames) = frames_fixture().await;
+    let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
+    let child = a_finished_child(&state, &host, &lead, "rm-told", "here").await;
+
+    assert_eq!(
+        status_of(&state, &child.id).await,
+        ft_core::SessionStatus::HandedBack,
+        "a child that finished its work hands back; it does not end"
+    );
+
+    // Everything else the lead can ask about it. None of these is a teardown,
+    // and a failure to reach the fake worker is not the thing being asserted.
+    for (req, input) in [
+        ("told-ls", serde_json::json!({ "action": "list" })),
+        (
+            "told-steer",
+            serde_json::json!({
+                "action": "steer", "id": child.id.as_str(), "message": "one more thing",
+            }),
+        ),
+        (
+            "told-stop",
+            serde_json::json!({ "action": "stop", "id": child.id.as_str() }),
+        ),
+    ] {
+        let _ = crate::delegate::handle(&state, &asks(&host, &lead, req, "children", input)).await;
+        assert_ne!(
+            status_of(&state, &child.id).await,
+            ft_core::SessionStatus::Ended,
+            "`{req}` must not end a child"
+        );
+        assert!(
+            frames.destroyed.lock().unwrap().is_empty(),
+            "`{req}` must not tear anything down"
+        );
+    }
+
+    // The removal is the one that does.
+    removes(&state, &host, &lead, "told-rm", &child.id)
+        .await
+        .expect("a lead removes its own child");
+    assert_eq!(
+        told_to_tear_down(&frames.destroyed, 2).await,
+        vec![child.id.clone()],
+        "only the removal reaches the machine, and `Destroy` is what writes Ended"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
 /// Only its own direct children. Somebody else's root session, a sibling (a
 /// child of another lead), a grandchild, and the lead itself are all refused,
 /// and nothing is torn down or ended.
