@@ -3005,6 +3005,159 @@ async fn account_of(state: &AppState, child: &ft_core::SessionId) -> Option<Stri
         .unwrap()
 }
 
+/// The frame one run was launched with, waited for.
+///
+/// `fleet.send` queues it, so reading the capture the instant a launch returns
+/// reads an empty list — the same reason `handed_to_worker` exists.
+async fn started(launched: &Launches, id: &ft_core::SessionId) -> ft_proto::StartAgent {
+    for _ in 0..200 {
+        if let Some(spec) = launched
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|spec| &spec.session_id == id)
+            .cloned()
+        {
+            return spec;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the worker was never asked to start {id}");
+}
+
+/// **The margin the directory an agent comes back to stands on.**
+///
+/// `rename_workspace` moves `workspaces.branch`, and both senders of
+/// `StartAgent` derive `workspace` from it with `ft_core::workspace_name`. The
+/// directory does *not* move — an agent keys its conversation history by
+/// working directory, so moving it would cost the agent its memory of the
+/// session — which means after a rename the derived name is a directory that
+/// has never existed.
+///
+/// It is safe today because both senders set `StartAgent::workspace_session`
+/// and the worker prefers the path it recorded
+/// (`ft_worker::workspace_for`, pinned there by
+/// `the_recorded_path_wins_over_a_name_derived_from_a_moved_branch`). That is
+/// one field, on the highest-consequence property in this change, so it is
+/// pinned on both sides.
+///
+/// The drift is asserted as well as the field. If somebody makes the
+/// derivation agree again, this fails rather than quietly becoming a test of
+/// nothing — and whoever did it has to come and read why the directory is
+/// allowed to disagree with the branch.
+#[tokio::test]
+async fn a_renamed_branch_does_not_move_the_directory_an_agent_returns_to() {
+    let (state, _principal, _host, ready, owner, launched) = watched_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let repo = state
+        .db
+        .ensure_repo(
+            "acme/backend",
+            "git@example.test:acme/backend.git",
+            Some("main"),
+            None,
+            &owner,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let first = super::sessions::create_session_as(
+        state.clone(),
+        owner.clone(),
+        "admin".into(),
+        serde_json::from_value(serde_json::json!({
+            "prompt": "okay so there is a team that is working security design",
+            "agent": "ClaudeCode",
+            "repoId": repo.id.as_str(),
+        }))
+        .unwrap(),
+        super::sessions::Launch::default(),
+    )
+    .await
+    .expect("a workspace to rename");
+
+    // The directory, as it was named when the workspace was built. This is
+    // what is on disk from here on, whatever the branch does.
+    let on_disk = ft_core::workspace_name(
+        first.branch.as_deref().expect("it has a branch"),
+        first.id.as_str(),
+    );
+    let workspace = first.workspace_id.clone().expect("it has a workspace");
+
+    // Turn one: the agent names the place, and the branch follows.
+    state
+        .db
+        .rename_branches(
+            &first.id,
+            &[(
+                first
+                    .checkouts
+                    .first()
+                    .map(|c| c.path.clone())
+                    .unwrap_or_default(),
+                "agent/security-design-review".into(),
+            )],
+        )
+        .await
+        .unwrap();
+
+    let renamed = state.db.session(&first.id).await.unwrap().unwrap();
+    assert_eq!(
+        renamed.branch.as_deref(),
+        Some("agent/security-design-review")
+    );
+    // The derivation now disagrees with the disk. This is the whole hazard.
+    let derived_now =
+        ft_core::workspace_name(renamed.branch.as_deref().unwrap(), renamed.id.as_str());
+    assert_ne!(
+        derived_now, on_disk,
+        "a rename has to make the derivation drift, or this test pins nothing"
+    );
+
+    // Sender one: a relaunch.
+    super::sessions::relaunch(&state, &renamed, &owner)
+        .await
+        .expect("a renamed workspace relaunches");
+
+    // Sender two: a second agent in the same place.
+    let second = super::sessions::create_session_as(
+        state.clone(),
+        owner.clone(),
+        "admin".into(),
+        serde_json::from_value(serde_json::json!({
+            "prompt": "picking this up",
+            "agent": "ClaudeCode",
+            "workspaceId": workspace.as_str(),
+        }))
+        .unwrap(),
+        super::sessions::Launch::default(),
+    )
+    .await
+    .expect("a second agent in a renamed workspace");
+
+    for (which, id) in [("a relaunch", &renamed.id), ("a second agent", &second.id)] {
+        let spec = started(&launched, id).await;
+        assert_eq!(
+            spec.workspace_session.as_ref(),
+            Some(&ft_core::SessionId::from_stored(
+                workspace.as_str().to_string()
+            )),
+            "{which} must name the record, or the worker has only the derived \
+             name and the directory is lost"
+        );
+        assert_eq!(
+            spec.workspace, derived_now,
+            "{which} derives the name from the branch, which is exactly why \
+             the record has to be there"
+        );
+        assert_ne!(
+            spec.workspace, on_disk,
+            "{which} is sending a name that is not the directory"
+        );
+    }
+}
+
 /// What the worker was told to run this child with, as the agent will read it.
 ///
 /// Off the wire rather than out of the database: a run's settings are an

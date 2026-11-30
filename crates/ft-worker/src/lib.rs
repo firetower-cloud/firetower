@@ -2451,16 +2451,12 @@ You are in the directory that holds them, not inside one of them.              P
     async fn start_agent(&self, spec: ft_proto::StartAgent, out: &Out) -> Result<()> {
         let id = spec.session_id.clone();
         // Where the workspace was recorded when it was made, when the control
-        // plane says which record; the derived name otherwise. The record wins
-        // because the name can drift — see `StartAgent::workspace_session`.
+        // plane says which record; the derived name otherwise.
         let recorded = match &spec.workspace_session {
             Some(first) => self.store.workspace_path(first).await?.map(PathBuf::from),
             None => None,
         };
-        let path = match recorded {
-            Some(recorded) if tokio::fs::metadata(&recorded).await.is_ok() => recorded,
-            _ => self.git.worktree_path(&spec.workspace),
-        };
+        let path = workspace_for(recorded, self.git.worktree_path(&spec.workspace)).await;
 
         anyhow::ensure!(
             tokio::fs::metadata(&path).await.is_ok(),
@@ -3824,6 +3820,34 @@ You are in the directory that holds them, not inside one of them.              P
     }
 }
 
+/// Which directory a second agent actually runs in.
+///
+/// **The record wins, and after a branch rename it is the only thing that is
+/// right.** `StartAgent::workspace` is derived from the branch by
+/// `ft_core::workspace_name`, and the directory was named from the branch the
+/// workspace was *created* on — so the two agree only while the branch has not
+/// moved. Two things move it: git numbering a name it found taken
+/// (`agent/hello` became `agent/hello-8`), and `rename_workspace` moving the
+/// branch to match the name the agent gave the place on its first turn. After
+/// either, deriving the name again points at a directory that is not there.
+///
+/// So this is a one-field margin on the directory an agent comes back to, and
+/// the field is `StartAgent::workspace_session`. Both senders set it —
+/// `sessions::relaunch` and `sessions::start_another_agent` — and
+/// `a_renamed_branch_does_not_move_the_directory_an_agent_returns_to` in
+/// `ft-server` is what fails if either stops. This end is pinned by
+/// `the_recorded_path_wins_over_a_name_derived_from_a_moved_branch` below.
+///
+/// The derived name is the fallback rather than an error: a control plane
+/// older than the field sends no record, and for a workspace whose branch
+/// never moved the name is correct.
+async fn workspace_for(recorded: Option<PathBuf>, derived: PathBuf) -> PathBuf {
+    match recorded {
+        Some(recorded) if tokio::fs::metadata(&recorded).await.is_ok() => recorded,
+        _ => derived,
+    }
+}
+
 fn num_cpus() -> u32 {
     std::thread::available_parallelism()
         .map(|n| n.get() as u32)
@@ -4635,6 +4659,44 @@ mod tests {
     use super::*;
     use ft_core::{Agent, WorkspaceSize};
     use tempfile::TempDir;
+
+    /// The margin the directory an agent comes back to stands on.
+    ///
+    /// After `rename_workspace` moves the branch, `ft_core::workspace_name`
+    /// derives a directory name the workspace has never had — the real one was
+    /// named from the branch it was *created* on, and does not move, because an
+    /// agent keys its conversation history by working directory. So the
+    /// recorded path is the only thing that is right, and it has to win.
+    ///
+    /// If this stops being true, a second agent or a relaunch after a rename
+    /// comes up in the wrong place or refuses to come up at all.
+    #[tokio::test]
+    async fn the_recorded_path_wins_over_a_name_derived_from_a_moved_branch() {
+        let root = TempDir::new().unwrap();
+        // What is actually on disk, named from the branch at creation.
+        let real = root
+            .path()
+            .join("agent-okay-team-working-security-84xdh3j1");
+        tokio::fs::create_dir_all(&real).await.unwrap();
+        // What `workspace_name` now derives, the branch having moved.
+        let derived = root.path().join("agent-security-design-review-84xdh3j1");
+
+        assert_eq!(
+            workspace_for(Some(real.clone()), derived.clone()).await,
+            real,
+            "the recorded path has to win, or a renamed workspace is lost"
+        );
+
+        // No record — a control plane older than the field. The derived name
+        // is all there is, and for a branch that never moved it is right.
+        assert_eq!(workspace_for(None, derived.clone()).await, derived);
+
+        // A record pointing at a directory that has since gone falls back
+        // rather than insisting on it: `start_agent` then fails by name on the
+        // derived path, which is the error somebody can act on.
+        let gone = root.path().join("torn-down");
+        assert_eq!(workspace_for(Some(gone), derived.clone()).await, derived);
+    }
 
     /// A profile reaches its agent on disk, which is what keeps it off the
     /// command line tmux has to carry.

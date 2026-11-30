@@ -616,11 +616,20 @@ pub enum Action {
     /// `rename_workspace` is for — and this is how the branch catches up.
     ///
     /// **The worker decides whether it happens.** Whether a branch has been
-    /// pushed, and whether it carries commits of its own, are facts about the
-    /// machine holding the worktree and nowhere else; the control plane's own
-    /// refusals (a child, a pull request) are checked before this is sent. A
-    /// checkout that fails either test keeps its branch and says so, and one
-    /// repository refusing does not stop another from moving.
+    /// pushed, whether it carries commits of its own, and whether it is even
+    /// still the branch checked out in that worktree are facts about the
+    /// machine holding it and nowhere else; the control plane's own refusals
+    /// (a child, a pull request) are checked before this is sent.
+    ///
+    /// **Every checkout or none.** A session's repositories are cut on one
+    /// branch name, and that is what makes a change across two of them
+    /// reviewable: the same branch in both, and two pull requests that can
+    /// point at each other. So the worker surveys every worktree before it
+    /// touches any, and one that cannot move keeps the rest where they are —
+    /// the reason it gave is reported for all of them. (Git may still number
+    /// a name it finds taken, and may number it differently in each
+    /// repository, which is the one way the names can end up differing. That
+    /// was already true of the branch being cut.)
     ///
     /// **The directory does not move.** It is derived from the branch at
     /// creation and an agent keys its conversation history by working
@@ -914,10 +923,10 @@ pub struct Tracked {
 
 /// Where each of a session's branches ended up after [`Action::RenameBranch`].
 ///
-/// One entry per checkout the worker looked at, whether or not it moved. The
-/// control plane writes the moved ones back and says the rest stayed, so a
-/// session holding two repositories where only one had been pushed reports
-/// honestly on both.
+/// One entry per checkout the worker looked at, whether or not it moved — so
+/// the control plane writes back exactly what git did rather than inferring it
+/// from what was asked for. Either every entry moved or none did; see
+/// [`Action::RenameBranch`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct Renamed {
     pub checkouts: Vec<RenamedBranch>,
@@ -938,10 +947,15 @@ pub struct RenamedBranch {
     /// changed, which is the comparison that gets written one way in one
     /// place and the other way somewhere else.
     ///
-    /// One clause, stating a fact about the checkout and offering nothing to
-    /// do about it. It is read after a colon — *its branch stays agent/foo:
-    /// it has been pushed* — and it reaches an agent on its first turn, which
-    /// is a turn that should be about the work rather than about a label.
+    /// One clause, stating a fact about the checkout. It is read after a
+    /// colon — *the branch stays as it is: it has been pushed* — in the line
+    /// the control plane logs at `debug`.
+    ///
+    /// **It does not reach the agent.** Nothing about the branch does: the
+    /// move is spawned off the turn and the agent is not waiting on it, so
+    /// there is no answer for this to go in. See
+    /// `delegate::move_branch_later`, where the shape and the reason for it
+    /// are written down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
 }
