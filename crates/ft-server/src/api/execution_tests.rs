@@ -265,13 +265,26 @@ impl Transport for Worker {
                     // timeout. A worker that cannot be launched on is a
                     // different test from a worker that can.
                     ToWorker::RunAction { req, action, .. } => {
-                        if let ft_proto::Action::StartAgent { spec } = action {
-                            launched.lock().unwrap().push(*spec);
+                        // **A frame this worker does not implement is not
+                        // answered at all**, which is what a real worker older
+                        // than a frame does: it cannot decode it, says
+                        // `ToServer::Error` with no `req` on it, and resolves
+                        // no pending action. Answering `Ok` for everything
+                        // made that population unrepresentable here — and it
+                        // is the population every worker at the current
+                        // protocol belongs to the moment a frame is added.
+                        // `naming_a_workspace_does_not_wait_for_its_branch` is
+                        // the test that needs it.
+                        if let ft_proto::Action::StartAgent { spec } = &action {
+                            launched.lock().unwrap().push((**spec).clone());
                         }
-                        Some(ToServer::ActionDone {
-                            req,
-                            result: Ok("started".into()),
-                        })
+                        match action {
+                            ft_proto::Action::RenameBranch { .. } => None,
+                            _ => Some(ToServer::ActionDone {
+                                req,
+                                result: Ok("started".into()),
+                            }),
+                        }
                     }
                     ToWorker::CreateWorkspace(ref spec) => {
                         made.lock()
@@ -12565,6 +12578,113 @@ async fn an_agent_names_its_workspace_once_and_is_told_plainly_the_second_time()
         shown_in_the_rail(&state, &mine).await,
         "Agent-named workspaces",
         "a refusal writes nothing"
+    );
+}
+
+/// Naming the workspace does not wait for the branch to be renamed.
+///
+/// The branch is cut at `t=0` from the first line of a prompt, and the agent's
+/// first turn is where the work finally has a short name — so a rename moves
+/// the branch too. **The agent must never be held up by it.**
+/// `Fleet::run_action` gives every action a flat two minutes, written for a
+/// push, and a worker that cannot read the frame answers `ToServer::Error`,
+/// which resolves no pending action at all. Awaited, this would be a
+/// two-minute stall on turn one of every lead agent on every worker built
+/// before the frame — which at protocol 24 is all of them.
+///
+/// So the move is spawned and never awaited, and this is what says so: the
+/// host here has no worker connected, so the action can only fail, and the
+/// call still has to come straight back with the name written.
+#[tokio::test]
+async fn naming_a_workspace_does_not_wait_for_its_branch() {
+    let (state, _principal, host, _ready, owner) = fixture().await;
+
+    let mine = ft_core::SessionId::new();
+    state
+        .db
+        .insert_session(
+            &mine,
+            &host.id,
+            &owner,
+            Some("acme/backend"),
+            "Okay so there is a team",
+            "okay so there is a team that is working security design",
+            Some("agent/okay-team-working-security"),
+            Some("main"),
+            "ClaudeCode",
+            ft_core::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &ft_core::Step::plan(false, false),
+            Some("okay so there is a team that is working security design"),
+        )
+        .await
+        .unwrap();
+    state
+        .db
+        .record_checkouts(
+            &mine,
+            &[ft_core::session::Checkout {
+                repo_id: None,
+                slug: "acme/backend".into(),
+                base: "main".into(),
+                branch: "agent/okay-team-working-security".into(),
+                path: "backend".into(),
+                trouble: None,
+                pull_request: None,
+                pull_state: None,
+            }],
+        )
+        .await
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    let said = crate::delegate::handle(
+        &state,
+        &asks(
+            &host,
+            &mine,
+            "n1",
+            "rename_workspace",
+            serde_json::json!({ "name": "Security design review" }),
+        ),
+    )
+    .await
+    .expect("a workspace nobody has named is the agent's to name");
+
+    // The number that matters. `run_action`'s own deadline is 120 seconds, and
+    // the whole point of this is that the turn never reaches it.
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "the rename took {:?}; the branch move is being waited on",
+        started.elapsed()
+    );
+
+    // The name is written and reported from the write, not from the move.
+    assert!(said.contains("Security design review"), "{said}");
+    assert_eq!(
+        shown_in_the_rail(&state, &mine).await,
+        "Security design review",
+        "a branch move nobody answered must not undo the rename"
+    );
+
+    // And the agent is told nothing about a branch. It is not waiting on one
+    // and there is nothing it could do with the answer — a sentence about it
+    // would either promise a move that has not happened or read as something
+    // to go and check. See the doc comment above `rename_workspace`.
+    for word in ["branch", "agent/", "retry", "instead"] {
+        assert!(!said.contains(word), "{said} talks about the branch");
+    }
+
+    // Nothing moved, because nothing could: no worker is connected to answer.
+    // The branch is exactly as it was, rather than optimistically written.
+    let after = state.db.session(&mine).await.unwrap().unwrap();
+    assert_eq!(
+        after.branch.as_deref(),
+        Some("agent/okay-team-working-security")
+    );
+    assert_eq!(
+        after.checkouts.first().map(|c| c.branch.as_str()),
+        Some("agent/okay-team-working-security")
     );
 }
 
