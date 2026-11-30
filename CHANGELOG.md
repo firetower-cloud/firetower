@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.65.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.64.1...firetower-v0.65.0) (2026-11-30)
+
+
+### Features
+
+* **server:** the agent names the branch on the turn it names the workspace ([5c9e84b](https://github.com/firetower-cloud/firetower/commit/5c9e84b02bf047aff742ab8af92b002862012b9e))
+
+
+### Bug Fixes
+
+* **desktop:** the branch a composer previews is a name, not the sentence somebody typed ([d7d6ee9](https://github.com/firetower-cloud/firetower/commit/d7d6ee93276c8c2528bd3ff1ea22f8702cc77468))
+* **server:** ending a place ends what its already-ended agents started ([f1252d4](https://github.com/firetower-cloud/firetower/commit/f1252d44728c711a24eb8ddf2e469a96e86a4e7d))
+* **server:** the branch move is taken off the agent's turn ([53e37d7](https://github.com/firetower-cloud/firetower/commit/53e37d722ce1f8d812297df42abec7ba49b889a9))
+* **server:** the branch-move contract says what the code does, and a title stops wearing the branch's cap ([966216c](https://github.com/firetower-cloud/firetower/commit/966216c91e893470630ae0546ca085445830e439))
+
 ## [0.64.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.64.0...firetower-v0.64.1) (2026-11-30)
 
 
