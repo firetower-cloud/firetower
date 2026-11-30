@@ -16,6 +16,7 @@
  * race is answered with the sentence somebody was already reading.
  */
 import type { Project } from "~/api/generated/model";
+import type { Workspace } from "~/api/workspaces";
 import { rootOf } from "~/filing";
 
 /** `u/kevin/acme` → `u/kevin`. The first two labels and nothing else. */
@@ -46,18 +47,48 @@ export function duplicateIn(
 }
 
 /**
- * Most recently active first, and an empty project last.
+ * When each project was last worked in, by project id.
+ *
+ * **A4 is about the workspaces, not the project row.** A project's own
+ * `updatedAt` moves when somebody renames or describes it, which is rare and
+ * is not what "the project you are working in" means. What orders this list is
+ * the last thing that happened *inside* it.
+ */
+export function latestIn(places: Workspace[]): Map<string, string> {
+  const latest = new Map<string, string>();
+  for (const place of places) {
+    for (const run of place.runs) {
+      if (!run.projectId) continue;
+      const held = latest.get(run.projectId);
+      if (!held || run.updatedAt > held) latest.set(run.projectId, run.updatedAt);
+    }
+  }
+  return latest;
+}
+
+/**
+ * Most recently worked in first, and a project nobody has worked in last.
  *
  * **A4.** The project you are working in rises to the top with nothing to
  * maintain, which is why there is no pinning concept: a pinned list is a thing
  * somebody has to keep, and this answers the same question for free.
  *
- * Activity is the project's own `updatedAt` as a stand-in until the rail needs
- * finer ordering: a project with no workspaces has never been worked in, and
- * sorts last whatever its date says.
+ * **A5** is the tail of it: a project with no workspaces still appears, and
+ * sorts last whatever its own clock says. You make one before you fill it, and
+ * one that vanished until it had something in it would be baffling at the
+ * moment somebody had just made it.
+ *
+ * `latest` is what [`latestIn`] built. Without it this falls back to the
+ * project's own clock, which is the right answer for a caller that is not
+ * holding the workspaces — wrong order is better than no list.
  */
-export function byActivity(projects: Project[]): Project[] {
+export function byActivity(projects: Project[], latest?: Map<string, string>): Project[] {
+  const at = (p: Project) => latest?.get(p.id) ?? null;
   return projects.slice().sort((a, b) => {
+    const [x, y] = [at(a), at(b)];
+    /* Nulls last, which is both "never worked in" and "nothing in it". */
+    if (!x !== !y) return x ? -1 : 1;
+    if (x && y && x !== y) return y.localeCompare(x);
     if ((a.workspaces === 0) !== (b.workspaces === 0)) return a.workspaces === 0 ? 1 : -1;
     return b.updatedAt.localeCompare(a.updatedAt);
   });

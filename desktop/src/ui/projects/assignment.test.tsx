@@ -13,7 +13,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProjectPanel } from "~/ui/projects/ProjectChip";
 import { COPY } from "~/ui/projects/copy";
-import { byActivity, permissionRoot } from "~/ui/projects/scope";
+import { byActivity, latestIn, permissionRoot } from "~/ui/projects/scope";
 import type { Project, Session } from "~/api/generated/model";
 
 const project = (over: Partial<Project> = {}): Project => ({
@@ -118,18 +118,46 @@ describe("the same panel, from a workspace's own menu", () => {
 });
 
 describe("what order projects come in", () => {
-  const busy = project({ id: "p_busy", workspaces: 2, updatedAt: "2026-11-01T00:00:00Z" });
-  const newer = project({ id: "p_new", workspaces: 1, updatedAt: "2026-11-20T00:00:00Z" });
+  const busy = project({ id: "p_busy", workspaces: 2, updatedAt: "2026-11-30T00:00:00Z" });
+  const newer = project({ id: "p_new", workspaces: 1, updatedAt: "2026-11-01T00:00:00Z" });
   const empty = project({ id: "p_empty", workspaces: 0, updatedAt: "2026-11-30T00:00:00Z" });
 
-  /** A4 — the one you are working in rises with nothing to maintain. */
-  it("puts the most recently active first", () => {
-    expect(byActivity([busy, newer]).map((p) => p.id)).toEqual(["p_new", "p_busy"]);
+  const place = (id: string, projectId: string | null, updatedAt: string) =>
+    ({
+      id,
+      name: id,
+      startedAt: updatedAt,
+      runs: [{ id: `s_${id}`, projectId, updatedAt } as unknown as Session],
+    }) as unknown as Parameters<typeof latestIn>[0][number];
+
+  /**
+   * **A4 is about the workspaces, not the project row.** `p_busy` has the
+   * later `updatedAt` of the two projects and the older work in it; what
+   * decides is the work. Ordering on the project's own clock would put them
+   * the other way round, which is the bug this pins.
+   */
+  it("puts the most recently worked-in first, not the most recently renamed", () => {
+    const latest = latestIn([
+      place("w_busy", "p_busy", "2026-11-02T00:00:00Z"),
+      place("w_new", "p_new", "2026-11-25T00:00:00Z"),
+    ]);
+    expect(byActivity([busy, newer], latest).map((p) => p.id)).toEqual(["p_new", "p_busy"]);
   });
 
   /** A5 — an empty project still appears, and sorts last whatever its date. */
-  it("sorts an empty one last without hiding it", () => {
-    expect(byActivity([empty, busy]).map((p) => p.id)).toEqual(["p_busy", "p_empty"]);
+  it("sorts one nobody has worked in last, without hiding it", () => {
+    const latest = latestIn([place("w_busy", "p_busy", "2026-11-02T00:00:00Z")]);
+    expect(byActivity([empty, busy], latest).map((p) => p.id)).toEqual(["p_busy", "p_empty"]);
+  });
+
+  /** A workspace in no project contributes nothing to anybody's order. */
+  it("ignores workspaces that are in no project", () => {
+    expect(latestIn([place("w_loose", null, "2026-11-30T00:00:00Z")]).size).toBe(0);
+  });
+
+  /** With nothing to go on it still answers, on the projects' own clocks. */
+  it("falls back to the project's own clock rather than refusing to sort", () => {
+    expect(byActivity([newer, busy]).map((p) => p.id)).toEqual(["p_busy", "p_new"]);
   });
 });
 

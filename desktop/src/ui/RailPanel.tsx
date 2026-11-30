@@ -56,7 +56,7 @@ import type { Project } from "~/api/generated/model";
 import { Pop } from "~/ui/Pop";
 import { ProjectPanel } from "~/ui/projects/ProjectChip";
 import { COPY } from "~/ui/projects/copy";
-import { byActivity } from "~/ui/projects/scope";
+import { byActivity, latestIn } from "~/ui/projects/scope";
 import { useListArtifacts } from "~/api/generated/artifacts/artifacts";
 import { useAllRuns, useListSchedules } from "~/api/generated/schedules/schedules";
 import type { Schedule } from "~/api/generated/model";
@@ -502,7 +502,7 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
                 <Icon of={Plus} size={14} />
               </button>
             </div>
-            {byActivity(projects).map((project) => (
+            {byActivity(projects, latestIn(every)).map((project) => (
               <Group
                 key={project.id}
                 project={project}

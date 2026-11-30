@@ -22,8 +22,10 @@ import { Icon } from "~/components/ui";
 import type { Project } from "~/api/generated/model";
 import { Pop } from "~/ui/Pop";
 import { Head, Opt, Sift } from "~/ui/menus";
+import { group } from "~/api/workspaces";
+import { useSessions } from "~/data";
 import { COPY } from "~/ui/projects/copy";
-import { byActivity } from "~/ui/projects/scope";
+import { byActivity, latestIn } from "~/ui/projects/scope";
 
 export function ProjectChip({
   projects,
@@ -123,7 +125,12 @@ export function ProjectPanel({
    */
   as?: "home-project" | "project-picker";
 }) {
-  const ordered = byActivity(projects);
+  /* Ordered by what has happened *inside* each project, which is A4. The
+     query is the one the rail and the dashboard already hold, so this costs a
+     subscription and no request. */
+  const sessions = useSessions();
+  const places = group(sessions.data ?? []).groups.flatMap(([, p]) => p);
+  const ordered = byActivity(projects, latestIn(places));
   const shelf = as === "home-project";
 
   return (
