@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.64.1](https://github.com/firetower-cloud/firetower/compare/firetower-v0.64.0...firetower-v0.64.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **server:** removing a session ends everything below it, at any depth ([fbcf746](https://github.com/firetower-cloud/firetower/commit/fbcf746a6c20e976867bbd01e1d450f77c7ab4e3))
+* **server:** removing a session ends everything below it, at any depth ([3ceb82d](https://github.com/firetower-cloud/firetower/commit/3ceb82d0a3a7c041387dac20812a24ea20084977))
+
 ## [0.64.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.63.0...firetower-v0.64.0) (2026-11-30)
 
 
