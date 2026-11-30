@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.41.2](https://github.com/firetower-cloud/firetower/compare/desktop-v0.41.1...desktop-v0.41.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **desktop:** a removed child's artifact stays on its manager's Overview ([202656d](https://github.com/firetower-cloud/firetower/commit/202656da7d41a920b866c24e420407d1427919eb))
+* **desktop:** the branch a composer previews is a name, not the sentence somebody typed ([d7d6ee9](https://github.com/firetower-cloud/firetower/commit/d7d6ee93276c8c2528bd3ff1ea22f8702cc77468))
+* **desktop:** the Team panel leaves out the children that were removed ([271fd65](https://github.com/firetower-cloud/firetower/commit/271fd65b6e2fd333d9baa9759d359a39efc2a0eb))
+
 ## [0.41.1](https://github.com/firetower-cloud/firetower/compare/desktop-v0.41.0...desktop-v0.41.1) (2026-11-30)
 
 
