@@ -24,6 +24,22 @@
 //! That is deliberate: the mechanism is the part that is hard to get right and
 //! the key is one line. See [`Key`].
 //!
+//! ## What does *not* take a permit
+//!
+//! Three things, and they are listed because "everything goes through the gate"
+//! is the kind of sentence that stops the next person checking. Each is here on
+//! purpose; none of them is a hole to be closed later.
+//!
+//! | route | why |
+//! |---|---|
+//! | [`Pool::raw`] — migrations | **Required.** The organisation lives in a table these statements are in the middle of creating, and a migration is nobody's query. One call site, in [`super::Db::migrated`]. |
+//! | [`sample`] — the saturation probe | **Required.** It exists to time a real acquisition against the pool. Through the gate it would be timing the gate. One connection every [`SAMPLE_EVERY`]. |
+//! | [`Pool::org`] — resolving the key | **Required, and must stay that way.** You need the key to pick the semaphore, so a permit here would be waiting on itself. It is instead bounded by [`LOOK_AGAIN_AFTER`], which is why that throttle is load-bearing rather than tidiness. |
+//!
+//! Nothing else can reach a connection. `Pool` has no `Deref` to `PgPool` and
+//! does not implement `sqlx::Acquire`, so [`Pool::raw`] is the only way out and
+//! it greps in one line.
+//!
 //! ## What it reports
 //!
 //! There is no metrics system in this process — `tracing` is the whole of the
@@ -96,9 +112,20 @@ const PER_CORE: usize = 4;
 const MIN: usize = 4;
 const MAX: usize = 64;
 
-/// What the default never drops below — today's hardcoded size, so no machine
-/// comes out of this change with a smaller pool than it had.
-const DEFAULT_FLOOR: usize = 8;
+/// What the pool this replaces made available: eight connections, every one of
+/// them usable by the single organisation an installation has.
+const REPLACED: usize = 8;
+
+/// What the default never drops below.
+///
+/// **Not [`REPLACED`] itself**, which is the obvious answer and leaves a small
+/// machine worse off than it started. Three quarters of 8 is 6, so a floor of
+/// eight would have handed a one- or two-core box six usable connections where
+/// it had eight — this change costing capacity on exactly the machines with the
+/// least of it. The floor is instead the smallest pool whose *share* is still
+/// [`REPLACED`], which is what makes "nothing comes out of this smaller than it
+/// went in" true rather than nearly true.
+const DEFAULT_FLOOR: usize = (REPLACED * 4).div_ceil(3);
 
 /// How long to wait for a connection before giving up. Unchanged.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -146,14 +173,17 @@ impl Settings {
     pub fn chosen() -> Self {
         let cores = cores();
         let (size, size_from) = match read(SIZE_ENV) {
-            Some(n) => (clamp(n, SIZE_ENV), SIZE_ENV),
+            Some(n) => (held(n, SIZE_ENV, MIN, MAX), SIZE_ENV),
             None => (default_size(cores), "default"),
         };
-        // A per-organisation limit above the pool size is not an error worth
-        // refusing to start over — it just means no limit — but it is worth
-        // not pretending to enforce, so it is pinned to the size.
+        // Both ends of this one bite, and neither should bite silently. Above
+        // the pool size it is not a limit at all — one tenant is handed the
+        // whole pool, which is the fault this exists to fix. Below
+        // [`PER_ORG_MIN`] it wedges: the scheduler pins a connection for the
+        // whole of every sweep, so a share of one leaves an organisation able
+        // to do nothing else while that runs.
         let per_org = read(PER_ORG_ENV)
-            .map(|n| n.clamp(1, size))
+            .map(|n| held(n, PER_ORG_ENV, PER_ORG_MIN, size))
             .unwrap_or_else(|| share_of(size));
         Self {
             size,
@@ -177,8 +207,9 @@ impl Settings {
     }
 }
 
-/// What to open when nobody has said. [`PER_CORE`] of them, never fewer than
-/// the eight this replaced and never more than [`MAX`].
+/// What to open when nobody has said. [`PER_CORE`] of them, never so few that
+/// the share falls below what [`REPLACED`] made available, and never more than
+/// [`MAX`].
 fn default_size(cores: usize) -> usize {
     (cores * PER_CORE).clamp(DEFAULT_FLOOR, MAX)
 }
@@ -202,16 +233,25 @@ fn read(name: &'static str) -> Option<usize> {
     }
 }
 
-/// Held to [`MIN`]..=[`MAX`], out loud when it bites. The ceiling is the part
-/// that matters: a pool of 200 does not fail later than a pool of 8, it fails
-/// worse, with the database too busy switching between connections to finish
-/// any of them.
-fn clamp(asked: usize, name: &'static str) -> usize {
-    let kept = asked.clamp(MIN, MAX);
+/// The least of the pool one organisation may be given.
+///
+/// One is not a share, it is a wedge. The scheduler holds a connection for the
+/// duration of every sweep, so an organisation limited to a single connection
+/// can do nothing else while one is running.
+const PER_ORG_MIN: usize = 2;
+
+/// Held to a range, out loud when it bites — for both variables, because a
+/// number that was quietly ignored is worse than one that was refused.
+///
+/// For the pool size the ceiling is the part that matters: a pool of 200 does
+/// not fail later than a pool of 8, it fails worse, with the database too busy
+/// switching between connections to finish any of them.
+fn held(asked: usize, name: &'static str, low: usize, high: usize) -> usize {
+    let kept = asked.clamp(low, high);
     if kept != asked {
         tracing::warn!(
             target: TARGET,
-            "{name}={asked} is outside {MIN}-{MAX} — using {kept}"
+            "{name}={asked} is outside {low}-{high} — using {kept}"
         );
     }
     kept
@@ -378,20 +418,35 @@ impl Pool {
             Key::Fixed(org) => return org.clone(),
             Key::Installation(cell) => cell,
         };
+        // Resolved, and it never changes again — a read lock, because this is
+        // every query after the first.
+        if let Some(org) = cell.read().expect("db.pool org").org.clone() {
+            return org;
+        }
+
+        // **The next look is claimed before it happens, not stamped after.**
+        // Stamping on the way out bounds nothing: every query arriving while a
+        // lookup is in flight sees no stamp and goes as well, so the burst is
+        // the size of the concurrency rather than one. And the in-flight window
+        // is the pool's own acquire latency, which under load stretches towards
+        // the timeout — so those ungoverned lookups would pile into the very
+        // pool they are contending for, at the moment it can least afford it.
+        // Deciding under the write lock makes it one caller, before anybody
+        // queries.
         {
-            let known = cell.read().expect("db.pool org");
+            let mut known = cell.write().expect("db.pool org");
             if let Some(org) = &known.org {
                 return org.clone();
             }
-            // Asked recently and there was nothing there. Do not ask again on
-            // this query — see [`LOOK_AGAIN_AFTER`].
             if known
                 .looked
                 .is_some_and(|at| at.elapsed() < LOOK_AGAIN_AFTER)
             {
                 return UNKNOWN.into();
             }
+            known.looked = Some(Instant::now());
         }
+
         // Straight at the pool, not through `self`: this is the lookup that
         // decides which permit to take, so it cannot be waiting on one.
         //
@@ -402,12 +457,10 @@ impl Pool {
             .await
             .ok()
             .flatten();
-        let mut known = cell.write().expect("db.pool org");
-        known.looked = Some(Instant::now());
         match found {
             Some(org) => {
                 let org: Arc<str> = org.into();
-                known.org = Some(org.clone());
+                cell.write().expect("db.pool org").org = Some(org.clone());
                 org
             }
             None => UNKNOWN.into(),
@@ -939,7 +992,7 @@ mod tests {
     #[test]
     fn the_default_is_sized_from_the_machine() {
         assert_eq!(default_size(1), DEFAULT_FLOOR, "a one-core box");
-        assert_eq!(default_size(2), DEFAULT_FLOOR, "still the old size");
+        assert_eq!(default_size(2), DEFAULT_FLOOR, "a two-core box");
         assert!(
             (32..=64).contains(&default_size(16)),
             "a sixteen-core box should get 32-64, got {}",
@@ -948,13 +1001,35 @@ mod tests {
         assert_eq!(default_size(1024), MAX, "and never more than the ceiling");
     }
 
-    /// Both ends, because the ceiling is the one that matters: a pool of 200
-    /// fails worse than a pool of 8, not later.
+    /// **No machine loses capacity.** The share is what an organisation can
+    /// actually use, and every installation has exactly one organisation, so
+    /// the share — not the pool size — is what has to beat the eight this
+    /// replaced. A floor of eight would not have: three quarters of 8 is 6.
     #[test]
-    fn a_configured_size_is_held_to_something_sane() {
-        assert_eq!(clamp(200, SIZE_ENV), MAX);
-        assert_eq!(clamp(1, SIZE_ENV), MIN);
-        assert_eq!(clamp(24, SIZE_ENV), 24);
+    fn a_small_machine_is_not_left_worse_off() {
+        for cores in 1..=256 {
+            let usable = share_of(default_size(cores));
+            assert!(
+                usable >= REPLACED,
+                "a {cores}-core box gets {usable} usable connections where it had {REPLACED}"
+            );
+        }
+    }
+
+    /// Both ends, for both variables, because a number quietly ignored is
+    /// worse than one refused — and the ceiling is the one that matters: a
+    /// pool of 200 fails worse than a pool of 8, not later.
+    #[test]
+    fn a_configured_number_is_held_to_something_sane() {
+        assert_eq!(held(200, SIZE_ENV, MIN, MAX), MAX);
+        assert_eq!(held(1, SIZE_ENV, MIN, MAX), MIN);
+        assert_eq!(held(24, SIZE_ENV, MIN, MAX), 24);
+
+        // A share bigger than the pool is no share at all, and a share of one
+        // wedges anything that holds a connection for a while.
+        assert_eq!(held(999, PER_ORG_ENV, PER_ORG_MIN, 16), 16);
+        assert_eq!(held(1, PER_ORG_ENV, PER_ORG_MIN, 16), PER_ORG_MIN);
+        assert_eq!(held(4, PER_ORG_ENV, PER_ORG_MIN, 16), 4);
     }
 
     /// Three quarters, so a single-organisation installation keeps nearly all

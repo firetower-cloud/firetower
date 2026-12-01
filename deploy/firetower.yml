@@ -111,6 +111,20 @@ services:
       FIRETOWER_UPDATER_URL: http://updater:4410
       FIRETOWER_UPDATER_TOKEN: ${FIRETOWER_UPDATER_TOKEN:-}
 
+      # How many connections this process opens to the database, and how much
+      # of that any one organisation may hold. Both optional and both worked
+      # out from the machine when they are empty — four per core, between 8
+      # and 64, three quarters of it per organisation. The log says what it
+      # chose, on every start.
+      #
+      # They are passed through here because without these two lines the
+      # variables are inert in Docker, which is where most people will try to
+      # set them. Raising the first one is rarely the answer: past about four
+      # connections per core Postgres spends its time switching between them
+      # rather than answering, so a large pool fails worse than a small one.
+      FIRETOWER_DB_POOL: ${FIRETOWER_DB_POOL:-}
+      FIRETOWER_DB_POOL_PER_ORG: ${FIRETOWER_DB_POOL_PER_ORG:-}
+
       # What a session's preview hangs off.
       #
       # `localhost` needs nothing: every browser resolves anything under it to
