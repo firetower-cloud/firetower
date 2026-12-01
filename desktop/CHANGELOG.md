@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.42.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.41.2...desktop-v0.42.0) (2026-12-01)
+
+
+### Features
+
+* **desktop:** a project page is Home's column, with Home's chips ([8e18f4e](https://github.com/firetower-cloud/firetower/commit/8e18f4e016a3fcf35b078574852d57efad201bb5))
+* **desktop:** four more shared components take the testId the contract names ([f3a1ec6](https://github.com/firetower-cloud/firetower/commit/f3a1ec65c4116abdaa9b63147d411cae46c7706c))
+* **desktop:** the workspace menu's picker carries its own name ([fb1df11](https://github.com/firetower-cloud/firetower/commit/fb1df110d2097e8abe330278593211353d4585b7))
+* projects — group workspaces without touching who can reach them ([30ae282](https://github.com/firetower-cloud/firetower/commit/30ae2828b54ec46b5d1916d29a5c618c6ab94abe))
+* projects, and the list page that makes one ([2cf5a75](https://github.com/firetower-cloud/firetower/commit/2cf5a75675998e1db2b54dc1061dcf121b04238e))
+* put workspaces in projects ([995cc1d](https://github.com/firetower-cloud/firetower/commit/995cc1da70dd750c8157ca710b18f6f65b7f636c))
+* the rail groups workspaces by project ([1bb09b0](https://github.com/firetower-cloud/firetower/commit/1bb09b093357d9fcd36126664f14b7589c32e1bc))
+* the screens that put workspaces in projects ([6e9ffe4](https://github.com/firetower-cloud/firetower/commit/6e9ffe45d879b279f3f6a0c31662d57f67e86c91))
+
+
+### Bug Fixes
+
+* **desktop:** a bin on End workspace ([1ceb0b1](https://github.com/firetower-cloud/firetower/commit/1ceb0b1a448d371071b0b560723d887615ff4b79))
+* **desktop:** a project page sits in the middle of its column ([88c6919](https://github.com/firetower-cloud/firetower/commit/88c6919db310f947e3523cfcb86217fbcfe35911))
+* **desktop:** a project row names its own menu and wears its own label ([b6ad248](https://github.com/firetower-cloud/firetower/commit/b6ad24811a8a824ca31d5d5e2073373ef0feb570))
+* **desktop:** a project's workspaces open, and nothing asks you to add one ([d43c7b9](https://github.com/firetower-cloud/firetower/commit/d43c7b9900ea4919b662fd79990cacfc8a94f76b))
+* **desktop:** ending a workspace from a project goes through the teardown ([f82115c](https://github.com/firetower-cloud/firetower/commit/f82115c5ee9149df2bc1a5362865f753641f7d86))
+* **desktop:** five corrections from using it ([2427bb8](https://github.com/firetower-cloud/firetower/commit/2427bb87d556b7b0119f5cb8db74560697fa5bda))
+* **desktop:** Home shows artifacts, or nothing ([808e52c](https://github.com/firetower-cloud/firetower/commit/808e52c8e0109df9f77c7f8e0f00dcfaaa995d3c))
+* **desktop:** one ordering for the project list, not two ([b218de4](https://github.com/firetower-cloud/firetower/commit/b218de4bd0126e783edfdb10f4978a7efcf5166a))
+* **desktop:** order projects by the work in them, not by their own clock ([a15aff2](https://github.com/firetower-cloud/firetower/commit/a15aff2dafe63c9553f588b11730be01d8e27cbc))
+* **desktop:** Start something here retires with the row that said it ([e3e168f](https://github.com/firetower-cloud/firetower/commit/e3e168f09e057061a284d8b472781457bd5785aa))
+* **desktop:** the composer's project chip names itself when empty ([76a6071](https://github.com/firetower-cloud/firetower/commit/76a60714f852bb155af7b58761c395f66f861862))
+* **desktop:** the create sheet follows the address rather than the mount ([19f0de3](https://github.com/firetower-cloud/firetower/commit/19f0de3af193bd9095c3151ecc3e6151c4f86c8b))
+* **desktop:** the empty group's rule goes with the row it dressed ([ae59b79](https://github.com/firetower-cloud/firetower/commit/ae59b790173a3c383fd6c7580f17569919d2b5b7))
+* **desktop:** the picker says the rule scoped the list, not that you have none ([a64b44e](https://github.com/firetower-cloud/firetower/commit/a64b44e0d58729657a487b0f83dd645b383a08f4))
+* **desktop:** the picker's "no project" option keeps its own words ([235b01a](https://github.com/firetower-cloud/firetower/commit/235b01aac10f91c6ccadd5d5fff9ffe66ed6ff4d))
+* **desktop:** the project's name and its controls go to the page's corners ([965a726](https://github.com/firetower-cloud/firetower/commit/965a72652d70d7d788ea15442739f44bc5480e1c))
+* **desktop:** the rail's project head is two targets, not one ([f688d7d](https://github.com/firetower-cloud/firetower/commit/f688d7dea1fd875b459d9e663b1b4a028c40127e))
+* **desktop:** the rail's project picker offers only what the server will take ([1975f50](https://github.com/firetower-cloud/firetower/commit/1975f50ac2540e80eced1459620429f804694268))
+* **desktop:** the rail's ungrouped seam gets a string of its own ([07e60be](https://github.com/firetower-cloud/firetower/commit/07e60be41e998feea0a1edd45b91681879f624e9))
+* **desktop:** the row's menu is two items and looks like the others ([53a7bf4](https://github.com/firetower-cloud/firetower/commit/53a7bf48fa6437af23a7f63e743418746468b7ba))
+* **desktop:** the scoped-empty line states the rule, not one route to it ([c9f052a](https://github.com/firetower-cloud/firetower/commit/c9f052aff5096e429ffbad882c2733fc8ed137c9))
+
 ## [0.41.2](https://github.com/firetower-cloud/firetower/compare/desktop-v0.41.1...desktop-v0.41.2) (2026-11-30)
 
 

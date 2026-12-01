@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.66.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.65.0...firetower-v0.66.0) (2026-12-01)
+
+
+### Features
+
+* **desktop:** a project page is Home's column, with Home's chips ([8e18f4e](https://github.com/firetower-cloud/firetower/commit/8e18f4e016a3fcf35b078574852d57efad201bb5))
+* projects — group workspaces without touching who can reach them ([30ae282](https://github.com/firetower-cloud/firetower/commit/30ae2828b54ec46b5d1916d29a5c618c6ab94abe))
+* projects, and the list page that makes one ([2cf5a75](https://github.com/firetower-cloud/firetower/commit/2cf5a75675998e1db2b54dc1061dcf121b04238e))
+* put workspaces in projects ([995cc1d](https://github.com/firetower-cloud/firetower/commit/995cc1da70dd750c8157ca710b18f6f65b7f636c))
+* the screens that put workspaces in projects ([6e9ffe4](https://github.com/firetower-cloud/firetower/commit/6e9ffe45d879b279f3f6a0c31662d57f67e86c91))
+
+
+### Bug Fixes
+
+* **desktop:** a project's workspaces open, and nothing asks you to add one ([d43c7b9](https://github.com/firetower-cloud/firetower/commit/d43c7b9900ea4919b662fd79990cacfc8a94f76b))
+* **desktop:** ending a workspace from a project goes through the teardown ([f82115c](https://github.com/firetower-cloud/firetower/commit/f82115c5ee9149df2bc1a5362865f753641f7d86))
+* **desktop:** Start something here retires with the row that said it ([e3e168f](https://github.com/firetower-cloud/firetower/commit/e3e168f09e057061a284d8b472781457bd5785aa))
+* **desktop:** the composer's project chip names itself when empty ([76a6071](https://github.com/firetower-cloud/firetower/commit/76a60714f852bb155af7b58761c395f66f861862))
+* **desktop:** the picker says the rule scoped the list, not that you have none ([a64b44e](https://github.com/firetower-cloud/firetower/commit/a64b44e0d58729657a487b0f83dd645b383a08f4))
+* **desktop:** the rail's project head is two targets, not one ([f688d7d](https://github.com/firetower-cloud/firetower/commit/f688d7dea1fd875b459d9e663b1b4a028c40127e))
+* **desktop:** the row's menu is two items and looks like the others ([53a7bf4](https://github.com/firetower-cloud/firetower/commit/53a7bf48fa6437af23a7f63e743418746468b7ba))
+* **desktop:** the scoped-empty line states the rule, not one route to it ([c9f052a](https://github.com/firetower-cloud/firetower/commit/c9f052aff5096e429ffbad882c2733fc8ed137c9))
+* **server:** a project id goes only to somebody who can see the project ([a893605](https://github.com/firetower-cloud/firetower/commit/a89360574387386687b827560e58ca8ddcb30a9f))
+
 ## [0.65.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.64.1...firetower-v0.65.0) (2026-11-30)
 
 
