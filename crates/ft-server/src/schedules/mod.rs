@@ -63,6 +63,55 @@ pub mod settle;
 /// changes and this is worth reopening.
 const EVERY: Duration = Duration::from_secs(60);
 
+/// When a sweep has taken long enough to be worth saying out loud.
+///
+/// Half of [`EVERY`], which is the only number it could sensibly be. The loop
+/// is `sweep().await` then `sleep(EVERY)`, so a pass that takes longer than
+/// the interval does not overlap with the next one — it *delays* it, and the
+/// schedule quietly stops being a schedule. Half gives a pass's worth of
+/// warning before that starts.
+///
+/// This is a report, not a limit. Nothing is cancelled at thirty seconds and
+/// nothing should be: a slow sweep is still doing real work, and abandoning
+/// it halfway would leave claims behind for the reconciler to adopt. The
+/// point is that somebody finds out before users do.
+const SLOW_SWEEP: Duration = Duration::from_secs(30);
+
+/// How long a pass took, and how many it took.
+///
+/// **Measured, rather than the concurrency rewrite.** The sweep iterates due
+/// triggers sequentially and awaits each one, so it breaks when
+/// due-triggers × per-trigger-time exceeds the interval. Making it concurrent
+/// is a week of work for a problem nobody has yet; this is four hours and
+/// tells us when that week becomes worth spending. See the cloud handoff,
+/// where this trade is the decision.
+pub(crate) static SWEEP_SECONDS: crate::metrics::Seconds = crate::metrics::Seconds::new();
+/// The most recent pass, for a graph that should show a sawtooth and not a
+/// ramp.
+pub(crate) static SWEEP_LAST: crate::metrics::Gauge = crate::metrics::Gauge::new();
+/// Passes that ran past [`SLOW_SWEEP`].
+pub(crate) static SWEEP_SLOW: crate::metrics::Counter = crate::metrics::Counter::new();
+/// Passes that did nothing because another control plane holds the lock.
+pub(crate) static SWEEP_IDLED: crate::metrics::Counter = crate::metrics::Counter::new();
+/// Due triggers actually looked at, summed over passes.
+pub(crate) static TRIGGERS: crate::metrics::Counter = crate::metrics::Counter::new();
+/// Runs started, summed over passes.
+pub(crate) static STARTED: crate::metrics::Counter = crate::metrics::Counter::new();
+/// Live runs walked by `reconcile` and `settle::pass`, last pass.
+///
+/// The uncapped loop, and so the one that actually decides how long a pass
+/// takes. `schedules_due` is `LIMIT 20`; `live_runs()` has no limit and is
+/// followed by a query per run.
+pub(crate) static LIVE_RUNS: crate::metrics::Gauge = crate::metrics::Gauge::new();
+/// Triggers due but not taken this pass, at the end of it.
+///
+/// **The number that makes the trigger count readable.** A pass takes at most
+/// [`AT_ONCE`] triggers, so "triggers processed" pins at twenty and stays
+/// there whether twenty-one are due or six hundred are. Reading that alone,
+/// a backlog growing without bound looks exactly like a system at rest. This
+/// is what tells the two apart.
+pub(crate) static BACKLOG: crate::metrics::Gauge = crate::metrics::Gauge::new();
+
 /// The most occurrences to start in one pass.
 ///
 /// A cap rather than a batch size: a backlog is worked off over several
@@ -193,9 +242,22 @@ pub async fn sweep(state: &AppState, booted: DateTime<Utc>) -> anyhow::Result<us
     // somebody can write down.
     let Some(lock) = state.db.take_scheduler_lock().await? else {
         tracing::debug!("another control plane holds the scheduler; idling");
+        // Counted, and deliberately *not* timed. An idle pass takes
+        // microseconds, and on a second control plane every pass is idle — so
+        // recording them as sweeps would divide the real durations by however
+        // many processes are not doing the work and report a healthy average
+        // for a scheduler that is falling behind on the one machine that
+        // matters. `firetower_scheduler_sweep_seconds_count` means passes
+        // that *ran*.
+        SWEEP_IDLED.incr();
         return Ok(0);
     };
 
+    // After the lock, so the number is the work and not the contention. The
+    // lock is `pg_try_advisory_lock` and never waits, so there is nothing
+    // being hidden here — but if it ever becomes a blocking one, this is the
+    // line that has to move.
+    let began = std::time::Instant::now();
     let now = Utc::now();
     let outcome = async {
         // What the foreign key on `session_id` used to do. It is a copy now —
@@ -219,7 +281,51 @@ pub async fn sweep(state: &AppState, booted: DateTime<Utc>) -> anyhow::Result<us
     .await;
 
     lock.release().await;
+
+    let taken = began.elapsed();
+
+    // How many were left behind. Asked after the pass rather than before, so
+    // it is the backlog this pass did not clear rather than the one it found,
+    // and before `record_pass` so the warning can name it.
+    match state.db.schedules_due_count(Utc::now()).await {
+        Ok(n) => BACKLOG.set(n.max(0) as u64),
+        // Not worth failing a sweep over, and not worth a warning either —
+        // whatever stopped this would have stopped the pass itself first.
+        Err(e) => tracing::debug!("could not measure the schedule backlog: {e:#}"),
+    }
+
+    record_pass(taken);
     outcome
+}
+
+/// Write down what a pass cost, and say so if it cost too much.
+///
+/// Split out of [`sweep`] and deliberately synchronous, so that the thing the
+/// ticket asks to be proven — *a slow sweep produces the warning* — can be
+/// proven by making a slow sweep's duration rather than a slow sweep. The
+/// alternative is a test that sleeps for thirty seconds, which is a test
+/// nobody runs twice.
+fn record_pass(taken: std::time::Duration) {
+    // Recorded whether the pass succeeded or failed. A sweep that threw
+    // halfway still consumed the time it consumed, and dropping those is how
+    // a duration graph stays flat through exactly the incident somebody is
+    // looking at it to understand.
+    SWEEP_SECONDS.record(taken);
+    SWEEP_LAST.set(taken.as_millis() as u64);
+
+    if taken >= SLOW_SWEEP {
+        SWEEP_SLOW.incr();
+        tracing::warn!(
+            seconds = taken.as_secs_f64(),
+            triggers = TRIGGERS.get(),
+            live_runs = LIVE_RUNS.get(),
+            backlog = BACKLOG.get(),
+            "a scheduler sweep took longer than half its {}s interval. Past the whole interval \
+             the next pass starts late and schedules stop being punctual — see \
+             firetower_scheduler_sweep_seconds.",
+            EVERY.as_secs(),
+        );
+    }
 }
 
 /// Claims nobody is working on.
@@ -256,7 +362,12 @@ pub async fn sweep(state: &AppState, booted: DateTime<Utc>) -> anyhow::Result<us
 /// rule says so.
 async fn reconcile(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     let in_flight = launch::in_flight().await;
-    for run in state.db.live_runs().await? {
+    let live = state.db.live_runs().await?;
+    // The loop with no `LIMIT` on it, and therefore the one whose length
+    // decides how long a pass takes. `settle::pass` walks the same list again
+    // and asks a query per run.
+    LIVE_RUNS.set(live.len() as u64);
+    for run in live {
         if run.state != "claimed" || in_flight.contains(run.id.as_str()) {
             continue;
         }
@@ -323,6 +434,9 @@ async fn reconcile(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
 /// The due phase: one occurrence per trigger that wants one.
 async fn due(state: &AppState, now: DateTime<Utc>, booted: DateTime<Utc>) -> anyhow::Result<usize> {
     let wanted = state.db.schedules_due(now, AT_ONCE).await?;
+    // Counted before the early return, so a pass that found nothing is a pass
+    // that processed nothing rather than a gap in the series.
+    TRIGGERS.add(wanted.len() as u64);
     if wanted.is_empty() {
         return Ok(0);
     }
@@ -454,6 +568,7 @@ async fn due(state: &AppState, now: DateTime<Utc>, booted: DateTime<Utc>) -> any
         started += 1;
     }
 
+    STARTED.add(started as u64);
     Ok(started)
 }
 
@@ -611,4 +726,146 @@ pub fn trigger_of(row: &crate::db::TriggerRow, active: bool) -> Option<ft_core::
 pub fn schedule_url(state: &AppState, id: &ScheduleId) -> Option<String> {
     let base = state.public_url.trim_end_matches('/');
     (!base.is_empty()).then(|| format!("{base}/schedules/{id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    /// Collects the warnings a block of code emits, so a test can read them.
+    ///
+    /// `with_default` rather than a global subscriber because this is one
+    /// thread for the length of one synchronous call — which is the whole
+    /// reason [`record_pass`] was split out as synchronous. A global would be
+    /// a single shared slot that every other test in the binary races on.
+    #[derive(Clone, Default)]
+    struct Heard(Arc<Mutex<Vec<String>>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Heard {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if *event.metadata().level() != tracing::Level::WARN {
+                return;
+            }
+            let mut said = String::new();
+            event.record(
+                &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    said.push_str(&format!("{}={:?} ", field.name(), value));
+                },
+            );
+            self.0.lock().unwrap().push(said);
+        }
+    }
+
+    fn listening<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+        let heard = Heard::default();
+        let subscriber = tracing_subscriber::registry().with(heard.clone());
+        let out = tracing::subscriber::with_default(subscriber, f);
+        let said = heard.0.lock().unwrap().clone();
+        (out, said)
+    }
+
+    /// These four read the metric statics, which are per *process*.
+    ///
+    /// The captured warnings are per thread and need no coordination, but
+    /// `SWEEP_SLOW` is one counter shared by the whole test binary — so two
+    /// of these running at once each see the other's increment and both fail
+    /// on a delta they did not cause. One at a time, rather than dropping the
+    /// count assertions: "and it was counted" is half of what the ticket asks
+    /// for, and a global counter is the right shape for the thing itself.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    /// Ignores poisoning: a panic in one of these leaves nothing inconsistent
+    /// behind, and inheriting a poisoned lock would turn one real failure
+    /// into four confusing ones.
+    fn in_turn<T>(f: impl FnOnce() -> T) -> T {
+        let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    }
+
+    /// The ticket's acceptance criterion: a synthetic slow sweep warns.
+    ///
+    /// Synthetic in the duration rather than in the work — a test that
+    /// actually spent thirty seconds in a sweep would be a test nobody runs
+    /// twice, and would be measuring the machine rather than the threshold.
+    #[test]
+    fn a_sweep_past_half_the_interval_says_so() {
+        in_turn(|| {
+            let before = SWEEP_SLOW.get();
+
+            let (_, said) = listening(|| record_pass(SLOW_SWEEP + Duration::from_millis(1)));
+
+            assert_eq!(said.len(), 1, "exactly one warning, got {said:?}");
+            let warning = &said[0];
+            assert!(
+                warning.contains("took longer than half"),
+                "the warning should say what happened: {warning}"
+            );
+            assert!(
+                warning.contains("firetower_scheduler_sweep_seconds"),
+                "and point at the metric to look at: {warning}"
+            );
+            assert!(
+                warning.contains("seconds=30."),
+                "and carry the duration as a field: {warning}"
+            );
+            assert_eq!(SWEEP_SLOW.get(), before + 1, "and be counted");
+        })
+    }
+
+    /// And an ordinary pass is silent. A warning that fires every minute is
+    /// one nobody reads, which would cost more than it bought.
+    #[test]
+    fn an_ordinary_sweep_is_silent() {
+        in_turn(|| {
+            let before = SWEEP_SLOW.get();
+
+            let (_, said) = listening(|| record_pass(Duration::from_millis(420)));
+
+            assert!(
+                said.is_empty(),
+                "nothing to say about a fast pass: {said:?}"
+            );
+            assert_eq!(SWEEP_SLOW.get(), before, "and nothing counted");
+        })
+    }
+
+    /// The boundary is inclusive, and worth pinning: "half the interval" is
+    /// the threshold, so thirty seconds exactly is already too slow.
+    #[test]
+    fn the_threshold_is_half_the_interval_exactly() {
+        assert_eq!(SLOW_SWEEP * 2, EVERY, "half, derived rather than typed");
+
+        in_turn(|| {
+            let before = SWEEP_SLOW.get();
+            let (_, at) = listening(|| record_pass(SLOW_SWEEP));
+            assert_eq!(at.len(), 1, "thirty seconds is already past half");
+            assert_eq!(SWEEP_SLOW.get(), before + 1);
+
+            let (_, under) = listening(|| record_pass(SLOW_SWEEP - Duration::from_millis(1)));
+            assert!(under.is_empty(), "and a millisecond under is not");
+        })
+    }
+
+    /// Duration and trigger count are readable, which is the other half of
+    /// "queryable" — the exporter is what serves them.
+    #[test]
+    fn a_pass_leaves_its_duration_behind() {
+        in_turn(|| {
+            let before = SWEEP_SECONDS.count();
+            record_pass(Duration::from_millis(1500));
+
+            assert_eq!(SWEEP_SECONDS.count(), before + 1, "counted as a pass");
+            assert_eq!(
+                SWEEP_LAST.get(),
+                1500,
+                "and the last one is in milliseconds"
+            );
+        })
+    }
 }

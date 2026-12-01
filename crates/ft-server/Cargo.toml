@@ -86,3 +86,7 @@ tempfile.workspace = true
 # The real worker, so the tunnel tests exercise the code that actually runs
 # rather than a fake that agrees with them.
 ft-worker.workspace = true
+# To read back what was logged. `schedules::record_pass` warns and does
+# nothing else — the warning *is* the behaviour, so a test that cannot see it
+# is a test of an `if`.
+tracing-subscriber.workspace = true

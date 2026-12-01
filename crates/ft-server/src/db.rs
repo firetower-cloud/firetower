@@ -3465,6 +3465,38 @@ impl Db {
     /// `busy` is computed here rather than asked per row, so the overlap skip
     /// costs nothing extra. A schedule with a live run is still listed,
     /// because it has to be recorded as skipped rather than silently omitted.
+    /// How many triggers are due, without the cap.
+    ///
+    /// The companion to [`Db::schedules_due`], which takes at most `at_once`
+    /// — so the list it returns pins at twenty whether twenty-one triggers
+    /// are due or six hundred are, and a backlog growing without bound is
+    /// indistinguishable from a quiet system. This is the number that tells
+    /// them apart, and the only reason it exists.
+    ///
+    /// **Deliberately the simpler predicate.** It asks which triggers are
+    /// armed and due, and leaves out the `busy` subquery that `schedules_due`
+    /// carries — because `busy` is about whether an occurrence may *start*,
+    /// and the question here is how much work is queued. Keeping the two in
+    /// step would mean duplicating a correlated `EXISTS` for a gauge, and a
+    /// gauge is not worth a predicate that can drift into disagreeing with
+    /// the thing it is reporting on.
+    pub async fn schedules_due_count(&self, now: chrono::DateTime<chrono::Utc>) -> Result<i64> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*)
+               FROM schedule_triggers t
+               JOIN schedules s ON s.id = t.schedule_id
+              WHERE t.enabled
+                AND s.active
+                AND s.approved_at IS NOT NULL
+                AND t.next_fire_at IS NOT NULL
+                AND t.next_fire_at <= $1",
+        )
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count)
+    }
+
     pub async fn schedules_due(
         &self,
         now: chrono::DateTime<chrono::Utc>,

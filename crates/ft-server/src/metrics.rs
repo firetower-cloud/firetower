@@ -260,8 +260,75 @@ pub fn render(db: &crate::db::Db) -> String {
     );
 
     crate::limits::render(&mut out);
+    scheduler(&mut out);
 
     out
+}
+
+/// What the clock is doing, and how long it is taking to do it.
+fn scheduler(out: &mut String) {
+    use crate::schedules;
+
+    write(
+        out,
+        "firetower_scheduler_sweep_seconds",
+        Kind::Counter,
+        "Time spent in scheduler passes that actually ran. Idle passes on a second control \
+         plane are counted separately and not timed.",
+        &schedules::SWEEP_SECONDS,
+    );
+    write(
+        out,
+        "firetower_scheduler_sweep_last_seconds",
+        Kind::Gauge,
+        "How long the most recent pass took.",
+        schedules::SWEEP_LAST.get() as f64 / 1000.0,
+    );
+    write(
+        out,
+        "firetower_scheduler_sweep_slow_total",
+        Kind::Counter,
+        "Passes that took longer than half the 60s interval. Past the whole interval the next \
+         pass starts late and schedules stop being punctual.",
+        schedules::SWEEP_SLOW.get(),
+    );
+    write(
+        out,
+        "firetower_scheduler_sweep_idled_total",
+        Kind::Counter,
+        "Passes that did nothing because another control plane holds the scheduler lock.",
+        schedules::SWEEP_IDLED.get(),
+    );
+    write(
+        out,
+        "firetower_scheduler_triggers_total",
+        Kind::Counter,
+        "Due triggers looked at. Capped at 20 per pass, so read it with the backlog below.",
+        schedules::TRIGGERS.get(),
+    );
+    write(
+        out,
+        "firetower_scheduler_runs_started_total",
+        Kind::Counter,
+        "Scheduled runs started.",
+        schedules::STARTED.get(),
+    );
+    write(
+        out,
+        "firetower_scheduler_live_runs",
+        Kind::Gauge,
+        "Live runs walked by the last pass. The uncapped loop, and so what decides how long a \
+         pass takes.",
+        schedules::LIVE_RUNS.get(),
+    );
+    write(
+        out,
+        "firetower_scheduler_backlog",
+        Kind::Gauge,
+        "Triggers due and not yet taken. Rising without bound is the scheduler falling behind, \
+         which the trigger count alone cannot show.",
+        schedules::BACKLOG.get(),
+    );
 }
 
 #[cfg(test)]
