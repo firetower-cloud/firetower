@@ -57,6 +57,7 @@ import { shareSkills, skillCollisions } from "~/api/generated/skills/skills";
 import type { Collision, FiledKind, Level, Reaches, Resolve, Skill } from "~/api/generated/model";
 import { useDirectories, why } from "~/data";
 import { destinations, pathSlug, rootOf, where } from "~/filing";
+import { overlay } from "~/ui/overlay";
 import { PickPeople, Face, type Pickable } from "~/ui/PickPeople";
 import { useConfirm } from "~/ui/Confirm";
 import { COPY } from "~/ui/projects/copy";
@@ -564,7 +565,11 @@ export function Sharing({
     step === "places" ? "Where it lives" : step === "new" ? "A new directory" : "Who can access it";
   const subtitle = step === "new" ? `This ${one} will go in it` : (data?.path ?? "");
 
-  return (
+  /* **Mounted on the body, not where it was opened from.** This sheet opens
+     from a chip that can be anywhere — a table row, a page header, a drawer —
+     and any ancestor with a `z-index` traps it however high its own is. See
+     `~/ui/overlay`, and the project page's `.ptop` for the one that did. */
+  return overlay(
     <div
       className="fixed inset-0 z-[60] grid place-items-start justify-center bg-scrim pt-[12vh] backdrop-blur-[2px]"
       onMouseDown={onClose}
@@ -702,7 +707,7 @@ export function Sharing({
           </Footer>
         )}
       </div>
-    </div>
+    </div>,
   );
 }
 
@@ -902,7 +907,8 @@ export function ShareMany({ skills, onClose, onDone }: { skills: Skill[]; onClos
   const subtitle =
     step === "new" ? `${n === 1 ? "This skill" : `These ${n} skills`} will go in it` : skills.map((s) => s.name).join(", ");
 
-  return (
+  /* The same sheet and the same reason: see `Sharing` above. */
+  return overlay(
     <div
       className="fixed inset-0 z-[60] grid place-items-start justify-center bg-scrim pt-[12vh] backdrop-blur-[2px]"
       onMouseDown={onClose}
@@ -1077,7 +1083,7 @@ export function ShareMany({ skills, onClose, onDone }: { skills: Skill[]; onClos
           </Footer>
         )}
       </div>
-    </div>
+    </div>,
   );
 }
 

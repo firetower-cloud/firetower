@@ -6,18 +6,19 @@
  * two columns: a later Context lands as a third field under Description.
  *
  * **The duplicate-name state is live and scoped.** Names are unique within a
- * permission root, so the sentence says whose rather than saying "taken": *You
- * already have a project called Acme*. It is worked out from the list this
- * screen already has in hand, so somebody reads it while typing instead of
- * after pressing the button, and the server enforces the same rule and says
- * the same sentence — so a race is answered with what they were reading.
+ * permission root, so the sentence says *whose* rather than saying "taken":
+ * *You already have a project called Acme*, or *Backend already has a project
+ * called Acme* for one filed in a directory. It is worked out from the lists
+ * this screen already has in hand, so somebody reads it while typing instead
+ * of after pressing the button, and the server enforces the same rule and
+ * says the same sentence — so a race is answered with what they were reading.
  */
-import { createPortal } from "react-dom";
 import { useState } from "react";
 import { X } from "lucide-react";
 import { IconButton } from "~/components/ui";
 import type { Project } from "~/api/generated/model";
 import { why } from "~/data";
+import { overlay } from "~/ui/overlay";
 import { COPY } from "~/ui/projects/copy";
 import { duplicateIn, permissionRoot } from "~/ui/projects/scope";
 
@@ -27,6 +28,7 @@ export type Draft = { name: string; description?: string };
 export function ProjectForm({
   project,
   siblings,
+  directories = [],
   me,
   onSave,
   onClose,
@@ -35,6 +37,15 @@ export function ProjectForm({
   project: Project | null;
   /** Every project this person can see, for the duplicate check. */
   siblings: Project[];
+  /**
+   * The directories this person can see, to name the one a project is in.
+   *
+   * **A name, not the slug.** `d/backend` is `Backend` to everybody reading
+   * the screen, and the refusal says whose the name already is. Handed in
+   * like `siblings` beside it rather than fetched here: this form is given
+   * everything it draws, which is what lets it be rendered on its own.
+   */
+  directories?: { slug: string; name: string }[];
   me: { slug: string } | null | undefined;
   onSave: (draft: Draft) => Promise<void>;
   onClose: () => void;
@@ -48,6 +59,18 @@ export function ProjectForm({
      are the first two labels of a path and nothing deeper. */
   const root = project ? permissionRoot(project.path) : `u/${me?.slug ?? ""}`;
   const duplicate = duplicateIn(siblings, root, name, project?.id);
+
+  /* Whose root this is, in the word the refusal puts in front of "already".
+     `null` is your own space, which the sentence says as "You" — the same
+     split `taken` makes on the server, so the two cannot disagree about
+     which of the two sentences this is.
+
+     The slug is the fallback, and it is worse than the name and better than
+     nothing: it is what the path says, so somebody can at least go and look
+     when the directory list has not arrived. */
+  const [kind, label] = root.split("/");
+  const whose =
+    kind === "d" ? (directories.find((d) => d.slug === label)?.name ?? label) : null;
   const ready = !!name.trim() && !duplicate && !busy;
 
   const go = async () => {
@@ -101,7 +124,9 @@ export function ProjectForm({
             </div>
             {duplicate && (
               <p className="bad" data-testid="project-form-duplicate">
-                {COPY.form.duplicate(name.trim())}
+                {whose
+                  ? COPY.form.duplicateIn(whose, name.trim())
+                  : COPY.form.duplicate(name.trim())}
               </p>
             )}
           </div>
@@ -143,9 +168,8 @@ export function ProjectForm({
     </div>
   );
 
-  /* Portalled where there is a document, returned in place where there is
-     not. The suite renders to static markup with no DOM, so an unconditional
-     portal would make this form untestable — and a test that cannot see the
-     thing it is about is the kind that passes while the screen is broken. */
-  return typeof document === "undefined" ? sheet : createPortal(sheet, document.body);
+  /* On the body, for the reason `~/ui/overlay` gives — and written once
+     there rather than twice, because the sharing sheet learned it the hard
+     way afterwards. */
+  return overlay(sheet);
 }
