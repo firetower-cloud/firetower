@@ -163,33 +163,19 @@ export function ProjectPage({ id }: { id: string }) {
         </div>
 
         {/* The page's primary action. `inline` draws only the composer and
-            leaves this column to us — R11. */}
-        <StartComposer placement="inline" into={id} testId="project-composer">
-          <></>
-        </StartComposer>
+            leaves this column to us — R11, including the space above it: the
+            head is a heading and its description, and a composer butted
+            against them reads as part of the title rather than the thing you
+            do next. */}
+        <div className="mt-6">
+          <StartComposer placement="inline" into={id} testId="project-composer">
+            <></>
+          </StartComposer>
+        </div>
 
         {trouble_ && <p className="mt-2 text-meta text-brick">{trouble_}</p>}
 
-        {held.length === 0 ? (
-          <Blank
-            testId="project-empty"
-            icon={Layers}
-            title={COPY.one.emptyTitle}
-            action={
-              it.mayWrite ? (
-                <button
-                  onClick={(e) => setAdding(e.currentTarget)}
-                  className="btn plain"
-                  data-testid="project-empty-add"
-                >
-                  {COPY.one.add}
-                </button>
-              ) : undefined
-            }
-          >
-            {COPY.one.emptyNote}
-          </Blank>
-        ) : (
+        {held.length > 0 && (
           <section className="lsec">
             <h2>
               {COPY.one.workspaces}

@@ -98,9 +98,18 @@ describe("the project selector", () => {
     expect(panel([...five, project({ id: "p_6", name: "P6" })])).toContain(COPY.picker.find);
   });
 
-  it("says how many workspaces each holds, in the list's own words", () => {
-    expect(panel([project({ workspaces: 3 })])).toContain("3 workspaces");
-    expect(panel([project({ workspaces: 0 })])).toContain("empty");
+  /**
+   * **The name and nothing else.** A count and a description belong to the
+   * list page, where you are surveying what you have. Here you are choosing
+   * where this conversation goes, and on a young Firetower every row reads
+   * `empty` — a column of the same word, standing where the answer should be.
+   */
+  it("offers the name and nothing else", () => {
+    const html = panel([project({ workspaces: 3, description: "Client work." })]);
+    expect(html).toContain("Acme");
+    expect(html).not.toContain("3 workspaces");
+    expect(html).not.toContain("Client work.");
+    expect(panel([project({ workspaces: 0 })])).not.toContain("empty");
   });
 });
 

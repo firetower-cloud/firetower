@@ -12,6 +12,7 @@
  * after pressing the button, and the server enforces the same rule and says
  * the same sentence — so a race is answered with what they were reading.
  */
+import { createPortal } from "react-dom";
 import { useState } from "react";
 import { X } from "lucide-react";
 import { IconButton } from "~/components/ui";
@@ -63,7 +64,11 @@ export function ProjectForm({
     }
   };
 
-  return (
+  /* Portalled to the body so the veil covers the window rather than whichever
+     column opened it. From the composer this sheet is mounted inside the
+     page's right-hand pane, and a backdrop that stops at the rail reads as a
+     panel that failed to open rather than a sheet over the app. */
+  const sheet = (
     <div
       className="veil scroll-slim"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
@@ -137,4 +142,10 @@ export function ProjectForm({
       </div>
     </div>
   );
+
+  /* Portalled where there is a document, returned in place where there is
+     not. The suite renders to static markup with no DOM, so an unconditional
+     portal would make this form untestable — and a test that cannot see the
+     thing it is about is the kind that passes while the screen is broken. */
+  return typeof document === "undefined" ? sheet : createPortal(sheet, document.body);
 }

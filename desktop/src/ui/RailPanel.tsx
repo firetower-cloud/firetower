@@ -659,6 +659,7 @@ function Group({
   path: string;
 }) {
   const sorted = [...held].sort(worstFirst(every));
+  const empty = sorted.length === 0;
   /* The worst thing inside, for the mark a shut group wears. `placeBeat` is
      the same rollup the rows use, so the mark on the head and the mark on the
      row it stands for are the same alphabet. */
@@ -667,14 +668,18 @@ function Group({
   return (
     <>
       <button
-        onClick={onFold}
-        aria-expanded={!shut}
+        onClick={empty ? () => navigate(`/projects/${project.id}`) : onFold}
+        aria-expanded={empty ? undefined : !shut}
         title={project.name}
         className="pgroup"
         data-testid={`rail-group-${project.id}`}
       >
+        {/* A project holding nothing has nothing to unfold, so it is a plain
+            button that opens it rather than a disclosure that reveals one row
+            telling you to go there. The chevron is the promise of something
+            underneath; without rows there is nothing to promise. */}
         <span className="chev">
-          <Icon of={shut ? ChevronRight : ChevronDown} size={14} />
+          {!empty && <Icon of={shut ? ChevronRight : ChevronDown} size={14} />}
         </span>
         <span className="gly">
           <Icon of={Layers} size={14} />
@@ -687,20 +692,9 @@ function Group({
         )}
         <span className="n">{sorted.length}</span>
       </button>
-      {!shut && (
+      {!shut && !empty && (
         <div className="pkids" data-testid={`rail-group-${project.id}-rows`}>
-          {sorted.length === 0 ? (
-            <button
-              onClick={() => navigate(`/projects/${project.id}`)}
-              className="prow sub"
-              data-testid={`rail-group-${project.id}-start`}
-            >
-              <span className="grid w-[17px] shrink-0 place-items-center text-mute">
-                <Icon of={ArrowUpRight} size={14} />
-              </span>
-              <span className="min-w-0 flex-1 truncate">{COPY.rail.start}</span>
-            </button>
-          ) : (
+          {(
             sorted.map((place) => (
               <Place
                 key={place.id}

@@ -247,16 +247,22 @@ describe("once there is a project", () => {
     expect(html).toContain("Loose");
   });
 
-  /** A5 — you make one first and fill it after. */
-  it("shows an empty project, with the way to fill it", async () => {
+  /**
+   * **A5 — you make one first and fill it after**, so an empty project still
+   * appears. But it is a plain button that opens it, not a disclosure: a
+   * chevron promises rows underneath, and unfolding one to reveal a single
+   * line telling you to go elsewhere is a promise it cannot keep.
+   */
+  it("shows an empty project as a button, not a disclosure", async () => {
     const html = await draw({
       store: inProjectBanding(),
       sessions: [session()],
       projects: [project({ workspaces: 0 })],
     });
     expect(html).toContain('data-testid="rail-group-p_acme"');
-    expect(html).toContain('data-testid="rail-group-p_acme-start"');
-    expect(html).toContain(COPY.rail.start);
+    expect(html).not.toContain('data-testid="rail-group-p_acme-rows"');
+    expect(html).not.toContain('data-testid="rail-group-p_acme-start"');
+    expect(html).not.toContain(COPY.rail.start);
   });
 
   /**

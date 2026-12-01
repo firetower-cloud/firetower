@@ -202,13 +202,15 @@ export function ProjectPanel({
               ))}
             {shown.map((p) => (
               <span key={p.id} data-testid={`${as}-${p.id}`}>
+                {/* The name and nothing else. A count and a description are
+                    what the list page is for; here you are picking where this
+                    conversation goes, and `empty` on every row of a young
+                    Firetower is noise standing where the answer should be. */}
                 <Opt
                   on={chosen?.id === p.id}
                   onPick={() => onPick(p)}
                   icon={<Icon of={Layers} size={16} />}
                   title={p.name}
-                  sub={p.description ?? undefined}
-                  chip={COPY.page.holds(p.workspaces)}
                 />
               </span>
             ))}
