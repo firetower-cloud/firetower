@@ -58,7 +58,16 @@ const SERVER = readFileSync(
 const ARGS: Record<string, unknown[][]> = {
   "page.holds": [[7], [1], [0]],
   "picker.refused": [["{project}", "{there}", "{here}"]],
+  /* Both roots a project can be in. §07 declares the pair and each is
+     drawn in its own case: your own space, and a directory. */
+  "picker.scope": [[null], ["{Directory}"]],
   "form.duplicate": [["{name}"]],
+  "form.duplicateIn": [["{Directory}", "{name}"]],
+  /* `carries` has no zero branch: an empty project moving is only the
+     project moving, and the caller draws nothing. */
+  "filing.carries": [["{n}", "{Directory}"], [1, "{Directory}"]],
+  "filing.carriesBack": [["{n}"], [1]],
+  "filing.inTheWay": [["{workspace}", "{mine}"]],
   "chip.set": [["{project}"]],
   "workspace.takeOut": [["{project}"]],
   "filing.leaving": [["{project}", "{Directory}"]],
@@ -100,7 +109,7 @@ describe("the words, against the prototype itself", () => {
 });
 
 /**
- * The two the server says too, held to the same words.
+ * The ones the server says too, held to the same words.
  *
  * **Both halves existed and neither knew about the other.** The duplicate-name
  * refusal was transcribed once in `copy.ts` and again in a Rust test, which is
@@ -112,7 +121,7 @@ describe("the words, against the prototype itself", () => {
  * around the holes. Each fragment long enough to be a sentence has to appear
  * in `projects.rs`; the placeholders are what the two sides fill differently.
  */
-describe("the two the server says as well", () => {
+describe("the ones the server says as well", () => {
   const fixed = (text: string) =>
     text
       .split(/\{[a-z]+\}/i)
@@ -121,7 +130,9 @@ describe("the two the server says as well", () => {
 
   it.each([
     ["form.duplicate", COPY.form.duplicate("{name}")],
+    ["form.duplicateIn", COPY.form.duplicateIn("{Directory}", "{name}")],
     ["picker.refused", COPY.picker.refused("{project}", "{there}", "{here}")],
+    ["filing.inTheWay", COPY.filing.inTheWay("{workspace}", "{mine}")],
   ])("%s says what projects.rs says", (_name, text) => {
     const parts = fixed(text);
     expect(parts.length).toBeGreaterThan(0);

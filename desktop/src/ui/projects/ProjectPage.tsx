@@ -17,9 +17,9 @@
  * lands above without this being rearranged for it.
  */
 import { useState } from "react";
-import { Layers, Pencil, Trash2, UserPlus, X } from "lucide-react";
+import { Layers, Pencil, Trash2, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Icon, IconButton } from "~/components/ui";
+import { IconButton } from "~/components/ui";
 import {
   getListProjectsQueryKey,
   useDeleteProject,
@@ -33,12 +33,12 @@ import type { Project } from "~/api/generated/model";
 import { group, type Workspace } from "~/api/workspaces";
 import { useSessions, trouble, why } from "~/data";
 import { assign } from "~/ui/projects/assign";
-import { where } from "~/filing";
 import { Recent } from "~/ui/Home";
 import { navigate } from "~/shims/next-navigation";
 import { RowMenu } from "~/ui/RowMenu";
 import { useConfirm } from "~/ui/Confirm";
 import { StartComposer } from "~/ui/StartComposer";
+import { WhoCanAccess } from "~/ui/Sharing";
 import { Blank, Settling, Trouble } from "~/ui/config/bits";
 import { COPY } from "~/ui/projects/copy";
 import { ProjectForm } from "~/ui/projects/ProjectForm";
@@ -130,15 +130,22 @@ export function ProjectPage({ id }: { id: string }) {
             {it.description && <p className="sub">{it.description}</p>}
           </div>
           <div className="acts">
-            {/* Where it is, in mono, as a fact. A project is not something
-                the sharing sheet moves — see `ProjectsPage`. */}
-            <span
-              title="Who can access it"
-              data-testid="project-where"
-              className="flex shrink-0 items-center gap-1 px-1.5 py-0.5 font-mono text-micro text-mute"
-            >
-              <Icon of={UserPlus} size={12} />
-              {where(it.path, me)}
+            {/* **Where it is, and the control that changes it.** The same
+                chip the rest of the app wears, opening the same sheet: a
+                project is Placed, so it files the way everything else files.
+
+                Filing it hands its workspaces over with it — the directory
+                grants them by their own paths, because a project grants
+                nothing — and the sheet says so with a count before it
+                happens. See `Sharing`'s `holds`. */}
+            <span data-testid="project-where">
+              <WhoCanAccess
+                look="chip"
+                kind="project"
+                id={it.id}
+                path={it.path}
+                holds={it.workspaces}
+              />
             </span>
             {it.mayWrite && (
               <RowMenu

@@ -1689,14 +1689,7 @@ impl Access {
                 .await
                 .context("looking for something already filed there")?;
                 if let Some((theirs, mine)) = clash {
-                    bail!(
-                        "{}",
-                        crate::projects::in_the_way(
-                            whose_root(&mut **tx, to).await?.as_deref(),
-                            &theirs,
-                            &mine,
-                        )
-                    );
+                    bail!("{}", crate::projects::in_the_way(&theirs, &mine));
                 }
 
                 let moved = sqlx::query(

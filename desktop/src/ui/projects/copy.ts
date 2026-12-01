@@ -47,15 +47,15 @@ export const COPY = {
      * rather than across the organisation, so "that name is taken" would
      * describe a rule nobody can see the edge of.
      *
-     * **One sentence, because v1 has one root a project can be in.** A project
-     * is born in its creator's own space and there is nothing that moves one,
-     * so every project a person can reach is theirs. The prototype draws a
-     * second form naming a directory — `Backend already has a project called
-     * Acme.` — and it is not here: it cannot be reached, and a string that
-     * ships without a way to see it is one nobody can check. It comes back
-     * with the thing that makes it true.
+     * **Two sentences, because there are two roots a project can be in.** The
+     * directory form was removed while every project was personal — a string
+     * that ships without a way to see it is one nobody can check — and it
+     * comes back with the thing that makes it reachable: a project can be
+     * made in a directory, and filed into one afterwards.
      */
     duplicate: (name: string) => `You already have a project called ${name}.`,
+    duplicateIn: (directory: string, name: string) =>
+      `${directory} already has a project called ${name}.`,
   },
 
   menu: {
@@ -97,11 +97,14 @@ export const COPY = {
      *
      * A workspace may only join a project filed under its own root, and this
      * is what says which that is — the client asks instead of guessing and
-     * then being told no. Every project is personal in v1, so it is always
-     * this sentence; it stays a heading so the day a project can be filed in
-     * a directory it has somewhere true to say so.
+     * then being told no. A workspace filed in Backend is offered Backend's
+     * projects and not yours, and the heading is what says so.
+     *
+     * The directory form was unreachable while every project was personal.
+     * It is the prototype's own string, restored rather than rewritten.
      */
-    scope: "Your projects",
+    scope: (directory?: string | null) =>
+      directory ? `Projects in ${directory}` : "Your projects",
     /** Nothing to offer because there is nothing: no projects exist yet. */
     none: "None yet.",
     /**
@@ -200,6 +203,49 @@ export const COPY = {
   filing: {
     leaving: (project: string, directory: string) =>
       `It leaves ${project} too. That project is yours, and this will be ${directory}’s.`,
+
+    /**
+     * Filing a **project** hands its workspaces over with it.
+     *
+     * This is the consequence that has to be said out loud. A project grants
+     * nothing; what filing one does is move the workspaces in it to the same
+     * root, so a grant on the directory reaches them. Somebody filing a
+     * project is filing everything in it, and this is the last thing they
+     * read before it happens.
+     *
+     * Counted, and the count is what *they* can see: the read model asks
+     * `filed_where` on the workspaces, so a number here is a number of things
+     * this person could open.
+     *
+     * Three branches rather than one with a number in it, for the reason
+     * `remove.body` gives: "1 workspaces" is what makes somebody distrust the
+     * rest of a dialog at the moment they most need to believe it. Nothing is
+     * said at zero — an empty project moving is only the project moving.
+     */
+    carries: (n: number, directory: string) =>
+      n === 1
+        ? `The workspace in it goes too, and becomes ${directory}’s.`
+        : `Its ${n} workspaces go too, and become ${directory}’s.`,
+    /** The same move read backwards: taking a project back into your own space. */
+    carriesBack: (n: number) =>
+      n === 1
+        ? "The workspace in it comes too, and becomes yours."
+        : `Its ${n} workspaces come too, and become yours.`,
+
+    /**
+     * Something of that name is already filed where a workspace would land.
+     *
+     * **The server's, like `picker.refused`.** `Access::transfer_in` builds
+     * it and the sheet renders whatever came back; it is here so it can be
+     * read and reviewed with the rest, and `copy.test.ts` holds the two
+     * halves to the same words.
+     *
+     * Two names, because a display name and its label are not the same
+     * thing. Renaming is not offered as the way out: renaming a workspace
+     * does not move it.
+     */
+    inTheWay: (theirs: string, mine: string) =>
+      `There is already a workspace called ${theirs} where this would go, so the project stays where it is. Take ${mine} out of the project and file the project again.`,
   },
 
   /**

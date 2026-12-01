@@ -144,13 +144,28 @@ describe("what a row says", () => {
    * space, the directory root for a directory — never the whole path, which
    * is a name with separators in it and not the permission.
    */
-  it("says where it is without claiming it can be moved", () => {
+  it("says where it is", () => {
     const mine = draw([project()]);
     expect(mine).toContain('data-testid="projects-row-p_acme-where"');
     expect(mine).toContain(">yours<");
 
     const theirs = draw([project({ path: "d/backend/acme" })]);
     expect(theirs).toContain(">d/backend<");
+  });
+
+  /**
+   * **And it is the control, not a label.** The chip opens the same sharing
+   * sheet the rest of the app opens: a project is Placed, so it files the way
+   * everything else files. It was a `span` while nothing could move one.
+   *
+   * A `button` is what makes that true in the markup, and `title` is the
+   * word every other location chip in the product carries.
+   */
+  it("is the control that moves it, not a label", () => {
+    const html = draw([project()]);
+    const chip = html.slice(html.indexOf('projects-row-p_acme-where'));
+    expect(chip.slice(0, 200)).toContain("<button");
+    expect(chip.slice(0, 200)).toContain("Who can access it");
   });
 
   /**

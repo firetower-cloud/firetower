@@ -65,8 +65,8 @@ import { useMe } from "~/api/generated/auth/auth";
 import { deploymentMode, panesFor } from "~/ui/config/organisation";
 import { elapsed, minutesSince, needsYou } from "~/api/view";
 import { childrenElsewhere, doing, flat, group, isChild, placeBeat, rowLabel, type Repositories, type Workspace } from "~/api/workspaces";
-import { useHosts, useRepos, useSessions, useSkills } from "~/data";
-import { isPersonal } from "~/filing";
+import { useDirectories, useHosts, useRepos, useSessions, useSkills } from "~/data";
+import { isPersonal, rootOf } from "~/filing";
 import { advertisedKey } from "~/installed-app";
 import { navigate, usePathname } from "~/shims/next-navigation";
 import { useStart } from "~/start";
@@ -760,6 +760,12 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
      rule is `joinableBy`'s, which the project page's `AddWorkspaces` reads
      from the other end — one rule, not a second opinion. */
   const joinable = joinableBy(projects, String(place.runs[0].path));
+  /* Whose projects those are, for the heading. A workspace filed in Backend
+     is offered Backend's and not yours, and the panel says which rather than
+     refusing afterwards. `null` is your own space, which is most of them. */
+  const directories = useDirectories().data ?? [];
+  const inDirectory =
+    directories.find((d) => d.slug === rootOf(String(place.runs[0].path))[1])?.name ?? null;
 
   const file = (project: string | null) =>
     assign(place.runs[0].id, project, setTrouble, () =>
@@ -847,6 +853,7 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
         <ProjectPanel
           as="project-picker"
           projects={joinable}
+          scope={rootOf(String(place.runs[0].path))[0] === "d" ? inDirectory : null}
           /* What was scoped away, so an empty list can say which of the two
              empty it is: none made yet, or none that may hold this one. */
           owned={projects.length}

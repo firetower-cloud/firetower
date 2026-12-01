@@ -648,17 +648,17 @@ pub(crate) fn taken(whose: Option<&str>, name: &str) -> String {
 /// `theirs` is what is already there, `mine` is the one in the project — and
 /// the one the asker can do something about.
 ///
+/// Where is not named, unlike [`taken`] above. The destination is what they
+/// chose a click ago, and a holder resolved to say it back would be a second
+/// read for a word nobody needs.
+///
 /// Renaming is not offered as a way out, because renaming a workspace does not
 /// move it: `rename_session` writes `name` and never `path`. Taking it out of
 /// the project is what leaves it where it is and lets the project go.
-pub(crate) fn in_the_way(whose: Option<&str>, theirs: &str, mine: &str) -> String {
-    let holder = match whose {
-        None => format!("You already have a workspace called {theirs}"),
-        Some(whose) => format!("{whose} already has a workspace called {theirs}"),
-    };
+pub(crate) fn in_the_way(theirs: &str, mine: &str) -> String {
     format!(
-        "{holder}, so this project stays where it is. \
-         Take {mine} out of the project and file the project again."
+        "There is already a workspace called {theirs} where this would go, so the project \
+         stays where it is. Take {mine} out of the project and file the project again."
     )
 }
 
@@ -1881,8 +1881,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             format!("{refused}"),
-            "Backend already has a workspace called Ledger Rounding!, so this project stays \
-             where it is. Take ledger rounding out of the project and file the project again.",
+            "There is already a workspace called Ledger Rounding! where this would go, so the \
+             project stays where it is. Take ledger rounding out of the project and file the \
+             project again.",
             "the one already there by its name, and the one to act on by its",
         );
 

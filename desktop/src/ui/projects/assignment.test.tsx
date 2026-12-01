@@ -347,7 +347,11 @@ describe("the words, as the prototype wrote them", () => {
     expect(COPY.chip.set("Acme")).toBe("In Acme");
     expect(COPY.chip.title).toBe("Which project this workspace belongs with");
 
-    expect(COPY.picker.scope).toBe("Your projects");
+    /* Both forms. A workspace in a directory is offered that directory's
+       projects and the heading says so, which is the boundary named rather
+       than an error after the fact. */
+    expect(COPY.picker.scope()).toBe("Your projects");
+    expect(COPY.picker.scope("Design")).toBe("Projects in Design");
     expect(COPY.picker.none).toBe("None yet.");
     expect(COPY.picker.yoursOnly).toBe("Only your own workspaces can be in a project.");
     expect(COPY.picker.find).toBe("Find a project");
@@ -362,6 +366,23 @@ describe("the words, as the prototype wrote them", () => {
 
     expect(COPY.filing.leaving("Acme", "Backend")).toBe(
       "It leaves Acme too. That project is yours, and this will be Backend’s.",
+    );
+
+    /* Filing a project hands its workspaces over with it, and the dialog
+       says how many. Three branches so that "1 workspaces" never reaches
+       anybody — the argument `remove.body` already makes. */
+    expect(COPY.filing.carries(3, "Backend")).toBe(
+      "Its 3 workspaces go too, and become Backend’s.",
+    );
+    expect(COPY.filing.carries(1, "Backend")).toBe(
+      "The workspace in it goes too, and becomes Backend’s.",
+    );
+    expect(COPY.filing.carriesBack(3)).toBe("Its 3 workspaces come too, and become yours.");
+    expect(COPY.filing.carriesBack(1)).toBe(
+      "The workspace in it comes too, and becomes yours.",
+    );
+    expect(COPY.form.duplicateIn("Backend", "Acme")).toBe(
+      "Backend already has a project called Acme.",
     );
   });
 
