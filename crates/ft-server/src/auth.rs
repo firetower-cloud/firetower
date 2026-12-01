@@ -24,6 +24,15 @@
 //! proxy, anyone can set that header and be anyone — so it is believed only
 //! from an address in `FIRETOWER_TRUSTED_PROXY`, and configuring the header
 //! without that list stops start-up rather than quietly trusting the internet.
+//!
+//! **And the trap inside that one.** The address check passing does not mean
+//! the *value* came from the proxy. A proxy that appends this header instead
+//! of replacing it leaves a client-supplied copy in front of its own, and
+//! reading "the header" then reads the client's — from an address that is
+//! genuinely trusted, so every other defence here is satisfied. That made
+//! identity depend on one line of somebody else's configuration being right.
+//! It no longer does: a header that arrives twice refuses the request. See
+//! [`only_value`].
 
 use crate::accounts::{Accounts, User};
 use anyhow::{bail, Context, Result};
@@ -325,7 +334,29 @@ async fn admit(
     // holds the token signed in at some point.
     if let Some(name) = &gate.policy.header {
         if gate.policy.upstreams.iter().any(|c| c.contains(peer)) {
-            if let Some(who) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            // **Exactly one, or nobody.** See [`only_value`]: the IP check
+            // above has already passed by here, so a second copy of this
+            // header is the one case left where the request genuinely came
+            // from the proxy and still must not be believed.
+            let offered = match only_value(headers, name) {
+                Ok(value) => value,
+                Err(Duplicated) => {
+                    // Loud, and at `warn`, because nothing else will ever say
+                    // this. The deployment works — people sign in, the proxy
+                    // is reachable, every other request is fine — and the
+                    // only evidence that identity is forgeable is this line.
+                    tracing::warn!(
+                        header = %name,
+                        %peer,
+                        "refused: the trusted proxy header arrived more than once, so the \
+                         proxy in front is appending it rather than replacing it. Until that \
+                         is fixed a client can supply the first value and be anyone. Set the \
+                         proxy to delete the header before setting it."
+                    );
+                    return Ok(None);
+                }
+            };
+            if let Some(who) = offered.and_then(|v| v.to_str().ok()) {
                 let who = who.trim();
                 if !who.is_empty() {
                     // The header names somebody. They still have to be
@@ -366,6 +397,45 @@ async fn admit(
             via: Via::Session,
             user: Some(user),
         }))
+}
+
+/// The header arrived more than once, so none of its values mean anything.
+///
+/// Its own type rather than an `Option` with a comment, because the two
+/// failures it sits beside read identically at the call site and are not: a
+/// header that is *absent* falls through to signing in, and a header that is
+/// *doubled* refuses. Collapsing them was the original bug.
+struct Duplicated;
+
+/// The one value of `name`, or nothing, or a refusal to guess.
+///
+/// [`HeaderMap::get`] returns the **first** of however many copies there are,
+/// and that is the whole vulnerability. A proxy is supposed to delete this
+/// header and then set it; one configured to *append* instead leaves the
+/// client's value in front of its own, and `get` picks the client's. The
+/// trusted-upstream check does not help, because the request really did come
+/// from the proxy — it arrived with a passenger.
+///
+/// So this refuses rather than disambiguating. Taking the last value would
+/// work against an appending proxy and be exactly wrong against a prepending
+/// one, and there is no way from here to tell which is in front. Two copies
+/// means the deployment is not in the state this feature requires, and a
+/// request authenticated under those conditions is a guess.
+///
+/// Counted, not compared. Two *identical* values are refused too: that is
+/// still an appending proxy, still forgeable the moment the client sends
+/// something different, and treating it as benign would hide the
+/// misconfiguration until somebody exploited it.
+fn only_value<'a>(
+    headers: &'a HeaderMap,
+    name: &HeaderName,
+) -> std::result::Result<Option<&'a axum::http::HeaderValue>, Duplicated> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    match values.next() {
+        Some(_) => Err(Duplicated),
+        None => Ok(first),
+    }
 }
 
 /// The session token, from wherever it can be.
@@ -686,6 +756,110 @@ mod tests {
             .is_none(),
             "a header naming nobody here must not admit a stranger"
         );
+    }
+
+    /// The appending-proxy case, which every other check in this file passes.
+    ///
+    /// The peer is inside the trusted block, the header names somebody who
+    /// really exists, and the policy is exactly the one a working deployment
+    /// has. The only thing wrong is that there are two of them — and before
+    /// this, `headers.get` took the first and handed the request whoever the
+    /// client said.
+    #[tokio::test]
+    async fn a_trusted_header_that_arrives_twice_is_refused() {
+        let policy = Policy {
+            disabled: false,
+            header: Some(HeaderName::from_static("x-forwarded-email")),
+            upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
+        };
+        let gate = gate(policy).await;
+        let admin = gate
+            .accounts
+            .create_first_admin("kevin", "a long enough password")
+            .await
+            .unwrap();
+        // A second real account, so that the two values below are *both*
+        // names this Firetower would otherwise admit. With only one real
+        // name, a "take the last value" implementation would pass by luck.
+        gate.accounts
+            .create_user(&admin.org_id, "mallory", "mallory@example.test", "member")
+            .await
+            .unwrap();
+        let inside: IpAddr = "172.18.0.5".parse().unwrap();
+
+        // What an appending proxy produces: the client's value, then the
+        // proxy's. Both name somebody real, so nothing but the count can
+        // tell these apart from the legitimate request below.
+        let mut doubled = HeaderMap::new();
+        doubled.append(
+            HeaderName::from_static("x-forwarded-email"),
+            "mallory".parse().unwrap(),
+        );
+        doubled.append(
+            HeaderName::from_static("x-forwarded-email"),
+            "kevin".parse().unwrap(),
+        );
+
+        assert!(
+            admit(&gate, &doubled, None, inside)
+                .await
+                .unwrap()
+                .is_none(),
+            "a doubled header must refuse rather than believe either value"
+        );
+
+        // Not "it picked the wrong one" — it must pick neither. Spelled out
+        // because an implementation that took the *last* value would pass the
+        // assertion above only by accident of which name came second.
+        let mut other_way_round = HeaderMap::new();
+        other_way_round.append(
+            HeaderName::from_static("x-forwarded-email"),
+            "kevin".parse().unwrap(),
+        );
+        other_way_round.append(
+            HeaderName::from_static("x-forwarded-email"),
+            "mallory".parse().unwrap(),
+        );
+        assert!(
+            admit(&gate, &other_way_round, None, inside)
+                .await
+                .unwrap()
+                .is_none(),
+            "neither order may admit anybody — refusing is not preferring the last value"
+        );
+
+        // Two copies of the *same* name is still an appending proxy, and
+        // still forgeable the moment the client sends a different one.
+        let mut twice_the_same = HeaderMap::new();
+        twice_the_same.append(
+            HeaderName::from_static("x-forwarded-email"),
+            "kevin".parse().unwrap(),
+        );
+        twice_the_same.append(
+            HeaderName::from_static("x-forwarded-email"),
+            "kevin".parse().unwrap(),
+        );
+        assert!(
+            admit(&gate, &twice_the_same, None, inside)
+                .await
+                .unwrap()
+                .is_none(),
+            "identical duplicates are the same misconfiguration and must not look benign"
+        );
+
+        // And the thing this must not have broken: one header, from the
+        // proxy, naming somebody real, still gets in exactly as before.
+        let who = admit(
+            &gate,
+            &headers(&[("x-forwarded-email", "kevin")]),
+            None,
+            inside,
+        )
+        .await
+        .unwrap()
+        .expect("one header from the proxy is the ordinary case");
+        assert_eq!(who.via, Via::Proxy);
+        assert_eq!(&*who.subject, "kevin");
     }
 
     #[tokio::test]
