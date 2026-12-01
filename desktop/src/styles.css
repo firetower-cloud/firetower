@@ -5277,6 +5277,33 @@ html[data-shell="browser"] .panel-float {
     margin: 0 auto;
     padding: 18px 34px 12px;
   }
+  /* **A project page sits in the middle of its column.** Home earns that
+     with `.air`, which is a measured gap above a greeting; there is no
+     greeting here and a fixed gap would put a one-workspace project high and
+     a six-workspace one off the bottom. Centring the column's own content
+     holds both, and falls back to the top the moment it overflows. */
+  .hcol.pmid {
+    justify-content: center;
+  }
+  /* The project's own corners. Absolute against `.home`, so the column
+     underneath centres on the window rather than on what is left of it —
+     a header in the flow would push the composer down by its own height and
+     a long description would push it further. */
+  .ptop {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 1;
+    padding: 18px 34px;
+  }
+  .ptop .pg-head {
+    flex-wrap: nowrap;
+    gap: 16px;
+  }
+  .ptop .pg-head .acts {
+    margin-left: auto;
+  }
   /* The air above the greeting. A taller window buys white above the
      sentence rather than a taller gap between the sections below it. */
   .air {
@@ -5381,13 +5408,6 @@ html[data-shell="browser"] .panel-float {
   }
   .sect .all:hover {
     color: var(--color-bone);
-  }
-  .sect .none {
-    max-width: 56ch;
-    margin-top: 10px;
-    font-size: 0.90625rem;
-    line-height: 1.6;
-    color: var(--color-dim);
   }
 
   /* The chips of *Recent agents*, one section ordered broken → blocked →
@@ -6194,6 +6214,131 @@ html[data-shell="browser"] .panel-float {
     flex: 1;
     height: 1px;
     background: var(--color-line);
+  }
+
+  /* ── Projects, as bands in the panel ──────────────────────────────
+     **Nothing here is a new hue.** A project group is identified by
+     weight, by an indent and by a rule down its left edge — the three
+     things STYLE.md leaves for something new. The name sits a step
+     above a repository heading in weight and a step below a row in
+     brightness, which is what says "this contains rows" without
+     spending any of the colour that is already fully spent.
+
+     Drawn only in Project banding, and Project is absent from the
+     switch until a project exists — so a panel with no projects in it
+     never reaches any of this. */
+
+  /* The seam the `Projects` link and the `Not in a project` line sit
+     on. `.pband`'s rule, with room above it: it divides a region
+     rather than turning a band, so it is further from what precedes
+     it than a band turn is. */
+  .pband.seam {
+    padding-top: 15px;
+  }
+  .pband.seam .lk {
+    flex: none;
+    color: var(--color-mute);
+    transition: color var(--dur-native) var(--ease-swift);
+  }
+  .pband.seam .lk:hover {
+    color: var(--color-bone);
+  }
+  .pband.seam .gly {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    border-radius: var(--radius-sm);
+    color: var(--color-mute);
+    transition:
+      background var(--dur-native) var(--ease-swift),
+      color var(--dur-native) var(--ease-swift);
+  }
+  .pband.seam .gly:hover {
+    background: var(--color-raise);
+    color: var(--color-bone);
+  }
+
+  /* One project, as a collapsible head. */
+  .pgroup {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 14px 9px 4px;
+    font-size: 0.84375rem; /* 13.5px */
+    color: var(--color-dim);
+    text-align: left;
+  }
+  .pgroup .chev,
+  .pgroup .gly {
+    display: grid;
+    place-items: center;
+    flex: none;
+    color: var(--color-mute);
+  }
+  .pgroup .nm {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: var(--font-weight-mid);
+    color: var(--color-text);
+  }
+  /* **The head is two targets.** The name opens the project; the chevron
+     folds its rows. They are separate buttons because one control doing both
+     meant reaching for the project and getting a fold — and because a button
+     inside a button is not a thing. The inner one carries the row's layout so
+     the div around it stays a plain flex line. */
+  .pgroup .pgopen {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+  }
+  .pgroup .pgopen:hover .nm {
+    color: var(--color-bone);
+  }
+  /* **The mark a collapsed group wears, and it replaces rows rather
+     than adding to them.** Collapsing must never hide an agent waiting
+     on you; because the rows underneath are gone, the ember budget
+     comes out even or better, which is what STYLE.md requires. */
+  .pgroup .rollup {
+    margin-left: auto;
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .pgroup .n {
+    margin-left: auto;
+    flex: none;
+    font-size: 0.78125rem; /* 12.5px */
+    color: var(--color-mute);
+    font-variant-numeric: tabular-nums;
+  }
+  /* With a mark present the count is no longer what pushes right. */
+  .pgroup .rollup ~ .n {
+    margin-left: 7px;
+  }
+
+  /* The rows inside a group. The rule is what says they belong to the
+     head above them, and it is the one place in this panel that draws
+     a line down rather than across. */
+  .pkids {
+    margin-left: 9px;
+    padding-left: 11px;
+    border-left: 1px solid var(--color-line-soft);
+  }
+
+  /* Nothing loose, said quietly. Not a `Blank` — this is one region of
+     a panel being empty, not the panel. */
+  .pquiet {
+    padding: 4px 9px 2px;
+    font-size: var(--text-meta);
+    color: var(--color-mute);
   }
 
   .prepo {

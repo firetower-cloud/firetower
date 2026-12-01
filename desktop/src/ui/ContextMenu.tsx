@@ -9,12 +9,33 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-export type MenuItem = { label: string; shortcut?: string; tone?: "danger"; disabled?: boolean; onPick: () => void } | "-";
+export type MenuItem =
+  | {
+      label: string;
+      shortcut?: string;
+      tone?: "danger";
+      disabled?: boolean;
+      /** The name a contract knows this entry by. See `config/bits.tsx`'s `Blank`. */
+      testId?: string;
+      onPick: () => void;
+    }
+  | "-";
 export type MenuAt = { x: number; y: number };
 
 const W = 224;
 
-export function ContextMenu({ at, items, onClose }: { at: MenuAt; items: MenuItem[]; onClose: () => void }) {
+export function ContextMenu({
+  at,
+  items,
+  onClose,
+  testId,
+}: {
+  at: MenuAt;
+  items: MenuItem[];
+  onClose: () => void;
+  /** The name a contract knows the card by, beside the ids on its entries. */
+  testId?: string;
+}) {
   const card = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ left: at.x, top: at.y });
   const [cursor, setCursor] = useState(-1);
@@ -63,7 +84,7 @@ export function ContextMenu({ at, items, onClose }: { at: MenuAt; items: MenuIte
   }, [onClose, cursor, items, picks]);
 
   return (
-    <div ref={card} role="menu" style={{ left: box.left, top: box.top, width: W }} onContextMenu={(e) => e.preventDefault()} className="ctx">
+    <div ref={card} role="menu" data-testid={testId} style={{ left: box.left, top: box.top, width: W }} onContextMenu={(e) => e.preventDefault()} className="ctx">
       {items.map((item, n) =>
         item === "-" ? (
           <span key={n} className="sep" />
@@ -79,6 +100,7 @@ export function ContextMenu({ at, items, onClose }: { at: MenuAt; items: MenuIte
             }}
             data-on={cursor === n}
             data-harm={item.tone === "danger"}
+            data-testid={item.testId}
             className="transition-colors disabled:opacity-40"
           >
             <span>{item.label}</span>

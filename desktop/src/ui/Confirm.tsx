@@ -19,6 +19,15 @@ type Ask = {
   cancel?: string;
   /** Destructive reads in brick; anything else in bone. */
   tone?: "danger" | "plain";
+  /**
+   * The name a contract knows this question by.
+   *
+   * The dialog wears it and the button that goes through with it wears
+   * `<testId>-go`, which is the pair a design contract names. Same reason
+   * `config/bits.tsx`'s `Blank` takes one: an id is worth more on the element
+   * it describes than on a wrapper added to hold it.
+   */
+  testId?: string;
 };
 type Question = Ask & { field?: { placeholder?: string; initial?: string } };
 
@@ -78,7 +87,7 @@ function Dialog({ q, onSettle }: { q: Pending; onSettle: (answer: string | boole
 
   return (
     <div className="fixed inset-0 z-[60] grid place-items-start justify-center bg-scrim pt-[18vh] backdrop-blur-[2px]" onMouseDown={() => onSettle(q.field ? null : false)}>
-      <div onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-modal className="dlg">
+      <div onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-modal data-testid={q.testId} className="dlg">
         <div>
           <h2>{q.title}</h2>
           {q.body && <div className="say">{q.body}</div>}
@@ -97,7 +106,7 @@ function Dialog({ q, onSettle }: { q: Pending; onSettle: (answer: string | boole
             is a second surface and a rule, for a box with four lines in it. */}
         <div className="dlgfoot">
           <button onClick={() => onSettle(q.field ? null : false)} className="btn quiet">{q.cancel ?? "Cancel"}</button>
-          <button ref={go} onClick={yes} disabled={!!q.field && !value.trim()} className={`btn ${q.tone === "danger" ? "harm" : "primary"} disabled:opacity-50`}>
+          <button ref={go} onClick={yes} disabled={!!q.field && !value.trim()} data-testid={q.testId && `${q.testId}-go`} className={`btn ${q.tone === "danger" ? "harm" : "primary"} disabled:opacity-50`}>
             {q.action}
           </button>
         </div>

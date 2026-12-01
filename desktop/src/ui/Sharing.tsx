@@ -59,6 +59,7 @@ import { useDirectories, why } from "~/data";
 import { destinations, pathSlug, rootOf, where } from "~/filing";
 import { PickPeople, Face, type Pickable } from "~/ui/PickPeople";
 import { useConfirm } from "~/ui/Confirm";
+import { COPY } from "~/ui/projects/copy";
 
 /** What a level is called on screen. `writer` is the wire's word for Editor. */
 const LEVELS: { value: Level; label: string }[] = [
@@ -141,11 +142,14 @@ export function WhoCanAccess({
   path,
   look,
   label,
+  leaving,
 }: {
   kind: FiledKind;
   id: string;
   /** Where it is now. */
   path?: string | null;
+  /** The project it is in, by name. See `Sharing`. */
+  leaving?: string | null;
   look: "toolbar" | "chip";
   /* **A glyph among glyphs, a word among words.** The dense toolbars put this
      beside other icon buttons where a label would be noise; the skill header
@@ -163,7 +167,9 @@ export function WhoCanAccess({
   // pointer.
   if (look === "chip" && !path) return null;
 
-  const sheet = open && <Sharing kind={kind} id={id} onClose={() => setOpen(false)} />;
+  const sheet = open && (
+    <Sharing kind={kind} id={id} leaving={leaving} onClose={() => setOpen(false)} />
+  );
 
   if (look === "chip") {
     return (
@@ -212,10 +218,20 @@ export function WhoCanAccess({
 export function Sharing({
   kind,
   id,
+  leaving,
   onClose,
 }: {
   kind: FiledKind;
   id: string;
+  /**
+   * The project this workspace is in, by name, when it is in one.
+   *
+   * **D4 — filing a workspace into a directory takes it out of its project**,
+   * and the dialog has to say so before it happens. Passed in rather than
+   * looked up: this sheet files six kinds of thing and only one of them can be
+   * in a project, so the caller that knows is the one that says.
+   */
+  leaving?: string | null;
   onClose: () => void;
 }) {
   const cache = useQueryClient();
@@ -382,6 +398,12 @@ export function Sharing({
             Right now {now}. Afterwards it belongs to{" "}
             <b className="text-bone">{newName.trim()}</b>, which you administer — so you keep it
             and decide who else sees it.
+            {leaving && (
+              <span data-testid="directory-move-project">
+                {" "}
+                {COPY.filing.leaving(leaving, newName.trim())}
+              </span>
+            )}
           </>
         ),
         action: "Create and move",
@@ -406,6 +428,15 @@ export function Sharing({
               <b className="text-bone">You do not administer {to?.name}</b>, so you will not be able
               to move it back or decide who else sees it.
             </>
+          )}
+          {/* **Not drawn as a warning.** The project is lost as a consequence
+              of the move, and this is the last thing read before it happens,
+              so it belongs in the sentence rather than in a box beside it. */}
+          {leaving && to?.name && (
+            <span data-testid="directory-move-project">
+              {" "}
+              {COPY.filing.leaving(leaving, to.name)}
+            </span>
           )}
         </>
       ),

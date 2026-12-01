@@ -1,0 +1,216 @@
+/**
+ * One project: the workspaces it holds, and nothing else in v1.
+ *
+ * **Its primary action is a composer, not a button.** In Firetower a
+ * workspace is what you get by *starting work*, not a record you fill in
+ * first — so the way to put something new in a project is to type into it and
+ * send. There is no "New workspace" affordance here: not in the head, not in
+ * the blank state. The one that existed elsewhere was a prototype of a dead
+ * component.
+ *
+ * **No project chip on that composer.** The `h1` is the project and the
+ * composer is four inches below it; a chip repeating the heading is the
+ * heading said twice. Containment does its own job rather than being
+ * narrated — see `StartComposer`'s `into`.
+ *
+ * A head and one named section, which is the shape a later phase's Context
+ * lands above without this being rearranged for it.
+ */
+import { useState } from "react";
+import { Layers, Pencil, Trash2, UserPlus, X } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Icon, IconButton } from "~/components/ui";
+import {
+  getListProjectsQueryKey,
+  useDeleteProject,
+  useChangeProject,
+  useListProjects,
+  useOneProject,
+} from "~/api/generated/projects/projects";
+import { getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
+import { useMe } from "~/api/generated/auth/auth";
+import type { Project } from "~/api/generated/model";
+import { group, type Workspace } from "~/api/workspaces";
+import { useSessions, trouble, why } from "~/data";
+import { assign } from "~/ui/projects/assign";
+import { where } from "~/filing";
+import { Recent } from "~/ui/Home";
+import { navigate } from "~/shims/next-navigation";
+import { RowMenu } from "~/ui/RowMenu";
+import { useConfirm } from "~/ui/Confirm";
+import { StartComposer } from "~/ui/StartComposer";
+import { Blank, Settling, Trouble } from "~/ui/config/bits";
+import { COPY } from "~/ui/projects/copy";
+import { ProjectForm } from "~/ui/projects/ProjectForm";
+
+export function ProjectPage({ id }: { id: string }) {
+  const cache = useQueryClient();
+  const confirm = useConfirm();
+  const [showAll, setShowAll] = useState(false);
+  const me = useMe().data?.user;
+  const project = useOneProject(id);
+  /* Every project this person can see, so the edit form can say a name is
+     taken while they are typing it. One project is not enough to check
+     against: the collision is with the *others*. */
+  const siblings = useListProjects().data ?? [];
+  const sessions = useSessions();
+  const change = useChangeProject();
+  const remove = useDeleteProject();
+  const [editing, setEditing] = useState(false);
+  const [trouble_, setTrouble] = useState<string | null>(null);
+
+  const places = group(sessions.data ?? []).groups.flatMap(([, p]) => p);
+  const held = places.filter((p) => p.runs.some((r) => r.projectId === id));
+  const bad = project.error ? trouble(project.error) : null;
+
+  const refresh = () =>
+    Promise.all([
+      cache.invalidateQueries({ queryKey: getListProjectsQueryKey() }),
+      cache.invalidateQueries({ queryKey: getListSessionsQueryKey() }),
+    ]);
+
+  /* One call for both directions, and the same one the rail files through —
+     including what it does when the server refuses. See `./assign`. */
+  const file = (place: Workspace, into: string | null) =>
+    assign(place.runs[0].id, into, setTrouble, refresh);
+
+  const bin = async (it: Project) => {
+    const ok = await confirm({
+      testId: "project-delete",
+      title: COPY.remove.title(it.name),
+      body: COPY.remove.body(it.workspaces),
+      action: COPY.remove.action,
+      tone: "danger",
+    });
+    if (!ok) return;
+    await remove.mutateAsync({ id: it.id });
+    await refresh();
+    navigate("/projects");
+  };
+
+  /* **No head until there is a name to put in it.** `Section` would draw an
+     empty `h1` while this loads, and a heading that says nothing is worse
+     than a page that has not arrived — the rows are the shape of the rows,
+     which is what `Settling` is for. A project that cannot be read is the
+     page's own bad answer and replaces the body. */
+  if (project.isPending || !project.data) {
+    return (
+      <div className="scroll-slim h-full overflow-y-auto">
+        <div className="pg" data-testid="project-page">
+          {project.isPending ? (
+            <Settling testId="project-loading" />
+          ) : (
+            <Trouble
+              kind={bad ?? "error"}
+              error={project.error ? why(project.error) : null}
+              onRetry={() => void project.refetch()}
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const it = project.data;
+
+  return (
+    /* **The same column Home is drawn in.** A project page is the same
+       shape of thing — a heading, the composer, and what there is to go back
+       to — so it gets `.home`/`.hcol` rather than a layout of its own. */
+    <div className="home" data-testid="project-page" data-project={id}>
+      {/* **Pinned to the page, not carried by the column.** What the project
+          is belongs in the corner you read first, and what you may do to it
+          in the corner the controls live in — the middle is for the composer
+          and the work. Absolute, so neither one moves when the column grows
+          or shrinks around what the project holds. */}
+      <div className="ptop">
+        <div className="pg-head">
+          <div>
+            <h1>{it.name}</h1>
+            {it.description && <p className="sub">{it.description}</p>}
+          </div>
+          <div className="acts">
+            {/* Where it is, in mono, as a fact. A project is not something
+                the sharing sheet moves — see `ProjectsPage`. */}
+            <span
+              title="Who can access it"
+              data-testid="project-where"
+              className="flex shrink-0 items-center gap-1 px-1.5 py-0.5 font-mono text-micro text-mute"
+            >
+              <Icon of={UserPlus} size={12} />
+              {where(it.path, me)}
+            </span>
+            {it.mayWrite && (
+              <RowMenu
+                testId="project-menu"
+                className=""
+                label={COPY.menu.label}
+                items={[
+                  {
+                    label: COPY.menu.edit,
+                    icon: Pencil,
+                    testId: "project-menu-edit",
+                    onPick: () => setEditing(true),
+                  },
+                  "-",
+                  {
+                    label: COPY.menu.delete,
+                    icon: Trash2,
+                    tone: "danger",
+                    testId: "project-menu-delete",
+                    onPick: () => void bin(it),
+                  },
+                ]}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="hcol pmid">
+        {/* The page's primary action. `inline` draws only the composer and
+            leaves this column to us — R11, including the space above it: the
+            head is a heading and its description, and a composer butted
+            against them reads as part of the title rather than the thing you
+            do next. */}
+        <div className="mt-6">
+          <StartComposer placement="inline" into={id} testId="project-composer">
+            <></>
+          </StartComposer>
+        </div>
+
+        {trouble_ && <p className="mt-2 text-meta text-brick">{trouble_}</p>}
+
+        {held.length > 0 && (
+          /* **Home's own chips, under this project's word.** Same component,
+             same marks, same measurement — a second list that looked almost
+             like it is the copy that drifts. `Recent` clips to two rows and
+             offers *View all* past that, which is exactly as much as a
+             project page needs. */
+          <Recent
+            list={held}
+            every={places}
+            open={showAll}
+            onAll={() => setShowAll((v) => !v)}
+            heading={COPY.one.workspaces}
+          />
+        )}
+      </div>
+
+      {editing && (
+        <ProjectForm
+          project={it}
+          siblings={siblings}
+          me={me}
+          onSave={async (draft) => {
+            await change.mutateAsync({ id, data: draft });
+            await refresh();
+            await project.refetch();
+          }}
+          onClose={() => setEditing(false)}
+        />
+      )}
+    </div>
+  );
+}
+

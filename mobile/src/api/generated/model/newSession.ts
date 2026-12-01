@@ -11,6 +11,7 @@ import type { HostId } from './hostId';
 import type { NamedBy } from './namedBy';
 import type { NewCheckout } from './newCheckout';
 import type { Preferred } from './preferred';
+import type { ProjectId } from './projectId';
 import type { RepoId } from './repoId';
 import type { Share } from './share';
 import type { WorkspaceId } from './workspaceId';
@@ -61,6 +62,7 @@ export interface NewSession {
      * @nullable
      */
   profile?: string | null;
+  projectId?: null | ProjectId;
   /**
      * What to ask for first. Optional, because a workspace is a place before
      * it is a task: you may want the branch checked out and an agent waiting

@@ -1142,6 +1142,17 @@ async fn spawn(state: &AppState, request: &AgentRequest) -> Result<String> {
             "settings": settings,
             "skills": skills,
             "name": format!("{} / {what}", lead.name),
+            // **D8 — a child is part of the same piece of work, so it is in
+            // the same project.** Inheriting is correct by definition; the
+            // alternative strands every delegated child at the top level,
+            // where the one thing a lead has just organised falls apart as
+            // soon as it hands work out.
+            //
+            // D3 holds without being checked again: a child's workspace is
+            // born in its lead's owner's own space, which is the lead's
+            // permission root, which is the project's. The assignment is
+            // still made through the same statement that enforces it.
+            "projectId": lead.project_id,
         }))?
     };
 
@@ -4800,6 +4811,7 @@ mod tests {
             skills: crate::skills::Skills::new(db.pool().clone()),
             roles: crate::roles::Roles::new(db.pool().clone()),
             agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
+            projects: crate::projects::Projects::new(db.pool().clone()),
             updates: crate::updates::Updates::new(db.pool().clone()),
             policy: crate::auth::Policy::open(),
             access: crate::access::Access::new(db.pool().clone()),

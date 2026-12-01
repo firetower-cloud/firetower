@@ -13,6 +13,7 @@ export * from './library/library.ts';
 export * from './marketplaces/marketplaces.ts';
 export * from './meta/meta.ts';
 export * from './organization/organization.ts';
+export * from './projects/projects.ts';
 export * from './providers/providers.ts';
 export * from './repos/repos.ts';
 export * from './roles/roles.ts';

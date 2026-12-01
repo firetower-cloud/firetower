@@ -24,6 +24,7 @@ mod forwards;
 pub(crate) mod hosts;
 mod library;
 mod marketplaces;
+mod projects;
 mod providers;
 mod repos;
 mod roles;
@@ -652,6 +653,9 @@ async fn credential_on(
         crate::agent_teams::Position,
         crate::agent_teams::NewAgentTeam,
         crate::agent_teams::DraftPosition,
+        crate::projects::Project,
+        crate::projects::NewProject,
+        crate::projects::ProjectEdit,
         crate::roles::import::ProfileDrop,
         crate::roles::import::ImportPlan,
         crate::db::Bucket,
@@ -907,6 +911,12 @@ pub fn router() -> OpenApiRouter<AppState> {
             agent_teams::update_agent_team,
             agent_teams::delete_agent_team
         ))
+        .routes(routes!(projects::list_projects, projects::create_project))
+        .routes(routes!(
+            projects::one_project,
+            projects::change_project,
+            projects::delete_project
+        ))
         .routes(routes!(roles::list_roles, roles::create_role))
         .routes(routes!(roles::update_role, roles::delete_role))
         .routes(routes!(roles::set_default_role))
@@ -965,6 +975,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(sessions::session_persona))
         .routes(routes!(sessions::rename_session))
         .routes(routes!(sessions::set_share))
+        .routes(routes!(sessions::set_project))
         .routes(routes!(sessions::push_session))
         .routes(routes!(sessions::commit_session))
         .routes(routes!(sessions::describe_session))

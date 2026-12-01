@@ -10,6 +10,8 @@
 import { Home } from "~/ui/Home";
 import { TasksPage } from "~/ui/TasksPage";
 import { ArtifactsPage } from "~/ui/ArtifactsPage";
+import { ProjectsPage } from "~/ui/projects/ProjectsPage";
+import { ProjectPage } from "~/ui/projects/ProjectPage";
 import { SchedulesPage } from "~/ui/schedules/SchedulesPage";
 import { Workbench } from "~/ui/Workbench";
 import { Configuration } from "~/ui/Configuration";
@@ -40,6 +42,18 @@ export function Routes({ backend, onSwitch, onForgot }: { backend: Backend; onSw
   if (path.startsWith("/schedules")) {
     const asked = askedFor(path, 1);
     return <SchedulesPage open={asked === "runs" ? null : asked} runs={asked === "runs"} />;
+  }
+  /* **Not a rail destination.** `destinations.ts` argues the rail is full at
+     eight and leaves exactly one escape hatch unspent; this does not spend it.
+     Projects lives under Dashboard, where workspaces already list, and the
+     panel there is what links here. */
+  if (path.startsWith("/projects")) {
+    /* `/projects`, `/projects/new` and `/projects/<id>`. `new` cannot be an
+       id — they are minted `p_<ulid>` — so the one word is safe to spend on
+       the thing the rail's `+` points at. */
+    const asked = askedFor(path, 1);
+    if (asked === "new") return <ProjectsPage makeOne />;
+    return asked ? <ProjectPage id={asked} /> : <ProjectsPage />;
   }
   if (path.startsWith("/configuration")) return <Configuration />;
   if (path.startsWith("/updates")) return <Updates />;

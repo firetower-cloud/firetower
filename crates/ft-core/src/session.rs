@@ -1,7 +1,7 @@
 //! Sessions and the workspaces they run on.
 
 use crate::{
-    Agent, DirectoryId, HostId, RepoId, ResourcePath, SessionId, SessionStatus, UserId,
+    Agent, DirectoryId, HostId, ProjectId, RepoId, ResourcePath, SessionId, SessionStatus, UserId,
     WorkspaceId, WorkspaceUsage,
 };
 use serde::{Deserialize, Serialize};
@@ -157,6 +157,33 @@ pub struct Session {
     /// Which directory the workspace is filed in — `u/kevin/…` for somebody's
     /// own, `d/backend/…` once it has been handed to a directory.
     pub path: ResourcePath,
+    /// Which project this workspace belongs with, if any.
+    ///
+    /// Orthogonal to `path`, which is the whole of the claim: joining or
+    /// leaving a project leaves the path byte-identical, and being in one
+    /// changes nobody's access to anything.
+    ///
+    /// **The id, never the name.** A client that can read the project names
+    /// it; one that cannot has nothing to show. A name here would be a name
+    /// somebody was never granted.
+    ///
+    /// **And the id only to somebody who can reach the project.** A project
+    /// shares its workspaces' permission root, so anybody who reaches this
+    /// workspace *through its path* reaches the project too — but `extra_perms`
+    /// names a person on **one row**, so two workspaces under one root can have
+    /// different audiences, and an exception on this workspace carries nothing
+    /// on the project it belongs to. An id is not nothing to such a person: it
+    /// is a correlation handle, disclosing that a project exists they cannot
+    /// read, which of the workspaces they can reach are grouped together, and
+    /// when one joins or leaves.
+    ///
+    /// So the read that answers a request resolves this through the access
+    /// predicate at `Viewer` and leaves it **absent** when they may not see it
+    /// — the same "absent, not refused" the rest of the product follows.
+    /// Project visibility is a subset of workspace visibility because the read
+    /// enforces it, not because the path model guarantees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     /// Whether whoever asked for this may act in it, or only watch.
     ///
     /// **Sent, because it cannot be derived.** The level was deliberately left
@@ -374,6 +401,15 @@ pub struct NewSession {
     /// to be told it changed hands.
     #[serde(default)]
     pub directory_id: Option<DirectoryId>,
+    /// Which project the workspace belongs with. Omit for none.
+    ///
+    /// **Beside `directory_id` and not instead of it.** They answer different
+    /// questions — one is who can reach this, the other is what it belongs
+    /// with — and a workspace can have both. What it cannot have is a project
+    /// under a different permission root, so naming a directory here *and* a
+    /// project of your own is refused rather than silently resolved.
+    #[serde(default)]
+    pub project_id: Option<ProjectId>,
     /// The branch to start from. Omit for the repository's default.
     #[serde(default)]
     pub base: Option<String>,

@@ -44,6 +44,8 @@ export type RowMenuItem =
       /** Brick, for the one that destroys something. */
       tone?: "danger";
       disabled?: boolean;
+      /** The name a contract knows this entry by. */
+      testId?: string;
       onPick: () => void;
     }
   /** A rule. Never first, never last — the caller decides where it goes. */
@@ -53,11 +55,24 @@ export function RowMenu({
   label,
   items,
   width = 232,
+  testId,
+  className = "hov",
 }: {
   /** What this menu is *about*, named for a screen reader: "What to do with ana". */
   label: string;
   items: RowMenuItem[];
   width?: number;
+  /** The name a contract knows the button by. */
+  testId?: string;
+  /**
+   * How the button carries itself.
+   *
+   * `hov` is the default and is what a row wants: the control arrives on
+   * hover **and on focus**, so it is not drawn on forty rows at once. A page
+   * head is not a row — there is one of it and nothing to reveal — so it
+   * passes nothing and the button is simply there.
+   */
+  className?: string;
 }) {
   const [open, setOpen] = useState<HTMLElement | null>(null);
   /* Nothing to offer, nothing drawn. The alternative — a ⋯ that opens on an
@@ -72,7 +87,8 @@ export function RowMenu({
         of={MoreHorizontal}
         onClick={(e) => setOpen(open ? null : e.currentTarget)}
         label={label}
-        className="hov"
+        testId={testId}
+        className={className}
       />
       {open && (
         <Pop anchor={open} onClose={() => setOpen(null)} width={width}>
@@ -87,6 +103,7 @@ export function RowMenu({
                   role="menuitem"
                   disabled={item.disabled}
                   data-tone={item.tone}
+                  data-testid={item.testId}
                   onClick={() => {
                     setOpen(null);
                     item.onPick();

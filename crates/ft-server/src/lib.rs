@@ -28,6 +28,7 @@ pub mod marketplace;
 pub mod notify;
 pub mod oauth;
 pub mod preview;
+pub mod projects;
 pub mod providers;
 pub mod reclaim;
 pub mod roles;
@@ -91,6 +92,9 @@ pub struct AppState {
     /// The teams between those profiles: who may hand work to whom, and what
     /// is said to a profile only here.
     pub agent_teams: agent_teams::AgentTeams,
+    /// What a workspace belongs *with*, as against who can reach it. Orthogonal
+    /// to `access` by design, and Placed so that it reuses the same predicate.
+    pub projects: projects::Projects,
     /// What this deployment will accept, so `/bootstrap` can say so.
     ///
     /// A copy rather than a reference to the gate's: the gate enforces it and
@@ -254,6 +258,7 @@ pub async fn run(config: Config) -> Result<()> {
         skills: skills::Skills::new(db_pool.clone()),
         roles: roles::Roles::new(db_pool.clone()),
         agent_teams: agent_teams::AgentTeams::new(db_pool.clone()),
+        projects: projects::Projects::new(db_pool.clone()),
         forwards: Default::default(),
         previews: Default::default(),
         names,

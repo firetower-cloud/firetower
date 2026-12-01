@@ -57,6 +57,15 @@ import { Head, Menu, Opt, Sift, looselyMatches } from "~/ui/menus";
 import { Readout, isReady } from "~/components/HostReadiness";
 import { useHostReadiness } from "~/api/generated/hosts/hosts";
 import { useListRoles } from "~/api/generated/roles/roles";
+import {
+  createProject,
+  getListProjectsQueryKey,
+  useListProjects,
+} from "~/api/generated/projects/projects";
+import { useMe } from "~/api/generated/auth/auth";
+import { useQueryClient } from "@tanstack/react-query";
+import { ProjectChip } from "~/ui/projects/ProjectChip";
+import { ProjectForm } from "~/ui/projects/ProjectForm";
 import { useCreateSession } from "~/api/generated/sessions/sessions";
 import { machineLabel, machines } from "~/api/environments";
 import { canRun, NoMachine, resolve, type Where } from "~/components/WhereItRuns";
@@ -333,23 +342,60 @@ export function seeded(seed?: Seed): string {
 }
 
 export function StartComposer({
-  mid,
+  placement = "dock",
+  into,
   above,
   bare,
+  testId,
   children,
 }: {
   /**
-   * The composer sits **in the middle of the page** rather than docked to its
-   * foot — the home's arrangement, where a greeting is above it and what is
-   * waiting is below. Same composer either way; only the frame moves.
+   * Where this is drawn. **The composer is the same one in all three; only
+   * the frame around it moves.** Nothing here changes the shelf, the bar, the
+   * payload or `NewSession`.
+   *
+   * `dock` — at the foot of the page, with the page above it as `children`.
+   *
+   * `mid` — the home's arrangement: `.home > .hcol > .air + .mid`, a greeting
+   * above and what is waiting below. This owns the column and the scroller,
+   * which is why it takes the page's content as `children`.
+   *
+   * `inline` — **only `.mid`**, leaving the column, the heading and whatever
+   * is under it to the caller. The project page is a head and one named
+   * section with a composer between them, so it cannot hand its whole body to
+   * this; it draws its own column and drops the composer into it. `children`
+   * is not rendered here, because there is no column of this one's to put it
+   * in.
    */
-  mid?: boolean;
-  /** What goes above it. On the home, the greeting. */
+  placement?: "dock" | "mid" | "inline";
+  /**
+   * The project this composer starts work in, fixed by where it is drawn.
+   *
+   * **R10 — the project page draws no project chip.** The `h1` is the
+   * project and the composer is under it; a chip repeating the heading four
+   * inches below is the heading said twice. Containment is what says where
+   * this is going, and it does its own job rather than being narrated.
+   *
+   * The home has no such containment, so it carries the selector instead.
+   */
+  into?: string | null;
+  /** What goes above it. On the home, the greeting. Only `mid` draws it. */
   above?: React.ReactNode;
   /** Nothing waiting and nothing published: first run, centred. */
   bare?: boolean;
+  /**
+   * The name a contract knows this composer by — `home-composer` on the home,
+   * `project-composer` on a project's page. The box and the send button take
+   * it with a suffix, which is how the design contract names all three.
+   *
+   * There is one composer per screen and two screens, so the pair are named
+   * separately rather than one id being drawn twice.
+   */
+  testId?: string;
   children: React.ReactNode;
 }) {
+  const mid = placement === "mid";
+  const inline = placement === "inline";
   /* **Read without taking, and dropped when this goes away.** The read is
      idempotent because it happens twice for one press — `StrictMode`
      double-invokes the factory — and because a remount between the navigation
@@ -384,6 +430,14 @@ export function StartComposer({
      the pair here is what lets the chip say "Product" while the engine pill
      reads the lead's pinned engine. */
   const [teamId, setTeamId] = useState<string | null>(null);
+  /* Which project this is going into, when the shelf is what decides. A page
+     that fixes it — the project's own — passes `into` and draws no chip. */
+  const cache = useQueryClient();
+  const me = useMe().data?.user;
+  const projects = useListProjects().data ?? [];
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [makingProject, setMakingProject] = useState(false);
+  const project = into ?? projectId;
   // Start as the profile the person marked default, once the list is in — but
   // only the first time, so changing it here afterwards sticks.
   const defaulted = useRef(false);
@@ -808,6 +862,11 @@ export function StartComposer({
           accountId: account.id,
           branch,
           hostId: host?.id,
+          // What it belongs with, which the server files it into once the
+          // workspace exists. Undefined rather than null for a workspace
+          // going nowhere in particular: the field is optional and "no
+          // project" is its absence.
+          projectId: project ?? undefined,
           skills: skillsKnown ? selectedSkills : undefined,
           settings: {
             model: chosen.model,
@@ -887,12 +946,24 @@ export function StartComposer({
     /* The surface is this wrapper rather than the scroller inside it: the
        overlay is positioned against it, and an overlay inside a scroller
        slides off the top as soon as the page is scrolled. */
-    <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden" {...surface}>
+    <div
+      /* **Inline does not take the height.** The other two own the page and
+         stretch to it; inline is one block in somebody else's column, and a
+         `flex-1` there would push the section under it off the bottom. The
+         drop surface stays either way — a file dropped on the project page's
+         composer is the same gesture as one dropped on the home's. */
+      className={
+        inline
+          ? "relative min-w-0"
+          : "relative flex min-w-0 flex-1 flex-col overflow-hidden"
+      }
+      {...surface}
+    >
       {over && <Dropping />}
-      {!mid && children}
+      {placement === "dock" && children}
 
-      <div className={mid ? "home" : "dock"}>
-        <div className={mid ? "hcol" : "wrap"} data-bare={mid && bare ? "true" : undefined}>
+      <Frame on={!inline} className={mid ? "home" : "dock"}>
+        <Frame on={!inline} className={mid ? "hcol" : "wrap"} bare={mid && bare}>
           {/* **What the page says, when you arrived carrying something.** The
               greeting is stateless by design, and arriving from a task makes
               the loudest thing on the screen contradict the arrival. It names
@@ -914,7 +985,7 @@ export function StartComposer({
               )}
             </div>
           )}
-          <div className={mid ? "mid" : "contents"}>
+          <div className={placement === "dock" ? "contents" : "mid"}>
           {/* What was not taken — too big, too many, a folder — in the words
               the conversation's composer uses for the same refusals. */}
           {refused && (
@@ -999,6 +1070,19 @@ export function StartComposer({
                 {seed?.taskUrl && <Icon of={ExternalLink} size={12} className="text-mute" />}
               </button>
             )}
+            {/* **Leftmost, before Repository.** What this belongs with is a
+                fact about the work; what it checks out and where it runs are
+                facts about the machine. The one a person decides first reads
+                first. The project page passes `into` and draws none of this —
+                R10. */}
+            {placement !== "inline" && (
+              <ProjectChip
+                projects={projects}
+                chosen={projects.find((p) => p.id === projectId) ?? null}
+                onPick={(p) => setProjectId(p?.id ?? null)}
+                onNew={() => setMakingProject(true)}
+              />
+            )}
             <button
               onClick={(e) => toggle("repo", e.currentTarget)}
               data-set={checkouts.length > 0}
@@ -1051,7 +1135,7 @@ export function StartComposer({
             </button>
           </div>
 
-          <div className="composer">
+          <div className="composer" data-testid={testId}>
             <Chips chips={chips} onDrop={unattach} className="pb-3" />
 
             {/* Docked above the box rather than floated at the caret, which is
@@ -1145,6 +1229,7 @@ export function StartComposer({
                 if (e.clipboardData.files.length) void take(e.clipboardData.files);
               }}
               placeholder="Start something new…"
+              data-testid={testId && `${testId}-input`}
               rows={1}
               className="in scroll-slim resize-none bg-transparent placeholder:text-mute focus:outline-none"
             />
@@ -1250,6 +1335,7 @@ export function StartComposer({
                         : "Start it   ⏎"
                   }
                   aria-label={all.length === 0 ? "Add a machine first" : "Start it"}
+                  data-testid={testId && `${testId}-send`}
                   className="send"
                 >
                   <ArrowUp className="h-[17px] w-[17px]" strokeWidth={2.5} />
@@ -1260,8 +1346,25 @@ export function StartComposer({
           </div>
           {/* The sections the home puts under the composer. */}
           {mid && children}
-        </div>
-      </div>
+        </Frame>
+      </Frame>
+
+      {/* Making a project without leaving what you were starting — the
+          precedent `Sharing.tsx` set for making a container in the middle of
+          filing something into it. */}
+      {makingProject && (
+        <ProjectForm
+          project={null}
+          siblings={projects}
+          me={me}
+          onSave={async (draft) => {
+            const made = await createProject(draft);
+            setProjectId(made.id);
+            await cache.invalidateQueries({ queryKey: getListProjectsQueryKey() });
+          }}
+          onClose={() => setMakingProject(false)}
+        />
+      )}
 
       {/* ---------- the pill menus ---------- */}
       {open?.which === "profile" && (
@@ -1543,6 +1646,34 @@ function Pill({
  * its own test: the rule is one line and silently wrong if the fold or the
  * trim goes missing.
  */
+/**
+ * One of the frame's two columns, or nothing at all.
+ *
+ * `inline` renders only the composer itself, so both wrappers go. A component
+ * rather than a conditional in the tree because the alternative is drawing the
+ * composer twice — and the one thing this placement must not do is become a
+ * second copy of the composer that drifts from the first.
+ */
+function Frame({
+  on,
+  className,
+  bare,
+  children,
+}: {
+  on: boolean;
+  className: string;
+  /** Nothing waiting and nothing published: first run, centred. */
+  bare?: boolean;
+  children: React.ReactNode;
+}) {
+  if (!on) return <>{children}</>;
+  return (
+    <div className={className} data-bare={bare ? "true" : undefined}>
+      {children}
+    </div>
+  );
+}
+
 export function matching<T extends { slug: string }>(repos: T[], q: string): T[] {
   const query = q.trim().toLowerCase();
   return query ? repos.filter((r) => r.slug.toLowerCase().includes(query)) : repos;

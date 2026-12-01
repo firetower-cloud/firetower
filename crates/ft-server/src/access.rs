@@ -1599,8 +1599,27 @@ impl Access {
                     }
                 }
                 let table = Self::table(other);
+                // **D4 — a workspace leaving its permission root leaves its
+                // project behind.** A project lives under one root and a
+                // workspace may only be in a project under its own, so a move
+                // that changes the root is a move out of the project whether
+                // or not anybody says so. The product already says filing
+                // hands a workspace over; this is the same sentence about
+                // folders, and the dialog says it before it happens.
+                //
+                // In the same statement rather than beside it: `path` on the
+                // right-hand side of a `SET` is the row's value *before* this
+                // update, so one statement can compare where it was with where
+                // it is going. Nothing to roll back and no code path that can
+                // forget — which is the standard `on delete set null` set for
+                // the other half of this rule.
+                let releases = if matches!(other, FiledKind::Workspace) {
+                    ", project_id = CASE                        WHEN subpath(path, 0, 2) = subpath($1::ltree, 0, 2)                        THEN project_id ELSE NULL END"
+                } else {
+                    ""
+                };
                 let done = sqlx::query(&format!(
-                    "UPDATE {table} SET path = $1::ltree WHERE id = $2"
+                    "UPDATE {table} SET path = $1::ltree{releases} WHERE id = $2"
                 ))
                 .bind(to.to_ltree())
                 .bind(id)

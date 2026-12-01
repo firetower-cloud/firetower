@@ -13,6 +13,7 @@ export * from './library/library.zod.ts';
 export * from './marketplaces/marketplaces.zod.ts';
 export * from './meta/meta.zod.ts';
 export * from './organization/organization.zod.ts';
+export * from './projects/projects.zod.ts';
 export * from './providers/providers.zod.ts';
 export * from './repos/repos.zod.ts';
 export * from './roles/roles.zod.ts';

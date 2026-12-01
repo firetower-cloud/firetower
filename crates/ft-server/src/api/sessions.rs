@@ -1164,6 +1164,37 @@ pub(crate) async fn create_session_as(
         }
     }
 
+    // And what it belongs with, which is a different question from who can
+    // reach it.
+    //
+    // **After the filing above, deliberately.** The project rule is about the
+    // workspace's permission root, and the directory move is what decides that
+    // root — so asking before it would be asking about a path that is one
+    // statement from changing. A request naming a directory *and* a project of
+    // your own is therefore refused rather than quietly resolved, which is the
+    // honest answer: filing a workspace into a directory is what takes it out
+    // of your projects.
+    //
+    // The failure is the safe one, and it is a refusal rather than a warning:
+    // a workspace that quietly landed outside the project somebody asked for
+    // is a workspace they will not find again.
+    if let Some(project) = &req.project_id {
+        let workspace = state
+            .db
+            .session_of(&owner, &id)
+            .await?
+            .and_then(|s| s.workspace_id)
+            .ok_or_else(|| ApiError::not_found("workspace"))?;
+        let done = state
+            .projects
+            .assign(&owner, workspace.as_str(), project.as_str())
+            .await
+            .map_err(crate::api::projects::wrote)?;
+        if !done {
+            return Err(ApiError::not_found("project"));
+        }
+    }
+
     state.db.record_checkouts(&id, &checkouts).await?;
 
     // What this person has ticked by default for these repositories, plus
@@ -3336,6 +3367,83 @@ pub(super) async fn set_share(
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 pub struct SetShare {
     pub share: ft_core::Share,
+}
+
+/// Which project this workspace belongs with. `null` takes it out of the one
+/// it is in.
+///
+/// **Nullable rather than two endpoints.** A workspace is in zero or one
+/// project, so this is one field with one value, and "none" is a value it can
+/// have rather than a second verb. The menu that draws it says *Take out of
+/// Acme* and sends the same request *Move to another project…* does.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProject {
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+/// Put this workspace in a project, or take it out.
+///
+/// **The workspace's `path` is not touched**, which is the whole of the
+/// orthogonality claim: a project says what a thing belongs with and a path
+/// says who can reach it, and moving between projects changes nobody's access
+/// to anything. The reviewer's first check.
+///
+/// Addressed by session for the same reason `share` is: a workspace is what
+/// the column is on, and the session is what a client holds.
+#[utoipa::path(
+    patch, path = "/api/v1/sessions/{id}/project", tag = "sessions",
+    params(("id" = String, Path, description = "Session id")),
+    request_body = SetProject,
+    responses(
+        (status = 200, body = Session),
+        (status = 400, body = ApiError),
+        (status = 404, body = ApiError),
+    ),
+)]
+pub(super) async fn set_project(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(req): Json<SetProject>,
+) -> ApiResult<Json<Session>> {
+    let id = SessionId::from_stored(id);
+    let owner = owner(&principal)?;
+
+    // Checked first, so somebody else's workspace cannot be filed into a
+    // project by guessing an id. `session_to_work_in` is the `Writer` read;
+    // `session_of` would have let a viewer do this.
+    let session = state
+        .db
+        .session_to_work_in(owner, &id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("session"))?;
+    let workspace = session
+        .workspace_id
+        .as_ref()
+        .ok_or_else(|| ApiError::not_found("workspace"))?;
+
+    let done = match &req.project_id {
+        Some(project) => state
+            .projects
+            .assign(owner, workspace.as_str(), project)
+            .await
+            .map_err(super::projects::wrote)?,
+        None => state.projects.release(owner, workspace.as_str()).await?,
+    };
+    // Absent rather than refused: a project they hold nothing on is one they
+    // are not told exists, and so is a workspace.
+    if !done {
+        return Err(ApiError::not_found("project"));
+    }
+
+    state
+        .db
+        .session_to_work_in(owner, &id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("session"))
 }
 
 /// Stop the agent. The workspace and its branch stay.

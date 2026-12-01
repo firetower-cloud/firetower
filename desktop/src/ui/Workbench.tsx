@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { Globe, MoreHorizontal, PanelRight, Share2, SquareTerminal, Trash2, UserPlus, X } from "lucide-react";
 import { WhoCanAccess } from "~/ui/Sharing";
 import { useQueryClient } from "@tanstack/react-query";
+import { useListProjects } from "~/api/generated/projects/projects";
 import { getListSessionsQueryKey, useRenameSession } from "~/api/generated/sessions/sessions";
 import { AgentMark, AGENT_LABEL } from "~/components/AgentMark";
 import { childrenElsewhere, group, placeOf } from "~/api/workspaces";
@@ -362,6 +363,16 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
       ? { id: workspace, name: opened.data.name, branch: opened.data.branch ?? undefined, startedAt: opened.data.createdAt, runs: [opened.data] }
       : undefined);
 
+  /* What this workspace belongs with, read here because the sharing control
+     has to say it: filing a workspace into a directory takes it out of its
+     project, and the dialog says so before it happens rather than after. The
+     name is resolved from the list this client already holds — the session
+     carries the id and never the name, so a project somebody cannot read
+     simply does not resolve. */
+  const projects = useListProjects().data ?? [];
+  const inProject =
+    projects.find((p) => place?.runs.some((r) => r.projectId === p.id)) ?? null;
+
   /* The Overview tab's team and artifacts are derived below, from `run`, since
      they depend on which agent is being read — the manager and everyone under
      it, which is not the same as the runs in this one workspace. */
@@ -711,7 +722,13 @@ export function Workbench({ backend, workspace }: { backend: Backend; workspace:
                 places when a path appears beside this one, and a control that
                 shifts its neighbours when a workspace is shared is a control that
                 moves under the pointer. */}
-            <WhoCanAccess look="toolbar" kind="workspace" id={place.id} path={place.runs[0]?.path} />
+            <WhoCanAccess
+              look="toolbar"
+              kind="workspace"
+              id={place.id}
+              path={place.runs[0]?.path}
+              leaving={inProject?.name}
+            />
             {/* A shell on the machine this runs on — which is somebody's own
                 machine. `session_pty` has always required writer; this is the
                 control finally agreeing with it. */}

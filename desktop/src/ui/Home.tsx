@@ -193,12 +193,16 @@ export function Home({ backend, onSwitch }: { backend: Backend; onSwitch: (serve
   const openBand = () => setExpanded((held) => !held);
 
   return (
-    <StartComposer mid bare={bare} above={<h1>{line}</h1>}>
+    <StartComposer placement="mid" bare={bare} testId="home-composer" above={<h1>{line}</h1>}>
       {agents.length > 0 && (
         <Recent list={agents} every={every} open={expanded} onAll={openBand} />
       )}
 
-      {recent.length > 0 ? (
+      {/* **Artifacts or nothing.** The line that stood here explained why the
+          section was empty, which is a sentence about the product rather than
+          about your work — and it was the only thing on Home that spoke when
+          it had nothing to say. */}
+      {recent.length > 0 && (
         <section className="sect">
           <div className="hd">
             <h2>Recent artifacts</h2>
@@ -213,15 +217,6 @@ export function Home({ backend, onSwitch }: { backend: Backend; onSwitch: (serve
             ))}
           </div>
         </section>
-      ) : (
-        asks.length > 0 && (
-          <section className="sect">
-            <p className="none">
-              Nothing published yet. Ask an agent to show you something and the page it makes lands
-              here.
-            </p>
-          </section>
-        )
       )}
 
       {elsewhere && (
@@ -281,17 +276,22 @@ function Poster({ artifact }: { artifact: Artifact }) {
  * changed length. A break that moves is worse than no break — the marks are
  * the ordering, and they are shapes.
  */
-function Recent({
+export function Recent({
   list,
   every,
   open,
   onAll,
+  heading = "Recent agents",
 }: {
   list: Workspace[];
   every: Workspace[];
   /** Expanded: every chip, no clip, and the control reads *View less*. */
   open: boolean;
   onAll: () => void;
+  /** What the section is called. A project page shows the same chips under
+      its own word, because there they are not *recent* — they are what the
+      project holds. */
+  heading?: string;
 }) {
   const row = useRef<HTMLDivElement>(null);
   const [spills, setSpills] = useState(false);
@@ -325,7 +325,7 @@ function Recent({
   return (
     <section className="sect">
       <div className="hd">
-        <h2>Recent agents</h2>
+        <h2>{heading}</h2>
         <button hidden={!spills} onClick={onAll} className="all">
           {open ? "View less" : "View all"}
           <Icon of={open ? ChevronUp : ChevronRight} size={14} />

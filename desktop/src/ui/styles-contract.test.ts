@@ -167,6 +167,13 @@ const ALSO = [
   { file: "./StartComposer.tsx", token: "prow tight", rules: [".prow.tight", ".prow.tight .plg", ".prow.tight .plg img"] },
   { file: "./StartComposer.tsx", token: "need", rules: [".chip .need", ".chip .need::before"] },
   { file: "./config/AgentTeams.tsx", token: "box stack", rules: [".fld .box.stack", ".fld .box.stack > input", ".fld .box.stack .rows"] },
+  /* The project group in the rail panel. `.pgroup`, `.pkids` and `.pquiet`
+     are top-level names a search finds; these three are not — a compound on a
+     class that exists for something else, and a sibling combinator that is
+     the whole of how a collapsed group's mark and its count share the right
+     edge. */
+  { file: "./RailPanel.tsx", token: "pband seam", rules: [".pband.seam", ".pband.seam .lk", ".pband.seam .gly"] },
+  { file: "./RailPanel.tsx", token: "rollup", rules: [".pgroup .rollup", ".pgroup .rollup ~ .n"] },
 ];
 
 const SCREENS = [DISCOVER, TAKE, ...ALSO];

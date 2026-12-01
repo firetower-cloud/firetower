@@ -167,6 +167,35 @@ export interface Session {
      * @nullable
      */
   profileId?: string | null;
+  /**
+     * Which project this workspace belongs with, if any.
+     *
+     * Orthogonal to `path`, which is the whole of the claim: joining or
+     * leaving a project leaves the path byte-identical, and being in one
+     * changes nobody's access to anything.
+     *
+     * **The id, never the name.** A client that can read the project names
+     * it; one that cannot has nothing to show. A name here would be a name
+     * somebody was never granted.
+     *
+     * **And the id only to somebody who can reach the project.** A project
+     * shares its workspaces' permission root, so anybody who reaches this
+     * workspace *through its path* reaches the project too — but `extra_perms`
+     * names a person on **one row**, so two workspaces under one root can have
+     * different audiences, and an exception on this workspace carries nothing
+     * on the project it belongs to. An id is not nothing to such a person: it
+     * is a correlation handle, disclosing that a project exists they cannot
+     * read, which of the workspaces they can reach are grouped together, and
+     * when one joins or leaves.
+     *
+     * So the read that answers a request resolves this through the access
+     * predicate at `Viewer` and leaves it **absent** when they may not see it
+     * — the same "absent, not refused" the rest of the product follows.
+     * Project visibility is a subset of workspace visibility because the read
+     * enforces it, not because the path model guarantees it.
+     * @nullable
+     */
+  projectId?: string | null;
   prompt: string;
   /** @nullable */
   proposedBody?: string | null;
