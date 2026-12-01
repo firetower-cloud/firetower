@@ -198,7 +198,11 @@ export function Home({ backend, onSwitch }: { backend: Backend; onSwitch: (serve
         <Recent list={agents} every={every} open={expanded} onAll={openBand} />
       )}
 
-      {recent.length > 0 ? (
+      {/* **Artifacts or nothing.** The line that stood here explained why the
+          section was empty, which is a sentence about the product rather than
+          about your work — and it was the only thing on Home that spoke when
+          it had nothing to say. */}
+      {recent.length > 0 && (
         <section className="sect">
           <div className="hd">
             <h2>Recent artifacts</h2>
@@ -213,15 +217,6 @@ export function Home({ backend, onSwitch }: { backend: Backend; onSwitch: (serve
             ))}
           </div>
         </section>
-      ) : (
-        asks.length > 0 && (
-          <section className="sect">
-            <p className="none">
-              Nothing published yet. Ask an agent to show you something and the page it makes lands
-              here.
-            </p>
-          </section>
-        )
       )}
 
       {elsewhere && (

@@ -5409,13 +5409,6 @@ html[data-shell="browser"] .panel-float {
   .sect .all:hover {
     color: var(--color-bone);
   }
-  .sect .none {
-    max-width: 56ch;
-    margin-top: 10px;
-    font-size: 0.90625rem;
-    line-height: 1.6;
-    color: var(--color-dim);
-  }
 
   /* The chips of *Recent agents*, one section ordered broken → blocked →
      done → working. No rule where the order turns: the marks are shapes and
