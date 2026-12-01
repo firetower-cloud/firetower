@@ -8032,6 +8032,81 @@ mod tests {
             "no bundle carries another skill's scripts/ alongside its own SKILL.md"
         );
     }
+
+    /// `skills_by_path` is `(org_id, path)`, not `path`.
+    ///
+    /// Written against the index rather than through `Skills`, because what
+    /// is being asserted is the shape of the constraint and nothing above it
+    /// can reach a second organisation yet — `Principal` carries no
+    /// organisation until B1. Two raw inserts are the only way to ask this
+    /// question today, and the question is worth asking today: the answer
+    /// changes the first time a second organisation exists, and by then the
+    /// failure is a customer being unable to create a skill.
+    #[tokio::test]
+    async fn two_organisations_may_each_have_a_skill_at_the_same_path() {
+        let (db, _admin) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let first = db.org().await.unwrap();
+
+        // A second organisation, which only this test has. No `installation`
+        // row points at it — that singleton still names the first — so this
+        // reaches nothing but the index.
+        let second = ulid::Ulid::new().to_string();
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Beta')")
+            .bind(&second)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        // The realistic collision. `u.kevin.deploy` is `u/<slug>/<skill>`,
+        // and a slug is unique *per organisation*
+        // (`principals_by_slug`) — so two organisations each with a `kevin`
+        // produce this exact path twice, with nothing in between to stop it.
+        let same_path = "u.kevin.deploy";
+        // Everything but the path varies, so the only index any of these can
+        // trip is the one under test. Two others guard the same ground inside
+        // one organisation and would otherwise refuse the third insert first,
+        // which would have made this test pass without proving anything —
+        // `skills_slug` on `(org_id, slug)`, and `skills_one_name_per_owner`
+        // on `(org_id, subpath(path, 0, 2), name)`. Both are already
+        // org-scoped, which is the omission this migration is fixing.
+        let insert = |org: String, id: &'static str, slug: &'static str, name: &'static str| {
+            sqlx::query(
+                "INSERT INTO skills (id, org_id, path, name, slug, description)
+                 VALUES ($1, $2, $3::ltree, $4, $5, '')",
+            )
+            .bind(id)
+            .bind(org)
+            .bind(same_path)
+            .bind(name)
+            .bind(slug)
+            .execute(db.pool())
+        };
+
+        insert(first.clone(), "skill-one", "deploy", "Deploy")
+            .await
+            .expect("the first organisation's skill");
+        insert(second.clone(), "skill-two", "deploy", "Deploy")
+            .await
+            .expect("a second organisation must be able to use the same path");
+
+        // And the uniqueness that was actually wanted is still there: within
+        // one organisation, a path is still one skill. Widening an index must
+        // not have loosened it.
+        let within = insert(first, "skill-three", "deploy-again", "Deploy Again").await;
+        let Err(sqlx::Error::Database(e)) = within else {
+            panic!("a repeated path inside one organisation must still be refused");
+        };
+        assert_eq!(
+            e.code().as_deref(),
+            Some("23505"),
+            "refused as a unique violation, not for some other reason"
+        );
+        assert_eq!(
+            e.constraint(),
+            Some("skills_by_path"),
+            "and by this index, not by a different one that happens to overlap"
+        );
+    }
 }
 
 /// One component a plugin carries, as a row of its detail.
