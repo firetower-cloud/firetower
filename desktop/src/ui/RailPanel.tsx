@@ -530,10 +530,13 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
             {theirs.flat.length > 0 && (
               <>
                 <Label>Shared with you</Label>
-                {/* Never nested. A workspace filed in a directory cannot be
-                    in a project — every project is personal in v1 and a
-                    workspace may only join one under its own root — so this
-                    run is flat whatever the switch says. */}
+                {/* Never nested, and now a choice rather than a
+                    consequence. A workspace shared with you *can* be in a
+                    project: one filed in `d/backend` joins a project filed
+                    there, which is what D3 asks and all it asks. Grouping
+                    this band by project is a band nobody has drawn, so it
+                    stays flat whatever the switch says until somebody does.
+                    This run is the one place the two could disagree. */}
                 <Listing places={theirs} every={every} by="flat" path={path} />
               </>
             )}

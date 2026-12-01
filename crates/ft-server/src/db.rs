@@ -4234,9 +4234,10 @@ const SESSION_FIELDS: &str = "\
 /// predicate that decides every other read, never a hand-written `path <@` —
 /// and the column comes back NULL when they may not see it. **Absent, not
 /// refused**, which is the rule for a thing somebody was not meant to learn
-/// exists. Written generally rather than as "is it their own space": projects
-/// are personal-only in v1, and the reduced form becomes a privilege boundary
-/// failure the day one can be filed in a directory.
+/// exists. Written generally rather than as "is it their own space", which is
+/// what made it still correct when a project could be filed in a directory:
+/// the reduced form would have become a privilege boundary failure that day,
+/// invisible until then.
 fn visible_project_id(person: usize) -> String {
     format!(
         "(SELECT p.id FROM projects p \

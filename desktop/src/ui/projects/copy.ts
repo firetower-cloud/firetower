@@ -123,9 +123,12 @@ export const COPY = {
      * you. Naming the directory would have been true of one and false of the
      * other, and would have needed a third sentence for the second.
      *
-     * True in v1 because C2 makes it true — every project is personal. When
-     * that is lifted this is the sentence to revisit, which is the right one
-     * to have to.
+     * **It now reads a notch stronger than the rule.** A workspace filed in
+     * a directory *can* be in a project — one filed in that directory — so
+     * "only your own workspaces" is true of the common case and not of the
+     * rule. The string is the prototype's own, drawn in the prototype's own
+     * condition, so it is left as approved rather than reworded here. Raised
+     * for whoever owns the copy.
      */
     yoursOnly: "Only your own workspaces can be in a project.",
     /**

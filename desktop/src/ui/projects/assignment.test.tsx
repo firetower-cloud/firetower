@@ -247,9 +247,17 @@ describe("which projects a workspace may actually join", () => {
     ]);
   });
 
-  /** C2 — every project is personal in v1, so a directory has none of them. */
-  it("offers a workspace filed in a directory nothing at all", () => {
+  /**
+   * D3 — the same root, which is what this has always asked. Neither of
+   * these two is filed in `d/backend`, so neither is offered; a project that
+   * *was* filed there would be.
+   */
+  it("offers a workspace filed in a directory only what is filed there too", () => {
     expect(joinableBy([mine, anas], "d/backend/ledger_rounding")).toEqual([]);
+    const backends = { ...mine, id: "p_backend", path: "d/backend/q4" };
+    expect(
+      joinableBy([mine, anas, backends], "d/backend/ledger_rounding").map((p) => p.id),
+    ).toEqual(["p_backend"]);
   });
 
   it("is not fooled by a path with more labels than a root", () => {
