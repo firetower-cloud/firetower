@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.24.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.23.0...mobile-v0.24.0) (2026-12-01)
+
+
+### Features
+
+* projects — group workspaces without touching who can reach them ([30ae282](https://github.com/firetower-cloud/firetower/commit/30ae2828b54ec46b5d1916d29a5c618c6ab94abe))
+* projects, and the list page that makes one ([2cf5a75](https://github.com/firetower-cloud/firetower/commit/2cf5a75675998e1db2b54dc1061dcf121b04238e))
+* the screens that put workspaces in projects ([6e9ffe4](https://github.com/firetower-cloud/firetower/commit/6e9ffe45d879b279f3f6a0c31662d57f67e86c91))
+
 ## [0.23.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.22.0...mobile-v0.23.0) (2026-11-28)
 
 
