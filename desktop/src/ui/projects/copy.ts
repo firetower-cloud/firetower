@@ -117,18 +117,17 @@ export const COPY = {
      * this says which rule did the scoping instead of apologising for an
      * absence.
      *
-     * **It states the rule rather than one route to it.** Both ways a
-     * workspace stops being yours land here: filed into a directory, where it
-     * becomes the directory's, and somebody else's personal space shared with
-     * you. Naming the directory would have been true of one and false of the
-     * other, and would have needed a third sentence for the second.
+     * **It states the rule rather than one route to it.** Every way a
+     * workspace reaches this line is the same rule: it is filed somewhere the
+     * offered projects are not. Naming one route — a directory, somebody
+     * else's space — would be true of that one and false of the next.
      *
-     * **It now reads a notch stronger than the rule.** A workspace filed in
-     * a directory *can* be in a project — one filed in that directory — so
-     * "only your own workspaces" is true of the common case and not of the
-     * rule. The string is the prototype's own, drawn in the prototype's own
-     * condition, so it is left as approved rather than reworded here. Raised
-     * for whoever owns the copy.
+     * **It said `Only your own workspaces can be in a project.` and that
+     * stopped being true.** A workspace filed in `d/backend` can be in a
+     * project filed there, so the sentence told somebody looking at exactly
+     * that case the opposite. The rule is, and always was, a shared
+     * permission root — D3, unchanged — so the line says that, and the key
+     * says it too: `yoursOnly` named a rule this is not.
      */
     samePlaceOnly: "A workspace can only join a project filed in the same place.",
     /**
