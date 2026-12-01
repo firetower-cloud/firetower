@@ -164,7 +164,7 @@ export function ProjectPage({ id }: { id: string }) {
 
         {/* The page's primary action. `inline` draws only the composer and
             leaves this column to us — R11. */}
-        <StartComposer placement="inline" into={id}>
+        <StartComposer placement="inline" into={id} testId="project-composer">
           <></>
         </StartComposer>
 
@@ -296,7 +296,10 @@ function AddWorkspaces({
   );
 
   return (
-    <>
+    /* The panel the contract names, rather than a fragment nothing can ask
+       for. A column, so `Sift`'s `shrink-0` box and `min-h-0` scroller keep
+       the flex context `Pop` was giving them. */
+    <div className="flex min-h-0 flex-col" data-testid="add-workspaces">
       <Head>{COPY.add.head}</Head>
       <Sift
         items={loose}
@@ -305,6 +308,7 @@ function AddWorkspaces({
         placeholder={COPY.add.find}
         noun="workspace"
         onlyOne={onPick}
+        testId="add-workspaces-find"
       >
         {(shown) => (
           <>
@@ -327,6 +331,6 @@ function AddWorkspaces({
           </>
         )}
       </Sift>
-    </>
+    </div>
   );
 }

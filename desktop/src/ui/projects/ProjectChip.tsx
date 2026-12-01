@@ -144,6 +144,7 @@ export function ProjectPanel({
         placeholder={COPY.picker.find}
         noun="project"
         onlyOne={onPick}
+        testId={`${as}-find`}
       >
         {(shown) => (
           <>
@@ -154,6 +155,10 @@ export function ProjectPanel({
                   onPick={() => onPick(null)}
                   icon={<Icon of={CircleDashed} size={16} />}
                   title={COPY.chip.unset}
+                  /* Named outright rather than off `as`: the shelf is the one
+                     place this row is drawn, and `project-picker-none` is
+                     already the picker's empty line. */
+                  testId="home-project-none"
                 />
                 <div className="mline" aria-hidden />
               </>

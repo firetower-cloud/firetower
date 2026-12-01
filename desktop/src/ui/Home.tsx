@@ -193,7 +193,7 @@ export function Home({ backend, onSwitch }: { backend: Backend; onSwitch: (serve
   const openBand = () => setExpanded((held) => !held);
 
   return (
-    <StartComposer placement="mid" bare={bare} above={<h1>{line}</h1>}>
+    <StartComposer placement="mid" bare={bare} testId="home-composer" above={<h1>{line}</h1>}>
       {agents.length > 0 && (
         <Recent list={agents} every={every} open={expanded} onAll={openBand} />
       )}

@@ -111,8 +111,11 @@ export function RailPanel({
   return (
     <aside
       /* Named, because "the aside" is ambiguous — Configuration panes have
-         their own, and a check looking for *this* one was finding those. */
+         their own, and a check looking for *this* one was finding those.
+         Both names: `data-rail-panel` is what the app's own queries use, and
+         `rail-panel` is what §01 calls it. */
       data-rail-panel=""
+      data-testid="rail-panel"
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
       onFocusCapture={onEnter}
@@ -455,7 +458,7 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
         </div>
       )}
       <Scroll>
-        <button onClick={() => start()} className="prow">
+        <button onClick={() => start()} className="prow" data-testid="panel-new-workspace">
           <span className="grid w-[17px] shrink-0 place-items-center text-mute">
             <Icon of={Pencil} size={14} />
           </span>
@@ -781,6 +784,7 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
       <ContextMenu
         at={menu.open.at}
         onClose={menu.close}
+        testId="ws-menu"
         items={[
           { label: "Open", onPick: () => navigate(`/sessions/${place.id}`) },
           { label: "Rename…", onPick: () => void rename() },
@@ -849,6 +853,7 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
       aria-current={on}
       title={hot ? `${place.name} — waiting on you` : place.name}
       className="prow"
+      data-testid={`ws-row-${place.id}`}
     >
       {/* **One alphabet, and not for tidiness.** This drew its own `.wdot`:
           one circle in four tones, which is hue alone. Simulated, three of

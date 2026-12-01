@@ -50,6 +50,7 @@ export function Opt({
   title,
   sub,
   chip,
+  testId,
 }: {
   on: boolean;
   disabled?: boolean;
@@ -59,6 +60,8 @@ export function Opt({
   title: string;
   sub?: string;
   chip?: string;
+  /** The name a contract knows this row by. See `config/bits.tsx`'s `Blank`. */
+  testId?: string;
 }) {
   return (
     <button
@@ -66,6 +69,7 @@ export function Opt({
       role="option"
       aria-selected={on}
       disabled={disabled}
+      data-testid={testId}
       onClick={(e) => {
         if (keepOpen) e.stopPropagation();
         onPick();
@@ -127,6 +131,7 @@ export function Sift<T>({
   placeholder,
   noun,
   onlyOne,
+  testId,
   children,
 }: {
   items: T[];
@@ -143,6 +148,12 @@ export function Sift<T>({
    * came with the people.
    */
   onlyOne?: (item: T) => void;
+  /**
+   * The name a contract knows the box by — `home-project-find`,
+   * `add-workspaces-find`. On the input rather than the band around it,
+   * because what the design contract names is the field and its placeholder.
+   */
+  testId?: string;
   children: (shown: T[], query: string) => React.ReactNode;
 }) {
   const [q, setQ] = useState("");
@@ -164,6 +175,7 @@ export function Sift<T>({
                 onlyOne(shown[0]);
               }}
               placeholder={placeholder}
+              data-testid={testId}
               className="w-full bg-transparent text-meta text-bone placeholder:text-mute focus:outline-none"
             />
           </div>

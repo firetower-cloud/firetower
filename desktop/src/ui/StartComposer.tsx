@@ -346,6 +346,7 @@ export function StartComposer({
   into,
   above,
   bare,
+  testId,
   children,
 }: {
   /**
@@ -382,6 +383,15 @@ export function StartComposer({
   above?: React.ReactNode;
   /** Nothing waiting and nothing published: first run, centred. */
   bare?: boolean;
+  /**
+   * The name a contract knows this composer by — `home-composer` on the home,
+   * `project-composer` on a project's page. The box and the send button take
+   * it with a suffix, which is how the design contract names all three.
+   *
+   * There is one composer per screen and two screens, so the pair are named
+   * separately rather than one id being drawn twice.
+   */
+  testId?: string;
   children: React.ReactNode;
 }) {
   const mid = placement === "mid";
@@ -1125,7 +1135,7 @@ export function StartComposer({
             </button>
           </div>
 
-          <div className="composer">
+          <div className="composer" data-testid={testId}>
             <Chips chips={chips} onDrop={unattach} className="pb-3" />
 
             {/* Docked above the box rather than floated at the caret, which is
@@ -1219,6 +1229,7 @@ export function StartComposer({
                 if (e.clipboardData.files.length) void take(e.clipboardData.files);
               }}
               placeholder="Start something new…"
+              data-testid={testId && `${testId}-input`}
               rows={1}
               className="in scroll-slim resize-none bg-transparent placeholder:text-mute focus:outline-none"
             />
@@ -1324,6 +1335,7 @@ export function StartComposer({
                         : "Start it   ⏎"
                   }
                   aria-label={all.length === 0 ? "Add a machine first" : "Start it"}
+                  data-testid={testId && `${testId}-send`}
                   className="send"
                 >
                   <ArrowUp className="h-[17px] w-[17px]" strokeWidth={2.5} />
