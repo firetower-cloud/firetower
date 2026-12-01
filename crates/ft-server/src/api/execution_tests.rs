@@ -11200,99 +11200,9 @@ async fn a_schedule_left_alone_for_a_year_gets_one_history_row_rather_than_thous
     assert!(next > Utc::now() - chrono::TimeDelta::minutes(20));
 }
 
-/// **What this process logged, for a test to read back.**
-///
-/// The scheduler reports every pass through `tracing` and nothing else —
-/// there is no metrics system in this binary — so collecting the events is
-/// the only way to assert that a slow pass warns, or that the duration and
-/// the counts are on the event at all.
-///
-/// Thread-scoped through `set_default` rather than installed globally, which
-/// is both correct and necessary: a `#[tokio::test]` polls its future on the
-/// thread that called it, and a global subscriber can only be set once per
-/// process while this suite has thousands of tests.
-#[derive(Clone, Default)]
-struct Logged(Arc<std::sync::Mutex<Vec<Line>>>);
-
-/// One event, flattened to the parts a test here asks about.
-#[derive(Clone, Debug)]
-struct Line {
-    level: tracing::Level,
-    target: String,
-    message: String,
-    fields: std::collections::HashMap<String, String>,
-}
-
-impl Logged {
-    /// Every event emitted while `during` runs, beside whatever it returned.
-    async fn around<F: std::future::Future>(during: F) -> (F::Output, Vec<Line>) {
-        use tracing_subscriber::layer::SubscriberExt;
-
-        let said = Logged::default();
-        let collected = said.clone();
-        let out = {
-            let _held = tracing::subscriber::set_default(tracing_subscriber::registry().with(said));
-            during.await
-        };
-        let lines = collected.0.lock().unwrap().clone();
-        (out, lines)
-    }
-}
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logged {
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        let mut message = String::new();
-        let mut fields = std::collections::HashMap::new();
-        event.record(&mut Fields {
-            message: &mut message,
-            fields: &mut fields,
-        });
-        self.0.lock().unwrap().push(Line {
-            level: *event.metadata().level(),
-            target: event.metadata().target().to_string(),
-            message,
-            fields,
-        });
-    }
-}
-
-/// An event's fields as strings.
-struct Fields<'a> {
-    message: &'a mut String,
-    fields: &'a mut std::collections::HashMap<String, String>,
-}
-
-impl tracing::field::Visit for Fields<'_> {
-    /// Everything arrives here: the typed `record_*` methods all default to
-    /// this one, so a single implementation reads a field whatever its type.
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let shown = format!("{value:?}");
-        // `Debug` for `str` quotes, and a test comparing against `"ok"` with
-        // the quotes still on is a test that reads wrong.
-        let shown = shown
-            .strip_prefix('"')
-            .and_then(|v| v.strip_suffix('"'))
-            .unwrap_or(shown.as_str())
-            .to_string();
-        match field.name() {
-            "message" => *self.message = shown,
-            name => {
-                self.fields.insert(name.to_string(), shown);
-            }
-        }
-    }
-}
-
-/// The one event a pass reports itself with.
-///
-/// Asserting there is exactly one is half the point: the contract is one
-/// event per sweep, and two would double every count drawn from it.
-fn sweep_event(said: &[Line]) -> &Line {
-    let mut found = said.iter().filter(|l| l.target == "scheduler");
-    let one = found.next().expect("every pass reports itself");
-    assert!(found.next().is_none(), "one event per pass, not two");
-    one
-}
+/// The sweep's own `tracing` event, read back. Defined beside `report`, in
+/// `schedules::testing`, because the unit tests there use it too.
+use crate::schedules::testing::{sweep_event, Logged};
 
 /// **A pass that runs longer than half the interval is a warning.**
 ///
@@ -11323,9 +11233,15 @@ async fn a_pass_that_takes_longer_than_half_the_interval_warns() {
         "the line says what is wrong rather than leaving it to be derived: {:?}",
         line.message
     );
+    // **What this does and does not prove.** `began` is injected, so this
+    // says the duration is measured from `began` and not from some later
+    // point inside the pass — it does *not* say where the production clock
+    // starts, because `sweep` is what chooses that and this calls `swept`.
+    // `the_duration_covers_the_wait_for_a_connection_to_take_the_lock_with`
+    // is the test that pins the origin, through `sweep` itself.
     assert!(
         line.fields["duration_ms"].parse::<u64>().unwrap() >= 30_000,
-        "the duration is the whole pass, not the part after the lock: {line:?}"
+        "measured from when the pass began: {line:?}"
     );
     assert_eq!(line.fields["triggers"], "1");
     assert_eq!(line.fields["started"], "1");
@@ -11359,11 +11275,66 @@ async fn an_ordinary_pass_reports_its_duration_and_what_it_looked_at() {
     line.fields["lock_ms"].parse::<u64>().expect("a number");
 }
 
+/// **The clock starts before the lock, and this is what says so.**
+///
+/// The duration has to cover the whole pass — including the wait for a pool
+/// connection to take the advisory lock with — or it reads as healthy in
+/// exactly the case this ticket exists to catch: a scheduler that is late
+/// because the pool is busy. Every other test here injects the instant the
+/// pass began, so none of them can see where `sweep` puts it.
+///
+/// So the wait is made real. The test pool is two connections; both are held,
+/// and both are given back a few hundred milliseconds later, which `sweep`
+/// spends inside `pool.acquire()` before it has done anything at all.
+///
+/// `acquire` rather than anything else on the pool deliberately — it is the
+/// one call that means the same thing on both sides of the pool rework
+/// happening in parallel to this.
+#[tokio::test]
+async fn the_duration_covers_the_wait_for_a_connection_to_take_the_lock_with() {
+    let (state, _, _, _, _) = fixture().await;
+
+    let first = state.db.pool().acquire().await.expect("a connection");
+    let second = state.db.pool().acquire().await.expect("the other one");
+
+    // Both back at once: the pass needs one for the lock it holds throughout
+    // and one for its queries, so releasing only half of them would starve it
+    // rather than delay it.
+    let give_back = async {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        drop(first);
+        drop(second);
+    };
+    let sweeping = Logged::around(crate::schedules::sweep(&state, Utc::now()));
+    let (_, (outcome, said)) = tokio::join!(give_back, sweeping);
+    outcome.expect("the pass ran once it had a connection");
+
+    let line = sweep_event(&said);
+    let duration: u64 = line.fields["duration_ms"].parse().expect("a number");
+    let waited: u64 = line.fields["lock_ms"].parse().expect("a number");
+
+    assert!(
+        waited >= 300,
+        "the wait for a connection is what `lock_ms` is for: {line:?}"
+    );
+    // **The assertion that pins the origin.** Were the clock started after
+    // the lock, `duration_ms` would be the pass alone — single-digit
+    // milliseconds here — and would fall below a `lock_ms` of 400.
+    assert!(
+        duration >= waited,
+        "the duration covers the lock rather than starting after it: {line:?}"
+    );
+}
+
 /// **A pass that found the lock held still reports itself.**
 ///
 /// One of the two paths a duration recorded at the end of the happy path
 /// would be missing from — and the one that makes a standby control plane
 /// tell itself apart from a scheduler that has stopped looking.
+///
+/// At `DEBUG`, not `INFO`: a standby idles once a minute for as long as it
+/// runs, and 1,440 lines a day saying "not me" is noise in the log this
+/// event exists to make readable.
 #[tokio::test]
 async fn a_pass_that_could_not_take_the_lock_still_reports_itself() {
     let (state, _, _, _, _) = fixture().await;
@@ -11379,30 +11350,14 @@ async fn a_pass_that_could_not_take_the_lock_still_reports_itself() {
 
     let line = sweep_event(&said);
     assert_eq!(line.fields["outcome"], "idle");
-    assert_eq!(line.level, tracing::Level::INFO, "a standby is not a fault");
+    assert_eq!(
+        line.level,
+        tracing::Level::DEBUG,
+        "a standby is not worth a line a minute at INFO"
+    );
     line.fields["duration_ms"].parse::<u64>().expect("a number");
 
     held.release().await;
-}
-
-/// **And so does a pass that failed**, which is the other one.
-#[tokio::test]
-async fn a_pass_that_failed_still_reports_itself() {
-    let (state, _, _, _, _) = fixture().await;
-    // The bluntest failure available: no database left to sweep against.
-    state.db.pool().close().await;
-
-    let (outcome, said) = Logged::around(crate::schedules::sweep(&state, Utc::now())).await;
-    assert!(outcome.is_err(), "the failure is still returned");
-
-    let line = sweep_event(&said);
-    assert_eq!(line.level, tracing::Level::WARN, "{line:?}");
-    assert_eq!(line.fields["outcome"], "error");
-    assert!(
-        !line.fields["error"].is_empty(),
-        "it says what failed: {line:?}"
-    );
-    line.fields["duration_ms"].parse::<u64>().expect("a number");
 }
 
 /// **Criterion 56: a disabled owner stops the schedule.**
