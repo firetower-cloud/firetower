@@ -24,12 +24,18 @@ export const ListProjectsResponseItem = zod.object({
 export const ListProjectsResponse = zod.array(ListProjectsResponseItem)
 
 /**
- * @summary A new project, in the asker's own space.
+ * **Writer on the destination, not admin.** Putting your own work into a
+ * directory you can work in is ordinary; it is taking something *out* that
+ * needs administering. The same two ends `file_items` checks, at the one
+ * moment when nobody has to be told the project changed hands — because it
+ * never did.
+ * @summary A new project, in the asker's own space or in a directory they name.
  */
 export const CreateProjectBody = zod.object({
   "description": zod.string().nullish(),
+  "directoryId": zod.union([zod.null(),zod.string().describe('Which directory to file it in, and therefore who will be able to see\nit — and the workspaces put in it afterwards.\n\nOmit for your own space, which is where a project starts unless\nsomebody says otherwise. Naming one files it at the one moment when\nnobody has to be told it changed hands, exactly as `NewSession`\'s own\n`directory_id` does for a workspace.\n\nBorn there rather than made and then moved: a project\'s path is its\nidentity and names are unique per root, so creating one in the wrong\nplace and transferring it would check the name against a root it was\nnever meant to be in.')]).optional(),
   "name": zod.string()
-}).describe('A project somebody is making. Name, and a description if they wrote one.\n\n**No location.** A project is born in its creator\'s own space; there is no\ncontrol for picking one somewhere else and no field here to carry one.')
+}).describe('A project somebody is making. Name, a description if they wrote one, and\nwhere it goes.')
 
 export const CreateProjectResponse = zod.object({
   "createdAt": zod.iso.datetime({"offset":true}),

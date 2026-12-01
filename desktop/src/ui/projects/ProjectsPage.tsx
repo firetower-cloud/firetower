@@ -12,13 +12,15 @@
  * sentence, one primary action, then rows — because that shape is written once
  * in `config/bits.tsx` and this is one more list off the server.
  *
- * **Where it sits is a fact, not a control.** The row wears the path's root in
- * mono, the way a location chip does, and it is a `span` rather than a button:
- * the row is already a button, and a project is not something the sharing
- * sheet can move. See `Sharing.tsx` for the one that is.
+ * **Where it sits is a fact and a control.** The row wears the path's root in
+ * mono, the way a location chip does, and it opens the same sharing sheet
+ * everything else does — a project is Placed, so it files the way everything
+ * else files. What filing one does is take its workspaces to the same root;
+ * it never grants anything itself, and the sheet says the first part out loud
+ * before it happens.
  */
 import { useState } from "react";
-import { Layers, Pencil, Plus, Trash2, UserPlus } from "lucide-react";
+import { Layers, Pencil, Plus, Trash2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon } from "~/components/ui";
 import {
@@ -30,11 +32,11 @@ import {
 } from "~/api/generated/projects/projects";
 import { useMe } from "~/api/generated/auth/auth";
 import type { Project } from "~/api/generated/model";
-import { trouble, why } from "~/data";
-import { where } from "~/filing";
+import { trouble, useDirectories, why } from "~/data";
 import { navigate } from "~/shims/next-navigation";
 import { useConfirm } from "~/ui/Confirm";
 import { RowMenu } from "~/ui/RowMenu";
+import { WhoCanAccess } from "~/ui/Sharing";
 import { Blank, Group, Section } from "~/ui/config/bits";
 import { COPY } from "~/ui/projects/copy";
 import { ProjectForm, type Draft } from "~/ui/projects/ProjectForm";
@@ -44,6 +46,9 @@ export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
   const confirm = useConfirm();
   const me = useMe();
   const projects = useListProjects();
+  /* To name the directory a project is in, which the duplicate-name sentence
+     says. The query is one the app already holds. */
+  const directories = useDirectories().data;
   const remove = useDeleteProject();
   const create = useCreateProject();
   const change = useChangeProject();
@@ -148,6 +153,7 @@ export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
              while they are typing it rather than after they press the button.
              The server is what enforces it and says the same sentence. */
           siblings={data}
+          directories={directories}
           me={me.data?.user}
           onSave={save}
           onClose={shut}
@@ -212,16 +218,19 @@ function One({
         {project.description && <s>{project.description}</s>}
       </button>
       <span className="said">{COPY.page.holds(project.workspaces)}</span>
-      {/* Where it is, in the location chip's own face, as a fact rather than
-          a control: this row is already a button's worth of target, and a
-          project is not something the sharing sheet moves. */}
-      <span
-        title="Who can access it"
-        data-testid={`projects-row-${project.id}-where`}
-        className="flex shrink-0 items-center gap-1 px-1.5 py-0.5 font-mono text-micro text-mute"
-      >
-        <Icon of={UserPlus} size={12} />
-        {where(project.path, me)}
+      {/* **Where it is, and the control that changes it.** The same chip
+          every other list row wears, opening the same sheet. The row's own
+          target is the name, so a chip beside it is a second button rather
+          than a button inside one — which is why the name was made a button
+          of its own rather than the whole row. */}
+      <span data-testid={`projects-row-${project.id}-where`}>
+        <WhoCanAccess
+          look="chip"
+          kind="project"
+          id={project.id}
+          path={project.path}
+          holds={project.workspaces}
+        />
       </span>
       {project.mayWrite && (
         /* **The row's own name, not the detail page's.** `project-menu` is

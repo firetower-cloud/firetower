@@ -5,15 +5,15 @@
  * The Firetower control plane: API, scheduling, and worker transports.
  * OpenAPI spec version: 0
  */
+import type { DirectoryId } from './directoryId.ts';
 
 /**
- * A project somebody is making. Name, and a description if they wrote one.
- *
- * **No location.** A project is born in its creator's own space; there is no
- * control for picking one somewhere else and no field here to carry one.
+ * A project somebody is making. Name, a description if they wrote one, and
+ * where it goes.
  */
 export interface NewProject {
   /** @nullable */
   description?: string | null;
+  directoryId?: null | DirectoryId;
   name: string;
 }

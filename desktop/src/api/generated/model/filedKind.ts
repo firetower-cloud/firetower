@@ -18,5 +18,6 @@ export const FiledKind = {
   artifact: 'artifact',
   role: 'role',
   agentTeam: 'agentTeam',
+  project: 'project',
   repository: 'repository',
 } as const;

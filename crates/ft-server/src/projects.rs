@@ -69,16 +69,28 @@ pub struct Project {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// A project somebody is making. Name, and a description if they wrote one.
-///
-/// **No location.** A project is born in its creator's own space; there is no
-/// control for picking one somewhere else and no field here to carry one.
+/// A project somebody is making. Name, a description if they wrote one, and
+/// where it goes.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NewProject {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
+    /// Which directory to file it in, and therefore who will be able to see
+    /// it — and the workspaces put in it afterwards.
+    ///
+    /// Omit for your own space, which is where a project starts unless
+    /// somebody says otherwise. Naming one files it at the one moment when
+    /// nobody has to be told it changed hands, exactly as `NewSession`'s own
+    /// `directory_id` does for a workspace.
+    ///
+    /// Born there rather than made and then moved: a project's path is its
+    /// identity and names are unique per root, so creating one in the wrong
+    /// place and transferring it would check the name against a root it was
+    /// never meant to be in.
+    #[serde(default)]
+    pub directory_id: Option<ft_core::DirectoryId>,
 }
 
 /// What an edit may change: the two things a person wrote.
@@ -93,6 +105,56 @@ pub struct ProjectEdit {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
+}
+
+/// Where a project is being made: somebody's own space, or a directory.
+///
+/// **Two roots and only two**, which is the ADR's first sentence. A type
+/// rather than a formatted string so that the one place a root is spelled is
+/// here — `u.<slug>` written by hand in a third file is how two spellings of
+/// the same thing start disagreeing.
+///
+/// Carries the slug, not the id: a slug is what appears in a path and what the
+/// unique index is per. The caller resolves the directory and checks they may
+/// put something in it; this only builds the path.
+#[derive(Debug, Clone)]
+pub enum Root {
+    /// `u.<their slug>` — needs no grant, and nobody else is there.
+    Personal(String),
+    /// `d.<slug>` — whoever that directory grants, which is the whole point of
+    /// being able to make one here.
+    Directory { slug: String, name: String },
+}
+
+impl Root {
+    pub fn to_ltree(&self) -> String {
+        match self {
+            Root::Personal(slug) => format!("{}.{slug}", ft_core::path::PERSONAL),
+            Root::Directory { slug, .. } => format!("{}.{slug}", ft_core::path::DIRECTORY),
+        }
+    }
+
+    /// This root, with a leaf on the end.
+    fn with(&self, leaf: &str) -> ft_core::ResourcePath {
+        match self {
+            Root::Personal(slug) => ft_core::ResourcePath::personal(slug, leaf),
+            Root::Directory { slug, .. } => ft_core::ResourcePath::in_directory(slug, leaf),
+        }
+    }
+
+    /// Whose it is, in the word a refusal puts in front of "already" — and
+    /// `None` for the asker's own space, which [`taken`] says as "You".
+    ///
+    /// Only a directory is looked up, and only by name: the caller named the
+    /// directory to create in, so it is theirs to be told about. A personal
+    /// root here is always the asker's, because that is the only one this
+    /// endpoint will build.
+    fn whose(&self) -> Option<&str> {
+        match self {
+            Root::Personal(_) => None,
+            Root::Directory { name, .. } => Some(name),
+        }
+    }
 }
 
 /// Why a write was refused, in a sentence somebody can act on.
@@ -153,9 +215,27 @@ fn check_description(description: Option<&str>) -> Result<Option<String>> {
 /// and a workspace in a project keeps whatever path it had. Counting by path
 /// here would be counting what is filed under the project's *root*, which is
 /// everything the owner has.
-const COLUMNS: &str = "p.id, p.path::text AS path, p.name, p.description, \
-     p.created_at, p.updated_at, \
-     (SELECT count(*) FROM workspaces w WHERE w.project_id = p.id) AS workspaces";
+///
+/// **And it is counted through [`filed_where`], like every other read.** An
+/// exception is written on one row, so a project and the workspaces in it do
+/// not have the same audience — that is the hole the security review found in
+/// A9's subset claim, and it is what makes a bare `count(*)` here a
+/// disclosure: somebody named on the project alone, holding nothing on its
+/// workspaces, would be told how many there are. They are told zero, which is
+/// how many of them they could open.
+///
+/// A function rather than a `const` because the predicate needs the person,
+/// and `$1` is the person's id in every caller — the convention the whole
+/// module already binds by.
+fn columns(person: usize) -> String {
+    format!(
+        "p.id, p.path::text AS path, p.name, p.description, \
+         p.created_at, p.updated_at, \
+         (SELECT count(*) FROM workspaces w \
+           WHERE w.project_id = p.id AND {visible}) AS workspaces",
+        visible = filed_where("w", person, Level::Viewer),
+    )
+}
 
 #[derive(Clone)]
 pub struct Projects {
@@ -173,8 +253,9 @@ impl Projects {
     /// project's directory does not get a redacted row here; they get no row.
     pub async fn visible(&self, person: &str) -> Result<Vec<Project>> {
         let sql = format!(
-            "SELECT {COLUMNS}, {writable} AS may_write \
+            "SELECT {columns}, {writable} AS may_write \
                FROM projects p WHERE {visible} ORDER BY lower(p.name)",
+            columns = columns(1),
             visible = filed_where("p", 1, Level::Viewer),
             writable = filed_where("p", 1, Level::Writer),
         );
@@ -201,8 +282,9 @@ impl Projects {
 
     async fn fetch(&self, person: &str, id: &str, at_least: Level) -> Result<Option<Project>> {
         let sql = format!(
-            "SELECT {COLUMNS}, {writable} AS may_write \
+            "SELECT {columns}, {writable} AS may_write \
                FROM projects p WHERE p.id = $2 AND {visible}",
+            columns = columns(1),
             visible = filed_where("p", 1, at_least),
             writable = filed_where("p", 1, Level::Writer),
         );
@@ -216,29 +298,36 @@ impl Projects {
             .transpose()
     }
 
-    /// A new project, in its creator's own space.
+    /// A new project, at the root it was asked for.
     ///
-    /// `u.<their slug>.<slug of the name>`, built with `ft_core::slug` because
+    /// `<root>.<slug of the name>`, built with `ft_core::slug` because
     /// `'Q4 Launch'::ltree` is a syntax error and not a slow query. Three
-    /// labels, so the permission root is still `u.<them>` and this has created
-    /// none of its own.
+    /// labels either way, so the permission root is still `u.<them>` or
+    /// `d.<directory>` and this has created none of its own.
+    ///
+    /// **`where_` is the destination root, already authorised.** A project
+    /// filed in a directory is reachable by whoever that directory grants, so
+    /// the caller is what checks they may put something there — `api::projects`
+    /// asks for `Writer`, the same end `file_items` checks. Passed in rather
+    /// than resolved here, because this module decides what a project *is* and
+    /// `access` decides who may reach one.
     pub async fn create(
         &self,
         org: &str,
         person: &str,
-        person_slug: &str,
+        where_: &Root,
         new: &NewProject,
     ) -> Result<ft_core::ProjectId> {
         let name = check_name(&new.name)?;
         let description = check_description(new.description.as_deref())?;
         let id = ft_core::ProjectId::new();
-        let root = format!("u.{person_slug}");
+        let root = where_.to_ltree();
 
         // Asked before the insert so a refusal names the project they already
         // have rather than a path they never typed. The unique index is what
         // decides; this is what makes the answer readable.
         if self.named(&root, &name).await? {
-            return Err(no(taken(None, &name)));
+            return Err(no(taken(where_.whose(), &name)));
         }
 
         let base = ft_core::slug(&name);
@@ -249,7 +338,7 @@ impl Projects {
         // attempt is what somebody reads in the path; the second is what they
         // get when the clean one was taken.
         for leaf in [base.clone(), format!("{base}_{tail}")] {
-            let path = ft_core::ResourcePath::personal(person_slug, &leaf);
+            let path = where_.with(&leaf);
             let done = sqlx::query(
                 "INSERT INTO projects (id, org_id, name, description, path, created_by) \
                  VALUES ($1, $2, $3, $4, $5::ltree, $6) ON CONFLICT DO NOTHING",
@@ -270,7 +359,7 @@ impl Projects {
 
         // A discriminated path cannot collide, so reaching here means the name
         // index refused between the check above and now. Same sentence.
-        Err(no(taken(None, &name)))
+        Err(no(taken(where_.whose(), &name)))
     }
 
     /// Rename a project, or change what it says it is. `Writer`.
@@ -364,14 +453,26 @@ impl Projects {
     /// A project's audience is a subset of its workspaces' **by construction**
     /// rather than by a predicate somebody has to remember to paste in.
     ///
-    /// **Written in its general form on purpose.** In v1 every project is
-    /// personal, so this reduces to "the workspace is in its owner's own
-    /// space" — and writing the reduced version would be a security bug the
-    /// day a project can be filed in a directory, invisible until then.
+    /// **Written in its general form on purpose**, which is what made it
+    /// correct the day a project could be filed in a directory rather than a
+    /// security bug that had been invisible until then.
     ///
     /// The rule is in the `WHERE` of the statement that does the write, not
     /// only in the checks above it: the checks exist to say *which* thing was
     /// in the way, and the statement is what cannot be raced.
+    ///
+    /// **And it takes the project's row lock first, which is not belt and
+    /// braces.** `Access::transfer` moves a project and the workspaces in it
+    /// in one transaction, holding `FOR UPDATE` on the project row. Without
+    /// the matching lock here, this could read the project's *old* path under
+    /// `READ COMMITTED` while that transfer was in flight, pass D3 against a
+    /// root the project was one statement from leaving, and commit a
+    /// workspace into a project that had already gone somewhere else — the
+    /// one stranded workspace the transfer exists to make impossible, created
+    /// a moment after it.
+    ///
+    /// Taking the same lock makes the two serialise: this waits, then reads
+    /// the path the transfer committed, and D3 decides against the truth.
     ///
     /// `Writer` on the workspace, `Viewer` on the project. Putting your work
     /// into something is not administering that thing, and a project you can
@@ -384,15 +485,33 @@ impl Projects {
         let Some(here) = self.workspace_root(person, workspace).await? else {
             return Ok(false);
         };
-        let Some(there) = self.one(person, project).await? else {
+
+        let mut tx = self.pool.begin().await?;
+        // The lock a transfer of this project also takes, and everything
+        // below reads the project through this same transaction — so the path
+        // D3 is decided against is one no transfer can be halfway through
+        // changing. Visible at `Viewer`, because putting your work into
+        // something is not administering that thing.
+        let found: Option<(String, String)> = sqlx::query_as(&format!(
+            "SELECT p.name, p.path::text FROM projects p \
+              WHERE p.id = $2 AND {visible} FOR UPDATE",
+            visible = filed_where("p", 1, Level::Viewer),
+        ))
+        .bind(person)
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("holding a project still while a workspace joins it")?;
+        let Some((name, path)) = found else {
             return Ok(false);
         };
-        let theirs = root_of(&there.path);
+
+        let theirs = path.split('.').take(2).collect::<Vec<_>>().join(".");
         if here != theirs {
             return Err(no(format!(
                 "{} is in {} and this workspace is in {}. A project can only hold workspaces \
                  filed in the same place.",
-                there.name,
+                name,
                 spelled(&theirs),
                 spelled(&here),
             )));
@@ -410,9 +529,10 @@ impl Projects {
             .bind(person)
             .bind(workspace)
             .bind(project)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .context("putting a workspace in a project")?;
+        tx.commit().await?;
         Ok(done.rows_affected() == 1)
     }
 
@@ -458,21 +578,8 @@ impl Projects {
     // ── saying a name is taken ──────────────────────────────────────────
 
     /// Whether this permission root already holds a project of this name.
-    ///
-    /// The same question `projects_by_name` asks, so the sentence and the index
-    /// cannot disagree about what counts as a collision. `org_id` is not in it
-    /// because a root already names one organisation: two installations cannot
-    /// share a `u.kevin`.
     async fn named(&self, root: &str, name: &str) -> Result<bool> {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM projects \
-                             WHERE subpath(path, 0, 2) = $1::ltree AND lower(name) = lower($2))",
-        )
-        .bind(root)
-        .bind(name)
-        .fetch_one(&self.pool)
-        .await
-        .context("looking for a project of that name")
+        named_in(&self.pool, root, name, None).await
     }
 
     /// Whose root this is, in the word a refusal puts in front of "already".
@@ -504,17 +611,86 @@ impl Projects {
     }
 }
 
+/// Whether this permission root already holds a project of this name.
+///
+/// The same question `projects_by_name` asks, so the sentence and the index
+/// cannot disagree about what counts as a collision. `org_id` is not in it
+/// because a root already names one organisation: two installations cannot
+/// share a `u.kevin`.
+///
+/// Free-standing and over any executor, because filing a project asks it
+/// **inside** the transaction that moves it — a name read on a second
+/// connection is a name read before the lock. [`Access::transfer_in`] is the
+/// caller; `Projects::named` is the same question with the pool handed in, so
+/// there is one spelling of what a collision is.
+///
+/// `except` is the project doing the moving. Filing one into the root it is
+/// already in must not refuse on its own row.
+pub(crate) async fn named_in<'e, E>(
+    x: E,
+    root: &str,
+    name: &str,
+    except: Option<&str>,
+) -> Result<bool>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM projects \
+                         WHERE subpath(path, 0, 2) = $1::ltree AND lower(name) = lower($2) \
+                           AND ($3::text IS NULL OR id <> $3))",
+    )
+    .bind(root)
+    .bind(name)
+    .bind(except)
+    .fetch_one(x)
+    .await
+    .context("looking for a project of that name")
+}
+
 /// That name is taken where this would have gone.
 ///
 /// **Scoped, because the rule is.** Names are unique per permission root rather
 /// than per organisation, so a refusal saying only "that name is taken" would
 /// describe a rule nobody can see the edge of. Both sentences live here, next
 /// to each other, so the pair can be read as a pair.
-fn taken(whose: Option<&str>, name: &str) -> String {
+///
+/// The directory half was unreachable while every project was personal and was
+/// removed rather than shipped dead. It is reachable now — a project can be
+/// filed in a directory — and it is the prototype's own sentence, restored
+/// rather than rewritten.
+pub(crate) fn taken(whose: Option<&str>, name: &str) -> String {
     match whose {
         None => format!("You already have a project called {name}."),
         Some(whose) => format!("{whose} already has a project called {name}."),
     }
+}
+
+/// Something of that name is already filed where this project's workspaces
+/// would land.
+///
+/// **Beside [`taken`], because it is the same refusal one level down.** Filing
+/// a project moves its workspaces to the same root, and a workspace's path
+/// carries a unique index — so the destination can already hold one of the
+/// same name, and the whole move is refused rather than half made.
+///
+/// Two names, because a display name and its label are not the same thing:
+/// `Ledger Rounding!` and `ledger rounding` are one label and two names.
+/// `theirs` is what is already there, `mine` is the one in the project — and
+/// the one the asker can do something about.
+///
+/// Where is not named, unlike [`taken`] above. The destination is what they
+/// chose a click ago, and a holder resolved to say it back would be a second
+/// read for a word nobody needs.
+///
+/// Renaming is not offered as a way out, because renaming a workspace does not
+/// move it: `rename_session` writes `name` and never `path`. Taking it out of
+/// the project is what leaves it where it is and lets the project go.
+pub(crate) fn in_the_way(theirs: &str, mine: &str) -> String {
+    format!(
+        "There is already a workspace called {theirs} where this would go, so the project \
+         stays where it is. Take {mine} out of the project and file the project again."
+    )
 }
 
 /// `u/kevin/acme` → `u.kevin`. The first two labels and nothing else.
@@ -589,7 +765,14 @@ mod tests {
         NewProject {
             name: name.into(),
             description: None,
+            directory_id: None,
         }
+    }
+
+    /// Somebody's own space, which is where a project goes unless a
+    /// destination was named.
+    fn own(slug: &str) -> Root {
+        Root::Personal(slug.to_string())
     }
 
     /// A machine for workspaces to be made on. One per test schema.
@@ -654,7 +837,12 @@ mod tests {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
 
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Q4 Launch"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Q4 Launch"),
+            )
             .await
             .unwrap();
 
@@ -676,7 +864,12 @@ mod tests {
     async fn renaming_never_rewrites_the_path() {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Q4 Launch"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Q4 Launch"),
+            )
             .await
             .unwrap();
 
@@ -716,13 +909,23 @@ mod tests {
         let ana_slug = slug_of(&db, ana.as_str()).await;
 
         projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
 
         // Said, and said about the project they already have.
         let again = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("acme"),
+            )
             .await
             .unwrap_err();
         assert_eq!(
@@ -732,7 +935,12 @@ mod tests {
 
         // Ana's own root is a different root, and the same name is hers to use.
         projects
-            .create(org.as_str(), ana.as_str(), &ana_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                ana.as_str(),
+                &own(&ana_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
     }
@@ -743,14 +951,19 @@ mod tests {
     async fn two_names_that_slug_the_same_both_get_a_path() {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
         let first = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Q4 Launch"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Q4 Launch"),
+            )
             .await
             .unwrap();
         let second = projects
             .create(
                 org.as_str(),
                 me.as_str(),
-                &my_slug,
+                &own(&my_slug),
                 &asked_for("Q4-Launch!"),
             )
             .await
@@ -781,7 +994,12 @@ mod tests {
         let (_db, projects, accounts, org, me, my_slug) = set_up().await;
         let bo = person(&accounts, &org, "bo").await;
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
 
@@ -813,7 +1031,12 @@ mod tests {
         // Ana's project, filed in her own space, with me named on it as a
         // viewer. `extra_perms` is the fourth route into `filed_where`.
         let id = projects
-            .create(org.as_str(), ana.as_str(), &ana_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                ana.as_str(),
+                &own(&ana_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
         sqlx::query("UPDATE projects SET extra_perms = $2::jsonb WHERE id = $1")
@@ -837,13 +1060,80 @@ mod tests {
         assert!(!projects.delete(me.as_str(), id.as_str()).await.unwrap());
     }
 
+    /// **The count is what the asker can see, and nothing more.**
+    ///
+    /// An exception is written on one row, so a project and the workspaces in
+    /// it have different audiences — §2 of the ADR, and the hole S1 found in
+    /// A9's subset claim. Somebody let into the project alone holds nothing on
+    /// its workspaces, and a count that said how many there were would tell
+    /// them how much work is in a folder they can see the name of and nothing
+    /// else.
+    #[tokio::test]
+    async fn the_count_tells_somebody_only_what_they_could_open() {
+        let (db, projects, accounts, org, me, my_slug) = set_up().await;
+        let ana = person(&accounts, &org, "ana").await;
+        let root = format!("u.{my_slug}");
+
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        for name in ["ledger rounding", "invoice retries", "tax tables"] {
+            let w = a_workspace(&db, &org, me.as_str(), &root, name).await;
+            assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
+        }
+
+        // Ana is named on the project and on nothing else. Her route in is
+        // `extra_perms` on this one row.
+        let ana_slug = slug_of(&db, ana.as_str()).await;
+        sqlx::query("UPDATE projects SET extra_perms = $2::jsonb WHERE id = $1")
+            .bind(id.as_str())
+            .bind(format!(r#"{{"u/{ana_slug}": "viewer"}}"#))
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            projects
+                .one(me.as_str(), id.as_str())
+                .await
+                .unwrap()
+                .unwrap()
+                .workspaces,
+            3,
+            "the owner sees all three",
+        );
+
+        let hers = projects.one(ana.as_str(), id.as_str()).await.unwrap();
+        assert!(hers.is_some(), "she can see the project itself");
+        assert_eq!(
+            hers.unwrap().workspaces,
+            0,
+            "and is told nothing about what is in it",
+        );
+        // The same count, from the list rather than the single read.
+        let listed = projects.visible(ana.as_str()).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].workspaces, 0);
+    }
+
     /// D6 — deleting a project releases its workspaces rather than deleting
     /// them, and the database is what does it.
     #[tokio::test]
     async fn deleting_a_project_releases_its_workspaces_and_destroys_none() {
         let (db, projects, _accounts, org, me, my_slug) = set_up().await;
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
 
@@ -900,13 +1190,23 @@ mod tests {
     async fn deleting_a_project_frees_its_name_for_use_again() {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
         assert!(projects.delete(me.as_str(), id.as_str()).await.unwrap());
 
         let again = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
         let made = projects
@@ -925,7 +1225,7 @@ mod tests {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
 
         let empty = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("   "))
+            .create(org.as_str(), me.as_str(), &own(&my_slug), &asked_for("   "))
             .await
             .unwrap_err();
         assert_eq!(
@@ -937,10 +1237,11 @@ mod tests {
             .create(
                 org.as_str(),
                 me.as_str(),
-                &my_slug,
+                &own(&my_slug),
                 &NewProject {
                     name: "Acme".into(),
                     description: Some("x".repeat(DESCRIPTION_LIMIT + 1)),
+                    directory_id: None,
                 },
             )
             .await
@@ -957,7 +1258,12 @@ mod tests {
     async fn keeping_the_name_and_changing_the_description_is_not_a_collision() {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
 
@@ -980,11 +1286,21 @@ mod tests {
     async fn renaming_onto_a_taken_name_is_refused_with_the_scoped_sentence() {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
         projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
         let other = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Q4 Launch"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Q4 Launch"),
+            )
             .await
             .unwrap();
 
@@ -1055,7 +1371,12 @@ mod tests {
         assert_eq!(none, None, "it starts in no project");
 
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
         assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
@@ -1084,7 +1405,12 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
 
@@ -1150,7 +1476,12 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
         sqlx::query(
@@ -1185,7 +1516,12 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
         assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
@@ -1205,7 +1541,12 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
         assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
@@ -1233,7 +1574,12 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
         assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
@@ -1285,7 +1631,12 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
         assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
@@ -1309,6 +1660,574 @@ mod tests {
         );
     }
 
+    // ── filing a project ────────────────────────────────────────────────
+
+    /// A directory, and a grant on it for somebody.
+    async fn a_directory(db: &Db, org: &OrgId, id: &str, name: &str, slug: &str) {
+        sqlx::query("INSERT INTO directories (id, org_id, name, slug) VALUES ($1, $2, $3, $4)")
+            .bind(id)
+            .bind(org.as_str())
+            .bind(name)
+            .bind(slug)
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+
+    async fn granted(db: &Db, directory: &str, person: &str, level: &str) {
+        sqlx::query(
+            "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+             VALUES ($1, 'person', $2, $3)",
+        )
+        .bind(directory)
+        .bind(person)
+        .bind(level)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    /// What a thing is called in its path. A workspace's leaf carries a
+    /// discriminator, so it is read rather than guessed.
+    fn leaf_of(path: &str) -> String {
+        path.rsplit('.').next().unwrap_or_default().to_string()
+    }
+
+    fn moving(db: &Db) -> (crate::access::Access, crate::vault::Vault) {
+        (
+            crate::access::Access::new(db.pool().clone()),
+            crate::vault::Vault::new(db.pool().clone(), crate::vault::crypto::RootKey::generate()),
+        )
+    }
+
+    /// **What this ticket is for.** Filing a project into a directory files
+    /// its workspaces there too, so the directory grants them by their own
+    /// paths — and nothing reaches a workspace through its project.
+    #[tokio::test]
+    async fn filing_a_project_takes_its_workspaces_to_the_same_root() {
+        let (db, projects, accounts, org, me, my_slug) = set_up().await;
+        let (access, vault) = moving(&db);
+        let root = format!("u.{my_slug}");
+        let ana = person(&accounts, &org, "ana").await;
+
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        let mut held = Vec::new();
+        for name in ["ledger rounding", "invoice retries", "tax tables"] {
+            let w = a_workspace(&db, &org, me.as_str(), &root, name).await;
+            assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
+            held.push(w);
+        }
+        // One of mine that is *not* in the project. It must stay where it is:
+        // the project is what moves things, and it is not moving this.
+        let loose = a_workspace(&db, &org, me.as_str(), &root, "spare").await;
+
+        a_directory(&db, &org, "d_b", "Backend", "backend").await;
+        granted(&db, "d_b", ana.as_str(), "viewer").await;
+        // **Filing hands it over**, so reading it back afterwards is reading
+        // it as somebody Backend grants. Administering the organisation
+        // deliberately grants nothing inside a directory.
+        granted(&db, "d_b", me.as_str(), "admin").await;
+
+        // What each workspace is called in its path. A leaf carries a
+        // discriminator — two agents on one branch is the ordinary case — so
+        // it is read rather than assumed, and the claim is that it does not
+        // change.
+        let leaves: Vec<String> = {
+            let mut out = Vec::new();
+            for w in &held {
+                out.push(leaf_of(&placed(&db, w).await.0));
+            }
+            out
+        };
+
+        let before = projects
+            .one(me.as_str(), id.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        let to = ft_core::ResourcePath::from_stored(before.path.replace('/', "."))
+            .moved_to(ft_core::path::DIRECTORY, "backend");
+        access
+            .transfer(
+                &vault,
+                crate::access::FiledKind::Project,
+                id.as_str(),
+                &to,
+                "kevin",
+            )
+            .await
+            .unwrap();
+
+        // The project moved, keeping its leaf.
+        assert_eq!(
+            projects
+                .one(me.as_str(), id.as_str())
+                .await
+                .unwrap()
+                .unwrap()
+                .path,
+            "d/backend/acme",
+        );
+
+        // Every workspace in it moved with it, kept its name, and is still in
+        // the project. D3 holds on the other side because both ended up at
+        // the same root.
+        for (w, leaf) in held.iter().zip(&leaves) {
+            let (path, in_project) = placed(&db, w).await;
+            assert_eq!(path, format!("d.backend.{leaf}"));
+            assert_eq!(in_project.as_deref(), Some(id.as_str()), "still in it");
+        }
+
+        // And the one that was not in it did not move.
+        assert!(
+            placed(&db, &loose).await.0.starts_with(&format!("{root}.")),
+            "the project moves what is in it and nothing else",
+        );
+
+        // **The acceptance criterion.** Ana holds viewer on Backend and
+        // nothing else. She sees the project and all three workspaces, at
+        // viewer — through their paths, which is the only route there is.
+        let hers = projects
+            .one(ana.as_str(), id.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(hers.workspaces, 3);
+        assert!(!hers.may_write, "viewer, not editor");
+    }
+
+    /// Taking it back out brings them home with it.
+    #[tokio::test]
+    async fn taking_a_project_back_brings_its_workspaces_back() {
+        let (db, projects, _accounts, org, me, my_slug) = set_up().await;
+        let (access, vault) = moving(&db);
+        let root = format!("u.{my_slug}");
+
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
+        assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
+        a_directory(&db, &org, "d_b", "Backend", "backend").await;
+        let was = placed(&db, &w).await.0;
+        let leaf = leaf_of(&was);
+
+        let there = ft_core::ResourcePath::in_directory("backend", "acme");
+        access
+            .transfer(
+                &vault,
+                crate::access::FiledKind::Project,
+                id.as_str(),
+                &there,
+                "kevin",
+            )
+            .await
+            .unwrap();
+        assert_eq!(placed(&db, &w).await.0, format!("d.backend.{leaf}"));
+
+        let home = ft_core::ResourcePath::personal(&my_slug, "acme");
+        access
+            .transfer(
+                &vault,
+                crate::access::FiledKind::Project,
+                id.as_str(),
+                &home,
+                "kevin",
+            )
+            .await
+            .unwrap();
+
+        let (path, in_project) = placed(&db, &w).await;
+        assert_eq!(path, was, "home, byte-identical to where it started");
+        assert_eq!(in_project.as_deref(), Some(id.as_str()));
+        let _ = root;
+    }
+
+    /// **Half-moved is the state that must be impossible.** A workspace that
+    /// cannot land refuses the whole move, and nothing — not the project, not
+    /// the other workspaces — has gone anywhere.
+    #[tokio::test]
+    async fn a_workspace_that_cannot_land_refuses_the_whole_move() {
+        let (db, projects, accounts, org, me, my_slug) = set_up().await;
+        let (access, vault) = moving(&db);
+        let root = format!("u.{my_slug}");
+        let ana = person(&accounts, &org, "ana").await;
+        let ana_slug = slug_of(&db, ana.as_str()).await;
+
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        let mine = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
+        let other = a_workspace(&db, &org, me.as_str(), &root, "tax tables").await;
+        for w in [&mine, &other] {
+            assert!(projects.assign(me.as_str(), w, id.as_str()).await.unwrap());
+        }
+
+        a_directory(&db, &org, "d_b", "Backend", "backend").await;
+        // Ana's workspace, already filed in Backend under the very label mine
+        // would land on. Two names, one label — which is why the refusal
+        // carries both.
+        let leaf = leaf_of(&placed(&db, &mine).await.0);
+        let hers = a_workspace(&db, &org, ana.as_str(), &format!("u.{ana_slug}"), "x").await;
+        sqlx::query(
+            "UPDATE workspaces SET path = ('d.backend.' || $2)::ltree, \
+                    name = 'Ledger Rounding!' WHERE id = $1",
+        )
+        .bind(&hers)
+        .bind(&leaf)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let to = ft_core::ResourcePath::in_directory("backend", "acme");
+        let refused = access
+            .transfer(
+                &vault,
+                crate::access::FiledKind::Project,
+                id.as_str(),
+                &to,
+                "kevin",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            format!("{refused}"),
+            "There is already a workspace called Ledger Rounding! where this would go, so the \
+             project stays where it is. Take ledger rounding out of the project and file the \
+             project again.",
+            "the one already there by its name, and the one to act on by its",
+        );
+
+        // Nothing moved. Not the project, not the workspace that would have
+        // been fine, not the one in the way.
+        assert_eq!(
+            projects
+                .one(me.as_str(), id.as_str())
+                .await
+                .unwrap()
+                .unwrap()
+                .path,
+            format!("u/{my_slug}/acme"),
+        );
+        assert_eq!(placed(&db, &mine).await.0, format!("{root}.{leaf}"));
+        assert!(placed(&db, &other).await.0.starts_with(&format!("{root}.")));
+        assert_eq!(placed(&db, &hers).await.0, format!("d.backend.{leaf}"));
+    }
+
+    /// Names are unique per permission root, and the destination is a root.
+    /// The refusal is the prototype's own directory sentence, which was
+    /// unreachable until a project could be filed in one.
+    #[tokio::test]
+    async fn filing_into_a_root_that_has_the_name_already_is_refused_by_name() {
+        let (db, projects, _accounts, org, me, my_slug) = set_up().await;
+        let (access, vault) = moving(&db);
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        a_directory(&db, &org, "d_b", "Backend", "backend").await;
+        sqlx::query(
+            "INSERT INTO projects (id, org_id, name, path) \
+             VALUES ('p_there', $1, 'ACME', 'd.backend.acme_other'::ltree)",
+        )
+        .bind(org.as_str())
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let to = ft_core::ResourcePath::in_directory("backend", "acme");
+        let refused = access
+            .transfer(
+                &vault,
+                crate::access::FiledKind::Project,
+                id.as_str(),
+                &to,
+                "kevin",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            format!("{refused}"),
+            "Backend already has a project called Acme.",
+        );
+        assert_eq!(
+            projects
+                .one(me.as_str(), id.as_str())
+                .await
+                .unwrap()
+                .unwrap()
+                .path,
+            format!("u/{my_slug}/acme"),
+        );
+    }
+
+    /// Filing it where it already is is not a collision with itself.
+    #[tokio::test]
+    async fn filing_a_project_into_the_root_it_is_already_in_is_not_a_collision() {
+        let (db, projects, _accounts, org, me, my_slug) = set_up().await;
+        let (access, vault) = moving(&db);
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        let to = ft_core::ResourcePath::personal(&my_slug, "acme");
+        access
+            .transfer(
+                &vault,
+                crate::access::FiledKind::Project,
+                id.as_str(),
+                &to,
+                "kevin",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            projects
+                .one(me.as_str(), id.as_str())
+                .await
+                .unwrap()
+                .unwrap()
+                .path,
+            format!("u/{my_slug}/acme"),
+        );
+    }
+
+    /// §5 of the ADR: directory slugs are reusable **only** because a
+    /// directory cannot be deleted while anything is filed in it. A project
+    /// is something filed in it.
+    #[tokio::test]
+    async fn a_directory_holding_a_project_cannot_be_deleted() {
+        let (db, projects, _accounts, org, me, my_slug) = set_up().await;
+        let (access, vault) = moving(&db);
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        a_directory(&db, &org, "d_b", "Backend", "backend").await;
+        let to = ft_core::ResourcePath::in_directory("backend", "acme");
+        access
+            .transfer(
+                &vault,
+                crate::access::FiledKind::Project,
+                id.as_str(),
+                &to,
+                "kevin",
+            )
+            .await
+            .unwrap();
+
+        let refused = access.delete_directory("d_b").await.unwrap_err();
+        assert_eq!(
+            format!("{refused}"),
+            "Backend still holds 1 project. Move them somewhere else first.",
+        );
+
+        // Taken back out, it can go.
+        access
+            .transfer(
+                &vault,
+                crate::access::FiledKind::Project,
+                id.as_str(),
+                &ft_core::ResourcePath::personal(&my_slug, "acme"),
+                "kevin",
+            )
+            .await
+            .unwrap();
+        access.delete_directory("d_b").await.unwrap();
+        let _ = me;
+    }
+
+    /// **The stranded workspace, created a moment after the move that exists
+    /// to prevent it.**
+    ///
+    /// `transfer` moves a project and everything in it in one transaction. A
+    /// join arriving while that transaction is open used to read the
+    /// project's *old* path — `READ COMMITTED` shows the committed value —
+    /// pass D3 against a root the project was one statement from leaving, and
+    /// write a workspace into a project that had already gone. Exactly the
+    /// state the transaction is for, one step later.
+    ///
+    /// `assign` now takes the project's row lock, so it waits and then reads
+    /// the path the transfer committed. D3 decides against the truth and
+    /// refuses.
+    #[tokio::test]
+    async fn a_workspace_cannot_join_a_project_while_it_is_being_filed_away() {
+        let (db, projects, _accounts, org, me, my_slug) = set_up().await;
+        let (access, vault) = moving(&db);
+        let root = format!("u.{my_slug}");
+        let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
+        let was = placed(&db, &w).await.0;
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        a_directory(&db, &org, "d_b", "Backend", "backend").await;
+        // Granted, so that what comes back is the D3 refusal rather than
+        // "no such project" — a project filed somewhere you hold nothing is
+        // absent, which is a true answer and a different one.
+        granted(&db, "d_b", me.as_str(), "admin").await;
+
+        // The transfer, begun and held open: the project row is locked and
+        // its new path is written but not yet visible to anybody else.
+        let mut tx = db.pool().begin().await.unwrap();
+        access
+            .transfer_in(
+                &mut tx,
+                &vault,
+                crate::access::FiledKind::Project,
+                id.as_str(),
+                &ft_core::ResourcePath::in_directory("backend", "acme"),
+                "kevin",
+            )
+            .await
+            .unwrap();
+
+        // The join, arriving in the middle of it.
+        let joining = tokio::spawn({
+            let projects = projects.clone();
+            let (me, w, id) = (me.as_str().to_string(), w.clone(), id.as_str().to_string());
+            async move { projects.assign(&me, &w, &id).await }
+        });
+
+        // **Waited for rather than slept past, so this cannot pass
+        // vacuously.** Holding the lock is the whole claim, and the first
+        // version of this test committed immediately — the join then ran
+        // entirely after the transfer and the final statement's own D3
+        // predicate caught it, which it would have done with no lock at all.
+        //
+        // So: give the join every chance to get in first. Without the lock it
+        // finishes here, in well under a second, having written the thing
+        // this test says is impossible. With it, it is still waiting when the
+        // wait runs out, which is the only reason this takes five seconds.
+        for _ in 0..50 {
+            if joining.is_finished() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+
+        tx.commit().await.unwrap();
+
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(20), joining)
+            .await
+            .expect("the join should wait for the transfer, not hang on it")
+            .unwrap();
+
+        // Refused, in words, against where the project actually is now.
+        let said = answer.unwrap_err();
+        let said = said.downcast_ref::<Refused>().unwrap().0.as_str();
+        assert!(said.starts_with("Acme is in d/backend"), "{said}");
+
+        // And nothing was written: the workspace is where it was, in no
+        // project, rather than in one that has gone somewhere it cannot
+        // follow.
+        let (now, in_project) = placed(&db, &w).await;
+        assert_eq!(now, was);
+        assert_eq!(in_project, None);
+    }
+
+    /// A project can be born in a directory. Three labels either way, so the
+    /// permission root is `d.backend` and the project has created none of its
+    /// own.
+    #[tokio::test]
+    async fn a_project_can_be_made_in_a_directory_and_the_name_is_that_roots() {
+        let (db, projects, accounts, org, me, my_slug) = set_up().await;
+        let ana = person(&accounts, &org, "ana").await;
+        a_directory(&db, &org, "d_b", "Backend", "backend").await;
+        granted(&db, "d_b", me.as_str(), "writer").await;
+        granted(&db, "d_b", ana.as_str(), "viewer").await;
+
+        let there = Root::Directory {
+            slug: "backend".into(),
+            name: "Backend".into(),
+        };
+        let id = projects
+            .create(org.as_str(), me.as_str(), &there, &asked_for("Q4 Launch"))
+            .await
+            .unwrap();
+        let made = projects
+            .one(me.as_str(), id.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(made.path, "d/backend/q4_launch");
+        assert_eq!(root_of(&made.path), "d.backend");
+
+        // Everybody Backend grants can see it, and nobody else.
+        assert!(projects
+            .one(ana.as_str(), id.as_str())
+            .await
+            .unwrap()
+            .is_some());
+        let bo = person(&accounts, &org, "bo").await;
+        assert!(projects
+            .one(bo.as_str(), id.as_str())
+            .await
+            .unwrap()
+            .is_none());
+
+        // The name is taken in *that* root and free in mine, and the refusal
+        // says whose. This is the prototype's directory sentence, reachable
+        // for the first time.
+        let again = projects
+            .create(org.as_str(), me.as_str(), &there, &asked_for("q4 launch"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            again.downcast_ref::<Refused>().map(|r| r.0.as_str()),
+            Some("Backend already has a project called q4 launch."),
+        );
+        projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Q4 Launch"),
+            )
+            .await
+            .unwrap();
+    }
+
     /// A read is not a write. Somebody who may only watch a workspace cannot
     /// decide what it belongs with.
     #[tokio::test]
@@ -1327,12 +2246,22 @@ mod tests {
             .await
             .unwrap();
         let mine = projects
-            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
             .await
             .unwrap();
         // Ana's own project, which she may write.
         let hers = projects
-            .create(org.as_str(), ana.as_str(), &ana_slug, &asked_for("Hers"))
+            .create(
+                org.as_str(),
+                ana.as_str(),
+                &own(&ana_slug),
+                &asked_for("Hers"),
+            )
             .await
             .unwrap();
 

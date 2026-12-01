@@ -174,7 +174,20 @@ function One({
   const rename = useRenameDirectory();
   const bin = useDeleteDirectory();
 
-  const holds = directory.workspaces + directory.hosts + directory.agentAccounts + directory.secrets;
+  /* **`projects` is in the sum because the server counts it.** A directory
+     cannot be deleted while anything is filed in it, and a project is
+     something filed in it — so a row saying `empty` over a Remove that then
+     gets refused is the broken-button failure §8 of
+     `docs/paths-and-ownership.md` names.
+
+     `skills` is missing from this and was before: same shape, same
+     consequence, and not this change's to fix. */
+  const holds =
+    directory.workspaces +
+    directory.hosts +
+    directory.agentAccounts +
+    directory.secrets +
+    directory.projects;
   const refresh = () =>
     Promise.all([
       cache.invalidateQueries({ queryKey: getListGrantsQueryKey(directory.id) }),
