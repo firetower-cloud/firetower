@@ -156,7 +156,10 @@ export function ProjectPanel({
                   on={!chosen}
                   onPick={() => onPick(null)}
                   icon={<Icon of={CircleDashed} size={16} />}
-                  title={COPY.chip.unset}
+                  /* **The option's own words, not the chip's.** The chip
+                     above names the field; this is one choice among the
+                     projects below it and has to say what picking it does. */
+                  title={COPY.chip.none}
                   /* Named outright rather than off `as`: the shelf is the one
                      place this row is drawn, and `project-picker-none` is
                      already the picker's empty line. */

@@ -61,15 +61,26 @@ export const COPY = {
   },
 
   /**
-   * The composer's project control.
+   * The composer's project control, and the one row in its panel that is
+   * about having no project at all.
    *
-   * **A relation, never a value.** `In Acme` cannot be parsed as a location,
-   * which is the whole point: the location chip beside it elsewhere says a
-   * bare value in mono and never contains a preposition, so the two cannot be
-   * read as the same control.
+   * **Never a bare value.** Set, the chip says a relation — `In Acme` cannot
+   * be parsed as a location. Unset, it says its own name. The location chip
+   * beside it elsewhere says a bare value in mono — `yours`, `d/backend` —
+   * and never contains a preposition, so neither state can be read as the
+   * same control.
+   *
+   * **`none` is its own key and reads differently on purpose.** The chip is a
+   * control and names the field; `none` is one option in a list of them and
+   * has to say what choosing it does, which `Project` in a column of project
+   * names would not. §07 specifies `home-project-chip · unset` and
+   * `home-project-none` separately, and they used to share a key — so the
+   * chip's label took the option with it the moment it changed. That is the
+   * `rail-ungrouped-seam` mistake, one control along.
    */
   chip: {
     unset: "Project",
+    none: "Not in a project",
     set: (name: string) => `In ${name}`,
     title: "Which project this workspace belongs with",
   },

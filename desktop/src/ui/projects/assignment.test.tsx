@@ -73,7 +73,8 @@ describe("the project selector", () => {
 
   it("offers being in none at all, and says it in words", () => {
     const html = panel([project()]);
-    expect(html).toContain(COPY.chip.unset);
+    expect(html).toContain('data-testid="home-project-none"');
+    expect(html).toContain(COPY.chip.none);
     expect(html).toContain('data-testid="home-project-p_acme"');
   });
 
@@ -124,8 +125,10 @@ describe("the same panel, from a workspace's own menu", () => {
    * workspace being started has to be able to go nowhere.
    */
   it("leaves taking it out to the menu that opened it", () => {
-    expect(panel([project()], null, "project-picker")).not.toContain(COPY.chip.unset);
-    expect(panel([project()])).toContain(COPY.chip.unset);
+    expect(panel([project()], null, "project-picker")).not.toContain(
+      'data-testid="home-project-none"',
+    );
+    expect(panel([project()])).toContain('data-testid="home-project-none"');
   });
 });
 
@@ -292,6 +295,7 @@ describe("what happens when the server refuses the move", () => {
 describe("the words, as the prototype wrote them", () => {
   it("matches the string table", () => {
     expect(COPY.chip.unset).toBe("Project");
+    expect(COPY.chip.none).toBe("Not in a project");
     expect(COPY.chip.set("Acme")).toBe("In Acme");
     expect(COPY.chip.title).toBe("Which project this workspace belongs with");
 
@@ -337,5 +341,17 @@ describe("the words, as the prototype wrote them", () => {
     expect(COPY.chip.set("Acme")).not.toBe("Acme");
     expect(COPY.chip.unset).toBe("Project");
     expect(COPY.chip.unset).not.toMatch(/[/]/);
+  });
+
+  /**
+   * **And the option in its panel is a second string, not the same one.**
+   * The chip names the field; the row names what picking it does, in a column
+   * where `Project` would be one word among project names. They shared a key
+   * until the chip's label changed, which took the row with it — the
+   * `rail-ungrouped-seam` mistake, one control along.
+   */
+  it("does not let the panel's option follow the chip's label", () => {
+    expect(COPY.chip.none).not.toBe(COPY.chip.unset);
+    expect(panel([project()])).toContain(`>${COPY.chip.none}<`);
   });
 });
