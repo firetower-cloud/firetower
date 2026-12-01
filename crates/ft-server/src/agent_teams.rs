@@ -27,7 +27,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use utoipa::ToSchema;
 
 use crate::access::{filed_where, Level};
@@ -254,11 +254,11 @@ const FIELDS: &str = "t.id, t.path::text AS path, t.name, t.created_at, t.update
 
 #[derive(Clone)]
 pub struct AgentTeams {
-    pool: PgPool,
+    pool: crate::db::Pool,
 }
 
 impl AgentTeams {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: crate::db::Pool) -> Self {
         Self { pool }
     }
 

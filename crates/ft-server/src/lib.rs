@@ -286,6 +286,11 @@ pub async fn run(config: Config) -> Result<()> {
     // progress when this process was last replaced — which, for the run that
     // recreates the control plane, is the ordinary way it ends.
     tokio::spawn(updates::status::watch(state.clone()));
+    // How full the pool is, every half minute. Quiet at `debug` until it is
+    // actually full, and then a warning with the counts — see `db::pool` for
+    // the field names, which are what these become when there is somewhere to
+    // send metrics.
+    tokio::spawn(db::pool::watch(state.db.pool().clone()));
     // What finished workspaces were holding. Also the first thing that clears
     // whatever built up before there was anything to clear it.
     tokio::spawn(reclaim::watch(state.clone()));

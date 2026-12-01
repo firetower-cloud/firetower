@@ -20,7 +20,7 @@ use chrono::{DateTime, Utc};
 use ft_core::{SkillId, SkillVersionId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use std::collections::BTreeMap;
 use utoipa::ToSchema;
 
@@ -2096,7 +2096,7 @@ pub fn slug_of(name: &str) -> String {
 /// Skills over the control plane's pool.
 #[derive(Clone)]
 pub struct Skills {
-    pool: PgPool,
+    pool: crate::db::Pool,
 }
 
 /// Columns every list of skills reads.
@@ -2125,7 +2125,7 @@ const FROM: &str = "FROM skills k \
      LEFT JOIN principals u ON u.id = k.created_by";
 
 impl Skills {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: crate::db::Pool) -> Self {
         Self { pool }
     }
 
@@ -2614,7 +2614,7 @@ impl Skills {
         .await
         .context("writing a bundle")?;
 
-        write_version(&mut tx, id.as_str(), person, new, 1, hold).await?;
+        write_version(tx.tx(), id.as_str(), person, new, 1, hold).await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -2669,7 +2669,7 @@ impl Skills {
                 .fetch_one(&mut *tx)
                 .await?;
         let version = last.unwrap_or(0) + 1;
-        write_version(&mut tx, id, person, new, version, hold).await?;
+        write_version(tx.tx(), id, person, new, version, hold).await?;
         if !hold {
             // The two editable fields follow the version that introduced them.
             sqlx::query(
@@ -2862,8 +2862,8 @@ impl Skills {
             .await
             .context("writing a built-in bundle")?;
             // No `created_by`: nobody made this, Firetower ships it.
-            write_version(&mut tx, id.as_str(), "", &new, 1, false).await?;
-            write_connector(&mut tx, id.as_str(), one).await?;
+            write_version(tx.tx(), id.as_str(), "", &new, 1, false).await?;
+            write_connector(tx.tx(), id.as_str(), one).await?;
             tx.commit().await?;
             return Ok(true);
         };
@@ -2874,7 +2874,7 @@ impl Skills {
             .bind(kind)
             .execute(&mut *tx)
             .await?;
-        write_connector(&mut tx, &id, one).await?;
+        write_connector(tx.tx(), &id, one).await?;
         tx.commit().await?;
 
         // Content-addressed, so an unchanged bundle writes nothing at all.
@@ -3512,7 +3512,7 @@ impl Skills {
     /// Narrow on purpose: `connector_clients` and `connector_pending` hang off
     /// a skill row and nothing else reads them, so they live beside the API
     /// that owns them rather than growing a store of their own.
-    pub fn pool(&self) -> &PgPool {
+    pub fn pool(&self) -> &crate::db::Pool {
         &self.pool
     }
 

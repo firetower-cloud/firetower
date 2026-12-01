@@ -12,7 +12,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use utoipa::ToSchema;
 
 /// One thing in the library.
@@ -91,7 +91,7 @@ fn said(front: &serde_json::Value, key: &str) -> String {
 }
 
 /// Everything this person can reach, as components.
-pub async fn items(pool: &PgPool, person: &str, person_slug: &str) -> Result<Vec<Item>> {
+pub async fn items(pool: &crate::db::Pool, person: &str, person_slug: &str) -> Result<Vec<Item>> {
     // Bundles first, with the facts that belong to the bundle rather than to
     // anything inside it.
     let bundles = sqlx::query(&format!(
@@ -334,7 +334,7 @@ pub async fn items(pool: &PgPool, person: &str, person_slug: &str) -> Result<Vec
 }
 
 /// Turn one component on or off for this person.
-pub async fn switch(pool: &PgPool, person: &str, item: &str, on: bool) -> Result<()> {
+pub async fn switch(pool: &crate::db::Pool, person: &str, item: &str, on: bool) -> Result<()> {
     let (skill_id, path) = item.split_once(':').context("that is not a library item")?;
 
     // Refused rather than drawn and ignored. The screen does not offer a
@@ -388,7 +388,11 @@ pub async fn switch(pool: &PgPool, person: &str, item: &str, on: bool) -> Result
 }
 
 /// The components of one bundle that this person has switched off.
-pub async fn muted_paths(pool: &PgPool, person: &str, skill_id: &str) -> Result<Vec<String>> {
+pub async fn muted_paths(
+    pool: &crate::db::Pool,
+    person: &str,
+    skill_id: &str,
+) -> Result<Vec<String>> {
     Ok(
         sqlx::query("SELECT path FROM component_off WHERE person_id = $1 AND skill_id = $2")
             .bind(person)

@@ -581,7 +581,7 @@ pub fn connector_of(files: &[(String, Vec<u8>)]) -> Option<Declared> {
 
 use chrono::{DateTime, Utc};
 use ft_core::MarketId;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 
 /// The repository Firetower publishes, added to every organisation.
 ///
@@ -716,7 +716,7 @@ pub fn title_of(slug: &str) -> String {
 
 /// Add a source, or return the one already there.
 pub async fn add(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     person: Option<&str>,
     url: &str,
@@ -750,7 +750,7 @@ pub async fn add(
 }
 
 /// Ours, in every organisation that does not have it yet.
-pub async fn ensure_default(pool: &PgPool) -> Result<usize> {
+pub async fn ensure_default(pool: &crate::db::Pool) -> Result<usize> {
     let orgs: Vec<String> = sqlx::query_scalar("SELECT id FROM organizations")
         .fetch_all(pool)
         .await
@@ -776,7 +776,7 @@ pub async fn ensure_default(pool: &PgPool) -> Result<usize> {
 /// **One transaction, and installs are not in it.** The entries table is
 /// rewritten wholesale — an upstream that dropped a plugin drops a row here
 /// and nothing else. Whatever anybody installed keeps its own copy.
-pub async fn save(pool: &PgPool, id: &str, got: &Fetched) -> Result<()> {
+pub async fn save(pool: &crate::db::Pool, id: &str, got: &Fetched) -> Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM marketplace_entries WHERE marketplace_id = $1")
         .bind(id)
@@ -861,7 +861,7 @@ pub async fn save(pool: &PgPool, id: &str, got: &Fetched) -> Result<()> {
 }
 
 /// Record why a fetch failed, without losing the catalogue it replaced.
-pub async fn failed(pool: &PgPool, id: &str, why: &str) -> Result<()> {
+pub async fn failed(pool: &crate::db::Pool, id: &str, why: &str) -> Result<()> {
     sqlx::query("UPDATE marketplaces SET error = $2, fetched_at = now() WHERE id = $1")
         .bind(id)
         .bind(why)
@@ -870,7 +870,7 @@ pub async fn failed(pool: &PgPool, id: &str, why: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn list(pool: &PgPool, org: &str) -> Result<Vec<Market>> {
+pub async fn list(pool: &crate::db::Pool, org: &str) -> Result<Vec<Market>> {
     let rows = sqlx::query(
         "SELECT m.id, m.url, m.name, m.git_ref, m.commit, m.fetched_at, m.error, m.builtin, \
            (SELECT count(*) FROM marketplace_entries e WHERE e.marketplace_id = m.id) AS entries \
@@ -897,7 +897,7 @@ pub async fn list(pool: &PgPool, org: &str) -> Result<Vec<Market>> {
 }
 
 pub async fn one(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     id: &str,
 ) -> Result<Option<(String, String, Option<String>)>> {
@@ -910,7 +910,7 @@ pub async fn one(
     Ok(row.map(|r| (r.get("url"), r.get("git_ref"), r.get("commit"))))
 }
 
-pub async fn remove(pool: &PgPool, org: &str, id: &str) -> Result<bool> {
+pub async fn remove(pool: &crate::db::Pool, org: &str, id: &str) -> Result<bool> {
     let done = sqlx::query("DELETE FROM marketplaces WHERE id = $1 AND org_id = $2")
         .bind(id)
         .bind(org)
@@ -923,7 +923,7 @@ pub async fn remove(pool: &PgPool, org: &str, id: &str) -> Result<bool> {
 ///
 /// The count travels with the rows, from the same statement, so the two cannot
 /// disagree about a catalogue that changed between two queries.
-pub async fn entries(pool: &PgPool, org: &str, ask: &Asked<'_>) -> Result<Shelf> {
+pub async fn entries(pool: &crate::db::Pool, org: &str, ask: &Asked<'_>) -> Result<Shelf> {
     let term = ask
         .q
         .map(str::trim)
@@ -1026,7 +1026,7 @@ pub async fn entries(pool: &PgPool, org: &str, ask: &Asked<'_>) -> Result<Shelf>
 
 /// One entry's address, for an install.
 pub async fn address_of(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     market: &str,
     slug: &str,
@@ -1060,7 +1060,7 @@ pub async fn address_of(
 /// Remember where an installed version came from, so a row can say there is
 /// a newer one and an update can be refused.
 pub async fn pin(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     version_id: &str,
     market: &str,
     slug: &str,

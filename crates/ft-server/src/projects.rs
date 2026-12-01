@@ -34,7 +34,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use utoipa::ToSchema;
 
 use crate::access::{filed_where, Level};
@@ -159,11 +159,11 @@ const COLUMNS: &str = "p.id, p.path::text AS path, p.name, p.description, \
 
 #[derive(Clone)]
 pub struct Projects {
-    pool: PgPool,
+    pool: crate::db::Pool,
 }
 
 impl Projects {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: crate::db::Pool) -> Self {
         Self { pool }
     }
 
