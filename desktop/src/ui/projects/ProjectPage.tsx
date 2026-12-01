@@ -27,12 +27,13 @@ import {
   useListProjects,
   useOneProject,
 } from "~/api/generated/projects/projects";
-import { getListSessionsQueryKey, setProject } from "~/api/generated/sessions/sessions";
+import { getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
 import { useMe } from "~/api/generated/auth/auth";
 import type { Project } from "~/api/generated/model";
 import { group, placeBeat, type Workspace } from "~/api/workspaces";
 import { elapsed, minutesSince } from "~/api/view";
 import { useSessions, trouble, why } from "~/data";
+import { assign } from "~/ui/projects/assign";
 import { permissionRoot } from "~/ui/projects/scope";
 import { where } from "~/filing";
 import { navigate } from "~/shims/next-navigation";
@@ -72,17 +73,10 @@ export function ProjectPage({ id }: { id: string }) {
       cache.invalidateQueries({ queryKey: getListSessionsQueryKey() }),
     ]);
 
-  /* One call for both directions. A workspace is in zero or one project, so
-     "out" is a value the field can have rather than a second verb. */
-  const file = async (place: Workspace, into: string | null) => {
-    setTrouble(null);
-    try {
-      await setProject(place.runs[0].id, { projectId: into });
-      await refresh();
-    } catch (e) {
-      setTrouble(why(e));
-    }
-  };
+  /* One call for both directions, and the same one the rail files through —
+     including what it does when the server refuses. See `./assign`. */
+  const file = (place: Workspace, into: string | null) =>
+    assign(place.runs[0].id, into, setTrouble, refresh);
 
   const bin = async (it: Project) => {
     const ok = await confirm({

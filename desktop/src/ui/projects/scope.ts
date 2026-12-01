@@ -47,6 +47,30 @@ export function duplicateIn(
 }
 
 /**
+ * Which projects this workspace may actually join.
+ *
+ * **D3, asked rather than guessed.** A workspace may only join a project
+ * filed under its own permission root, and `assign` in
+ * `crates/ft-server/src/projects.rs` is what refuses the rest. The client asks
+ * the same question *before* drawing the control, because one that is offered
+ * and refused reads as a broken button rather than as a rule — which is the
+ * failure `~/filing`'s `mayMove` exists because of, and §8 of
+ * `docs/paths-and-ownership.md` is a list of.
+ *
+ * In v1 every project is personal (C2), so a workspace filed in a directory
+ * gets an empty list and the picker says so in its own words. That is the
+ * limitation declared rather than discovered at the moment somebody presses
+ * the button.
+ *
+ * `AddWorkspaces` on the project's own page scopes the other direction of the
+ * same rule; this is the half a workspace asks.
+ */
+export function joinableBy(projects: Project[], path: string): Project[] {
+  const root = permissionRoot(path);
+  return projects.filter((p) => permissionRoot(p.path) === root);
+}
+
+/**
  * When each project was last worked in, by project id.
  *
  * **A4 is about the workspaces, not the project row.** A project's own

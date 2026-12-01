@@ -8,13 +8,25 @@
  * right way round, where the client asks the rule rather than guessing at the
  * answer afterwards.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProjectPanel } from "~/ui/projects/ProjectChip";
 import { COPY } from "~/ui/projects/copy";
-import { byActivity, latestIn, permissionRoot } from "~/ui/projects/scope";
+import { assign } from "~/ui/projects/assign";
+import { byActivity, joinableBy, latestIn, permissionRoot } from "~/ui/projects/scope";
 import type { Project, Session } from "~/api/generated/model";
+
+/**
+ * The one call `assign` makes, so a refusal can be handed to it. Partial, not
+ * whole: `useSessions` reads `useListSessions` out of the same module and the
+ * panel below is drawn through it.
+ */
+const server = vi.hoisted(() => ({ setProject: vi.fn() }));
+vi.mock("~/api/generated/sessions/sessions", async (orig) => ({
+  ...(await orig<typeof import("~/api/generated/sessions/sessions")>()),
+  setProject: server.setProject,
+}));
 
 const project = (over: Partial<Project> = {}): Project => ({
   id: "p_acme",
@@ -177,6 +189,80 @@ describe("the scope a workspace may be filed into", () => {
     expect(permissionRoot(String(workspace.path))).not.toBe(
       permissionRoot(project().path),
     );
+  });
+});
+
+/**
+ * The same rule read from the workspace's end, which is the end the rail's
+ * menu asks from.
+ *
+ * **The picker used to be handed every project there is.** A workspace filed
+ * in `d/backend` was offered every `u/<you>/…` project, the server refused the
+ * one that was picked, and the refusal went nowhere — the broken button §8
+ * names, built out of a list nobody had scoped.
+ */
+describe("which projects a workspace may actually join", () => {
+  const mine = project();
+  const anas = project({ id: "p_ana", path: "u/ana/acme" });
+
+  it("offers the ones under its own root and no others", () => {
+    expect(joinableBy([mine, anas], "u/kevin/ledger_rounding").map((p) => p.id)).toEqual([
+      "p_acme",
+    ]);
+  });
+
+  /** C2 — every project is personal in v1, so a directory has none of them. */
+  it("offers a workspace filed in a directory nothing at all", () => {
+    expect(joinableBy([mine, anas], "d/backend/ledger_rounding")).toEqual([]);
+  });
+
+  it("is not fooled by a path with more labels than a root", () => {
+    expect(joinableBy([mine], "u/kevin/deep/er/still").map((p) => p.id)).toEqual(["p_acme"]);
+  });
+
+  /**
+   * And the panel says so rather than drawing an empty list: the heading names
+   * the scope, and `project-picker-none` is the line under it.
+   */
+  it("leaves the picker saying none rather than listing what it cannot take", () => {
+    const html = panel(joinableBy([mine], "d/backend/ledger_rounding"), null, "project-picker");
+    expect(html).toContain('data-testid="project-picker-none"');
+    expect(html).toContain(COPY.picker.none);
+    expect(html).not.toContain('data-testid="project-picker-p_acme"');
+  });
+});
+
+/**
+ * **And the refusal is caught even so.** Filtering means the UI cannot reach
+ * it; a list read a moment ago, or the workspace being moved in another
+ * window, still can. Swallowing it is what made the first one invisible.
+ */
+describe("what happens when the server refuses the move", () => {
+  it("hands the server's own sentence to the screen", async () => {
+    const refusal = new Error(
+      "Acme is in u/kevin and this workspace is in d/backend. A project can only hold workspaces filed in the same place.",
+    );
+    server.setProject.mockRejectedValueOnce(refusal);
+    const said: (string | null)[] = [];
+    const refresh = vi.fn(async () => {});
+
+    await assign("s_1", "p_acme", (t) => said.push(t), refresh);
+
+    expect(said).toEqual([null, refusal.message]);
+    /* Nothing is re-read, because nothing changed. */
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("re-reads and says nothing when it worked", async () => {
+    server.setProject.mockResolvedValueOnce(undefined);
+    const said: (string | null)[] = [];
+    const refresh = vi.fn(async () => {});
+
+    await assign("s_1", null, (t) => said.push(t), refresh);
+
+    expect(server.setProject).toHaveBeenCalledWith("s_1", { projectId: null });
+    expect(said).toEqual([null]);
+    expect(refresh).toHaveBeenCalledOnce();
   });
 });
 

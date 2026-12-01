@@ -56,7 +56,8 @@ import type { Project } from "~/api/generated/model";
 import { Pop } from "~/ui/Pop";
 import { ProjectPanel } from "~/ui/projects/ProjectChip";
 import { COPY } from "~/ui/projects/copy";
-import { byActivity, latestIn } from "~/ui/projects/scope";
+import { assign } from "~/ui/projects/assign";
+import { byActivity, joinableBy, latestIn } from "~/ui/projects/scope";
 import { useListArtifacts } from "~/api/generated/artifacts/artifacts";
 import { useAllRuns, useListSchedules } from "~/api/generated/schedules/schedules";
 import type { Schedule } from "~/api/generated/model";
@@ -75,11 +76,7 @@ import { ContextMenu, useMenu } from "~/ui/ContextMenu";
 import { usePrompt } from "~/ui/Confirm";
 import { useEndWorkspace } from "~/ui/end";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  getListSessionsQueryKey,
-  renameSession,
-  setProject,
-} from "~/api/generated/sessions/sessions";
+import { getListSessionsQueryKey, renameSession } from "~/api/generated/sessions/sessions";
 
 /**
  * Whether the panel is pinned open, and the one control that changes it.
@@ -738,13 +735,20 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
      about. `RowMenu` makes the same argument about `ContextMenu`. */
   const row = useRef<HTMLButtonElement>(null);
   const [picking, setPicking] = useState(false);
+  const [trouble, setTrouble] = useState<string | null>(null);
   const projects = useListProjects().data ?? [];
   const inProject = projects.find((p) => place.runs.some((r) => r.projectId === p.id)) ?? null;
+  /* **Only what the server will take.** A workspace may only join a project
+     under its own permission root, so one filed in a directory is offered
+     none of your personal projects rather than all of them and a 400. The
+     rule is `joinableBy`'s, which the project page's `AddWorkspaces` reads
+     from the other end — one rule, not a second opinion. */
+  const joinable = joinableBy(projects, String(place.runs[0].path));
 
-  const file = async (project: string | null) => {
-    await setProject(place.runs[0].id, { projectId: project });
-    await cache.invalidateQueries({ queryKey: getListSessionsQueryKey() });
-  };
+  const file = (project: string | null) =>
+    assign(place.runs[0].id, project, setTrouble, () =>
+      cache.invalidateQueries({ queryKey: getListSessionsQueryKey() }),
+    );
 
   /* **`mayWrite`, not `maySpeak`.** `Chat.tsx` separates them: `mayWrite` is
      *the place* — may I work in this workspace at all — and `maySpeak` is
@@ -825,7 +829,7 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
       <Pop anchor={row.current} onClose={() => setPicking(false)} width={288}>
         <ProjectPanel
           as="project-picker"
-          projects={projects}
+          projects={joinable}
           chosen={inProject}
           onPick={(p) => {
             setPicking(false);
@@ -866,6 +870,11 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
         {elapsed(minutesSince(place.runs[0].createdAt))}
       </span>
     </button>
+    {/* **What the server said, under the row it was said about.** The project
+        page draws its refusal the same way and in the same words; the rail
+        used to draw nothing at all, which is a menu that closes and a
+        workspace that did not move. */}
+    {trouble && <p className="px-2.5 py-1 text-meta text-brick">{trouble}</p>}
     </>
   );
 }
