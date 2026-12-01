@@ -5277,6 +5277,14 @@ html[data-shell="browser"] .panel-float {
     margin: 0 auto;
     padding: 18px 34px 12px;
   }
+  /* **A project page sits in the middle of its column.** Home earns that
+     with `.air`, which is a measured gap above a greeting; there is no
+     greeting here and a fixed gap would put a one-workspace project high and
+     a six-workspace one off the bottom. Centring the column's own content
+     holds both, and falls back to the top the moment it overflows. */
+  .hcol.pmid {
+    justify-content: center;
+  }
   /* The air above the greeting. A taller window buys white above the
      sentence rather than a taller gap between the sections below it. */
   .air {

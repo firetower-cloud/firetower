@@ -118,7 +118,7 @@ export function ProjectPage({ id }: { id: string }) {
        shape of thing — a heading, the composer, and what there is to go back
        to — so it gets `.home`/`.hcol` rather than a layout of its own. */
     <div className="home" data-testid="project-page" data-project={id}>
-      <div className="hcol">
+      <div className="hcol pmid">
         <div className="pg-head">
           <div>
             <h1>{it.name}</h1>
