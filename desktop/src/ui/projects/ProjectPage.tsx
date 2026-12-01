@@ -17,7 +17,7 @@
  * lands above without this being rearranged for it.
  */
 import { useState } from "react";
-import { Layers, LogOut, Pencil, Trash2, UserPlus, X } from "lucide-react";
+import { Layers, Pencil, Trash2, UserPlus, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon, IconButton } from "~/components/ui";
 import {
@@ -185,7 +185,7 @@ export function ProjectPage({ id }: { id: string }) {
                   {/* **The row opens the workspace.** A list of the work in a
                       project whose rows do nothing is a list you have to go
                       somewhere else to use. The button carries the row's own
-                      content so the take-out control stays a sibling — one
+                      content so the row's menu stays a sibling — one
                       interactive element inside another is not a thing. */}
                   <button
                     type="button"
@@ -204,9 +204,11 @@ export function ProjectPage({ id }: { id: string }) {
                   {it.mayWrite && (
                     /* **The same menu the rail gives a workspace**, so the two
                        screens do not disagree about what you may do to one.
-                       Taking it out of a project and ending it are different
-                       acts and a bare × said neither — it looked like a delete
-                       and silently did the other.
+                       A bare × here took the workspace out of the project
+                       with no question asked: it looked like a delete and
+                       silently did something else. Taking one out lives in the
+                       workspace's own menu in the rail, which is where you are
+                       when you decide it.
 
                        Ending goes through `ui/end.ts`, which is the teardown
                        everywhere else: it reads `sessionWork` and asks with
@@ -225,16 +227,13 @@ export function ProjectPage({ id }: { id: string }) {
                           onPick: () => navigate(`/sessions/${place.id}`),
                         },
                         "-",
-                        {
-                          label: COPY.one.takeOut(place.name, it.name),
-                          icon: LogOut,
-                          testId: `project-row-${place.id}-takeout`,
-                          onPick: () => void file(place, null),
-                        },
-                        "-",
+                        /* No second question. `ui/end.ts` already asks, and
+                           builds its body out of `sessionWork` — the
+                           uncommitted files, the unpushed commits, how many
+                           agents stop. Asking again here would be the same
+                           question in worse words. */
                         {
                           label: COPY.one.end,
-                          icon: Trash2,
                           tone: "danger" as const,
                           testId: `project-row-${place.id}-end`,
                           onPick: () =>

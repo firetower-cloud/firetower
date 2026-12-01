@@ -61,7 +61,6 @@ const ARGS: Record<string, unknown[][]> = {
   "form.duplicate": [["{name}"]],
   "chip.set": [["{project}"]],
   "workspace.takeOut": [["{project}"]],
-  "one.takeOut": [["{workspace}", "{project}"]],
   "filing.leaving": [["{project}", "{Directory}"]],
   "remove.title": [["{project}"]],
   "remove.body": [["{n}"], [1], [0]],

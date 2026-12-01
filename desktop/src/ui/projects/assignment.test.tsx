@@ -358,9 +358,6 @@ describe("the words, as the prototype wrote them", () => {
     expect(COPY.workspace.takeOut("Acme")).toBe("Take out of Acme");
 
     expect(COPY.one.workspaces).toBe("Workspaces");
-    expect(COPY.one.takeOut("Ledger rounding", "Acme")).toBe(
-      "Take Ledger rounding out of Acme",
-    );
 
 
     expect(COPY.filing.leaving("Acme", "Backend")).toBe(
