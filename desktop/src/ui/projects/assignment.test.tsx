@@ -291,7 +291,7 @@ describe("what happens when the server refuses the move", () => {
 /** Every string P2 adds, against the prototype's §07 table. */
 describe("the words, as the prototype wrote them", () => {
   it("matches the string table", () => {
-    expect(COPY.chip.unset).toBe("Not in a project");
+    expect(COPY.chip.unset).toBe("Project");
     expect(COPY.chip.set("Acme")).toBe("In Acme");
     expect(COPY.chip.title).toBe("Which project this workspace belongs with");
 
@@ -323,12 +323,19 @@ describe("the words, as the prototype wrote them", () => {
 
   /**
    * **A location chip is a bare value in mono and never contains a
-   * preposition.** That is categorical, not stylistic: `In Acme` cannot be
-   * parsed as a location, which is what keeps the two pill-shaped controls
-   * from reading as the same one.
+   * preposition.** That is categorical, not stylistic, and it is what keeps
+   * the two pill-shaped controls from reading as the same one.
+   *
+   * The two halves defend it differently. Set, the chip says a relation —
+   * `In Acme` cannot be parsed as a location. Unset, it names itself:
+   * `Project` is the control's own word, not any value it could hold, so
+   * there is still nothing on the shelf a location chip could be confused
+   * with. What must never happen is the chip rendering a bare name.
    */
-  it("says a relation in the chip and never a bare value", () => {
+  it("names itself when unset, and says a relation when set", () => {
     expect(COPY.chip.set("Acme")).toMatch(/^In /);
-    expect(COPY.chip.unset).toMatch(/^Not in /);
+    expect(COPY.chip.set("Acme")).not.toBe("Acme");
+    expect(COPY.chip.unset).toBe("Project");
+    expect(COPY.chip.unset).not.toMatch(/[/]/);
   });
 });

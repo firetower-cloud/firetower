@@ -10116,8 +10116,8 @@ body { background: var(--color-ground); }
     <p class="lede">The home composer carries the selector, so you can start into a project from
     where you already are. It is the same control the project page does without, for the same
     reason: there, the project is the page.</p>
-    <p class="lede"><b>It says a relation, never a value.</b> <code>In Acme</code>, and
-    <code>Not in a project</code> when there is none. A location chip says a bare value in mono
+    <p class="lede"><b>It never says a bare value.</b> <code>Project</code> until one is chosen,
+    <code>In Acme</code> once there is one. A location chip says a bare value in mono
     &mdash; <code>yours</code>, <code>d/backend</code> &mdash; and never contains a preposition, so
     the two cannot be read as the same control even where both are pill-shaped. The glyph is the
     group glyph and not the people one, the face is the text face and not mono, and the shelf is a
@@ -10988,8 +10988,8 @@ function workbenchHead(s) {
 /**
  * Which project this is going into.
  *
- * **It says a relation, never a value.** `In Acme`, and `Not in a project`
- * when there is none. A location chip says a bare value in mono — `yours`,
+ * **It never says a bare value.** `Project` until one is chosen, `In Acme`
+ * once there is one. A location chip says a bare value in mono — `yours`,
  * `d/backend` — and never contains a preposition, so the two cannot be read
  * as the same control even though both are pill-shaped. The glyph is the
  * group glyph and not the people one, the face is the text face and not mono,
@@ -11004,7 +11004,7 @@ function projectChip(p, testid) {
     '" data-act="homepanel" title="Which project this workspace belongs with"' +
     ' data-testid="' + testid + '">' +
     '<span class="cg">' + ic(PGLYPH, 14) + "</span>" +
-    '<span class="lbl">' + (p ? "In " + esc(p.name) : "Not in a project") + "</span>" +
+    '<span class="lbl">' + (p ? "In " + esc(p.name) : "Project") + "</span>" +
     ic("chevron-down", 12, "cv") + "</button>";
 }
 
@@ -11604,7 +11604,7 @@ const STRINGS = [
   ["Add workspaces", "add-workspaces-none", "Every workspace is already in a project."],
   ["Filing · in", "directory-move-project", "It leaves {project} too. That project is yours, and this will be {Directory}’s."],
   ["Filing · out", "directory-move-back-project", "It leaves {project} too. That project is {Directory}’s, and this will be yours."],
-  ["Home composer", "home-project-chip · unset", "Not in a project"],
+  ["Home composer", "home-project-chip · unset", "Project"],
   ["Home composer", "home-project-chip · set", "In {project}"],
   ["Home composer", "home-project-chip · title", "Which project this workspace belongs with"],
   ["Home composer", "home-project-none", "Not in a project"],

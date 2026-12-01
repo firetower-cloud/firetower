@@ -69,7 +69,7 @@ export const COPY = {
    * read as the same control.
    */
   chip: {
-    unset: "Not in a project",
+    unset: "Project",
     set: (name: string) => `In ${name}`,
     title: "Which project this workspace belongs with",
   },

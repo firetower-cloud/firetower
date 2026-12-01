@@ -1,11 +1,12 @@
 /**
  * Which project a workspace is going into, on the composer's shelf.
  *
- * **It says a relation, never a value.** `In Acme`, and `Not in a project`
- * when there is none. That is categorical rather than stylistic: a location
- * chip says a bare value in mono — `yours`, `d/backend` — and never contains
- * a preposition, so the two cannot be read as the same control even though
- * both are pill-shaped. The glyph is the one that means a group of things and
+ * **It never says a bare value.** `Project` names the control until one is
+ * chosen; `In Acme` once there is one. Neither can be read as a location
+ * chip, which says a bare value in mono — `yours`, `d/backend`: `In Acme`
+ * carries a preposition and a location never does, and `Project` is the
+ * control's own name rather than any value it could hold. So the two cannot
+ * be read as the same control even though both are pill-shaped. The glyph is the one that means a group of things and
  * not the one that means people, and the face is the text face and not mono.
  *
  * `.locchip` never appears on this shelf: `StartComposer` has no directory
@@ -14,7 +15,7 @@
  * the location chip is among the controls on the right, in mono.
  *
  * The unset state is the other half of the same argument. A control reading
- * `Not in a project` is legible; one reading nothing is furniture.
+ * `Project` is legible; one reading nothing is furniture.
  */
 import { useState } from "react";
 import { ChevronDown, CircleDashed, Layers, Plus } from "lucide-react";
