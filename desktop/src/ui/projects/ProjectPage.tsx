@@ -29,12 +29,12 @@ import {
 } from "~/api/generated/projects/projects";
 import { getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
 import { useMe } from "~/api/generated/auth/auth";
-import type { Project } from "~/api/generated/model";
+import type { Artifact, Project } from "~/api/generated/model";
 import { group, type Workspace } from "~/api/workspaces";
 import { useProjectArtifacts } from "~/api/generated/artifacts/artifacts";
 import { useSessions, trouble, useDirectories, why } from "~/data";
 import { assign } from "~/ui/projects/assign";
-import { Poster, Recent } from "~/ui/Home";
+import { Poster, Recent, TILES, ViewAll } from "~/ui/Home";
 import { navigate } from "~/shims/next-navigation";
 import { RowMenu } from "~/ui/RowMenu";
 import { useConfirm } from "~/ui/Confirm";
@@ -48,6 +48,9 @@ export function ProjectPage({ id }: { id: string }) {
   const cache = useQueryClient();
   const confirm = useConfirm();
   const [showAll, setShowAll] = useState(false);
+  /* The artifacts section's own, and not `showAll`'s. Two sections with one
+     flag between them is one press opening both. */
+  const [everyArtifact, setEveryArtifact] = useState(false);
   const me = useMe().data?.user;
   const project = useOneProject(id);
   /* Every project this person can see, so the edit form can say a name is
@@ -211,29 +214,12 @@ export function ProjectPage({ id }: { id: string }) {
           />
         )}
 
-        {/* **What the work produced, in Home's own tile.** Same component,
-            same `.three` grid, same measurement — the argument `Recent` makes
-            one section up. Organisational only: the artifact is still filed
-            exactly where it was and still on the Artifacts page, and a
-            project it was published from is a fact about where the work
-            happened rather than a label that follows it. Move a workspace to
-            another project later and its past artifacts stay here.
-
-            **No empty state**, and no heading either. Home's line explaining
-            why the section was empty was removed for the reason that applies
-            unchanged here: a section with nothing in it is not a thing to
-            narrate. */}
         {artifacts.length > 0 && (
-          <section className="sect" data-testid="project-artifacts">
-            <div className="hd">
-              <h2>{COPY.one.artifacts}</h2>
-            </div>
-            <div className="three">
-              {artifacts.map((a) => (
-                <Poster key={a.id} artifact={a} />
-              ))}
-            </div>
-          </section>
+          <ProjectArtifacts
+            list={artifacts}
+            open={everyArtifact}
+            onAll={() => setEveryArtifact((held) => !held)}
+          />
         )}
       </div>
 
@@ -255,3 +241,57 @@ export function ProjectPage({ id }: { id: string }) {
   );
 }
 
+/**
+ * **What the work produced, in Home's own tile.** Same `Poster`, same
+ * `.three` grid, same `ViewAll` — the argument `Recent` makes one section up.
+ * Organisational only: the artifact is still filed exactly where it was and
+ * still on the Artifacts page, and a project it was published from is a fact
+ * about where the work happened rather than a label that follows it. Move a
+ * workspace to another project later and its past artifacts stay here.
+ *
+ * **Capped at `TILES`, the way Home is.** Drawing every artifact made a
+ * project with forty of them into a very long page under a heading that
+ * promised one shelf.
+ *
+ * **Past the cap it opens in place, and that is the one decision here.**
+ * Home's *View all* navigates to `/artifacts`; there is no project-filtered
+ * route to navigate to and none is being invented for this. So it does what
+ * `Recent` does one section above — the same `open`/`onAll` pair, held by the
+ * page, with the same two words on the same control. A reader has already met
+ * the gesture on this screen.
+ *
+ * `open` is the parent's rather than this component's, for `Recent`'s reason:
+ * a section whose state a test cannot set is a section a test can only read
+ * in one of its two states.
+ *
+ * **No empty state**, and no heading either. Home's line explaining why the
+ * section was empty was removed for the reason that applies unchanged here: a
+ * section with nothing in it is not a thing to narrate. The caller draws
+ * nothing rather than this drawing a blank.
+ */
+export function ProjectArtifacts({
+  list,
+  open,
+  onAll,
+}: {
+  list: Artifact[];
+  /** Expanded: every artifact, and the control reads *View less*. */
+  open: boolean;
+  onAll: () => void;
+}) {
+  return (
+    <section className="sect" data-testid="project-artifacts">
+      <div className="hd">
+        <h2>{COPY.one.artifacts}</h2>
+        {/* Nothing is behind the cap at three or fewer, so there is nothing
+            to offer — the same `hidden` `Recent` uses when its chips fit. */}
+        <ViewAll hidden={list.length <= TILES} open={open} onClick={onAll} />
+      </div>
+      <div className="three">
+        {(open ? list : list.slice(0, TILES)).map((a) => (
+          <Poster key={a.id} artifact={a} />
+        ))}
+      </div>
+    </section>
+  );
+}

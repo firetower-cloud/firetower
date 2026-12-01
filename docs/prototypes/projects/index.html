@@ -11529,6 +11529,10 @@ const CHANGED = [
    "Same. The blank keeps Add workspaces."],
   ["nw-project-choose, nw-project-chosen, nw-project-clear", "Choose a project", "— removed —",
    "The new-workspace form is gone. Nothing renders NewWorkspace.tsx."],
+  ["project-artifacts · section heading", "Artifacts", "Artifacts of this project",
+   "The owner’s own words. The section is capped at three the way Home’s is, so the heading says which artifacts rather than how recent."],
+  ["overview-project-artifacts · sub-heading", "— new —", "Artifacts of the project",
+   "A workspace in a project lists the project’s other artifacts under its own, in the Artifacts & links panel."],
 ];
 const babox = document.getElementById("changed");
 if (babox) {
@@ -11577,7 +11581,8 @@ const STRINGS = [
   ["Projects page", "projects-empty · title", "No projects yet"],
   ["Projects page", "projects-empty · body", "Make one, then put workspaces in it."],
   ["Project page", "section heading", "Workspaces"],
-  ["Project page", "project-artifacts &middot; section heading", "Artifacts"],
+  ["Project page", "project-artifacts &middot; section heading", "Artifacts of this project"],
+  ["Project page", "project-artifacts &middot; all / less", "View all  /  View less"],
   ["Composer", "*-input · placeholder", "Start something new…"],
   ["Composer", "*-send · title", "Start it   ⏎"],
   ["Create sheet", "title", "New project  /  Edit project"],
@@ -11623,6 +11628,7 @@ const STRINGS = [
   ["Home composer", "home-project-find · placeholder", "Find a project"],
   ["Home composer", "home-project-new", "New project…"],
   ["Workbench", "workbench-project · title", "Open {project}"],
+  ["Workbench", "overview-project-artifacts · sub-heading", "Artifacts of the project"],
 ];
 const box = document.getElementById("strings");
 if (box) {
