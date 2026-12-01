@@ -234,6 +234,7 @@ export function ProjectPage({ id }: { id: string }) {
                            question in worse words. */
                         {
                           label: COPY.one.end,
+                          icon: Trash2,
                           tone: "danger" as const,
                           testId: `project-row-${place.id}-end`,
                           onPick: () =>
