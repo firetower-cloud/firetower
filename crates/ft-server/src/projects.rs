@@ -1122,6 +1122,301 @@ mod tests {
         assert_eq!(listed[0].workspaces, 0);
     }
 
+    // ── what a project's workspaces published ───────────────────────────
+
+    /// The session a workspace was made by, which is what an artifact carries.
+    async fn session_in(db: &Db, workspace: &str) -> String {
+        sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE workspace_id = $1")
+            .bind(workspace)
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+    }
+
+    /// Publish a page from a session, the way the real path does — provenance
+    /// and all, because the provenance is the thing under test.
+    async fn published(
+        db: &Db,
+        org: &OrgId,
+        owner: &str,
+        session: &str,
+        workspace_name: &str,
+        slug: &str,
+    ) -> ft_core::ArtifactId {
+        let files = vec![(
+            "index.html".to_string(),
+            "text/html; charset=utf-8".to_string(),
+            b"<html>a page</html>".to_vec(),
+        )];
+        db.publish_artifact(
+            owner,
+            org.as_str(),
+            slug,
+            slug,
+            "index.html",
+            &files,
+            Some(session),
+            Some(workspace_name),
+        )
+        .await
+        .unwrap()
+        .0
+    }
+
+    /// What an artifact was stamped with, read straight off the row.
+    async fn stamped(db: &Db, id: &ft_core::ArtifactId) -> (Option<String>, Option<String>) {
+        sqlx::query_as("SELECT from_project_id, from_project_name FROM artifacts WHERE id = $1")
+            .bind(id.as_str())
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+    }
+
+    /// **A project's artifacts are not the project's audience.**
+    ///
+    /// The count leak of `the_count_tells_somebody_only_what_they_could_open`,
+    /// in a new place and one table along. An artifact is Placed and is born
+    /// at its *owner's* root rather than in the workspace's directory —
+    /// deliberately, because filing a mock-up into a team's directory the
+    /// moment it exists shares it with everybody by default. So being let into
+    /// a project grants nothing over what its workspaces made, and a bare
+    /// `WHERE from_project_id = $1` would hand somebody the titles of pages
+    /// they hold nothing on.
+    ///
+    /// She is told about none of them, which is how many she could open.
+    #[tokio::test]
+    async fn somebody_in_a_project_is_not_shown_artifacts_they_cannot_open() {
+        let (db, projects, accounts, org, me, my_slug) = set_up().await;
+        let ana = person(&accounts, &org, "ana").await;
+        let root = format!("u.{my_slug}");
+
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
+        assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
+        let session = session_in(&db, &w).await;
+        published(
+            &db,
+            &org,
+            me.as_str(),
+            &session,
+            "ledger rounding",
+            "pricing",
+        )
+        .await;
+
+        // Ana is named on the project and on nothing else — the same route in
+        // as the count test, because it is the same hole.
+        let ana_slug = slug_of(&db, ana.as_str()).await;
+        sqlx::query("UPDATE projects SET extra_perms = $2::jsonb WHERE id = $1")
+            .bind(id.as_str())
+            .bind(format!(r#"{{"u/{ana_slug}": "viewer"}}"#))
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let mine = db
+            .artifacts_in_project(me.as_str(), id.as_str())
+            .await
+            .unwrap();
+        assert_eq!(mine.len(), 1, "the owner sees what their workspace made");
+        assert_eq!(mine[0].title, "pricing");
+
+        assert!(
+            projects
+                .one(ana.as_str(), id.as_str())
+                .await
+                .unwrap()
+                .is_some(),
+            "she can see the project itself",
+        );
+        assert!(
+            db.artifacts_in_project(ana.as_str(), id.as_str())
+                .await
+                .unwrap()
+                .is_empty(),
+            "and is told nothing about what was published in it",
+        );
+    }
+
+    /// An artifact is listed under the project its workspace was in, and one
+    /// published outside any project is stamped with nothing and appears
+    /// nowhere new.
+    #[tokio::test]
+    async fn an_artifact_is_listed_under_the_project_it_was_published_from() {
+        let (db, projects, _accounts, org, me, my_slug) = set_up().await;
+        let root = format!("u.{my_slug}");
+
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+
+        let inside = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
+        assert!(projects
+            .assign(me.as_str(), &inside, id.as_str())
+            .await
+            .unwrap());
+        let in_project = published(
+            &db,
+            &org,
+            me.as_str(),
+            &session_in(&db, &inside).await,
+            "ledger rounding",
+            "pricing",
+        )
+        .await;
+
+        // And one from a workspace that is in no project at all.
+        let outside = a_workspace(&db, &org, me.as_str(), &root, "scratch").await;
+        let loose = published(
+            &db,
+            &org,
+            me.as_str(),
+            &session_in(&db, &outside).await,
+            "scratch",
+            "notes",
+        )
+        .await;
+
+        assert_eq!(
+            stamped(&db, &in_project).await,
+            (Some(id.as_str().to_string()), Some("Acme".to_string())),
+            "the project it was published from, by id and by name",
+        );
+        assert_eq!(
+            stamped(&db, &loose).await,
+            (None, None),
+            "published outside a project, so there is nothing to record",
+        );
+
+        let held = db
+            .artifacts_in_project(me.as_str(), id.as_str())
+            .await
+            .unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].title, "pricing");
+
+        // The library is what it was. Both are still there, unfiltered.
+        let every = db.artifacts_of(me.as_str()).await.unwrap();
+        assert_eq!(every.len(), 2);
+    }
+
+    /// **Ending the workspace does not take its artifacts off the project.**
+    ///
+    /// The reason the stamp exists. `sessions.workspace_id` is
+    /// `on delete cascade` and `from_session_id` carries no foreign key, so
+    /// the live chain `artifact → session → workspace → project` is cut
+    /// within a minute of the last run ending. A join would drop exactly the
+    /// rows most worth gathering up.
+    #[tokio::test]
+    async fn ending_the_workspace_leaves_its_artifacts_in_the_project() {
+        let (db, projects, _accounts, org, me, my_slug) = set_up().await;
+        let root = format!("u.{my_slug}");
+
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
+        assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
+        let session = session_in(&db, &w).await;
+        published(
+            &db,
+            &org,
+            me.as_str(),
+            &session,
+            "ledger rounding",
+            "pricing",
+        )
+        .await;
+
+        db.purge_workspace(&ft_core::WorkspaceId::from_stored(w))
+            .await
+            .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions WHERE id = $1")
+                .bind(&session)
+                .fetch_one(db.pool())
+                .await
+                .unwrap()
+                == 0,
+            "the cascade took the session, which is what breaks the join",
+        );
+
+        let held = db
+            .artifacts_in_project(me.as_str(), id.as_str())
+            .await
+            .unwrap();
+        assert_eq!(held.len(), 1, "still in the project it was made in");
+        assert_eq!(held[0].title, "pricing");
+    }
+
+    /// **Deleting the project releases the artifact, and it can still say
+    /// which project it was made in.**
+    ///
+    /// The id is a live relation the database releases — the same rule
+    /// `workspaces.project_id` carries. The name is Recorded and survives it,
+    /// because a record of the past does not change hands: an id alone would
+    /// make the artifact forget it was ever Acme's the moment Acme went,
+    /// which is the opposite of artifacts outliving projects.
+    #[tokio::test]
+    async fn deleting_a_project_releases_its_artifacts_and_leaves_the_name() {
+        let (db, projects, _accounts, org, me, my_slug) = set_up().await;
+        let root = format!("u.{my_slug}");
+
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
+        assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
+        let made = published(
+            &db,
+            &org,
+            me.as_str(),
+            &session_in(&db, &w).await,
+            "ledger rounding",
+            "pricing",
+        )
+        .await;
+
+        assert!(projects.delete(me.as_str(), id.as_str()).await.unwrap());
+
+        assert_eq!(
+            stamped(&db, &made).await,
+            (None, Some("Acme".to_string())),
+            "released by the database, and it still knows whose work it was",
+        );
+        assert_eq!(
+            db.artifacts_of(me.as_str()).await.unwrap().len(),
+            1,
+            "the artifact outlives the project",
+        );
+    }
+
     /// D6 — deleting a project releases its workspaces rather than deleting
     /// them, and the database is what does it.
     #[tokio::test]

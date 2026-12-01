@@ -185,6 +185,20 @@ export const COPY = {
   /** One project's page: what it holds, and the way to put more in it. */
   one: {
     workspaces: "Workspaces",
+    /**
+     * The pages this project's workspaces published.
+     *
+     * **Not *Recent artifacts*, which is Home's.** There they are the last
+     * three of everything; here they are everything this project made, and a
+     * heading that said *recent* would be describing a clip that is not
+     * applied. It names what is under it in the same word and the same
+     * register as `workspaces` above, which is the pair somebody scans.
+     *
+     * There is no empty-state string to go with it. A project with nothing
+     * published has no section, for the reason Home's was removed: a section
+     * with nothing in it is not a thing to narrate.
+     */
+    artifacts: "Artifacts",
     /* `Open {project}` is not here. §07 gives it to `workbench-project`,
        which is §06's element and is not built; it was being drawn on the list
        row's name button instead, which is a different thing on a different

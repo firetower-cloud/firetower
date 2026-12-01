@@ -10108,8 +10108,28 @@ impl Db {
                 sqlx::query(
                     "INSERT INTO artifacts (id, org_id, owner_id, title, slug,
                                             from_session_id, from_workspace_name,
+                                            from_project_id, from_project_name,
                                             created_by, path, first_seen_line)
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$3,
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,
+                             -- Which project the producing workspace was in at
+                             -- the moment of publication, and what it was
+                             -- called. Two facts and not one: the id is a live
+                             -- relation the database releases when the project
+                             -- goes, the name is Recorded and survives it. Both
+                             -- stamped here and nowhere else — the session's
+                             -- workspace is destroyed within a minute of its
+                             -- last run ending, so this is the only moment the
+                             -- chain can be walked at all. Null when the
+                             -- workspace was in no project, which is the
+                             -- ordinary case.
+                             (SELECT w.project_id FROM sessions s
+                                JOIN workspaces w ON w.id = s.workspace_id
+                               WHERE s.id = $6),
+                             (SELECT pr.name FROM sessions s
+                                JOIN workspaces w ON w.id = s.workspace_id
+                                JOIN projects pr ON pr.id = w.project_id
+                               WHERE s.id = $6),
+                             $3,
                              (SELECT ('u.' || slug || '.' || $5)::ltree
                                 FROM principals WHERE id = $3),
                              -- Where the conversation had got to. Stamped only
@@ -10222,6 +10242,15 @@ impl Db {
         // would undo a rename within seconds of somebody typing it. The name
         // belongs to whoever named it last on purpose, which is a person
         // pressing enter, not a poller.
+        //
+        // **`from_project_id` and `from_project_name` are deliberately not
+        // here.** They are stamped on the insert and nowhere else. A
+        // `coalesce` for them would be a rolling backfill: an artifact that
+        // already carries one session's provenance would pick up a project
+        // read from a *different*, later publication, pairing a project with
+        // a moment that did not make it. That is the same invented fact the
+        // migration's preamble refuses to write in bulk, arriving one row at
+        // a time instead. Null stays null.
         sqlx::query(
             "UPDATE artifacts
                 SET current_version_id = $2,
@@ -10270,21 +10299,51 @@ impl Db {
     /// directory has to appear for everybody with a grant on it. Writing a
     /// second predicate here is how two answers come to disagree.
     pub async fn artifacts_of(&self, person: &str) -> Result<Vec<ArtifactRow>> {
-        self.artifacts_where(person, None, false).await
+        self.artifacts_where(person, None, None, false).await
     }
 
-    /// Every artifact this person may see, or the one of them named.
+    /// Every artifact this person may see that was published from a workspace
+    /// in this project, newest first.
     ///
-    /// One query behind both so the access predicate cannot come to mean two
+    /// **Through the same `filed_where` as every other read, and that is the
+    /// whole of why this is not a bare `WHERE from_project_id = $1`.** An
+    /// artifact is Placed and is born at its *owner's* root rather than in the
+    /// workspace's directory — see the comment above the insert in
+    /// [`Self::publish_artifact`] — so a project's artifacts do not inherit
+    /// the project's audience. Somebody named on a project, or on the
+    /// directory it is filed in, holds nothing on an artifact by that route.
+    /// Listing one here unfiltered would be the count disclosure the security
+    /// review found on the workspace count, one table along.
+    pub async fn artifacts_in_project(
+        &self,
+        person: &str,
+        project: &str,
+    ) -> Result<Vec<ArtifactRow>> {
+        self.artifacts_where(person, None, Some(project), false)
+            .await
+    }
+
+    /// Every artifact this person may see, or the one of them named, or the
+    /// ones a project's workspaces made.
+    ///
+    /// One query behind all three so the access predicate cannot come to mean
     /// different things depending on which handler asked.
     async fn artifacts_where(
         &self,
         person: &str,
         one: Option<&str>,
+        project: Option<&str>,
         include_deleted: bool,
     ) -> Result<Vec<ArtifactRow>> {
         use crate::access::{filed_where, Level};
         let only = if one.is_some() { "AND a.id = $2" } else { "" };
+        // The next free placeholder, so the two filters can be asked for
+        // together without the binds coming apart below.
+        let within = match (project.is_some(), one.is_some()) {
+            (false, _) => "",
+            (true, false) => "AND a.from_project_id = $2",
+            (true, true) => "AND a.from_project_id = $3",
+        };
         // A tombstoned artifact is gone to everyone but `publish_artifact`,
         // which reads it to refuse resurrecting the slug.
         let alive = if include_deleted {
@@ -10301,13 +10360,16 @@ impl Db {
                     {shareable} AS may_share
                FROM artifacts a
                LEFT JOIN artifact_versions v ON v.id = a.current_version_id
-              WHERE {visible} {only} {alive}
+              WHERE {visible} {only} {within} {alive}
               ORDER BY a.updated_at DESC",
             visible = filed_where("a", 1, Level::Viewer),
             shareable = filed_where("a", 1, Level::Writer),
         );
         let mut q = sqlx::query(&sql).bind(person);
         if let Some(id) = one {
+            q = q.bind(id);
+        }
+        if let Some(id) = project {
             q = q.bind(id);
         }
         let rows = q.fetch_all(&self.pool).await.context("listing artifacts")?;
@@ -10346,7 +10408,7 @@ impl Db {
         id: &ft_core::ArtifactId,
     ) -> Result<Option<ArtifactRow>> {
         Ok(self
-            .artifacts_where(person, Some(id.as_str()), false)
+            .artifacts_where(person, Some(id.as_str()), None, false)
             .await?
             .into_iter()
             .next())
@@ -10361,7 +10423,7 @@ impl Db {
         id: &ft_core::ArtifactId,
     ) -> Result<Option<ArtifactRow>> {
         Ok(self
-            .artifacts_where(person, Some(id.as_str()), true)
+            .artifacts_where(person, Some(id.as_str()), None, true)
             .await?
             .into_iter()
             .next())

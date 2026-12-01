@@ -140,6 +140,46 @@ export const DownloadArtifactParams = zod.object({
 export const DownloadArtifactResponse = zod.unknown()
 
 /**
+ * **Here rather than in `api::projects`, because it is a filter on this list
+ * and not a shape of its own** — the same argument the module opens with for
+ * "the artifacts in this session". `present` is what builds a row, and one
+ * handler is not a reason to widen it.
+ *
+ * **Two gates, and they are not the same gate.** The project has to be
+ * visible, or this is a 404 like every other read of one. Then each artifact
+ * is filtered by its *own* path: an artifact is born at its owner's root
+ * rather than in the workspace's directory, so being let into a project
+ * grants nothing over what its workspaces made. Somebody who can see the
+ * project and none of its artifacts gets an empty list, which is how many of
+ * them they could open.
+ * @summary What the workspaces in one project have published.
+ */
+export const ProjectArtifactsParams = zod.object({
+  "id": zod.string().describe('Project id')
+})
+
+export const ProjectArtifactsResponseItem = zod.object({
+  "bytes": zod.int(),
+  "firstSeenLine": zod.int().nullish().describe('Where in the producing session\'s log this first appeared.\n\nWhat the conversation anchors its card to. `None` for rows written\nbefore this existed, which fall back to the end of the transcript.'),
+  "fromSessionId": zod.string().nullish(),
+  "fromWorkspaceName": zod.string().nullish(),
+  "hasPoster": zod.boolean().describe('Whether this version has been photographed yet.\n\nWhat the library draws instead of mounting the artifact, and what tells\na client which versions still need a picture taking. False is an\nordinary state — a version is published before anything has rendered\nit — so the tile shows a placeholder rather than an error.'),
+  "id": zod.string(),
+  "mayShare": zod.boolean().describe('Whether the asker may move it — drawn as the move control, and\nre-decided server-side by `may_share` whatever the client drew.'),
+  "mine": zod.boolean().describe('True when it is filed at the asker\'s own root rather than shared.'),
+  "path": zod.string().describe('Where it is filed. `u/<somebody>/<slug>` until it is moved.'),
+  "slug": zod.string(),
+  "title": zod.string(),
+  "updatedAt": zod.iso.datetime({"offset":true}),
+  "version": zod.int(),
+  "versionId": zod.string().nullish().describe('The version currently served.\n\nExposed because the picker injected into the page identifies itself by\nit — a note belongs to the bytes it was written on, not to the artifact\nin general — so a client that cannot name the version cannot complete\nthe handshake, and Annotate stays dead with nothing to say why.')
+}).describe('One artifact, as a list shows it.').and(zod.object({
+  "posterUrl": zod.string().describe('Where the picture of it is, for an `<img>` in a library or a transcript.\n\nAlways an address, even before anything has rendered the page —\n`hasPoster` is what says whether it answers yet. Two fields rather than\nan optional URL because the client needs to tell "no picture taken" from\n"no picture possible", and only the first of those is worth queueing.'),
+  "url": zod.string().describe('Ready to put in an `iframe` or paste into a tab.')
+})).describe('One artifact, with the address it can be opened at.')
+export const ProjectArtifactsResponse = zod.array(ProjectArtifactsResponseItem)
+
+/**
  * The client polls this rather than the control plane watching the stream:
  * a guess that misses costs a card appearing late, never a lost artifact.
  * @summary Which artifact folders a session has written, and a fingerprint of each.

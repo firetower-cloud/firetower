@@ -31,9 +31,10 @@ import { getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
 import { useMe } from "~/api/generated/auth/auth";
 import type { Project } from "~/api/generated/model";
 import { group, type Workspace } from "~/api/workspaces";
+import { useProjectArtifacts } from "~/api/generated/artifacts/artifacts";
 import { useSessions, trouble, useDirectories, why } from "~/data";
 import { assign } from "~/ui/projects/assign";
-import { Recent } from "~/ui/Home";
+import { Poster, Recent } from "~/ui/Home";
 import { navigate } from "~/shims/next-navigation";
 import { RowMenu } from "~/ui/RowMenu";
 import { useConfirm } from "~/ui/Confirm";
@@ -57,6 +58,10 @@ export function ProjectPage({ id }: { id: string }) {
      sentence the edit form draws. */
   const directories = useDirectories().data;
   const sessions = useSessions();
+  /* What this project's workspaces published. The server filters it by each
+     artifact's own path, so this is what *this* person could open — being let
+     into a project grants nothing over the pages made in it. */
+  const artifacts = useProjectArtifacts(id).data ?? [];
   const change = useChangeProject();
   const remove = useDeleteProject();
   const [editing, setEditing] = useState(false);
@@ -204,6 +209,31 @@ export function ProjectPage({ id }: { id: string }) {
             onAll={() => setShowAll((v) => !v)}
             heading={COPY.one.workspaces}
           />
+        )}
+
+        {/* **What the work produced, in Home's own tile.** Same component,
+            same `.three` grid, same measurement — the argument `Recent` makes
+            one section up. Organisational only: the artifact is still filed
+            exactly where it was and still on the Artifacts page, and a
+            project it was published from is a fact about where the work
+            happened rather than a label that follows it. Move a workspace to
+            another project later and its past artifacts stay here.
+
+            **No empty state**, and no heading either. Home's line explaining
+            why the section was empty was removed for the reason that applies
+            unchanged here: a section with nothing in it is not a thing to
+            narrate. */}
+        {artifacts.length > 0 && (
+          <section className="sect" data-testid="project-artifacts">
+            <div className="hd">
+              <h2>{COPY.one.artifacts}</h2>
+            </div>
+            <div className="three">
+              {artifacts.map((a) => (
+                <Poster key={a.id} artifact={a} />
+              ))}
+            </div>
+          </section>
         )}
       </div>
 
