@@ -92,6 +92,7 @@ type Somewhere = {
   agentAccounts: number;
   secrets: number;
   skills: number;
+  projects: number;
 };
 
 /** Somewhere it could go. There is no row for a personal root, hence `mine`. */
@@ -1427,7 +1428,7 @@ function Places({
   mine?: boolean;
 }) {
   const holds = (d: Somewhere) => {
-    const n = d.workspaces + d.hosts + d.agentAccounts + d.secrets + d.skills;
+    const n = d.workspaces + d.hosts + d.agentAccounts + d.secrets + d.skills + d.projects;
     return n === 0 ? "empty" : `${n} thing${n === 1 ? "" : "s"}`;
   };
 

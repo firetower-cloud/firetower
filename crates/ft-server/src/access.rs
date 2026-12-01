@@ -1652,25 +1652,12 @@ impl Access {
                     .map_err(|_| anyhow::anyhow!("there is already something filed at {to}"))?;
                 anyhow::ensure!(done.rows_affected() == 1, "no project here to file");
 
-                // The workspaces, to the same root, each keeping the name it
-                // already had: `subpath(path, 2)` is everything after the
-                // root, so one prefix differs and a move stays legible in a
-                // log.
+                // Anything already filed where one of the workspaces would
+                // land. Asked before the write for the same reason the name
+                // is: the unique index on `workspaces.path` is what decides,
+                // and this is what makes the answer name the two in the way
+                // rather than a path nobody typed.
                 //
-                // **`project_id` is deliberately left alone.** D4 clears it
-                // when a workspace's root changes on its own, because a
-                // project lives under one root and a workspace that left has
-                // left the project. Here the project is going with them, so
-                // there is nothing to leave — and D3 holds on the other side
-                // because both ended up at the same root.
-                //
-                // Nothing is re-sealed: a workspace carries no secret of its
-                // own. What hangs off one — runs, events, usage — is a record
-                // of the past, and a record of the past does not change hands.
-                //
-                // Asked first, for the same reason the name is: the index is
-                // what decides, and this is what makes the answer name the
-                // two workspaces in the way rather than a path nobody typed.
                 // Both names, because a display name and its label are not
                 // the same thing — `Ledger Rounding!` and `ledger rounding`
                 // are one label and two names, and the asker can only act on
@@ -1692,6 +1679,21 @@ impl Access {
                     bail!("{}", crate::projects::in_the_way(&theirs, &mine));
                 }
 
+                // The workspaces, to the same root, each keeping the name it
+                // already had: `subpath(path, 2)` is everything after the
+                // root, so one prefix differs and a move stays legible in a
+                // log.
+                //
+                // **`project_id` is deliberately left alone.** D4 clears it
+                // when a workspace's root changes on its own, because a
+                // project lives under one root and a workspace that left has
+                // left the project. Here the project is going with them, so
+                // there is nothing to leave — and D3 holds on the other side
+                // because both ended up at the same root.
+                //
+                // Nothing is re-sealed: a workspace carries no secret of its
+                // own. What hangs off one — runs, events, usage — is a record
+                // of the past, and a record of the past does not change hands.
                 let moved = sqlx::query(
                     "UPDATE workspaces SET path = subpath($1::ltree, 0, 2) || subpath(path, 2) \
                       WHERE project_id = $2",
