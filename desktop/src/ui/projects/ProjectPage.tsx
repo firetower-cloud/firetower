@@ -118,7 +118,12 @@ export function ProjectPage({ id }: { id: string }) {
        shape of thing — a heading, the composer, and what there is to go back
        to — so it gets `.home`/`.hcol` rather than a layout of its own. */
     <div className="home" data-testid="project-page" data-project={id}>
-      <div className="hcol pmid">
+      {/* **Pinned to the page, not carried by the column.** What the project
+          is belongs in the corner you read first, and what you may do to it
+          in the corner the controls live in — the middle is for the composer
+          and the work. Absolute, so neither one moves when the column grows
+          or shrinks around what the project holds. */}
+      <div className="ptop">
         <div className="pg-head">
           <div>
             <h1>{it.name}</h1>
@@ -160,7 +165,9 @@ export function ProjectPage({ id }: { id: string }) {
             )}
           </div>
         </div>
+      </div>
 
+      <div className="hcol pmid">
         {/* The page's primary action. `inline` draws only the composer and
             leaves this column to us — R11, including the space above it: the
             head is a heading and its description, and a composer butted

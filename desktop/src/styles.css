@@ -5285,6 +5285,25 @@ html[data-shell="browser"] .panel-float {
   .hcol.pmid {
     justify-content: center;
   }
+  /* The project's own corners. Absolute against `.home`, so the column
+     underneath centres on the window rather than on what is left of it —
+     a header in the flow would push the composer down by its own height and
+     a long description would push it further. */
+  .ptop {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 1;
+    padding: 18px 34px;
+  }
+  .ptop .pg-head {
+    flex-wrap: nowrap;
+    gap: 16px;
+  }
+  .ptop .pg-head .acts {
+    margin-left: auto;
+  }
   /* The air above the greeting. A taller window buys white above the
      sentence rather than a taller gap between the sections below it. */
   .air {
