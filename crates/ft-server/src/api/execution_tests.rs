@@ -11200,6 +11200,211 @@ async fn a_schedule_left_alone_for_a_year_gets_one_history_row_rather_than_thous
     assert!(next > Utc::now() - chrono::TimeDelta::minutes(20));
 }
 
+/// **What this process logged, for a test to read back.**
+///
+/// The scheduler reports every pass through `tracing` and nothing else —
+/// there is no metrics system in this binary — so collecting the events is
+/// the only way to assert that a slow pass warns, or that the duration and
+/// the counts are on the event at all.
+///
+/// Thread-scoped through `set_default` rather than installed globally, which
+/// is both correct and necessary: a `#[tokio::test]` polls its future on the
+/// thread that called it, and a global subscriber can only be set once per
+/// process while this suite has thousands of tests.
+#[derive(Clone, Default)]
+struct Logged(Arc<std::sync::Mutex<Vec<Line>>>);
+
+/// One event, flattened to the parts a test here asks about.
+#[derive(Clone, Debug)]
+struct Line {
+    level: tracing::Level,
+    target: String,
+    message: String,
+    fields: std::collections::HashMap<String, String>,
+}
+
+impl Logged {
+    /// Every event emitted while `during` runs, beside whatever it returned.
+    async fn around<F: std::future::Future>(during: F) -> (F::Output, Vec<Line>) {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let said = Logged::default();
+        let collected = said.clone();
+        let out = {
+            let _held = tracing::subscriber::set_default(tracing_subscriber::registry().with(said));
+            during.await
+        };
+        let lines = collected.0.lock().unwrap().clone();
+        (out, lines)
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logged {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut message = String::new();
+        let mut fields = std::collections::HashMap::new();
+        event.record(&mut Fields {
+            message: &mut message,
+            fields: &mut fields,
+        });
+        self.0.lock().unwrap().push(Line {
+            level: *event.metadata().level(),
+            target: event.metadata().target().to_string(),
+            message,
+            fields,
+        });
+    }
+}
+
+/// An event's fields as strings.
+struct Fields<'a> {
+    message: &'a mut String,
+    fields: &'a mut std::collections::HashMap<String, String>,
+}
+
+impl tracing::field::Visit for Fields<'_> {
+    /// Everything arrives here: the typed `record_*` methods all default to
+    /// this one, so a single implementation reads a field whatever its type.
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let shown = format!("{value:?}");
+        // `Debug` for `str` quotes, and a test comparing against `"ok"` with
+        // the quotes still on is a test that reads wrong.
+        let shown = shown
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(shown.as_str())
+            .to_string();
+        match field.name() {
+            "message" => *self.message = shown,
+            name => {
+                self.fields.insert(name.to_string(), shown);
+            }
+        }
+    }
+}
+
+/// The one event a pass reports itself with.
+///
+/// Asserting there is exactly one is half the point: the contract is one
+/// event per sweep, and two would double every count drawn from it.
+fn sweep_event(said: &[Line]) -> &Line {
+    let mut found = said.iter().filter(|l| l.target == "scheduler");
+    let one = found.next().expect("every pass reports itself");
+    assert!(found.next().is_none(), "one event per pass, not two");
+    one
+}
+
+/// **A pass that runs longer than half the interval is a warning.**
+///
+/// The sweep is a single loop awaiting each due trigger in turn, so the thing
+/// that breaks it is the loop outgrowing the sixty seconds between passes.
+/// This is the notice that it is heading there, with a pass to spare.
+///
+/// The pass here is real and so are the counts on its event; the synthetic
+/// part is the clock it is measured against, because a test that genuinely
+/// took thirty-one seconds is a test nobody runs.
+#[tokio::test]
+async fn a_pass_that_takes_longer_than_half_the_interval_warns() {
+    let (state, principal, _, _, _) = fixture().await;
+    let made = armed(&state, &principal, "A slow pass").await;
+    due_since(&state, &made.id, Utc::now()).await;
+    let booted = clock_at(&state, &made.id).await.unwrap() - chrono::TimeDelta::seconds(1);
+
+    let began = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(31))
+        .expect("this machine has been up for longer than half a sweep interval");
+    let (started, said) = Logged::around(crate::schedules::swept(&state, booted, began)).await;
+    assert_eq!(started.unwrap(), 1, "it did its ordinary work as well");
+
+    let line = sweep_event(&said);
+    assert_eq!(line.level, tracing::Level::WARN, "{line:?}");
+    assert!(
+        line.message.contains("longer than half the interval"),
+        "the line says what is wrong rather than leaving it to be derived: {:?}",
+        line.message
+    );
+    assert!(
+        line.fields["duration_ms"].parse::<u64>().unwrap() >= 30_000,
+        "the duration is the whole pass, not the part after the lock: {line:?}"
+    );
+    assert_eq!(line.fields["triggers"], "1");
+    assert_eq!(line.fields["started"], "1");
+    assert_eq!(line.fields["outcome"], "ok");
+    assert_eq!(line.fields["error"], "");
+}
+
+/// **And an ordinary pass is not a warning**, so the one above means
+/// something.
+#[tokio::test]
+async fn an_ordinary_pass_reports_its_duration_and_what_it_looked_at() {
+    let (state, principal, _, _, _) = fixture().await;
+    let made = armed(&state, &principal, "An ordinary pass").await;
+    due_since(&state, &made.id, Utc::now()).await;
+    let booted = clock_at(&state, &made.id).await.unwrap() - chrono::TimeDelta::seconds(1);
+
+    let (started, said) = Logged::around(crate::schedules::sweep(&state, booted)).await;
+    assert_eq!(started.unwrap(), 1);
+
+    let line = sweep_event(&said);
+    assert_eq!(line.level, tracing::Level::INFO, "{line:?}");
+    assert_eq!(
+        line.fields["triggers"], "1",
+        "one due trigger was looked at"
+    );
+    assert_eq!(line.fields["started"], "1");
+    assert_eq!(line.fields["outcome"], "ok");
+    // Present and numeric is the whole assertion: the value is the machine's
+    // business, the field name is the contract.
+    line.fields["duration_ms"].parse::<u64>().expect("a number");
+    line.fields["lock_ms"].parse::<u64>().expect("a number");
+}
+
+/// **A pass that found the lock held still reports itself.**
+///
+/// One of the two paths a duration recorded at the end of the happy path
+/// would be missing from — and the one that makes a standby control plane
+/// tell itself apart from a scheduler that has stopped looking.
+#[tokio::test]
+async fn a_pass_that_could_not_take_the_lock_still_reports_itself() {
+    let (state, _, _, _, _) = fixture().await;
+    let held = state
+        .db
+        .take_scheduler_lock()
+        .await
+        .unwrap()
+        .expect("nothing else holds it");
+
+    let (started, said) = Logged::around(crate::schedules::sweep(&state, Utc::now())).await;
+    assert_eq!(started.unwrap(), 0);
+
+    let line = sweep_event(&said);
+    assert_eq!(line.fields["outcome"], "idle");
+    assert_eq!(line.level, tracing::Level::INFO, "a standby is not a fault");
+    line.fields["duration_ms"].parse::<u64>().expect("a number");
+
+    held.release().await;
+}
+
+/// **And so does a pass that failed**, which is the other one.
+#[tokio::test]
+async fn a_pass_that_failed_still_reports_itself() {
+    let (state, _, _, _, _) = fixture().await;
+    // The bluntest failure available: no database left to sweep against.
+    state.db.pool().close().await;
+
+    let (outcome, said) = Logged::around(crate::schedules::sweep(&state, Utc::now())).await;
+    assert!(outcome.is_err(), "the failure is still returned");
+
+    let line = sweep_event(&said);
+    assert_eq!(line.level, tracing::Level::WARN, "{line:?}");
+    assert_eq!(line.fields["outcome"], "error");
+    assert!(
+        !line.fields["error"].is_empty(),
+        "it says what failed: {line:?}"
+    );
+    line.fields["duration_ms"].parse::<u64>().expect("a number");
+}
+
 /// **Criterion 56: a disabled owner stops the schedule.**
 ///
 /// `set_disabled` ends their browser sessions and nothing else, so without

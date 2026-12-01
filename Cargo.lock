@@ -1154,6 +1154,7 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
+ "tracing-subscriber",
  "ulid",
  "utoipa",
  "utoipa-axum",
