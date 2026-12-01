@@ -63,6 +63,33 @@ pub mod settle;
 /// changes and this is worth reopening.
 const EVERY: Duration = Duration::from_secs(60);
 
+/// Past this, a pass is reported at `WARN` rather than `INFO`.
+///
+/// Half of [`EVERY`], derived rather than written out, because the number it
+/// is about is the interval and not thirty: a pass taking longer than half
+/// the gap between passes has used up its headroom, and one reaching `EVERY`
+/// has the next sweep starting as it ends. This is the warning that the
+/// second case is coming, with a sweep's worth of notice.
+///
+/// The loop is one task awaiting each trigger in turn, so there is no slack
+/// anywhere else to take it out of.
+const SLOW: Duration = Duration::from_secs(EVERY.as_secs() / 2);
+
+/// The target every pass reports itself on.
+///
+/// A target of its own rather than the module path, for the reason
+/// `transport.rs` gives the worker's lines one: this is the handle somebody
+/// filters on — `RUST_LOG=warn,scheduler=info` — and a module path moves when a
+/// file does.
+///
+/// **The field names on that event are a contract.** Nothing in this process
+/// collects metrics, so one structured event per pass is what stands in for
+/// them, and `duration_ms`, `lock_ms`, `triggers`, `started` and `outcome`
+/// are what a chart or an alert gets written against. Renaming one breaks
+/// every chart drawn on it as silently as renaming a column would. See
+/// [`report`] for what each of them means.
+const REPORTED_ON: &str = "scheduler";
+
 /// The most occurrences to start in one pass.
 ///
 /// A cap rather than a batch size: a backlog is worked off over several
@@ -171,13 +198,34 @@ pub async fn watch(state: AppState) {
     let booted = Utc::now();
     tokio::time::sleep(SETTLE_IN).await;
     loop {
-        match sweep(&state, booted).await {
-            Ok(0) => {}
-            Ok(n) => tracing::info!("started {n} scheduled run(s)"),
-            Err(e) => tracing::warn!("starting scheduled runs: {e:#}"),
-        }
+        // Nothing is said here. Every pass reports itself — see [`report`] —
+        // with the count this used to print and the failure this used to warn
+        // about, beside the duration neither of them carried.
+        let _ = sweep(&state, booted).await;
         tokio::time::sleep(EVERY).await;
     }
+}
+
+/// What one pass did, counted as it goes.
+///
+/// A tally rather than a `Pass`, because [`settle::pass`] is called from the
+/// middle of the same function and two different passes in one scope is a
+/// stumble for nothing.
+///
+/// Filled in through a `&mut` rather than returned, so a pass that fails
+/// half-way still reports what it had reached. Counts that only survive the
+/// happy path are missing from exactly the sweeps worth looking at.
+#[derive(Default)]
+struct Tally {
+    /// Whether this process took the scheduler lock at all.
+    locked: bool,
+    /// How long taking it took: a pool connection, then one
+    /// `pg_try_advisory_lock`.
+    waited: Duration,
+    /// Due triggers this pass looked at, whatever it then decided about each.
+    triggers: usize,
+    /// Runs it started.
+    started: usize,
 }
 
 /// One pass. Returns how many runs were started.
@@ -186,15 +234,106 @@ pub async fn watch(state: AppState) {
 /// finished: a reconciled claim is one the overlap check no longer counts as
 /// busy, and a settled run is one the next occurrence is no longer skipped
 /// behind.
+///
+/// The clock starts here, outside everything — before the lock and before the
+/// first phase — because what a reader of the event needs is the wall clock
+/// against [`EVERY`], not the part of it this code finds interesting.
 pub async fn sweep(state: &AppState, booted: DateTime<Utc>) -> anyhow::Result<usize> {
+    swept(state, booted, std::time::Instant::now()).await
+}
+
+/// A pass that began at `began`.
+///
+/// `Instant::now()` everywhere but a test, which needs a pass that *started*
+/// long enough ago to be a slow one without taking that long to run.
+pub(crate) async fn swept(
+    state: &AppState,
+    booted: DateTime<Utc>,
+    began: std::time::Instant,
+) -> anyhow::Result<usize> {
+    let mut tally = Tally::default();
+    let outcome = phases(state, booted, &mut tally).await;
+    // Before the `?` that the caller will apply, and on every path out of
+    // `phases`. This is the whole point: an early return and a failure are
+    // the two sweeps a duration must not be missing from.
+    report(began.elapsed(), &tally, &outcome);
+    outcome.map(|()| tally.started)
+}
+
+/// One event per pass, whatever the pass did.
+///
+/// The field names, which are the part that converts to a real metric later:
+///
+/// * `duration_ms` — the whole pass, wall clock, from before the advisory
+///   lock to after it is released. The number to compare against [`EVERY`].
+/// * `lock_ms` — how much of that went on taking the lock, which is mostly
+///   waiting for one of the process's pool connections. A pass slow *here* is
+///   a busy pool rather than a scheduler with too much to do, and the two
+///   want different fixes.
+/// * `triggers` — due triggers the pass looked at, capped by [`AT_ONCE`].
+///   Zero when the pass was idle or failed before the due phase.
+/// * `started` — runs it launched. What [`sweep`] returns.
+/// * `outcome` — `ok`, `idle` when another control plane holds the lock, or
+///   `error`.
+/// * `error` — the failure, and empty unless `outcome` is `error`. Always
+///   present, so a consumer never has to tell "no error" from "no field".
+fn report(took: Duration, tally: &Tally, ran: &anyhow::Result<()>) {
+    let error = match ran {
+        Ok(()) => String::new(),
+        Err(e) => format!("{e:#}"),
+    };
+    let outcome = match (ran.is_ok(), tally.locked) {
+        (false, _) => "error",
+        // Reported rather than passed over: a standby control plane and a
+        // scheduler that has stopped looking are the same shape in a log, and
+        // this is what tells them apart.
+        (true, false) => "idle",
+        (true, true) => "ok",
+    };
+
+    // One field list used three times, written once so the three cannot drift:
+    // the level and the sentence differ between them and the fields must not.
+    macro_rules! say {
+        ($level:ident, $said:literal) => {
+            tracing::$level!(
+                target: REPORTED_ON,
+                duration_ms = took.as_millis() as u64,
+                lock_ms = tally.waited.as_millis() as u64,
+                triggers = tally.triggers,
+                started = tally.started,
+                outcome,
+                error = error.as_str(),
+                $said
+            )
+        };
+    }
+
+    match (ran.is_err(), took >= SLOW) {
+        (true, _) => say!(warn, "a scheduler sweep failed"),
+        (false, true) => say!(
+            warn,
+            "a scheduler sweep took longer than half the interval between sweeps"
+        ),
+        (false, false) => say!(info, "scheduler sweep"),
+    }
+}
+
+/// The pass itself, with [`swept`] holding the clock around it.
+async fn phases(state: &AppState, booted: DateTime<Utc>, tally: &mut Tally) -> anyhow::Result<()> {
     // Not needed for correctness — the unique index stops a double launch and
     // every settle step is a compare-and-set. What it buys is that two control
     // planes degrade to one scheduler and one idle loop, which is a sentence
     // somebody can write down.
-    let Some(lock) = state.db.take_scheduler_lock().await? else {
-        tracing::debug!("another control plane holds the scheduler; idling");
-        return Ok(0);
+    //
+    // Timed as well as awaited, and recorded *before* the `?`, so a pass that
+    // could not take the lock still says how long it spent trying.
+    let waiting = std::time::Instant::now();
+    let taken = state.db.take_scheduler_lock().await;
+    tally.waited = waiting.elapsed();
+    let Some(lock) = taken? else {
+        return Ok(());
     };
+    tally.locked = true;
 
     let now = Utc::now();
     let outcome = async {
@@ -214,7 +353,7 @@ pub async fn sweep(state: &AppState, booted: DateTime<Utc>) -> anyhow::Result<us
         // teardown a clean one waits for. Both used to hold the *state* up;
         // neither does now. See [`settle::owed`].
         settle::owed(state, now).await?;
-        due(state, now, booted).await
+        due(state, now, booted, tally).await
     }
     .await;
 
@@ -321,15 +460,23 @@ async fn reconcile(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
 }
 
 /// The due phase: one occurrence per trigger that wants one.
-async fn due(state: &AppState, now: DateTime<Utc>, booted: DateTime<Utc>) -> anyhow::Result<usize> {
+async fn due(
+    state: &AppState,
+    now: DateTime<Utc>,
+    booted: DateTime<Utc>,
+    tally: &mut Tally,
+) -> anyhow::Result<()> {
     let wanted = state.db.schedules_due(now, AT_ONCE).await?;
     if wanted.is_empty() {
-        return Ok(0);
+        return Ok(());
     }
 
-    let mut started = 0usize;
-
     for trigger in wanted {
+        // Counted on the way in, ahead of every `continue` below, because what
+        // this number is for is how much work the pass had — not how much of
+        // it came to a run.
+        tally.triggers += 1;
+
         let Some(schedule) = state.db.schedule(&trigger.schedule_id).await? else {
             continue;
         };
@@ -451,10 +598,10 @@ async fn due(state: &AppState, now: DateTime<Utc>, booted: DateTime<Utc>) -> any
         // per-host cap unreachable for an ordinary schedule. See
         // `launch::permits`.
         launch::spawn(state.clone(), schedule, claim, launch::Why::Clock);
-        started += 1;
+        tally.started += 1;
     }
 
-    Ok(started)
+    Ok(())
 }
 
 /// Record an occurrence that will never be run.
