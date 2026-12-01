@@ -122,6 +122,16 @@ services:
       # signature, and anyone holding one reaches that port of that session.
       # Treat one like a share link.
       FIRETOWER_PREVIEW_DOMAIN: ${FIRETOWER_PREVIEW_DOMAIN:-localhost}
+
+      # Optional, and both derived from the machine when left empty — four
+      # connections per core, and half of those to any one organisation. Empty
+      # means "not set" rather than "zero"; see `db::sized`.
+      #
+      # Forwarded here rather than only documented in .env.example, because
+      # this list is what actually reaches the container: a variable set in
+      # .env and missing from here does nothing at all.
+      FIRETOWER_DB_POOL_SIZE: ${FIRETOWER_DB_POOL_SIZE:-}
+      FIRETOWER_DB_ORG_CONCURRENCY: ${FIRETOWER_DB_ORG_CONCURRENCY:-}
     volumes:
       # The root key, the token, and the control plane's own state: the event
       # log, its ssh known_hosts, and the repository mirrors and worktrees left

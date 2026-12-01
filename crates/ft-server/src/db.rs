@@ -68,18 +68,104 @@ pub struct Db {
     pool: PgPool,
 }
 
+/// How many connections the pool may open. Overrides the derived default.
+pub const POOL_SIZE_ENV: &str = "FIRETOWER_DB_POOL_SIZE";
+
+/// Time spent waiting for a connection, sampled by [`Db::ping`].
+pub static ACQUIRE_WAIT: crate::metrics::Seconds = crate::metrics::Seconds::new();
+/// Readiness probes that gave up waiting.
+pub static ACQUIRE_TIMEOUTS: crate::metrics::Counter = crate::metrics::Counter::new();
+
+/// What this machine says it has, never zero.
+fn cores() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+}
+
+/// How big the pool should be.
+///
+/// It was `8` — a literal, for the whole process, shared by every HTTP
+/// request and all worker event ingestion. One slow query took an eighth of
+/// the capacity; eight of them and everybody timed out at `acquire_timeout`.
+/// That is a live defect on a laptop, never mind a tenant.
+///
+/// **Four per core, and the ceiling is the interesting part of this
+/// function.** A Postgres connection is a backend *process*, not a thread, so
+/// the useful number is bounded by what the machine can actually run rather
+/// than by how much concurrency the application would like. Past roughly four
+/// per core, added connections make throughput *worse* — context switching
+/// and lock contention — so a pool of five hundred does not postpone the
+/// cliff, it lowers it and makes the failure harder to read. Raising the
+/// number is the obvious fix and the wrong one; see [`crate::limits`] for the
+/// part that actually addresses fairness.
+///
+/// Floored at eight so that no machine comes out of this change with less
+/// than it had, and capped at sixty-four for a reason outside this process:
+/// Postgres ships `max_connections = 100`, and this pool is not the only
+/// client of that database — the vault shares it, `psql` wants one, and a
+/// second control plane during an upgrade wants a whole set. A default that
+/// could exhaust the server's own limit on a big machine would turn a
+/// capacity change into a refused connection, which is the failure this
+/// ticket is removing rather than relocating.
+///
+/// `FIRETOWER_DB_POOL_SIZE` overrides all of it, for the deployment whose
+/// Postgres is tuned and whose operator knows better than an arithmetic
+/// default can.
+pub fn pool_size() -> u32 {
+    sized(cores(), std::env::var(POOL_SIZE_ENV).ok().as_deref())
+}
+
+/// The arithmetic on its own, so it can be tested at core counts this machine
+/// does not have and without writing to the process environment — which two
+/// tests running at once would race on.
+fn sized(cores: usize, override_: Option<&str>) -> u32 {
+    const PER_CORE: usize = 4;
+    const FLOOR: usize = 8;
+    const CEILING: usize = 64;
+
+    // An *empty* value is "not set", silently. `deploy/firetower.yml` lists
+    // every variable it forwards, so an unset optional one arrives as the
+    // empty string — warning about that would put a line in the log of every
+    // containerised deployment on every boot, which is how a warning stops
+    // meaning anything.
+    if let Some(v) = override_.map(str::trim).filter(|v| !v.is_empty()) {
+        match v.parse::<u32>() {
+            Ok(n) if n > 0 => return n,
+            // Ignored rather than fatal. A typo in a tuning variable should
+            // not stop a control plane from booting — the derived default is
+            // a working number, and the log says what was disregarded.
+            _ => tracing::warn!("{POOL_SIZE_ENV} is not a positive number, ignoring it: {v:?}"),
+        }
+    }
+
+    (cores * PER_CORE).clamp(FLOOR, CEILING) as u32
+}
+
 impl Db {
     /// Connect and bring the schema up to date.
     ///
     /// The message on failure names the URL, because "connection refused" with
     /// no address is the least useful thing a program can say at start-up.
     pub async fn open(url: &str) -> Result<Self> {
+        let size = pool_size();
         let pool = PgPoolOptions::new()
-            .max_connections(8)
+            .max_connections(size)
             .acquire_timeout(std::time::Duration::from_secs(10))
             .connect(url)
             .await
             .with_context(|| format!("connecting to {}", redacted(url)))?;
+
+        // Said at start-up because it is the number somebody tuning this has
+        // to know, and reading it back out of a scrape requires the process
+        // to already be serving. Also the only place the *reason* for the
+        // number appears in an operator's log.
+        tracing::info!(
+            connections = size,
+            cores = cores(),
+            "database pool ready ({} per core)",
+            size as f64 / cores() as f64
+        );
 
         Self::migrated(pool).await
     }
@@ -90,9 +176,32 @@ impl Db {
     /// connection that Postgres closed on its side, and reporting ready on the
     /// strength of a handle is how a container passes its health check while
     /// failing every request.
+    ///
+    /// **It is also where acquire-wait is sampled.** sqlx offers no hook on
+    /// pool checkout, and routing all 584 query sites through a timing
+    /// wrapper is not a change that belongs in this ticket — so rather than
+    /// add a probe task whose only job is to time an acquire, this one
+    /// borrows the probe that already exists. A load balancer hits `/readyz`
+    /// every few seconds, which is the sampling interval, and it waits in the
+    /// same queue as every real caller. It measures the pool's pressure, not
+    /// any particular query's.
     pub async fn ping(&self) -> Result<()> {
+        let began = std::time::Instant::now();
+        let conn = self.pool.acquire().await;
+        ACQUIRE_WAIT.record(began.elapsed());
+        let mut conn = match conn {
+            Ok(conn) => conn,
+            Err(sqlx::Error::PoolTimedOut) => {
+                ACQUIRE_TIMEOUTS.incr();
+                return Err(anyhow::anyhow!(
+                    "no connection free within the acquire timeout — the pool is saturated"
+                ));
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context("the database did not answer")),
+        };
+
         sqlx::query("SELECT 1")
-            .execute(&self.pool)
+            .execute(&mut *conn)
             .await
             .context("the database did not answer")?;
         Ok(())
@@ -4593,6 +4702,53 @@ fn redacted(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pool is sized from the machine, within bounds that exist for
+    /// reasons on both sides.
+    ///
+    /// The ceiling is the one worth a test rather than a comment: it is not
+    /// about this process at all, but about Postgres shipping
+    /// `max_connections = 100` and this pool not being that database's only
+    /// client. A default that could exhaust the server's limit on a large
+    /// machine turns a capacity change into refused connections.
+    #[test]
+    fn the_pool_is_four_per_core_between_a_floor_and_a_ceiling() {
+        // The number in the ticket: a 16-core box must land in 32–64, not 8.
+        assert_eq!(sized(16, None), 64);
+        assert!((32..=64).contains(&sized(16, None)));
+
+        // Small machines keep at least what they had before this change.
+        assert_eq!(sized(1, None), 8, "never worse than the old literal");
+        assert_eq!(sized(2, None), 8);
+        assert_eq!(sized(4, None), 16);
+
+        // And large ones stop short of Postgres' own default limit.
+        assert_eq!(sized(64, None), 64, "capped well under max_connections");
+        assert_eq!(sized(512, None), 64);
+    }
+
+    #[test]
+    fn the_environment_overrides_the_arithmetic_and_a_typo_does_not() {
+        assert_eq!(sized(16, Some("12")), 12);
+        assert_eq!(sized(16, Some("  12  ")), 12, "trimmed");
+        assert_eq!(sized(16, Some("200")), 200, "an operator may know better");
+
+        // A bad value must not stop a control plane booting. The derived
+        // default is a working number and the log says what was ignored.
+        assert_eq!(sized(16, Some("eight")), 64);
+        assert_eq!(
+            sized(16, Some("0")),
+            64,
+            "zero would be a pool nobody can use"
+        );
+        assert_eq!(sized(16, Some("-4")), 64);
+
+        // An unset optional variable arrives from compose as the empty
+        // string. That is "not set", and silently so — a warning here would
+        // print on every boot of every containerised deployment.
+        assert_eq!(sized(16, Some("")), 64);
+        assert_eq!(sized(16, Some("   ")), 64);
+    }
 
     /// A database with somebody in it.
     ///

@@ -24,7 +24,9 @@ pub mod fleet;
 pub mod forward;
 pub mod install;
 pub mod library;
+pub mod limits;
 pub mod marketplace;
+pub mod metrics;
 pub mod notify;
 pub mod oauth;
 pub mod preview;
@@ -577,7 +579,16 @@ fn build_router(
     // check that needs a credential is a health check that stops working the
     // day the credential is rotated.
     let gate = auth::Gate { policy, accounts };
-    let api = router.layer(axum::middleware::from_fn_with_state(gate, auth::require));
+    // Two layers, and the order is the point. `auth::require` is outermost,
+    // so a request is identified before it is allowed to take a place in its
+    // organisation's share — otherwise anyone able to reach the port could
+    // fill the queue for a tenant they do not belong to. `limits::share`
+    // then runs with the `Principal` already in the extensions, which is
+    // where it reads the organisation from.
+    let limiter = limits::Limiter::new(db::pool_size());
+    let api = router
+        .layer(axum::middleware::from_fn_with_state(limiter, limits::share))
+        .layer(axum::middleware::from_fn_with_state(gate, auth::require));
 
     let mut app = axum::Router::new()
         .merge(api)
@@ -783,6 +794,24 @@ fn operational(state: AppState) -> axum::Router {
                             (axum::http::StatusCode::SERVICE_UNAVAILABLE, "database")
                         }
                     }
+                },
+            ),
+        )
+        // What the pool and the scheduler are doing, for a scrape. Here
+        // rather than in the API for the same reason as the two above, and
+        // outside the gate for the reason argued on [`crate::metrics`]: it
+        // discloses load, never content.
+        .route(
+            "/metrics",
+            get(
+                |axum::extract::State(state): axum::extract::State<AppState>| async move {
+                    (
+                        [(
+                            axum::http::header::CONTENT_TYPE,
+                            "text/plain; version=0.0.4; charset=utf-8",
+                        )],
+                        metrics::render(&state.db),
+                    )
                 },
             ),
         )
