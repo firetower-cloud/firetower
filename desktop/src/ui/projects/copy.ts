@@ -103,16 +103,23 @@ export const COPY = {
      * Nothing to offer because none of them may hold *this* workspace.
      *
      * **Its own key, and not `none`'s, because the two cases are different
-     * and must read differently.** Somebody who owns three projects and opens
-     * this on a workspace filed in a directory was told `None yet.`, which is
-     * false — they have three. The list is scoped by D3 rather than empty,
-     * and this says which rule did the scoping instead of apologising for an
+     * and must read differently.** Somebody who owns three projects, opening
+     * this on a workspace that is not theirs, was told `None yet.` — which is
+     * false; they have three. The list is scoped by D3 rather than empty, and
+     * this says which rule did the scoping instead of apologising for an
      * absence.
      *
-     * True in v1 for the reason C2 makes it true: every project is personal,
-     * so nothing filed in a directory can ever be eligible for one.
+     * **It states the rule rather than one route to it.** Both ways a
+     * workspace stops being yours land here: filed into a directory, where it
+     * becomes the directory's, and somebody else's personal space shared with
+     * you. Naming the directory would have been true of one and false of the
+     * other, and would have needed a third sentence for the second.
+     *
+     * True in v1 because C2 makes it true — every project is personal. When
+     * that is lifted this is the sentence to revisit, which is the right one
+     * to have to.
      */
-    directory: "A workspace filed in a directory can't be in a project.",
+    yoursOnly: "Only your own workspaces can be in a project.",
     find: "Find a project",
     new: "New project…",
   },

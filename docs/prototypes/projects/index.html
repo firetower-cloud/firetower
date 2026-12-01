@@ -10084,7 +10084,7 @@ body { background: var(--color-ground); }
         <li>ws-menu</li><li>ws-menu-add-project</li><li>ws-menu-move-project</li>
         <li>ws-menu-take-out</li><li>project-picker</li><li>project-picker-scope</li>
         <li>project-picker-&lt;id&gt;</li><li>project-picker-none</li>
-        <li>project-picker-directory</li>
+        <li>project-picker-yours-only</li>
         <li>project-picker-find</li><li>project-picker-new</li>
       </ul>
     </div>
@@ -10888,13 +10888,14 @@ function projectPicker(s) {
   }
   if (!offered.length) {
     /* Two ways to be empty, and they are different sentences. Nothing made
-       yet is `None yet.`; projects that exist but may not hold this one is
-       D3 having scoped the list, and in v1 that is always a workspace filed
-       in a directory — every project is personal (C2), so nothing under a
-       `d/` root is ever eligible. Telling somebody who owns three projects
+       yet is `None yet.`; projects that exist but may not hold this one is D3
+       having scoped the list — the workspace is not yours, either because it
+       was filed into a directory or because it is somebody else's and shared
+       with you. Every project is personal in v1 (C2), so the rule is stated
+       rather than one route to it. Telling somebody who owns three projects
        that they have none is the thing this avoids. */
     h += PROJECTS.length && !isMine(w.path)
-      ? '<p class="popnone" data-testid="project-picker-directory">A workspace filed in a directory can\'t be in a project.</p>'
+      ? '<p class="popnone" data-testid="project-picker-yours-only">Only your own workspaces can be in a project.</p>'
       : '<p class="popnone" data-testid="project-picker-none">None yet.</p>';
   }
   offered.forEach(function (p) {
@@ -11606,7 +11607,7 @@ const STRINGS = [
   ["Project picker", "project-picker-scope · yours", "Your projects"],
   ["Project picker", "project-picker-scope · directory", "Projects in {Directory}"],
   ["Project picker", "project-picker-none", "None yet."],
-  ["Project picker", "project-picker-directory", "A workspace filed in a directory can't be in a project."],
+  ["Project picker", "project-picker-yours-only", "Only your own workspaces can be in a project."],
   ["Project picker", "project-picker-find · placeholder", "Find a project"],
   ["Project picker", "project-picker-new", "New project…"],
   ["Add workspaces", "head", "Not in a project"],
