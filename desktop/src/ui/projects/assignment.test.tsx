@@ -289,7 +289,6 @@ describe("the words, as the prototype wrote them", () => {
     );
     expect(COPY.one.emptyTitle).toBe("No workspaces in it yet");
     expect(COPY.one.emptyNote).toBe("Start one above, or move one in.");
-    expect(COPY.one.open("Acme")).toBe("Open Acme");
 
     expect(COPY.add.head).toBe("Not in a project");
     expect(COPY.add.find).toBe("Find a workspace");

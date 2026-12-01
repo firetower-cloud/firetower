@@ -116,7 +116,12 @@ export const COPY = {
     takeOut: (workspace: string, project: string) => `Take ${workspace} out of ${project}`,
     emptyTitle: "No workspaces in it yet",
     emptyNote: "Start one above, or move one in.",
-    open: (project: string) => `Open ${project}`,
+    /* `Open {project}` is not here. §07 gives it to `workbench-project`,
+       which is §06's element and is not built; it was being drawn on the list
+       row's name button instead, which is a different thing on a different
+       screen. A string with no way to see it is one nobody can check — the
+       same argument `form.duplicate` makes above — so it comes back with the
+       header it belongs to. */
   },
 
   /** Choosing which workspaces to put in, from the project's own page. */

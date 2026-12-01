@@ -158,11 +158,35 @@ describe("what a row says", () => {
    */
   it("draws the menu only for somebody who may change it", () => {
     const writable = draw([project({ mayWrite: true })]);
-    expect(writable).toContain('data-testid="project-menu"');
+    expect(writable).toContain('data-testid="projects-row-p_acme-menu"');
     expect(writable).toContain(COPY.menu.label);
 
     const read_only = draw([project({ mayWrite: false })]);
-    expect(read_only).not.toContain('data-testid="project-menu"');
+    expect(read_only).not.toContain('data-testid="projects-row-p_acme-menu"');
+  });
+
+  /**
+   * **An id that selects three things selects none.** The `⋯` is C3's
+   * deliberate deviation and the detail page's `project-menu` is §02's name
+   * for *the one menu on one project*; a list wearing it once per row hands a
+   * check an arbitrary project. The row already names its parts.
+   */
+  it("gives each row's menu the row's own name, not the detail page's", () => {
+    const html = draw([project(), project({ id: "p_q4", name: "Q4 Launch" })]);
+    expect(html).toContain('data-testid="projects-row-p_acme-menu"');
+    expect(html).toContain('data-testid="projects-row-p_q4-menu"');
+    expect(html).not.toContain('data-testid="project-menu"');
+  });
+
+  /**
+   * F6 — `projects-row-<id>-open` was never declared, and `Open {project}` is
+   * §07's string for the workbench header. The row says its own name.
+   */
+  it("opens under its own name and borrows no id for it", () => {
+    const html = draw([project()]);
+    expect(html).not.toContain("projects-row-p_acme-open");
+    expect(html).not.toContain("Open Acme");
+    expect(html).toContain('title="Acme"');
   });
 });
 

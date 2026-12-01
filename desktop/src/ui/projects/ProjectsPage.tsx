@@ -197,12 +197,16 @@ function One({
       <span className="g">
         <Icon of={Layers} size={16} />
       </span>
+      {/* Its own name and no id of its own: §02 declares two ids on this row
+          and this is not one of them. The title is the project, because that
+          is what this row is about — `Open {project}` belongs to the
+          workbench's header, which is a different element on a different
+          screen. */}
       <button
         type="button"
         onClick={() => navigate(`/projects/${project.id}`)}
-        title={COPY.one.open(project.name)}
+        title={project.name}
         className="tx text-left"
-        data-testid={`projects-row-${project.id}-open`}
       >
         <b>{project.name}</b>
         {project.description && <s>{project.description}</s>}
@@ -220,8 +224,13 @@ function One({
         {where(project.path, me)}
       </span>
       {project.mayWrite && (
+        /* **The row's own name, not the detail page's.** `project-menu` is
+           §02's id for the one menu on one project's page; a list of three
+           projects wearing it three times is an id that selects three things
+           and therefore selects none. The `projects-row-<id>-*` family is
+           already how this row names its parts. */
         <RowMenu
-          testId="project-menu"
+          testId={`projects-row-${project.id}-menu`}
           label={COPY.menu.label}
           items={[
             { label: COPY.menu.edit, icon: Pencil, testId: "project-menu-edit", onPick: onEdit },
