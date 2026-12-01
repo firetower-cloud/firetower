@@ -228,7 +228,7 @@ fn clamp(asked: usize, name: &'static str) -> usize {
 enum Key {
     /// Read once from the `installation` row and kept. It cannot change: a
     /// control plane belongs to one organisation for the life of its database.
-    Installation(Arc<RwLock<Option<Arc<str>>>>),
+    Installation(Arc<RwLock<Installation>>),
     /// For tests, which need two organisations on one pool to be able to show
     /// that one of them cannot starve the other.
     #[cfg(test)]
@@ -238,6 +238,26 @@ enum Key {
 /// What an organisation is called before there is one — first boot, between
 /// the migrations running and the first administrator being created.
 const UNKNOWN: &str = "unknown";
+
+/// How often to go and look again while that is still the answer.
+///
+/// Without this the lookup is a second round trip on *every* query for as
+/// long as an installation has no organisation — which is a short window on a
+/// real first boot, and for ever in a test fixture that never creates one.
+/// Half a second bounds it to two extra queries a second however much load
+/// there is, and still picks the organisation up as soon as it appears.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(500);
+
+/// What has been learned about which organisation this Firetower is.
+#[derive(Debug, Default)]
+struct Installation {
+    /// The answer, once there is one. A control plane belongs to one
+    /// organisation for the life of its database, so this is never re-read.
+    org: Option<Arc<str>>,
+    /// When the last fruitless look was, so that the lookup does not run once
+    /// per query while there is nothing to find.
+    looked: Option<Instant>,
+}
 
 /// The semaphores, one per organisation.
 #[derive(Debug)]
@@ -295,7 +315,7 @@ impl Pool {
                 settings,
                 shares: RwLock::new(HashMap::new()),
             }),
-            key: Key::Installation(Arc::new(RwLock::new(None))),
+            key: Key::Installation(Arc::new(RwLock::new(Installation::default()))),
         }
     }
 
@@ -320,6 +340,15 @@ impl Pool {
 
     pub fn settings(&self) -> Settings {
         self.limits.settings
+    }
+
+    /// Which organisation this pool has worked out it belongs to, if it has.
+    #[cfg(test)]
+    fn resolved(&self) -> Option<Arc<str>> {
+        match &self.key {
+            Key::Installation(cell) => cell.read().expect("db.pool org").org.clone(),
+            Key::Fixed(org) => Some(org.clone()),
+        }
     }
 
     /// Say what was opened. Once, at start-up, so that the first question
@@ -349,25 +378,36 @@ impl Pool {
             Key::Fixed(org) => return org.clone(),
             Key::Installation(cell) => cell,
         };
-        if let Some(known) = cell.read().expect("db.pool org").clone() {
-            return known;
+        {
+            let known = cell.read().expect("db.pool org");
+            if let Some(org) = &known.org {
+                return org.clone();
+            }
+            // Asked recently and there was nothing there. Do not ask again on
+            // this query — see [`LOOK_AGAIN_AFTER`].
+            if known
+                .looked
+                .is_some_and(|at| at.elapsed() < LOOK_AGAIN_AFTER)
+            {
+                return UNKNOWN.into();
+            }
         }
         // Straight at the pool, not through `self`: this is the lookup that
         // decides which permit to take, so it cannot be waiting on one.
         //
         // A failure here is first boot — no `installation` row yet, or the
         // migrations still running — and is not worth saying anything about.
-        // It costs one cheap query per query until there is an organisation,
-        // and nothing at all afterwards.
         let found: Option<String> = sqlx::query_scalar("SELECT org_id FROM installation")
             .fetch_optional(&self.inner)
             .await
             .ok()
             .flatten();
+        let mut known = cell.write().expect("db.pool org");
+        known.looked = Some(Instant::now());
         match found {
             Some(org) => {
                 let org: Arc<str> = org.into();
-                *cell.write().expect("db.pool org") = Some(org.clone());
+                known.org = Some(org.clone());
                 org
             }
             None => UNKNOWN.into(),
@@ -450,8 +490,9 @@ impl Pool {
 
 /// A transaction and the permit it is running under.
 ///
-/// Derefs to the transaction, so `&mut *tx` is still what a statement runs
-/// against and `tx.commit()` still ends it.
+/// Derefs to the connection, the way [`Transaction`] itself does, so `&mut *tx`
+/// is still what a statement runs against and `tx.commit()` still ends it.
+/// [`Tx::tx`] is for the handful of helpers that want the transaction itself.
 pub struct Tx<'c> {
     tx: Transaction<'c, Postgres>,
     _permit: OwnedSemaphorePermit,
@@ -864,6 +905,34 @@ mod tests {
             .execute(&org)
             .await
             .expect("the share comes back when the transactions end");
+    }
+
+    /// The key is the installation's organisation, read from the row rather
+    /// than configured — and read once, not once per query.
+    ///
+    /// This is the one line ticket B1 replaces, so it is worth a test of its
+    /// own: everything above keys off whatever this returns.
+    #[tokio::test]
+    async fn the_key_is_the_installations_organisation() {
+        let (db, _who) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let wanted = db.org().await.expect("an organisation");
+
+        // Past the throttle, so the next query is one that actually looks.
+        // Everything before this ran while the row was still being created.
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        sqlx::query("SELECT 1")
+            .execute(db.pool())
+            .await
+            .expect("a query");
+
+        let got = db
+            .pool()
+            .resolved()
+            .expect("the organisation, after a query");
+        assert_eq!(
+            &*got, wanted,
+            "the pool keyed its limit on something other than the installation's organisation"
+        );
     }
 
     /// The number the ticket asks for: not eight, and not a hundred either.
