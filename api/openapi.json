@@ -3242,7 +3242,8 @@
         "tags": [
           "projects"
         ],
-        "summary": "A new project, in the asker's own space.",
+        "summary": "A new project, in the asker's own space or in a directory they name.",
+        "description": "**Writer on the destination, not admin.** Putting your own work into a\ndirectory you can work in is ordinary; it is taking something *out* that\nneeds administering. The same two ends `file_items` checks, at the one\nmoment when nobody has to be told the project changed hands — because it\nnever did.",
         "operationId": "create_project",
         "requestBody": {
           "content": {
@@ -3266,6 +3267,16 @@
             }
           },
           "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
             "description": "",
             "content": {
               "application/json": {
@@ -13012,7 +13023,8 @@
           "hosts",
           "agentAccounts",
           "secrets",
-          "skills"
+          "skills",
+          "projects"
         ],
         "properties": {
           "agentAccounts": {
@@ -13039,6 +13051,11 @@
           },
           "name": {
             "type": "string"
+          },
+          "projects": {
+            "type": "integer",
+            "format": "int64",
+            "description": "**Counted so a directory holding one cannot be deleted.** Directory\nslugs are reusable, and §5 of the ADR says that exemption \"rests\nentirely on `delete_directory` requiring emptiness\" — nothing can be\npointing at `d/backend` at the moment it dies. A project is Placed and\ncan be filed in one now, so leaving it out of this count would free\nthe slug with `d.backend.acme` still on it, and the next `Backend`\nwould inherit somebody else's project along with whatever is in it."
           },
           "secrets": {
             "type": "integer",
@@ -13889,6 +13906,7 @@
           "artifact",
           "role",
           "agentTeam",
+          "project",
           "repository"
         ]
       },
@@ -15594,7 +15612,7 @@
       },
       "NewProject": {
         "type": "object",
-        "description": "A project somebody is making. Name, and a description if they wrote one.\n\n**No location.** A project is born in its creator's own space; there is no\ncontrol for picking one somewhere else and no field here to carry one.",
+        "description": "A project somebody is making. Name, a description if they wrote one, and\nwhere it goes.",
         "required": [
           "name"
         ],
@@ -15603,6 +15621,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "directoryId": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DirectoryId",
+                "description": "Which directory to file it in, and therefore who will be able to see\nit — and the workspaces put in it afterwards.\n\nOmit for your own space, which is where a project starts unless\nsomebody says otherwise. Naming one files it at the one moment when\nnobody has to be told it changed hands, exactly as `NewSession`'s own\n`directory_id` does for a workspace.\n\nBorn there rather than made and then moved: a project's path is its\nidentity and names are unique per root, so creating one in the wrong\nplace and transferring it would check the name against a root it was\nnever meant to be in."
+              }
             ]
           },
           "name": {

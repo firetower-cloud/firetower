@@ -11,14 +11,22 @@
 //! where every session mutation went through a read and a colleague given a
 //! look at a directory could end the sessions in it.
 //!
-//! Filing a project into a directory is not here. A project is born in its
-//! creator's own space and v1 has no control for moving one, so there is no
-//! endpoint pretending otherwise.
+//! **Filing a project is not an endpoint of its own.** It is a transfer, and
+//! `PUT /api/v1/directories/{id}/items` is the one place a thing changes
+//! hands — a project names itself there as `FiledKind::Project` like every
+//! other kind. What filing one does is move the workspaces in it to the same
+//! root, so the directory grants them by their own paths; a project is never
+//! what lets anybody in. `Access::transfer_in` is where that is written, once.
+//!
+//! Creating one *in* a directory is here, because a project is born at a root
+//! rather than made and then moved: its path is its identity and names are
+//! unique per root.
 
-use super::access::whoever;
+use super::access::{at_least, whoever};
 use super::{ApiError, ApiResult, ErrorCode};
+use crate::access::Level;
 use crate::auth::Principal;
-use crate::projects::{NewProject, Project, ProjectEdit, Refused};
+use crate::projects::{NewProject, Project, ProjectEdit, Refused, Root};
 use crate::AppState;
 use axum::{
     extract::{Path, State},
@@ -50,11 +58,17 @@ pub(super) async fn list_projects(
     Ok(Json(state.projects.visible(me.id.as_str()).await?))
 }
 
-/// A new project, in the asker's own space.
+/// A new project, in the asker's own space or in a directory they name.
+///
+/// **Writer on the destination, not admin.** Putting your own work into a
+/// directory you can work in is ordinary; it is taking something *out* that
+/// needs administering. The same two ends `file_items` checks, at the one
+/// moment when nobody has to be told the project changed hands — because it
+/// never did.
 #[utoipa::path(
     post, path = "/api/v1/projects", tag = "projects",
     request_body = NewProject,
-    responses((status = 201, body = Project), (status = 400, body = ApiError)),
+    responses((status = 201, body = Project), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn create_project(
     State(state): State<AppState>,
@@ -62,9 +76,30 @@ pub(super) async fn create_project(
     Json(new): Json<NewProject>,
 ) -> ApiResult<(StatusCode, Json<Project>)> {
     let me = whoever(&principal)?;
+    let where_ = match &new.directory_id {
+        None => Root::Personal(me.slug.clone()),
+        Some(directory) => {
+            let target = state
+                .access
+                .directory(directory.as_str())
+                .await?
+                .ok_or_else(|| ApiError::not_found("directory"))?;
+            // The same end `file_items` checks, and the same way round: no
+            // grant at all is absent, and a grant that is not enough is
+            // refused in words, because a directory they hold *any* grant in
+            // is already on their own list.
+            at_least(&state, me, directory.as_str(), Level::Writer).await?;
+            // By slug, because a slug is what appears in a path and what the
+            // name index is unique per. The name is for the refusal.
+            Root::Directory {
+                slug: target.slug,
+                name: target.name,
+            }
+        }
+    };
     let id = state
         .projects
-        .create(me.org_id.as_str(), me.id.as_str(), &me.slug, &new)
+        .create(me.org_id.as_str(), me.id.as_str(), &where_, &new)
         .await
         .map_err(wrote)?;
     let made = state
@@ -229,6 +264,7 @@ mod tests {
         NewProject {
             name: name.into(),
             description: None,
+            directory_id: None,
         }
     }
 
@@ -512,5 +548,203 @@ mod tests {
         .map(|_| ())
         .unwrap_err();
         assert_eq!(refusal.code.status(), StatusCode::NOT_FOUND);
+    }
+
+    // ── filing one ──────────────────────────────────────────────────────
+
+    /// A directory, and a grant on it.
+    async fn a_directory(state: &AppState, who: &Principal, name: &str) -> String {
+        let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+        let made = state
+            .access
+            .create_directory(
+                &org,
+                name,
+                &who.user.as_ref().unwrap().id,
+                &[crate::access::NewGrant {
+                    subject_kind: crate::access::SubjectKind::Person,
+                    subject_id: who.user.as_ref().unwrap().id.as_str().into(),
+                    level: crate::access::Level::Admin,
+                }],
+            )
+            .await
+            .unwrap();
+        made.id.as_str().to_string()
+    }
+
+    /// **`may_share` answers for a project, with no arm of its own.** It asks
+    /// `path_of` and then the root, which is the same question for every kind
+    /// — so a project is theirs in their own space, the directory's in a
+    /// directory, and absent to everybody else.
+    #[tokio::test]
+    async fn may_share_answers_for_a_project_the_way_it_does_for_everything() {
+        use crate::api::access::may_share;
+        let (state, me) = fixture().await;
+        let bo = colleague(&state, "bo").await;
+        let (_, Json(mine)) = create_project(
+            State(state.clone()),
+            Extension(me.clone()),
+            Json(asked_for("Acme")),
+        )
+        .await
+        .unwrap();
+
+        let my_user = me.user.as_ref().unwrap();
+        let path = may_share(&state, my_user, crate::access::FiledKind::Project, &mine.id)
+            .await
+            .unwrap();
+        assert_eq!(path.to_string(), "u/admin/acme");
+
+        // Somebody else's own space is absent, not refused — and being an
+        // administrator of the organisation is deliberately no exception to
+        // a personal root.
+        let refusal = may_share(
+            &state,
+            bo.user.as_ref().unwrap(),
+            crate::access::FiledKind::Project,
+            &mine.id,
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(refusal.code.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Made in a directory, from the endpoint: `Writer` on the destination,
+    /// and absent to somebody who holds nothing there.
+    #[tokio::test]
+    async fn a_project_can_be_made_in_a_directory_and_only_by_somebody_who_may() {
+        let (state, me) = fixture().await;
+        let bo = colleague(&state, "bo").await;
+        let directory = a_directory(&state, &me, "Backend").await;
+
+        let (status, Json(made)) = create_project(
+            State(state.clone()),
+            Extension(me.clone()),
+            Json(NewProject {
+                name: "Q4 Launch".into(),
+                description: None,
+                directory_id: Some(ft_core::DirectoryId::from_stored(directory.clone())),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(made.path, "d/backend/q4_launch");
+
+        // Bo holds nothing in Backend, so Backend is absent to them.
+        let refusal = create_project(
+            State(state.clone()),
+            Extension(bo.clone()),
+            Json(NewProject {
+                name: "Theirs".into(),
+                description: None,
+                directory_id: Some(ft_core::DirectoryId::from_stored(directory)),
+            }),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(refusal.code.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// The acceptance line, end to end: file a project holding three
+    /// workspaces into Backend, and somebody with viewer there sees the
+    /// project **and** all three — through their own paths, which is the only
+    /// route a workspace has.
+    #[tokio::test]
+    async fn filing_a_project_into_a_directory_takes_its_workspaces_to_the_people_there() {
+        let (state, me) = fixture().await;
+        let ana = colleague(&state, "ana").await;
+        let who = me.user.as_ref().unwrap().id.as_str().to_string();
+        let directory = a_directory(&state, &me, "Backend").await;
+        state
+            .access
+            .set_grant(
+                &directory,
+                crate::access::SubjectKind::Person,
+                ana.user.as_ref().unwrap().id.as_str(),
+                crate::access::Level::Viewer,
+                &me.user.as_ref().unwrap().id,
+            )
+            .await
+            .unwrap();
+
+        let (_, Json(project)) = create_project(
+            State(state.clone()),
+            Extension(me.clone()),
+            Json(asked_for("Acme")),
+        )
+        .await
+        .unwrap();
+        for name in ["ledger rounding", "invoice retries", "tax tables"] {
+            let (session, _) = a_workspace(&state, &who, name).await;
+            let _ = sessions::set_project(
+                State(state.clone()),
+                Extension(me.clone()),
+                Path(session),
+                Json(sessions::SetProject {
+                    project_id: Some(project.id.clone()),
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        // Before: Ana is told about nothing at all.
+        assert!(
+            crate::api::projects::one_project(
+                State(state.clone()),
+                Extension(ana.clone()),
+                Path(project.id.clone()),
+            )
+            .await
+            .is_err(),
+            "absent until it is filed where she can reach it",
+        );
+
+        // The one place a thing changes hands, through the endpoint the rest
+        // of the app files with.
+        crate::api::access::file_items(
+            State(state.clone()),
+            Extension(me.clone()),
+            Path(directory.clone()),
+            Json(crate::api::access::Placement {
+                items: vec![crate::api::access::FiledRef {
+                    kind: crate::access::FiledKind::Project,
+                    id: project.id.clone(),
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+
+        let Json(hers) = crate::api::projects::one_project(
+            State(state.clone()),
+            Extension(ana.clone()),
+            Path(project.id.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(hers.path, "d/backend/acme");
+        assert_eq!(hers.workspaces, 3, "all three came with it");
+        assert!(!hers.may_write, "at viewer, which is what she was granted");
+
+        // And every workspace is reachable by her own grant, with its project
+        // still on it — D3 holds because both ended up at the same root.
+        let theirs = state
+            .db
+            .sessions(ana.user.as_ref().unwrap().id.as_str())
+            .await
+            .unwrap();
+        assert_eq!(theirs.len(), 3);
+        for run in &theirs {
+            assert!(
+                run.path.to_string().starts_with("d/backend/"),
+                "{}",
+                run.path
+            );
+            assert_eq!(run.project_id.as_deref(), Some(project.id.as_str()));
+        }
     }
 }

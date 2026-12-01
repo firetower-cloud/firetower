@@ -180,7 +180,12 @@ export const getCreateProjectUrl = () => {
 }
 
 /**
- * @summary A new project, in the asker's own space.
+ * **Writer on the destination, not admin.** Putting your own work into a
+ * directory you can work in is ordinary; it is taking something *out* that
+ * needs administering. The same two ends `file_items` checks, at the one
+ * moment when nobody has to be told the project changed hands — because it
+ * never did.
+ * @summary A new project, in the asker's own space or in a directory they name.
  */
 export const createProject = async (newProject: NewProject, options?: Parameters<typeof http>[1]): Promise<Project> => {
 
@@ -246,7 +251,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type CreateProjectMutationVariables = {data: NewProject}
 
     /**
- * @summary A new project, in the asker's own space.
+ * @summary A new project, in the asker's own space or in a directory they name.
  */
 export const useCreateProject = <TError = ApiError,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createProject>>, TError,CreateProjectMutationVariables, TContext>, request?: SecondParameter<typeof http>}

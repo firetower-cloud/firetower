@@ -42,6 +42,7 @@ const backend: Directory = {
   workspaces: 0,
   hosts: 0,
   agentAccounts: 0,
+  projects: 0,
   secrets: 0,
   skills: 0,
 };

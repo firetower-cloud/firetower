@@ -8987,10 +8987,11 @@ mod tests {
             .create(
                 &org,
                 &mine,
-                &my_slug,
+                &crate::projects::Root::Personal(my_slug.clone()),
                 &crate::projects::NewProject {
                     name: "Acme".into(),
                     description: None,
+                    directory_id: None,
                 },
             )
             .await
