@@ -262,7 +262,6 @@ describe("once there is a project", () => {
     expect(html).toContain('data-testid="rail-group-p_acme"');
     expect(html).not.toContain('data-testid="rail-group-p_acme-rows"');
     expect(html).not.toContain('data-testid="rail-group-p_acme-start"');
-    expect(html).not.toContain(COPY.rail.start);
   });
 
   /**

@@ -145,11 +145,7 @@ export const COPY = {
   },
 
   /**
-   * The rail panel's own two lines.
-   *
-   * `Start something here` was `New workspace here`, and the change is not
-   * cosmetic: the row opens the project with its composer, and a form-shaped
-   * label on a control that opens a conversation describes the wrong product.
+   * The rail panel's own line.
    *
    * **`ungrouped` is its own key even though it reads the same as
    * `chip.unset`.** §07 specifies `rail-ungrouped-seam` and
@@ -157,10 +153,21 @@ export const COPY = {
    * the seam was reading the chip's, so rewording the one the prototype spends
    * two paragraphs arguing about would silently reword a band in the rail.
    * `add.head` is the same sentence given its own key for the same reason.
+   *
+   * `Start something here` is not here. It was the one row an empty group
+   * unfolded to, and an empty project is a plain button now rather than a
+   * disclosure: a chevron promises rows underneath, and unfolding one to
+   * reveal a single line telling you to go elsewhere is a promise it cannot
+   * keep. The head opens the project directly, so there is no row and no
+   * string — one with no way to see it is one nobody can check.
    */
   rail: {
-    start: "Start something here",
     ungrouped: "Not in a project",
+    /* The chevron's own name. The head carries two targets — the name opens
+       the project, the chevron folds its rows — and anybody not looking at it
+       has to be told which one they are on. */
+    fold: (name: string) => `Hide the workspaces in ${name}`,
+    unfold: (name: string) => `Show the workspaces in ${name}`,
   },
 
   /** A workspace's own menu. */

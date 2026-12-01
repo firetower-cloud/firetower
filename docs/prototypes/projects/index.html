@@ -10004,7 +10004,7 @@ body { background: var(--color-ground); }
         <li>panel-new-workspace</li><li>rail-projects-seam</li>
         <li>panel-projects-link</li><li>panel-new-project</li><li>panel-head-new-project</li>
         <li>rail-group-&lt;id&gt;</li><li>rail-group-&lt;id&gt;-mark</li><li>rail-group-&lt;id&gt;-rows</li>
-        <li>rail-group-&lt;id&gt;-start</li><li>rail-ungrouped-seam</li><li>ws-row-&lt;id&gt;</li>
+        <li>rail-ungrouped-seam</li><li>ws-row-&lt;id&gt;</li>
       </ul>
     </div>
   </section>
@@ -10541,10 +10541,14 @@ function placeRow(w, opts) {
  * hue — the only thing STYLE.md leaves for something new.
  */
 function groupHead(p, open, n, beat) {
-  return '<button class="pgroup" data-act="toggle" data-project="' + p.id + '"' +
-    ' aria-expanded="' + (open ? "true" : "false") + '"' +
+  /* **An empty project is a button, not a disclosure.** There is nothing to
+     unfold, so there is no chevron to promise it and the head opens the
+     project directly. */
+  const empty = n === 0;
+  return '<button class="pgroup" data-act="' + (empty ? "open" : "toggle") + '" data-project="' + p.id + '"' +
+    (empty ? "" : ' aria-expanded="' + (open ? "true" : "false") + '"') +
     ' data-testid="rail-group-' + p.id + '" title="' + esc(p.name) + '">' +
-    '<span class="chev">' + ic(open ? "chevron-down" : "chevron-right", 14) + "</span>" +
+    '<span class="chev">' + (empty ? "" : ic(open ? "chevron-down" : "chevron-right", 14)) + "</span>" +
     '<span class="gly">' + ic(PGLYPH, 14) + "</span>" +
     '<span class="nm">' + esc(p.name) + "</span>" +
     (!open && beat ? '<span class="rollup" data-testid="rail-group-' + p.id + '-mark">' + mark(beat) + "</span>" : "") +
@@ -10624,16 +10628,10 @@ function groupBlock(p, s) {
   const open = !s.collapsed[p.id];
   let h = groupHead(p, open, rows.length, worstBeat(rows));
   if (!open) return h;
+  /* Nothing to unfold, so nothing is drawn under it — see `groupHead`. */
+  if (!rows.length) return h;
   h += '<div class="pkids" data-testid="rail-group-' + p.id + '-rows">';
-  if (!rows.length) {
-    /* An empty project, expanded. One row, and it opens the project with the
-       cursor in its composer — the way to fill a project is to start talking
-       in it, not to fill in a form about it. */
-    h += '<button class="prow sub" data-act="open" data-project="' + p.id + '" data-testid="rail-group-' + p.id + '-start">' +
-      '<span class="gl">' + ic("arrow-up-right", 14) + '</span><span class="nm">Start something here</span></button>';
-  } else {
-    rows.forEach(function (w) { h += placeRow(w, { on: w.id === s.on }); });
-  }
+  rows.forEach(function (w) { h += placeRow(w, { on: w.id === s.on }); });
   h += "</div>";
   return h;
 }
@@ -11521,8 +11519,8 @@ document.addEventListener("keydown", function (e) {
 
 /* What changed since the first round, for an engineer diffing copy. */
 const CHANGED = [
-  ["rail-group-&lt;id&gt;-new → rail-group-&lt;id&gt;-start", "New workspace here", "Start something here",
-   "It opens the project rather than a form. The id is renamed because the old one no longer describes it."],
+  ["rail-group-&lt;id&gt;-new", "New workspace here", "— removed —",
+   "An empty group is a plain button that opens the project. A chevron promises rows underneath, and unfolding one to reveal a single line telling you to go elsewhere is a promise it cannot keep."],
   ["project-empty · body", "Start one here, or move one in.", "Start one above, or move one in.",
    "“Here” was the page; the composer is now directly above the blank."],
   ["project-new-workspace", "New workspace", "— removed —",
@@ -11570,7 +11568,6 @@ const STRINGS = [
   ["Rail panel", "panel-projects-link", "Projects"],
   ["Rail panel", "panel-new-project · title", "New project"],
   ["Rail panel", "rail-ungrouped-seam", "Not in a project"],
-  ["Rail panel", "rail-group-&lt;id&gt;-start", "Start something here"],
   ["Projects page", "h1", "Projects"],
   ["Projects page", "sub", "Group workspaces that belong together."],
   ["Projects page", "projects-new", "New project"],
