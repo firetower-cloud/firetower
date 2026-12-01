@@ -297,6 +297,20 @@ struct Installation {
     /// When the last fruitless look was, so that the lookup does not run once
     /// per query while there is nothing to find.
     looked: Option<Instant>,
+    /// How many looks have been claimed.
+    ///
+    /// Instrumentation, and deliberately not a comment. This lookup has been
+    /// wrong twice — once caching only a successful answer, once stamping its
+    /// claim after the query instead of before it — and **neither showed up as
+    /// a failing test**. Both were about how often it runs, which nothing
+    /// could see. Counting the claims is what makes "one look per burst, and
+    /// none at all once it is known" an assertion rather than an argument.
+    ///
+    /// Incremented under the same write lock that makes the claim, so it
+    /// counts the decision rather than the round trip, and the two are one to
+    /// one.
+    #[cfg(test)]
+    looks: usize,
 }
 
 /// The semaphores, one per organisation.
@@ -382,6 +396,15 @@ impl Pool {
         self.limits.settings
     }
 
+    /// How many times this pool has gone to the `installation` row.
+    #[cfg(test)]
+    fn lookups(&self) -> usize {
+        match &self.key {
+            Key::Installation(cell) => cell.read().expect("db.pool org").looks,
+            Key::Fixed(_) => 0,
+        }
+    }
+
     /// Which organisation this pool has worked out it belongs to, if it has.
     #[cfg(test)]
     fn resolved(&self) -> Option<Arc<str>> {
@@ -445,6 +468,10 @@ impl Pool {
                 return UNKNOWN.into();
             }
             known.looked = Some(Instant::now());
+            #[cfg(test)]
+            {
+                known.looks += 1;
+            }
         }
 
         // Straight at the pool, not through `self`: this is the lookup that
@@ -985,6 +1012,109 @@ mod tests {
         assert_eq!(
             &*got, wanted,
             "the pool keyed its limit on something other than the installation's organisation"
+        );
+    }
+
+    /// **One look, not one per query.** The defect review found: the claim was
+    /// stamped *after* the lookup returned, so every query arriving while one
+    /// was in flight saw no stamp and went as well — the burst was the size of
+    /// the concurrency. Worse, the in-flight window is the pool's own acquire
+    /// latency, so under load the ungoverned lookups piled into the pool they
+    /// were contending for.
+    ///
+    /// A database with no organisation in it yet, which is first boot: the
+    /// migrations have run and nobody has been created.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_burst_with_no_organisation_yet_looks_once() {
+        let db = crate::db::Db::open_for_test().await.unwrap();
+        let pool = db.pool().clone();
+        assert_eq!(pool.lookups(), 0, "nothing has looked yet");
+
+        const ARRIVING: usize = 24;
+        let mut asking = Vec::new();
+        for _ in 0..ARRIVING {
+            let pool = pool.clone();
+            asking.push(tokio::spawn(async move { pool.org().await }));
+        }
+        for task in asking {
+            let got = task.await.expect("a task");
+            assert_eq!(&*got, UNKNOWN, "there is no organisation to find yet");
+        }
+
+        let looks = pool.lookups();
+        assert_eq!(
+            looks, 1,
+            "{ARRIVING} queries arrived with the key unresolved and {looks} of them went to \
+             the database. The claim is being stamped after the lookup rather than before \
+             it, so the burst is the size of the concurrency."
+        );
+    }
+
+    /// **And none at all once it is known.** The defect found by reading a
+    /// killed run's log: only a *successful* answer was cached, so an
+    /// installation with no row re-read it on every single query.
+    ///
+    /// The waits are what make this mean something. Resolving happens past the
+    /// throttle, so it is a real look and not a stale one; asking again happens
+    /// well past it, so what stops the second look is the cached answer rather
+    /// than the window.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn once_the_organisation_is_known_it_is_never_asked_for_again() {
+        let (db, _who) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let pool = db.pool().clone();
+
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        let org = pool.org().await;
+        assert_ne!(
+            &*org, UNKNOWN,
+            "the organisation exists and should be found"
+        );
+        let settled = pool.lookups();
+
+        tokio::time::sleep(LOOK_AGAIN_AFTER * 3).await;
+        for _ in 0..24 {
+            assert_eq!(pool.org().await, org, "the answer changed");
+        }
+        sqlx::query("SELECT 1")
+            .execute(&pool)
+            .await
+            .expect("an ordinary query");
+
+        assert_eq!(
+            pool.lookups(),
+            settled,
+            "the row was read again after it was already known — three throttle windows \
+             later, so this is a cache that does not cache rather than a window that expired"
+        );
+    }
+
+    /// **Nothing to find degrades, rather than hammering or wedging.** It
+    /// answers immediately every time, goes back to the database only once a
+    /// window, and never stops going back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn with_nothing_to_find_it_looks_again_on_the_throttle_and_no_sooner() {
+        let db = crate::db::Db::open_for_test().await.unwrap();
+        let pool = db.pool().clone();
+
+        assert_eq!(&*pool.org().await, UNKNOWN);
+        assert_eq!(pool.lookups(), 1, "the first ask should look");
+
+        for _ in 0..8 {
+            assert_eq!(&*pool.org().await, UNKNOWN, "it should still answer");
+        }
+        assert_eq!(
+            pool.lookups(),
+            1,
+            "it went back to the database inside its own throttle"
+        );
+
+        tokio::time::sleep(LOOK_AGAIN_AFTER + Duration::from_millis(100)).await;
+        assert_eq!(&*pool.org().await, UNKNOWN);
+        assert_eq!(
+            pool.lookups(),
+            2,
+            "it stopped looking altogether — an organisation created after this pool \
+             opened would never be noticed"
         );
     }
 
