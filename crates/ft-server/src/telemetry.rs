@@ -73,7 +73,6 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::postgres::PgPool;
 use sqlx::Row;
 use std::collections::BTreeMap;
 use utoipa::ToSchema;
@@ -335,7 +334,7 @@ pub async fn note_courier(accounts: &Accounts, version: &str) -> Result<()> {
 const BUCKETS: [(&str, i64, i64); 3] = [("01-03", 1, 3), ("04-10", 4, 10), ("11-28", 11, 28)];
 
 /// Which organisation this install is, and when it started.
-async fn installed(pool: &PgPool) -> Result<Option<(String, DateTime<Utc>)>> {
+async fn installed(pool: &crate::db::Pool) -> Result<Option<(String, DateTime<Utc>)>> {
     let row = sqlx::query(
         "SELECT o.id, o.created_at
            FROM installation i
@@ -418,7 +417,7 @@ pub async fn build(db: &Db, accounts: &Accounts, day: NaiveDate) -> Result<Diges
 /// the more honest reading of "used it", and because it is the only definition
 /// that survives `reclaim`.
 async fn active_people(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -439,7 +438,7 @@ async fn active_people(
 
 /// The frequency histogram: how many days each active person appeared on.
 async fn active_days(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -485,7 +484,7 @@ async fn active_days(
 }
 
 /// Seats, as at the end of the day being reported.
-async fn registered(pool: &PgPool, org: &str, as_of: DateTime<Utc>) -> Result<i64> {
+async fn registered(pool: &crate::db::Pool, org: &str, as_of: DateTime<Utc>) -> Result<i64> {
     sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM users
           WHERE org_id = $1 AND NOT disabled AND created_at < $2",
@@ -498,7 +497,7 @@ async fn registered(pool: &PgPool, org: &str, as_of: DateTime<Utc>) -> Result<i6
 }
 
 /// Teams. Point-in-time: the table carries no `created_at` to read a day from.
-async fn teams(pool: &PgPool, org: &str) -> Result<i64> {
+async fn teams(pool: &crate::db::Pool, org: &str) -> Result<i64> {
     sqlx::query_scalar::<_, i64>("SELECT count(*) FROM teams WHERE org_id = $1")
         .bind(org)
         .fetch_one(pool)
@@ -511,7 +510,7 @@ async fn teams(pool: &PgPool, org: &str) -> Result<i64> {
 /// One query for three counts, because they are three `count(DISTINCT …)` over
 /// exactly the same rows and the index is already open.
 async fn activity(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -536,7 +535,7 @@ async fn activity(
 /// Which agents were actually used, by sessions rather than turns — a long
 /// conversation is one session's worth of adoption, not two hundred.
 async fn sessions_by_agent(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -562,7 +561,7 @@ async fn sessions_by_agent(
 
 /// Which trackers are in use. The provider, never the key.
 async fn task_providers(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -587,7 +586,7 @@ async fn task_providers(
         .collect())
 }
 
-async fn hosts_count(pool: &PgPool, org: &str, as_of: DateTime<Utc>) -> Result<i64> {
+async fn hosts_count(pool: &crate::db::Pool, org: &str, as_of: DateTime<Utc>) -> Result<i64> {
     sqlx::query_scalar::<_, i64>("SELECT count(*) FROM hosts WHERE org_id = $1 AND created_at < $2")
         .bind(org)
         .bind(as_of)
@@ -598,7 +597,7 @@ async fn hosts_count(pool: &PgPool, org: &str, as_of: DateTime<Utc>) -> Result<i
 
 /// Worker builds across the fleet. Point-in-time, which is the only thing a
 /// version distribution can be.
-async fn worker_versions(pool: &PgPool, org: &str) -> Result<Vec<WorkerVersion>> {
+async fn worker_versions(pool: &crate::db::Pool, org: &str) -> Result<Vec<WorkerVersion>> {
     let rows = sqlx::query(
         "SELECT worker_version, count(*) AS n
            FROM hosts

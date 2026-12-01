@@ -11,8 +11,10 @@ use ft_core::{
     EventKind, Host, HostId, HostState, Repo, RepoId, ScheduleId, ScheduleRunId, Session,
     SessionId, SessionStatus, TriggerId, WorkspaceId, WorkspaceSize,
 };
-use sqlx::postgres::PgPoolOptions;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
+
+pub mod pool;
+pub use pool::Pool;
 
 /// What every read of a host selects.
 ///
@@ -65,7 +67,7 @@ pub struct StoredPresence {
 
 #[derive(Clone)]
 pub struct Db {
-    pool: PgPool,
+    pool: Pool,
 }
 
 impl Db {
@@ -74,12 +76,12 @@ impl Db {
     /// The message on failure names the URL, because "connection refused" with
     /// no address is the least useful thing a program can say at start-up.
     pub async fn open(url: &str) -> Result<Self> {
-        let pool = PgPoolOptions::new()
-            .max_connections(8)
-            .acquire_timeout(std::time::Duration::from_secs(10))
-            .connect(url)
-            .await
-            .with_context(|| format!("connecting to {}", redacted(url)))?;
+        // Sized from the machine rather than hardcoded, and no organisation
+        // may hold all of it — see [`pool`] for both numbers and why they are
+        // those numbers.
+        let settings = pool::Settings::chosen();
+        let pool = Pool::open(url, settings).await?;
+        pool.announce();
 
         Self::migrated(pool).await
     }
@@ -101,13 +103,16 @@ impl Db {
     /// For the vault, which owns its own tables but not its own connection —
     /// one pool, so a secret written while a session starts is in the same
     /// transaction discipline as everything else.
-    pub fn pool(&self) -> &PgPool {
+    pub fn pool(&self) -> &Pool {
         &self.pool
     }
 
-    async fn migrated(pool: PgPool) -> Result<Self> {
+    async fn migrated(pool: Pool) -> Result<Self> {
+        // Straight at the connections underneath. A migration is not a
+        // tenant's query, and the organisation it would be charged to is in a
+        // table these statements are in the middle of creating.
         sqlx::migrate!("../../migrations/server")
-            .run(&pool)
+            .run(pool.raw())
             .await
             .context("applying control-plane migrations")?;
         Ok(Self { pool })
@@ -149,13 +154,11 @@ impl Db {
     /// server without seeing each other's rows, and cleaning up is a `DROP`.
     #[cfg(test)]
     pub async fn open_for_test() -> Result<Self> {
-        let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-            "postgres://firetower:firetower@localhost:5433/firetower".to_string()
-        });
+        let url = pool::test_url();
 
         let schema = format!("test_{}", ulid::Ulid::new().to_string().to_lowercase());
 
-        let pool = PgPoolOptions::new()
+        let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(2)
             // Every connection in this pool works inside the test's own schema.
             .after_connect({
@@ -188,6 +191,16 @@ impl Db {
 
         // Before this run adds one of its own.
         sweep_test_schemas(&pool).await;
+
+        // Two connections, and a per-organisation limit that is both of them:
+        // the point of this pool is that a test gets a schema of its own, and
+        // rationing it would only make the suite slower. The limit is still
+        // the same mechanism, so a test that wants to see it bite builds its
+        // own pool — see `pool::tests`.
+        let pool = Pool::over(
+            pool,
+            pool::Settings::of(2, 2, std::time::Duration::from_secs(10)),
+        );
 
         Self::migrated(pool).await
     }
@@ -2637,7 +2650,7 @@ impl Db {
         // would have it replay the same stretch on every reconnect, forever.
         let Some(id) = written else {
             if let Some((host_id, seq)) = from {
-                advance(&mut tx, host_id, seq).await?;
+                advance(tx.tx(), host_id, seq).await?;
             }
             tx.commit().await?;
             return Ok(None);
@@ -2727,7 +2740,7 @@ impl Db {
         // Only a worker has a cursor to advance. A local event is not something
         // any host has to catch up on.
         if let Some((host_id, seq)) = from {
-            advance(&mut tx, host_id, seq).await?;
+            advance(tx.tx(), host_id, seq).await?;
         }
 
         tx.commit().await?;
@@ -4026,7 +4039,7 @@ fn event_from_row(r: sqlx::postgres::PgRow) -> Result<Event> {
 /// a test that cannot run is a better thing to report than a test that could
 /// not tidy up.
 #[cfg(test)]
-async fn sweep_test_schemas(pool: &PgPool) {
+async fn sweep_test_schemas(pool: &sqlx::PgPool) {
     static SWEPT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
     SWEPT
@@ -4413,7 +4426,10 @@ const SCHEDULER_LOCK: &str = "firetower:schedules";
 /// and Postgres releases the lock when the session ends, so even a process
 /// that dies mid-pass does not leave the scheduler wedged.
 pub struct SchedulerLock {
-    conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    /// The connection, and with it the organisation's permit — held for as
+    /// long as the lock is, which is what a sweep occupying a share of the
+    /// pool is supposed to look like.
+    conn: pool::Conn,
 }
 
 impl SchedulerLock {

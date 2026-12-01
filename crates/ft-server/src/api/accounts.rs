@@ -475,7 +475,7 @@ pub(super) async fn connect(
     }
     vault
         .put_in(
-            &mut tx,
+            tx.tx(),
             a.credential(),
             secret,
             &format!("connecting {}", a.name),
@@ -575,7 +575,7 @@ pub(crate) async fn rotated(
     let mut tx = db.pool().begin().await?;
     vault
         .put_in(
-            &mut tx,
+            tx.tx(),
             key,
             bundle,
             &format!("{name} refreshed its own credential"),

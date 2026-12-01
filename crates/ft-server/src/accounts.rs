@@ -21,7 +21,7 @@ use argon2::Argon2;
 use ft_core::{OrgId, UserId};
 use password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use serde::Serialize;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use utoipa::ToSchema;
 
 /// How long a browser stays signed in without being used.
@@ -96,11 +96,11 @@ pub struct Organization {
 /// Everything account-shaped, over the control plane's pool.
 #[derive(Clone)]
 pub struct Accounts {
-    pool: PgPool,
+    pool: crate::db::Pool,
 }
 
 impl Accounts {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: crate::db::Pool) -> Self {
         Self { pool }
     }
 
@@ -182,7 +182,7 @@ impl Accounts {
         // every path of theirs begins with lives there — so it is written
         // before the account rather than patched onto it afterwards.
         let slug = crate::access::Access::provision_principal(
-            &mut tx,
+            tx.tx(),
             &org_id,
             id.as_str(),
             crate::access::SubjectKind::Person,
@@ -215,7 +215,7 @@ impl Accounts {
         // because an organisation without them cannot say "all of us" and has
         // nowhere to share anything — a first boot that got halfway would leave
         // a Firetower that looks set up and cannot share any work.
-        crate::access::Access::provision_organization(&mut tx, &org_id).await?;
+        crate::access::Access::provision_organization(tx.tx(), &org_id).await?;
 
         tx.commit().await?;
 
@@ -320,7 +320,7 @@ impl Accounts {
         // ever retry it.
         let mut tx = self.pool.begin().await?;
         let slug = crate::access::Access::provision_principal(
-            &mut tx,
+            tx.tx(),
             org,
             id.as_str(),
             crate::access::SubjectKind::Person,
@@ -503,7 +503,7 @@ impl Accounts {
     /// Refused for the last administrator.
     pub async fn delete_user(&self, id: &UserId) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        self.delete_user_in(&mut tx, id).await?;
+        self.delete_user_in(tx.tx(), id).await?;
         tx.commit().await?;
         Ok(())
     }

@@ -679,7 +679,7 @@ fn grant_from(text: &str) -> Result<crate::oauth::Grant> {
 /// here first: the lowest skill id among the connectors sharing an address.
 /// Deterministic, so it does not move when a row is added, and it needs no
 /// migration — the first bundle anybody connected is usually the lowest.
-pub async fn credential_key(pool: &sqlx::PgPool, skill_id: &str) -> String {
+pub async fn credential_key(pool: &crate::db::Pool, skill_id: &str) -> String {
     let same: Option<String> = sqlx::query_scalar(
         "SELECT min(o.skill_id) \
            FROM connectors c JOIN connectors o ON o.url = c.url \
@@ -704,7 +704,7 @@ pub async fn credential_key(pool: &sqlx::PgPool, skill_id: &str) -> String {
 ///
 /// Best effort: a server that cannot be reached leaves no row, and the row is
 /// then written the first time somebody connects, as before.
-pub async fn remember(pool: &sqlx::PgPool, skill_id: &str, url: &str) {
+pub async fn remember(pool: &crate::db::Pool, skill_id: &str, url: &str) {
     let Ok(found) = discover(url).await else {
         return;
     };

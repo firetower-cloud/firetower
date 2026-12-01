@@ -30,7 +30,7 @@ pub mod root;
 
 use anyhow::{Context, Result};
 use crypto::{Identity, RootKey, Sealed};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use zeroize::Zeroizing;
 
 /// Tokens for a git host, keyed by provider id.
@@ -190,12 +190,12 @@ const WHERE_A_NEW_SECRET_LANDS: &str = "CASE \
 const APPEND_LOCK: i64 = 0x_f13e_7043;
 
 pub struct Vault {
-    pool: PgPool,
+    pool: crate::db::Pool,
     root: RootKey,
 }
 
 impl Vault {
-    pub fn new(pool: PgPool, root: RootKey) -> Self {
+    pub fn new(pool: crate::db::Pool, root: RootKey) -> Self {
         Self { pool, root }
     }
 
@@ -216,7 +216,7 @@ impl Vault {
     /// back afterwards and pass as current.
     pub async fn put(&self, key: Key<'_>, value: &str, reason: &str) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        self.put_in(&mut tx, key, value, reason).await?;
+        self.put_in(tx.tx(), key, value, reason).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -291,7 +291,7 @@ impl Vault {
     /// this handed to, and when" is exactly the question the log exists for.
     pub async fn hand_over(&self, key: Key<'_>, to: &str, reason: &str) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        self.hand_over_in(&mut tx, key, to, reason).await?;
+        self.hand_over_in(tx.tx(), key, to, reason).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -473,7 +473,7 @@ impl Vault {
                 .rows_affected();
 
         if removed > 0 {
-            self.append(&mut tx, key, "Delete", reason).await?;
+            self.append(tx.tx(), key, "Delete", reason).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -640,7 +640,7 @@ impl Vault {
     /// already happened and must be recorded regardless.
     async fn record(&self, key: Key<'_>, action: &str, reason: &str) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        self.append(&mut tx, key, action, reason).await?;
+        self.append(tx.tx(), key, action, reason).await?;
         tx.commit().await?;
         Ok(())
     }

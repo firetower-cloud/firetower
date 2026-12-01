@@ -61,7 +61,7 @@ pub struct Updates {
 }
 
 impl Updates {
-    pub fn new(pool: sqlx::PgPool) -> Self {
+    pub fn new(pool: crate::db::Pool) -> Self {
         let updater = client::Updater::from_env();
         match &updater {
             Ok(_) => tracing::info!(

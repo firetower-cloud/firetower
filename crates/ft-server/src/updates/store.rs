@@ -8,7 +8,7 @@
 use super::{RunState, StepState};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 
 /// How much of a step's log is kept. A compose pull is a few kilobytes; a
 /// helper that loops is not something to keep all of.
@@ -19,7 +19,7 @@ pub const HISTORY: i64 = 50;
 
 #[derive(Clone)]
 pub struct Store {
-    pool: PgPool,
+    pool: crate::db::Pool,
 }
 
 /// What the last check found. One row.
@@ -94,7 +94,7 @@ pub struct Step {
 }
 
 impl Store {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: crate::db::Pool) -> Self {
         Self { pool }
     }
 
