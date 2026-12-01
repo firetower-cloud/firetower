@@ -80,7 +80,16 @@ pub(super) async fn setup_state(
         needs_password: principal.must_change_password(),
         needs_organization: organization.is_none(),
         needs_github: !state.connections.all().await.iter().any(|c| c.configured()),
-        completed: state.accounts.onboarded().await?,
+        // Per organisation: a second one on this installation has its own
+        // wizard, and inheriting the first's "done" would skip it. Read off
+        // the request rather than looked up, which is the shape every scoped
+        // call site should have.
+        completed: match &principal.org {
+            Some(org) => state.accounts.onboarded(org).await?,
+            // No organisation yet is first boot, which is precisely not
+            // onboarded.
+            None => false,
+        },
         public_url: state.public_url.to_string(),
         organization,
     }))
@@ -92,8 +101,19 @@ pub(super) async fn setup_state(
 )]
 pub(super) async fn complete_setup(
     State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
 ) -> ApiResult<axum::http::StatusCode> {
-    state.accounts.mark_onboarded().await?;
+    // Marking setup finished is a write about one organisation, so it needs
+    // to know which. Taking the principal rather than resolving the
+    // installation is what makes this correct the day a request can act in
+    // an organisation other than the installation's own.
+    let org = principal.org.as_ref().ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::InvalidRequest,
+            "there is no organisation to finish setting up yet",
+        )
+    })?;
+    state.accounts.mark_onboarded(org).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 

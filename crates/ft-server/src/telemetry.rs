@@ -257,7 +257,7 @@ pub fn install_id(org_id: &str, salt: &str) -> String {
 
 /// The install's salt, minting one the first time it is asked for.
 pub async fn salt(accounts: &Accounts) -> Result<String> {
-    if let Some(existing) = accounts.setting(keys::SALT).await? {
+    if let Some(existing) = accounts.deployment_setting(keys::SALT).await? {
         if !existing.trim().is_empty() {
             return Ok(existing);
         }
@@ -268,7 +268,7 @@ pub async fn salt(accounts: &Accounts) -> Result<String> {
     // shape as everything else here.
     let seed = format!("{}{}", ulid::Ulid::new(), ulid::Ulid::new());
     let minted = format!("{:x}", Sha256::digest(seed.as_bytes()));
-    accounts.set_setting(keys::SALT, &minted).await?;
+    accounts.set_deployment_setting(keys::SALT, &minted).await?;
     Ok(minted)
 }
 
@@ -278,7 +278,7 @@ pub async fn salt(accounts: &Accounts) -> Result<String> {
 /// otherwise has no row.
 pub async fn enabled(accounts: &Accounts) -> Result<bool> {
     Ok(accounts
-        .setting(keys::ENABLED)
+        .deployment_setting(keys::ENABLED)
         .await?
         .map(|v| v.trim() != "false")
         .unwrap_or(true))
@@ -286,7 +286,7 @@ pub async fn enabled(accounts: &Accounts) -> Result<bool> {
 
 pub async fn set_enabled(accounts: &Accounts, on: bool) -> Result<()> {
     accounts
-        .set_setting(keys::ENABLED, if on { "true" } else { "false" })
+        .set_deployment_setting(keys::ENABLED, if on { "true" } else { "false" })
         .await
 }
 
@@ -316,10 +316,12 @@ pub async fn note_courier(accounts: &Accounts, version: &str) -> Result<()> {
     if version.is_empty() || version.len() > 64 {
         return Ok(());
     }
-    if accounts.setting(keys::COURIER).await?.as_deref() == Some(version) {
+    if accounts.deployment_setting(keys::COURIER).await?.as_deref() == Some(version) {
         return Ok(());
     }
-    accounts.set_setting(keys::COURIER, version).await
+    accounts
+        .set_deployment_setting(keys::COURIER, version)
+        .await
 }
 
 // ── building one ────────────────────────────────────────────────────────────
@@ -385,7 +387,7 @@ pub async fn build(db: &Db, accounts: &Accounts, day: NaiveDate) -> Result<Diges
         generated_at: Utc::now(),
         versions: Versions {
             control_plane: Some(env!("CARGO_PKG_VERSION").to_string()),
-            courier_desktop: accounts.setting(keys::COURIER).await?,
+            courier_desktop: accounts.deployment_setting(keys::COURIER).await?,
             workers: worker_versions(pool, &org_id).await?,
         },
         people: People {
@@ -1466,7 +1468,11 @@ mod tests {
         // An upgrade is the case this exists to record, and it still lands.
         note_courier(&accounts, "0.47.0").await.unwrap();
         assert_eq!(
-            accounts.setting(keys::COURIER).await.unwrap().as_deref(),
+            accounts
+                .deployment_setting(keys::COURIER)
+                .await
+                .unwrap()
+                .as_deref(),
             Some("0.47.0")
         );
     }

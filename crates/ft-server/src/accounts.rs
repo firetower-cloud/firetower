@@ -896,16 +896,67 @@ impl Accounts {
     /// the way, so a finished onboarding stays finished.
     pub const ONBOARDED: &'static str = "setup.completed";
 
-    pub async fn onboarded(&self) -> Result<bool> {
-        Ok(self.setting(Self::ONBOARDED).await?.is_some())
+    /// Whether *this organisation* has finished setting up.
+    ///
+    /// Per organisation, not per deployment: the second organisation on an
+    /// installation has its own wizard to go through, and inheriting the
+    /// first one's "done" would skip it.
+    pub async fn onboarded(&self, org: &crate::org::Org) -> Result<bool> {
+        Ok(self.org_setting(org, Self::ONBOARDED).await?.is_some())
     }
 
-    pub async fn mark_onboarded(&self) -> Result<()> {
-        self.set_setting(Self::ONBOARDED, &chrono::Utc::now().to_rfc3339())
+    pub async fn mark_onboarded(&self, org: &crate::org::Org) -> Result<()> {
+        self.set_org_setting(org, Self::ONBOARDED, &chrono::Utc::now().to_rfc3339())
             .await
     }
 
-    pub async fn setting(&self, key: &str) -> Result<Option<String>> {
+    // ── two kinds of setting, and which you want is a different call ───
+    //
+    // `settings` belongs to the **deployment**; `org_settings` belongs to an
+    // **organisation**. The names differ so that choosing wrongly is visible
+    // on the line rather than in a table nobody looked at — see the comment
+    // on `20261201130000_settings_per_org.sql` for the inventory and the
+    // reasoning.
+
+    /// A setting belonging to this organisation.
+    pub async fn org_setting(&self, org: &crate::org::Org, key: &str) -> Result<Option<String>> {
+        let row = sqlx::query("SELECT value FROM org_settings WHERE org_id = $1 AND key = $2")
+            .bind(org.as_str())
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| r.get::<String, _>("value")))
+    }
+
+    pub async fn set_org_setting(
+        &self,
+        org: &crate::org::Org,
+        key: &str,
+        value: &str,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO org_settings (org_id, key, value) VALUES ($1, $2, $3)
+             ON CONFLICT (org_id, key) DO UPDATE SET value = $3, updated_at = now()",
+        )
+        .bind(org.as_str())
+        .bind(key)
+        .bind(value.trim())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A setting belonging to the whole deployment.
+    ///
+    /// **Not per organisation, deliberately.** These are the operator's,
+    /// not a tenant's: whether telemetry is on, the salt that anonymises it,
+    /// which desktop version last delivered it. A tenant that could change
+    /// one would be changing a property of somebody else's installation.
+    ///
+    /// If you are adding a key here, ask whether a second organisation on
+    /// this installation would want its own answer. If it would, it belongs
+    /// in [`Self::set_org_setting`].
+    pub async fn deployment_setting(&self, key: &str) -> Result<Option<String>> {
         let row = sqlx::query("SELECT value FROM settings WHERE key = $1")
             .bind(key)
             .fetch_optional(&self.pool)
@@ -913,7 +964,7 @@ impl Accounts {
         Ok(row.map(|r| r.get::<String, _>("value")))
     }
 
-    pub async fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+    pub async fn set_deployment_setting(&self, key: &str, value: &str) -> Result<()> {
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES ($1, $2)
              ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
@@ -1051,7 +1102,11 @@ mod tests {
         );
 
         // And an address is still optional for whoever was here first.
-        let first = accounts.user_by_name(&accounts.org().await.unwrap(), "admin").await.unwrap().unwrap();
+        let first = accounts
+            .user_by_name(&accounts.org().await.unwrap(), "admin")
+            .await
+            .unwrap()
+            .unwrap();
         assert!(first.email.is_none(), "nothing was invented for them");
 
         let now = accounts
@@ -1083,7 +1138,11 @@ mod tests {
         accounts.delete_user(&first.id).await.unwrap();
 
         // The account is gone; the identity is not.
-        assert!(accounts.user_by_name(&accounts.org().await.unwrap(), "ana").await.unwrap().is_none());
+        assert!(accounts
+            .user_by_name(&accounts.org().await.unwrap(), "ana")
+            .await
+            .unwrap()
+            .is_none());
         let retired: (String, Option<chrono::DateTime<chrono::Utc>>) =
             sqlx::query_as("SELECT slug, retired_at FROM principals WHERE id = $1")
                 .bind(first.id.as_str())
@@ -1420,18 +1479,30 @@ mod tests {
             .unwrap();
 
         assert!(accounts
-            .authenticate(&accounts.org().await.unwrap(), "kevin", "a long enough password")
+            .authenticate(
+                &accounts.org().await.unwrap(),
+                "kevin",
+                "a long enough password"
+            )
             .await
             .unwrap()
             .is_some());
         assert!(accounts
-            .authenticate(&accounts.org().await.unwrap(), "kevin", "a long enough passworD")
+            .authenticate(
+                &accounts.org().await.unwrap(),
+                "kevin",
+                "a long enough passworD"
+            )
             .await
             .unwrap()
             .is_none());
         assert!(
             accounts
-                .authenticate(&accounts.org().await.unwrap(), "nobody", "a long enough password")
+                .authenticate(
+                    &accounts.org().await.unwrap(),
+                    "nobody",
+                    "a long enough password"
+                )
                 .await
                 .unwrap()
                 .is_none(),
@@ -1511,7 +1582,11 @@ mod tests {
         let after = accounts.user_by_id(&admin.id).await.unwrap().unwrap();
         assert!(!after.must_change_password, "that was the change it wanted");
         assert!(accounts
-            .authenticate(&accounts.org().await.unwrap(), "kevin", "a different long password")
+            .authenticate(
+                &accounts.org().await.unwrap(),
+                "kevin",
+                "a different long password"
+            )
             .await
             .unwrap()
             .is_some());
@@ -1564,9 +1639,10 @@ mod tests {
         );
 
         // And the end, which has to stick.
-        assert!(!accounts.onboarded().await.unwrap());
-        accounts.mark_onboarded().await.unwrap();
-        assert!(accounts.onboarded().await.unwrap());
+        let org = accounts.org().await.unwrap();
+        assert!(!accounts.onboarded(&org).await.unwrap());
+        accounts.mark_onboarded(&org).await.unwrap();
+        assert!(accounts.onboarded(&org).await.unwrap());
     }
 
     #[tokio::test]
@@ -1623,23 +1699,23 @@ mod tests {
     async fn a_setting_survives_being_written_twice() {
         let accounts = accounts().await;
         assert!(accounts
-            .setting("github.client_id")
+            .deployment_setting("github.client_id")
             .await
             .unwrap()
             .is_none());
 
         accounts
-            .set_setting("github.client_id", "Ov23li")
+            .set_deployment_setting("github.client_id", "Ov23li")
             .await
             .unwrap();
         accounts
-            .set_setting("github.client_id", "Ov23liTWO")
+            .set_deployment_setting("github.client_id", "Ov23liTWO")
             .await
             .unwrap();
 
         assert_eq!(
             accounts
-                .setting("github.client_id")
+                .deployment_setting("github.client_id")
                 .await
                 .unwrap()
                 .as_deref(),
@@ -1769,6 +1845,89 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "nor this one's password that one"
+        );
+    }
+
+    /// **Two organisations hold independent answers for the same key.**
+    ///
+    /// The negative is the half that matters: writing org A's value must not
+    /// be readable as org B's. A test that only checked "A reads back what A
+    /// wrote" passes happily while both share one row.
+    #[tokio::test]
+    async fn two_organisations_hold_their_own_settings_for_one_key() {
+        let accounts = accounts().await;
+        accounts
+            .create_first_admin("admin", "a long enough password")
+            .await
+            .unwrap();
+        let mine = accounts.org().await.unwrap();
+        a_second_organisation_also_called(&accounts, "admin").await;
+        let theirs = crate::org::Org::resolved("org_second");
+
+        accounts
+            .set_org_setting(&mine, "setup.completed", "mine")
+            .await
+            .unwrap();
+        accounts
+            .set_org_setting(&theirs, "setup.completed", "theirs")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            accounts
+                .org_setting(&mine, "setup.completed")
+                .await
+                .unwrap(),
+            Some("mine".to_string())
+        );
+        assert_eq!(
+            accounts
+                .org_setting(&theirs, "setup.completed")
+                .await
+                .unwrap(),
+            Some("theirs".to_string()),
+            "the second organisation's value must not have overwritten the first's"
+        );
+
+        // And onboarding is per organisation, which is the behaviour the
+        // split exists for: finishing setup in one does not finish it in the
+        // other.
+        assert!(accounts.onboarded(&mine).await.unwrap());
+        let fresh = crate::org::Org::resolved("org_third");
+        assert!(
+            !accounts.onboarded(&fresh).await.unwrap(),
+            "an organisation that has never been set up is not onboarded"
+        );
+    }
+
+    /// A deployment setting is deliberately *not* per organisation.
+    ///
+    /// Telemetry being on is the operator's decision about their own
+    /// installation. A tenant that could change it would be changing a
+    /// property of somebody else's deployment.
+    #[tokio::test]
+    async fn a_deployment_setting_is_one_answer_for_the_whole_install() {
+        let accounts = accounts().await;
+        accounts
+            .set_deployment_setting("telemetry.enabled", "false")
+            .await
+            .unwrap();
+        assert_eq!(
+            accounts
+                .deployment_setting("telemetry.enabled")
+                .await
+                .unwrap(),
+            Some("false".to_string())
+        );
+        // It is not reachable through the per-organisation surface at all,
+        // which is the point of them being two tables.
+        let org = crate::org::Org::resolved("org_anything");
+        assert_eq!(
+            accounts
+                .org_setting(&org, "telemetry.enabled")
+                .await
+                .unwrap(),
+            None
         );
     }
 }

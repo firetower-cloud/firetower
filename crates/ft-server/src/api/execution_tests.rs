@@ -372,7 +372,10 @@ async fn frames_fixture() -> (
     let principal = crate::auth::Principal {
         subject: "admin".into(),
         via: crate::auth::Via::Session,
-        user: accounts.user_by_name(&accounts.org().await.unwrap(), "admin").await.unwrap(),
+        user: accounts
+            .user_by_name(&accounts.org().await.unwrap(), "admin")
+            .await
+            .unwrap(),
         org: None,
     };
     let host = db.ensure_host("native", native(), &owner).await.unwrap();
@@ -508,7 +511,10 @@ async fn watched_fixture() -> (
     let principal = crate::auth::Principal {
         subject: "admin".into(),
         via: crate::auth::Via::Session,
-        user: accounts.user_by_name(&accounts.org().await.unwrap(), "admin").await.unwrap(),
+        user: accounts
+            .user_by_name(&accounts.org().await.unwrap(), "admin")
+            .await
+            .unwrap(),
         org: None,
     };
     let host = db.ensure_host("native", native(), &owner).await.unwrap();
@@ -13431,7 +13437,12 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
     assert_eq!(changed.id, ana.id);
     assert_eq!(changed.email.as_deref(), Some("ana@elsewhere.test"));
 
-    let bob = state.accounts.user_by_name(&state.accounts.org().await.unwrap(), "bob").await.unwrap().unwrap();
+    let bob = state
+        .accounts
+        .user_by_name(&state.accounts.org().await.unwrap(), "bob")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(bob.email.as_deref(), Some("bob@example.test"));
 
     let error = change("not an address").await.unwrap_err();
@@ -13449,6 +13460,11 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
         error.message
     );
 
-    let ana = state.accounts.user_by_name(&state.accounts.org().await.unwrap(), "ana").await.unwrap().unwrap();
+    let ana = state
+        .accounts
+        .user_by_name(&state.accounts.org().await.unwrap(), "ana")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(ana.email.as_deref(), Some("ana@elsewhere.test"));
 }

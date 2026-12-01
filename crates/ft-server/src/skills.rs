@@ -2725,25 +2725,43 @@ impl Skills {
     ///
     /// Somebody who joins afterwards is handled where they are made — see
     /// `offer_builtins_to`.
-    pub async fn offer_builtins_once(&self, accounts: &crate::accounts::Accounts) -> Result<()> {
+    /// **Once per organisation, not once per deployment.** The marker used to
+    /// live in the deployment's settings, so the first organisation to run
+    /// this set the flag for all of them and the second never had its
+    /// built-ins offered at all — its people would simply find the defaults
+    /// missing, with nothing in a log to say why. The same shape as a unique
+    /// index that forgot its organisation: correct with one tenant, silently
+    /// wrong with two.
+    pub async fn offer_builtins_once(
+        &self,
+        accounts: &crate::accounts::Accounts,
+        org: &crate::org::Org,
+    ) -> Result<()> {
         for one in builtin::ALL {
             let key = format!("offered_builtin:{}", one.slug);
-            if accounts.setting(&key).await?.is_some() {
+            if accounts.org_setting(org, &key).await?.is_some() {
                 continue;
             }
             sqlx::query(
                 "INSERT INTO skill_defaults (user_id, repo_id, skill_id)
                  SELECT u.id, NULL, k.id FROM users u
                    CROSS JOIN skills k
-                  WHERE k.path = ('d.firetower.' || $1)::ltree AND k.org_id = u.org_id
+                  WHERE k.path = ('d.firetower.' || $1)::ltree
+                    AND k.org_id = u.org_id
+                    AND u.org_id = $2
                  ON CONFLICT DO NOTHING",
             )
             .bind(one.slug)
+            .bind(org.as_str())
             .execute(&self.pool)
             .await
             .context("offering a built-in to everybody")?;
-            accounts.set_setting(&key, "done").await?;
-            tracing::info!(skill = one.slug, "turned a built-in on for everybody, once");
+            accounts.set_org_setting(org, &key, "done").await?;
+            tracing::info!(
+                skill = one.slug,
+                org = org.as_str(),
+                "turned a built-in on for everybody in this organisation, once"
+            );
         }
         Ok(())
     }
@@ -4109,7 +4127,10 @@ mod tests {
             skills.seed_builtins().await.unwrap() > 0,
             "something shipped"
         );
-        skills.offer_builtins_once(&accounts).await.unwrap();
+        skills
+            .offer_builtins_once(&accounts, &accounts.org().await.unwrap())
+            .await
+            .unwrap();
 
         let shipped: Vec<String> = sqlx::query_scalar(
             "SELECT id FROM skills WHERE path <@ 'd.firetower'::ltree ORDER BY id",
@@ -4120,7 +4141,11 @@ mod tests {
         assert_eq!(shipped.len(), builtin::ALL.len(), "one row per built-in");
 
         // Both of them: the person who was here first, and Ana.
-        let admin = accounts.user_by_name(&accounts.org().await.unwrap(), "admin").await.unwrap().unwrap();
+        let admin = accounts
+            .user_by_name(&accounts.org().await.unwrap(), "admin")
+            .await
+            .unwrap()
+            .unwrap();
         for (who, id) in [("admin", admin.id.as_str()), ("ana", ana.id.as_str())] {
             assert_eq!(
                 skills.always_on(id).await.unwrap(),
@@ -4143,7 +4168,10 @@ mod tests {
                 .await
                 .unwrap();
         }
-        skills.offer_builtins_once(&accounts).await.unwrap();
+        skills
+            .offer_builtins_once(&accounts, &accounts.org().await.unwrap())
+            .await
+            .unwrap();
         assert!(
             skills.always_on(ana.id.as_str()).await.unwrap().is_empty(),
             "turning a built-in off has to survive a restart"

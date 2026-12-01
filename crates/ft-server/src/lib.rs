@@ -362,8 +362,26 @@ async fn seed_builtin_skills(state: AppState) {
     }
     // And turn each on for everybody the first time it ships — once, so that
     // somebody who turns it off does not find it back on after a restart.
-    if let Err(e) = state.skills.offer_builtins_once(&state.accounts).await {
-        tracing::warn!("offering built-in skills: {e:#}");
+    //
+    // Per organisation, and at start-up that is the installation's own —
+    // which is every organisation there is until one can be created. When
+    // that changes, a new organisation gets its built-ins offered when it is
+    // made, the way a new *person* already does in `offer_builtins_to`;
+    // start-up is not the place to discover organisations that appeared
+    // while it was running.
+    match state.accounts.org().await {
+        Ok(org) => {
+            if let Err(e) = state
+                .skills
+                .offer_builtins_once(&state.accounts, &org)
+                .await
+            {
+                tracing::warn!("offering built-in skills: {e:#}");
+            }
+        }
+        // First boot, before the first administrator. There is nobody to
+        // offer anything to yet.
+        Err(e) => tracing::debug!("not offering built-in skills yet: {e:#}"),
     }
 
     // **The source is added; the catalogue is not read here.** Booting must

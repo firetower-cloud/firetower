@@ -1369,7 +1369,7 @@ mod tests {
         // copy is done by hand here — the point under test is that the two
         // places agree, not the order they were filled in.
         accounts
-            .set_setting(&setting_key("github"), "Ov23liALREADYSET")
+            .set_deployment_setting(&setting_key("github"), "Ov23liALREADYSET")
             .await
             .unwrap();
         sqlx::query("UPDATE git_connections SET client_id = $1 WHERE id = 'github'")
@@ -1387,7 +1387,7 @@ mod tests {
         // to before the migration still finds it.
         assert_eq!(
             accounts
-                .setting(&setting_key("github"))
+                .deployment_setting(&setting_key("github"))
                 .await
                 .unwrap()
                 .as_deref(),
