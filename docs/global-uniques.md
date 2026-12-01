@@ -1,0 +1,133 @@
+# Global uniques
+
+Every uniqueness claim in `migrations/server/` that does **not** carry an
+organisation, with a judgement on each.
+
+Firetower is single-org in practice, so none of these is wrong today. They are
+listed because the day there is a second organisation, each one is a decision
+somebody has to have already made — and finding them a table at a time, under a
+customer's failed insert, is the expensive way to make it.
+
+This is the list that `skills_by_path` came off
+(`migrations/server/20261201120000_skills_path_per_org.sql`). It is also the
+input to planning the wider org-scoping work: §2 is the schedulable set, §3 is
+blocked behind a column or a product decision, and §4 needs nothing done to it
+ever.
+
+Worker migrations (`migrations/worker/`, SQLite) are out of scope. A worker
+holds one session's state on one machine and has no concept of an organisation
+to scope anything to.
+
+---
+
+## 1. How each one was judged
+
+A uniqueness claim is **already scoped** if any of these holds:
+
+- it names `org_id` directly;
+- its key is a ULID (`id text primary key`) or another value unique by
+  construction — a token hash, a content hash, a random OAuth state. Nothing to
+  widen: two organisations cannot collide on a value neither of them chooses;
+- its leading column is a foreign key to a row that is itself org-scoped —
+  `skill_id`, `session_id`, `user_id`, `team_id`, `directory_id`, `host_id`,
+  `artifact_id`, `marketplace_id`, `schedule_id`, `version_id`. The organisation
+  is carried by the parent, and adding `org_id` beside it would be a second copy
+  of a fact that could then disagree.
+
+Everything else is on one of the three lists below.
+
+The long tail of scoped-by-parent keys is deliberately not enumerated here.
+There are about forty of them, they are all correct, and a list of correct
+things is a list nobody rereads. The rule above is how to check a new one.
+
+---
+
+## 2. Global, and the table already has `org_id`
+
+**The schedulable set.** Each of these is the same change as the skills one: a
+new migration, `drop index` then `create unique index` on `(org_id, …)`, no
+code, no data movement. Widening a unique index cannot conflict with the rows
+already under it, so each is independently safe and independently revertible.
+
+| Table | Index | Columns today | Judgement |
+| --- | --- | --- | --- |
+| `hosts` | `hosts_path_unique` | `(path)` | **Widen.** Placed, and `hosts.org_id` exists. Two organisations filing a machine at `d.shared.ci_01` is the ordinary case, not a collision. |
+| `roles` | `roles_by_path` | `(path)` | **Widen.** Placed, `roles.org_id` exists. A profile can arrive by import (`crates/ft-server/src/roles/import.rs`), so two organisations importing the same one and landing on the same path is a thing that happens rather than a thing to imagine. |
+| `roles` | `roles_author_key` | `(subpath(path, 0, nlevel(path) - 1), author_key)` where `author_key is not null` | **Widen.** Not a path equality, but the leading expression is a path prefix, so it collides exactly where `roles_by_path` does. Becomes `(org_id, subpath(…), author_key)`. |
+| `agent_teams` | `agent_teams_by_path` | `(path)` | **Widen.** Placed, `agent_teams.org_id` exists. `agent_teams_slug` beside it is already `(org_id, slug)` — the same mismatch skills had. |
+| `artifacts` | `artifacts_by_path` | `(path)` | **Widen.** Placed, `artifacts.org_id` exists. |
+| `projects` | `projects_by_path_exact` | `(path)` | **Widen.** Placed, `projects.org_id` exists. `projects_by_name` beside it is already `(org_id, subpath(path, 0, 2), lower(name))` — the same mismatch again, in a table added the day before this list was written. That is the argument for amending the written contract and not only the index. |
+
+Six indexes across five tables. They did not go in alongside the skills one
+because they are five more tables' worth of review for a risk that is identical
+in every one of them — and because a list is what makes them schedulable as one
+later change rather than six separate surprises.
+
+## 3. Global, and the table has no organisation at all
+
+These cannot be widened without first adding `org_id`, which is a data
+migration and a backfill, not an index swap. They belong to the wider
+org-scoping programme, not to a free index widening.
+
+| Table | Claim | Columns | Judgement |
+| --- | --- | --- | --- |
+| `workspaces` | `workspaces_path_unique` | `(path)` | **Needs a column first.** Placed, and the busiest table in the product. `created_by → principals.org_id` is the obvious backfill source, but it is nullable for rows predating that column, so the backfill needs a second answer for those rather than a single `update … from`. |
+| `agent_accounts` | `agent_accounts_path_unique` | `(path)` | **Needs a column first.** Placed. Reachable through `user_id → users.org_id`. |
+| `secrets` | `secrets_path_unique` | `(path)` where `path is not null` | **Needs a column first.** Placed when filed, attached when not — the partial index is that distinction. See the row below for the harder half. |
+| `secrets` | primary key | `(scope, name, owner)` | **Needs a column first, and a decision.** `owner` is a user id for a personal secret, so those are scoped by a principal. `owner = ''` is an installation-level secret and has no organisation anywhere in the key. Deciding whether a shared secret belongs to the installation or to one organisation is a product question, not an index one, and it has to be answered before this is widened. |
+| `sessions` | `number` (inline `unique`, `nextval('session_number_seq')`) | `(number)` | **Decide, probably leave.** One global counter across organisations, so org B's first session might be `#4817`. Nothing breaks; it leaks an order-of-magnitude of another organisation's volume and reads oddly. A per-org sequence is a real change — the number appears in URLs and in what people call a session to each other — so this is a product decision rather than a defect. |
+| `settings` | `key text primary key` | `(key)` | **Widen when settings become per-org.** Installation-wide key/value today. Which settings are the installation's and which are an organisation's is the same product question as shared secrets, and the answer decides whether this becomes `(org_id, key)` or stays. |
+
+## 4. Global on purpose — leave alone
+
+Listed so that nobody has to work out a second time whether they are bugs.
+
+| Table | Claim | Why it stays |
+| --- | --- | --- |
+| `blobs` | `hash text primary key` | Content-addressed, and the deduplication is the point: 11 MB of skill files is 8.9 MB of distinct bytes on one import. The key *is* the content, so two organisations sharing a row means they uploaded identical bytes. Scoping it per organisation would buy nothing and cost the saving. |
+| `installation` | `singleton boolean primary key` | One row by construction, and it is the row that names which organisation this installation is. If an installation ever holds two, this table is what changes shape first — it is the definition, not a victim. |
+| `update_checks` | `singleton boolean primary key` | The installation's own update state. Upgrading the binary is not something an organisation does. |
+| `telemetry_digests` | `day date primary key` | One digest per day for the installation, sent to the gateway whose own key is `(install_id, day)`. Per-organisation telemetry would be a different product, not a wider index. |
+| `user_sessions` | `token_hash text primary key` | A hash of a random token. Unique by construction. |
+| `connector_pending` | `state text primary key` | A random OAuth state parameter. Unique by construction, and must stay globally unique — it is matched on the way back from a provider that knows nothing about organisations. |
+| `git_connections` | `unique (kind, git_host, label)` | The git hosts this installation can reach, with the built-in row compiled in. Configuring them is an installation-level act. Worth revisiting only if two organisations on one installation should be able to reach different Enterprise instances — which is a feature, not a fix. |
+| every `id text primary key` | ULIDs | Unique by construction across every organisation that will ever exist. |
+
+---
+
+## 5. One thing that is missing rather than too wide
+
+`organizations` has no unique index on `name`. Every other nameable thing in
+the schema has one — `teams`, `directories` and `projects` on
+`(org_id, lower(name))`, `hosts` on `(org_id, name)` — and the three
+case-insensitive ones carry the written argument that two things called
+`Backend` and `backend` are a mistake being made rather than a distinction
+being drawn. That applies to organisation names too, and there is nowhere to
+put `org_id` in it, so it would be `unique (lower(name))`.
+
+Out of scope here, because this document is about claims that are too narrow
+and that one is about a claim that was never made. Noted so the next person
+reading this list for multi-org planning does not have to find it separately.
+
+---
+
+## 6. Keeping this honest
+
+The sweep behind this list is three greps over `migrations/server/`:
+
+```sh
+grep -rniE 'create unique index' migrations/server/
+grep -rniE '^[[:space:]]*(constraint [a-z_]+ )?unique[[:space:]]*\(' migrations/server/
+grep -rniE 'primary key' migrations/server/
+```
+
+Run them when adding a table. If a new claim is not already scoped by the rule
+in §1, it belongs on one of these lists before it is merged — the point of
+having the list is that the next one is a line of markdown rather than an
+archaeology session.
+
+| | |
+| --- | --- |
+| `docs/paths-and-ownership.md` §2 | what a Placed table gets, including the org-scoped unique |
+| `migrations/server/20261201120000_skills_path_per_org.sql` | the first widening, with the reasoning |
+| `migrations/server/20260929120000_people_teams_and_paths.sql` | where most of §3 was created |
