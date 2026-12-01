@@ -6266,7 +6266,20 @@ html[data-shell="browser"] .panel-float {
     font-weight: var(--font-weight-mid);
     color: var(--color-text);
   }
-  .pgroup:hover .nm {
+  /* **The head is two targets.** The name opens the project; the chevron
+     folds its rows. They are separate buttons because one control doing both
+     meant reaching for the project and getting a fold — and because a button
+     inside a button is not a thing. The inner one carries the row's layout so
+     the div around it stays a plain flex line. */
+  .pgroup .pgopen {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+  }
+  .pgroup .pgopen:hover .nm {
     color: var(--color-bone);
   }
   /* **The mark a collapsed group wears, and it replaces rows rather

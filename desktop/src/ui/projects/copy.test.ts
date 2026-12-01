@@ -65,6 +65,8 @@ const ARGS: Record<string, unknown[][]> = {
   "filing.leaving": [["{project}", "{Directory}"]],
   "remove.title": [["{project}"]],
   "remove.body": [["{n}"], [1], [0]],
+  "rail.fold": [["{project}"]],
+  "rail.unfold": [["{project}"]],
 };
 
 /** Every string `COPY` can put on screen, by the name it is reached through. */

@@ -667,31 +667,50 @@ function Group({
 
   return (
     <>
-      <button
-        onClick={empty ? () => navigate(`/projects/${project.id}`) : onFold}
-        aria-expanded={empty ? undefined : !shut}
-        title={project.name}
-        className="pgroup"
-        data-testid={`rail-group-${project.id}`}
-      >
-        {/* A project holding nothing has nothing to unfold, so it is a plain
-            button that opens it rather than a disclosure that reveals one row
-            telling you to go there. The chevron is the promise of something
-            underneath; without rows there is nothing to promise. */}
-        <span className="chev">
-          {!empty && <Icon of={shut ? ChevronRight : ChevronDown} size={14} />}
-        </span>
-        <span className="gly">
-          <Icon of={Layers} size={14} />
-        </span>
-        <span className="nm">{project.name}</span>
-        {shut && worst && worst !== "done" && (
-          <span className="rollup" data-testid={`rail-group-${project.id}-mark`}>
-            <BeatMark beat={worst} />
-          </span>
+      {/* **Two targets, because the head answers two questions.** The name
+          is the project and opens it; the chevron is the rows underneath and
+          folds them. One button doing both meant reaching for the project and
+          getting a fold.
+
+          A project holding nothing has nothing to unfold, so it has no
+          chevron at all — the promise of something underneath is one it
+          cannot keep. Nested buttons are not allowed, so the row is a div
+          with two of them rather than a button containing one. */}
+      <div className="pgroup" data-testid={`rail-group-${project.id}`}>
+        {empty ? (
+          <span className="chev" aria-hidden />
+        ) : (
+          <button
+            type="button"
+            onClick={onFold}
+            aria-expanded={!shut}
+            aria-label={shut ? COPY.rail.unfold(project.name) : COPY.rail.fold(project.name)}
+            title={shut ? COPY.rail.unfold(project.name) : COPY.rail.fold(project.name)}
+            className="chev"
+            data-testid={`rail-group-${project.id}-fold`}
+          >
+            <Icon of={shut ? ChevronRight : ChevronDown} size={14} />
+          </button>
         )}
-        <span className="n">{sorted.length}</span>
-      </button>
+        <button
+          type="button"
+          onClick={() => navigate(`/projects/${project.id}`)}
+          title={project.name}
+          className="pgopen"
+          data-testid={`rail-group-${project.id}-open`}
+        >
+          <span className="gly">
+            <Icon of={Layers} size={14} />
+          </span>
+          <span className="nm">{project.name}</span>
+          {shut && worst && worst !== "done" && (
+            <span className="rollup" data-testid={`rail-group-${project.id}-mark`}>
+              <BeatMark beat={worst} />
+            </span>
+          )}
+          <span className="n">{sorted.length}</span>
+        </button>
+      </div>
       {!shut && !empty && (
         <div className="pkids" data-testid={`rail-group-${project.id}-rows`}>
           {(
