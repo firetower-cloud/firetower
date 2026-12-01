@@ -281,17 +281,22 @@ function Poster({ artifact }: { artifact: Artifact }) {
  * changed length. A break that moves is worse than no break — the marks are
  * the ordering, and they are shapes.
  */
-function Recent({
+export function Recent({
   list,
   every,
   open,
   onAll,
+  heading = "Recent agents",
 }: {
   list: Workspace[];
   every: Workspace[];
   /** Expanded: every chip, no clip, and the control reads *View less*. */
   open: boolean;
   onAll: () => void;
+  /** What the section is called. A project page shows the same chips under
+      its own word, because there they are not *recent* — they are what the
+      project holds. */
+  heading?: string;
 }) {
   const row = useRef<HTMLDivElement>(null);
   const [spills, setSpills] = useState(false);
@@ -325,7 +330,7 @@ function Recent({
   return (
     <section className="sect">
       <div className="hd">
-        <h2>Recent agents</h2>
+        <h2>{heading}</h2>
         <button hidden={!spills} onClick={onAll} className="all">
           {open ? "View less" : "View all"}
           <Icon of={open ? ChevronUp : ChevronRight} size={14} />

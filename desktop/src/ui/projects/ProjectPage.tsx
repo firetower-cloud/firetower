@@ -30,14 +30,12 @@ import {
 import { getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
 import { useMe } from "~/api/generated/auth/auth";
 import type { Project } from "~/api/generated/model";
-import { childrenElsewhere, group, placeBeat, type Workspace } from "~/api/workspaces";
-import { elapsed, minutesSince } from "~/api/view";
+import { group, type Workspace } from "~/api/workspaces";
 import { useSessions, trouble, why } from "~/data";
 import { assign } from "~/ui/projects/assign";
 import { where } from "~/filing";
-import { useEndWorkspace } from "~/ui/end";
+import { Recent } from "~/ui/Home";
 import { navigate } from "~/shims/next-navigation";
-import { BeatMark } from "~/components/BeatMark";
 import { RowMenu } from "~/ui/RowMenu";
 import { useConfirm } from "~/ui/Confirm";
 import { StartComposer } from "~/ui/StartComposer";
@@ -48,7 +46,7 @@ import { ProjectForm } from "~/ui/projects/ProjectForm";
 export function ProjectPage({ id }: { id: string }) {
   const cache = useQueryClient();
   const confirm = useConfirm();
-  const endWorkspace = useEndWorkspace();
+  const [showAll, setShowAll] = useState(false);
   const me = useMe().data?.user;
   const project = useOneProject(id);
   /* Every project this person can see, so the edit form can say a name is
@@ -116,8 +114,11 @@ export function ProjectPage({ id }: { id: string }) {
   const it = project.data;
 
   return (
-    <div className="scroll-slim h-full overflow-y-auto" data-testid="project-page" data-project={id}>
-      <div className="pg">
+    /* **The same column Home is drawn in.** A project page is the same
+       shape of thing — a heading, the composer, and what there is to go back
+       to — so it gets `.home`/`.hcol` rather than a layout of its own. */
+    <div className="home" data-testid="project-page" data-project={id}>
+      <div className="hcol">
         <div className="pg-head">
           <div>
             <h1>{it.name}</h1>
@@ -174,82 +175,20 @@ export function ProjectPage({ id }: { id: string }) {
         {trouble_ && <p className="mt-2 text-meta text-brick">{trouble_}</p>}
 
         {held.length > 0 && (
-          <section className="lsec">
-            <h2>
-              {COPY.one.workspaces}
-              <span className="n">{held.length}</span>
-            </h2>
-            <div className="lrows" data-testid="project-rows">
-              {held.map((place) => (
-                <div key={place.id} className="r" data-testid={`project-row-${place.id}`}>
-                  {/* **The row opens the workspace.** A list of the work in a
-                      project whose rows do nothing is a list you have to go
-                      somewhere else to use. The button carries the row's own
-                      content so the row's menu stays a sibling — one
-                      interactive element inside another is not a thing. */}
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/sessions/${place.id}`)}
-                    className="ropen"
-                    data-testid={`project-row-${place.id}-open`}
-                  >
-                    <span className="g">
-                      <BeatMark beat={placeBeat(place, places)} />
-                    </span>
-                    <span className="tx">
-                      <b>{place.name}</b>
-                    </span>
-                    <span className="said">{elapsed(minutesSince(place.startedAt))}</span>
-                  </button>
-                  {it.mayWrite && (
-                    /* **The same menu the rail gives a workspace**, so the two
-                       screens do not disagree about what you may do to one.
-                       A bare × here took the workspace out of the project
-                       with no question asked: it looked like a delete and
-                       silently did something else. Taking one out lives in the
-                       workspace's own menu in the rail, which is where you are
-                       when you decide it.
-
-                       Ending goes through `ui/end.ts`, which is the teardown
-                       everywhere else: it reads `sessionWork` and asks with
-                       the uncommitted files, the unpushed commits, how many
-                       agents stop and how many it started elsewhere. No second
-                       question here — that would be the same one in worse
-                       words. */
-                    <RowMenu
-                      testId={`project-row-${place.id}-menu`}
-                      className=""
-                      label={COPY.one.menu(place.name)}
-                      items={[
-                        {
-                          label: COPY.one.open,
-                          testId: `project-row-${place.id}-menu-open`,
-                          onPick: () => navigate(`/sessions/${place.id}`),
-                        },
-                        "-",
-                        /* No second question. `ui/end.ts` already asks, and
-                           builds its body out of `sessionWork` — the
-                           uncommitted files, the unpushed commits, how many
-                           agents stop. Asking again here would be the same
-                           question in worse words. */
-                        {
-                          label: COPY.one.end,
-                          icon: Trash2,
-                          tone: "danger" as const,
-                          testId: `project-row-${place.id}-end`,
-                          onPick: () =>
-                            void endWorkspace(place, childrenElsewhere(place, places)),
-                        },
-                      ]}
-                    />
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
+          /* **Home's own chips, under this project's word.** Same component,
+             same marks, same measurement — a second list that looked almost
+             like it is the copy that drifts. `Recent` clips to two rows and
+             offers *View all* past that, which is exactly as much as a
+             project page needs. */
+          <Recent
+            list={held}
+            every={places}
+            open={showAll}
+            onAll={() => setShowAll((v) => !v)}
+            heading={COPY.one.workspaces}
+          />
         )}
       </div>
-
 
       {editing && (
         <ProjectForm

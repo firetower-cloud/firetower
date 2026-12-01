@@ -180,10 +180,6 @@ export const COPY = {
   /** One project's page: what it holds, and the way to put more in it. */
   one: {
     workspaces: "Workspaces",
-    /** The row's own menu, and the two things it offers. */
-    menu: (workspace: string) => `What to do with ${workspace}`,
-    open: "Open",
-    end: "End workspace",
     /* `Open {project}` is not here. §07 gives it to `workbench-project`,
        which is §06's element and is not built; it was being drawn on the list
        row's name button instead, which is a different thing on a different

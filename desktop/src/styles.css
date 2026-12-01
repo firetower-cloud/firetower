@@ -2319,16 +2319,6 @@ html[data-shell="browser"] .panel-float {
     line-height: 1.55;
     color: var(--color-dim);
   }
-  /* **The row opens the workspace.** The button carries the row's content so
-     the take-out control can stay a sibling rather than sit inside it. */
-  .lrows .r .ropen {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex: 1;
-    min-width: 0;
-    text-align: left;
-  }
   .lrows {
     margin-top: 10px;
     display: flex;
