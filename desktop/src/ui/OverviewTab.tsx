@@ -4,9 +4,14 @@
  * Three live reads of the work, stacked: the **team** it spawned (children, by
  * status), the **artifacts and links** the work produced, and the **plan** it's
  * following. It is only drawn for a workspace that has something to show — a
- * team, artifacts, or a plan — so a solo agent never meets an empty panel. Per
- * the scope: this reads what the app already holds (the sessions list, the
- * artifacts, the conversation's plan); nothing new is fetched for it.
+ * team, artifacts, or a plan — so a solo agent never meets an empty panel. It
+ * mostly reads what the app already holds: the sessions list, this
+ * workspace's artifacts, the conversation's plan.
+ *
+ * **The one read of its own is the project's artifacts**, for the band under
+ * them. It is `GET /projects/{id}/artifacts` and not a filter written here,
+ * because an artifact is born at its owner's root and does not share the
+ * project's audience — that endpoint is where the per-artifact check lives.
  *
  * Token-per-child spend is a deliberate follow-up: it is recorded server-side
  * (`consumption_events`) but not yet exposed per session, so it isn't drawn.
@@ -18,6 +23,8 @@ import { AgentMark } from "~/components/AgentMark";
 import { StatusMark } from "~/components/BeatMark";
 import { BEAT_TONE, beatOf, elapsed, minutesSince } from "~/api/view";
 import { useConversation } from "~/api/conversation";
+import { useProjectArtifacts } from "~/api/generated/artifacts/artifacts";
+import { COPY } from "~/ui/projects/copy";
 import { relays } from "~/api/relay";
 import { useHosts } from "~/data";
 import { whereItRuns } from "~/components/WhereItRuns";
@@ -91,6 +98,26 @@ function Panel({
 
 /** How long since it last moved, in the rail's own shorthand. */
 const age = (at: string) => elapsed(minutesSince(at));
+
+/**
+ * One artifact in the rail, under whichever sub-heading it belongs to.
+ *
+ * Defined once because the panel draws two lists of them — this workspace's
+ * and the rest of the project's — and a row transcribed a second time is the
+ * one that loses the truncation or the *open* the first one has.
+ */
+function ArtifactLine({ artifact, onOpen }: { artifact: Artifact; onOpen: () => void }) {
+  return (
+    <button
+      onClick={onOpen}
+      className="flex w-full items-center gap-2.5 rounded-md px-1.5 py-1.5 text-left hover:bg-raise"
+    >
+      <FileText className="h-3.5 w-3.5 shrink-0 text-dim" strokeWidth={1.75} />
+      <span className="min-w-0 flex-1 truncate text-meta text-text">{artifact.title}</span>
+      <span className="shrink-0 font-mono text-micro text-slate">open</span>
+    </button>
+  );
+}
 
 /* `TeamMark` was here. It is `StatusMark` in `~/components/BeatMark` now,
    because the home's chips were drawing the same alphabet a second way —
@@ -244,6 +271,31 @@ export function OverviewTab({
   const busy = working(team);
   const done = plan.filter((s) => String(s.status) === "Completed").length;
 
+  /**
+   * The rest of the project's artifacts: what the other workspaces in it
+   * published.
+   *
+   * **The endpoint, and never a second read written here.** `artifacts` is
+   * born at its owner's root rather than in the project's, so being let into
+   * a project grants nothing over the pages made in it — the server checks
+   * each one on its own path and hands back only what this person could open.
+   * A list filtered client-side would be that disclosure put back.
+   *
+   * **`projectId` absent is the whole of the no-project case**, including the
+   * case where the project exists and this person may not see it: the read
+   * that answers a session leaves the field out rather than refusing, so such
+   * a workspace has no band here and nothing tries to recover one.
+   */
+  const inProject = session.projectId ?? null;
+  const theProject =
+    useProjectArtifacts(inProject ?? "", { query: { enabled: !!inProject } }).data ?? [];
+  /* **Only the others.** The band above already lists this workspace's own,
+     and the same tile under two headings is the panel saying one thing twice.
+     By id and not by session, because `artifacts` is the whole family's —
+     whatever is drawn above is what is taken out below. */
+  const mine = new Set(artifacts.map((a) => a.id));
+  const alsoInProject = theProject.filter((a) => !mine.has(a.id));
+
   const links: { icon: typeof GitBranch; label: string; href?: string }[] = [];
   if (session.branch) links.push({ icon: GitBranch, label: session.branch });
   if (session.pullRequest) links.push({ icon: GitPullRequest, label: session.pullRequest, href: session.pullRequest });
@@ -360,21 +412,29 @@ export function OverviewTab({
       )}
 
       {/* ── Artifacts & links ── */}
-      {(artifacts.length > 0 || links.length > 0) && (
+      {(artifacts.length > 0 || alsoInProject.length > 0 || links.length > 0) && (
         <Panel title="Artifacts & links">
           {artifacts.length > 0 && (
             <>
               <p className="mb-1 px-1 text-micro text-mute">Artifacts</p>
               {artifacts.map((a) => (
-                <button
-                  key={a.id}
-                  onClick={() => onOpenArtifact(a.id, a.title)}
-                  className="flex w-full items-center gap-2.5 rounded-md px-1.5 py-1.5 text-left hover:bg-raise"
-                >
-                  <FileText className="h-3.5 w-3.5 shrink-0 text-dim" strokeWidth={1.75} />
-                  <span className="min-w-0 flex-1 truncate text-meta text-text">{a.title}</span>
-                  <span className="shrink-0 font-mono text-micro text-slate">open</span>
-                </button>
+                <ArtifactLine key={a.id} artifact={a} onOpen={() => onOpenArtifact(a.id, a.title)} />
+              ))}
+            </>
+          )}
+          {/* **The rest of what the project published**, between this
+              workspace's own and the links — a third sub-heading in this
+              panel rather than a panel of its own, because it is the same
+              kind of thing one step out.
+
+              Absent when there is nothing: a workspace in no project, and a
+              project whose only artifacts are the ones already listed above,
+              both draw no heading at all. */}
+          {alsoInProject.length > 0 && (
+            <>
+              <p className="mb-1 mt-2 px-1 text-micro text-mute">{COPY.overview.artifacts}</p>
+              {alsoInProject.map((a) => (
+                <ArtifactLine key={a.id} artifact={a} onOpen={() => onOpenArtifact(a.id, a.title)} />
               ))}
             </>
           )}
@@ -410,12 +470,16 @@ export function OverviewTab({
           nothing *more* to show — say so rather than draw empty panels. The
           two sentences at the top are always there, which is why this no
           longer has to carry the branch. */}
-      {!hasTeam && artifacts.length === 0 && links.length === 0 && plan.length === 0 && (
-        <p className="px-3 py-6 text-meta text-mute">
-          Nothing else yet. The plan it&rsquo;s following, any agents it delegates to and the artifacts it produces
-          all appear here.
-        </p>
-      )}
+      {!hasTeam &&
+        artifacts.length === 0 &&
+        alsoInProject.length === 0 &&
+        links.length === 0 &&
+        plan.length === 0 && (
+          <p className="px-3 py-6 text-meta text-mute">
+            Nothing else yet. The plan it&rsquo;s following, any agents it delegates to and the artifacts it
+            produces all appear here.
+          </p>
+        )}
     </div>
   );
 }

@@ -189,16 +189,24 @@ export const COPY = {
      * The pages this project's workspaces published.
      *
      * **Not *Recent artifacts*, which is Home's.** There they are the last
-     * three of everything; here they are everything this project made, and a
-     * heading that said *recent* would be describing a clip that is not
-     * applied. It names what is under it in the same word and the same
-     * register as `workspaces` above, which is the pair somebody scans.
+     * three of everything; here they are the three most recent of what this
+     * project made, so the word that changes is *which ones* rather than how
+     * recent — it is the owner's own phrase and not a paraphrase of it.
+     *
+     * It is also what keeps the two sections apart on one screen: the rail of
+     * a workspace in this project says `overview.artifacts`, which is the
+     * same relation from the other side. Neither can be read as the other.
      *
      * There is no empty-state string to go with it. A project with nothing
      * published has no section, for the reason Home's was removed: a section
      * with nothing in it is not a thing to narrate.
+     *
+     * *View all* and *View less* are not here. They are `ViewAll`'s, in
+     * `~/ui/Home` — one control with one pair of words, drawn by Home's
+     * chips, Home's artifacts and this section alike, which is the only way
+     * three buttons that look the same stay the same.
      */
-    artifacts: "Artifacts",
+    artifacts: "Artifacts of this project",
     /* `Open {project}` is not here. §07 gives it to `workbench-project`,
        which is §06's element and is not built; it was being drawn on the list
        row's name button instead, which is a different thing on a different
@@ -207,6 +215,24 @@ export const COPY = {
        header it belongs to. */
   },
 
+
+  /**
+   * The workbench's right rail, in a workspace that belongs to a project.
+   *
+   * **Its own word, because it is the other side of the same relation.** The
+   * project page says `one.artifacts` over everything the project made; a
+   * workspace in it says this over everything the project made *except its
+   * own*, which the sub-heading directly above already lists. Saying
+   * `Artifacts` twice in one panel would be the same heading over two
+   * different lists.
+   *
+   * No empty form. A workspace in no project, and a project with nothing else
+   * published, draw no sub-heading at all — the rule the rest of this feature
+   * follows.
+   */
+  overview: {
+    artifacts: "Artifacts of the project",
+  },
 
   /**
    * Filing a workspace into a directory takes it out of its project.

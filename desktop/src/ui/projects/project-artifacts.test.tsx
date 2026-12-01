@@ -18,7 +18,8 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ProjectPage } from "~/ui/projects/ProjectPage";
+import { ProjectArtifacts, ProjectPage } from "~/ui/projects/ProjectPage";
+import { TILES } from "~/ui/Home";
 import { COPY } from "~/ui/projects/copy";
 import { ConfirmProvider } from "~/ui/Confirm";
 import { getProjectArtifactsQueryKey } from "~/api/generated/artifacts/artifacts";
@@ -71,6 +72,16 @@ const artifact = (over: Partial<Artifact> = {}): Artifact => ({
   ...over,
 });
 
+/** `n` of them, so the cap is read off a list rather than a literal. */
+const many = (n: number): Artifact[] =>
+  Array.from({ length: n }, (_, i) =>
+    artifact({ id: `art_${i + 1}`, title: `Page ${i + 1}`, slug: `page-${i + 1}` }),
+  );
+
+/** The section on its own, at the state the page would hold it in. */
+const section = (artifacts: Artifact[], open: boolean) =>
+  renderToStaticMarkup(<ProjectArtifacts list={artifacts} open={open} onAll={() => {}} />);
+
 function draw(artifacts: Artifact[]) {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false } },
@@ -122,5 +133,72 @@ describe("the artifacts a project's workspaces made", () => {
     // three of everything.
     expect(html).not.toContain("Recent artifacts");
     expect(COPY.one.artifacts).not.toEqual(COPY.one.workspaces);
+  });
+});
+
+/**
+ * Home's cap, and the way past it.
+ *
+ * The section used to draw every artifact a project had, which made a project
+ * with forty of them into a very long page. It shows `TILES` — one row of the
+ * `.three` grid — and offers the rest in place, because there is no
+ * project-filtered Artifacts page to send anybody to and none is being
+ * invented for this.
+ *
+ * The control is `ViewAll`, the same component `Recent` draws one section up,
+ * so the words are one definition rather than two that agree today. What is
+ * asserted here is the three states the section has: capped, expanded, and no
+ * control at all when nothing is behind it.
+ */
+describe("three of them, and the rest in place", () => {
+  it("shows only the first three of a longer list", () => {
+    const html = section(many(5), false);
+
+    expect(html).toContain("Page 1");
+    expect(html).toContain("Page 3");
+    expect(html).not.toContain("Page 4");
+    expect(html).not.toContain("Page 5");
+    /* One row of `.three`, which is what the grid is for. */
+    expect(html.match(/class="art"/g)).toHaveLength(TILES);
+  });
+
+  it("offers View all when there is more behind the cap", () => {
+    const html = section(many(5), false);
+
+    expect(html).toContain("View all");
+    expect(html).not.toContain("View less");
+    /* On the row rather than off it: `.sect .all[hidden]` is what takes it
+       off, so the attribute is the whole of the difference. */
+    expect(html).toContain('<button class="all">');
+  });
+
+  it("expanded, it draws every one and reads View less", () => {
+    const html = section(many(5), true);
+
+    expect(html).toContain("Page 4");
+    expect(html).toContain("Page 5");
+    expect(html.match(/class="art"/g)).toHaveLength(5);
+    expect(html).toContain("View less");
+    expect(html).not.toContain("View all");
+  });
+
+  it("hides the control at the cap and under it, where nothing is behind it", () => {
+    for (const n of [1, 2, TILES]) {
+      const html = section(many(n), false);
+      expect(html.match(/class="art"/g)).toHaveLength(n);
+      /* `hidden`, which is the attribute `Recent` uses when its chips fit —
+         there is nothing behind the cap, so there is nothing to offer. */
+      expect(html).toContain('<button hidden="" class="all">');
+      expect(html).not.toContain('<button class="all">');
+    }
+  });
+
+  it("the page draws the capped section, not every artifact", () => {
+    const html = draw(many(5));
+
+    expect(html).toContain('data-testid="project-artifacts"');
+    expect(html).toContain("Page 3");
+    expect(html).not.toContain("Page 4");
+    expect(html).toContain("View all");
   });
 });
