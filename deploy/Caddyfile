@@ -123,5 +123,12 @@
 	#
 	# tls /certs/fullchain.pem /certs/privkey.pem
 
+	# Putting `forward_auth` in front of this, or setting a trusted identity
+	# header any other way? Replace the header, never append to it:
+	# `header_up X-Forwarded-Email <value>`, not `header_up +X-Forwarded-Email
+	# <value>`. Appending leaves whatever the client sent in front of the name
+	# you just authenticated, and Firetower refuses a request carrying the
+	# header twice. .env.example says the rest of it, under
+	# FIRETOWER_TRUSTED_PROXY_HEADER.
 	reverse_proxy firetower:4400
 }
