@@ -281,7 +281,7 @@ describe("which projects a workspace may actually join", () => {
       1,
     );
     expect(html).toContain('data-testid="project-picker-yours-only"');
-    expect(html).toContain(COPY.picker.yoursOnly);
+    expect(html).toContain(COPY.picker.samePlaceOnly);
     expect(html).not.toContain(COPY.picker.none);
     expect(html).not.toContain('data-testid="project-picker-p_acme"');
   });
@@ -295,7 +295,7 @@ describe("which projects a workspace may actually join", () => {
   it("says the same thing about a workspace in somebody else's space", () => {
     const html = panel(joinableBy([mine], "u/sam/ledger_rounding"), null, "project-picker", 1);
     expect(html).toContain('data-testid="project-picker-yours-only"');
-    expect(html).toContain(COPY.picker.yoursOnly);
+    expect(html).toContain(COPY.picker.samePlaceOnly);
   });
 
   it("still says there are none to somebody who has none", () => {
@@ -361,7 +361,7 @@ describe("the words, as the prototype wrote them", () => {
     expect(COPY.picker.scope()).toBe("Your projects");
     expect(COPY.picker.scope("Design")).toBe("Projects in Design");
     expect(COPY.picker.none).toBe("None yet.");
-    expect(COPY.picker.yoursOnly).toBe("Only your own workspaces can be in a project.");
+    expect(COPY.picker.samePlaceOnly).toBe("A workspace can only join a project filed in the same place.");
     expect(COPY.picker.find).toBe("Find a project");
     expect(COPY.picker.new).toBe("New project…");
 

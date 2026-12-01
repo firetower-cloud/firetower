@@ -10893,7 +10893,7 @@ function projectPicker(s) {
        rather than one route to it. Telling somebody who owns three projects
        that they have none is the thing this avoids. */
     h += PROJECTS.length && !isMine(w.path)
-      ? '<p class="popnone" data-testid="project-picker-yours-only">Only your own workspaces can be in a project.</p>'
+      ? '<p class="popnone" data-testid="project-picker-yours-only">A workspace can only join a project filed in the same place.</p>'
       : '<p class="popnone" data-testid="project-picker-none">None yet.</p>';
   }
   offered.forEach(function (p) {
@@ -11601,7 +11601,7 @@ const STRINGS = [
   ["Project picker", "project-picker-scope · yours", "Your projects"],
   ["Project picker", "project-picker-scope · directory", "Projects in {Directory}"],
   ["Project picker", "project-picker-none", "None yet."],
-  ["Project picker", "project-picker-yours-only", "Only your own workspaces can be in a project."],
+  ["Project picker", "project-picker-yours-only", "A workspace can only join a project filed in the same place."],
   ["Project picker", "assign · refused (server)", "{project} is in {there} and this workspace is in {here}. A project can only hold workspaces filed in the same place."],
   ["Project picker", "project-picker-find · placeholder", "Find a project"],
   ["Project picker", "project-picker-new", "New project…"],

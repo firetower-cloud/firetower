@@ -130,11 +130,11 @@ export const COPY = {
      * condition, so it is left as approved rather than reworded here. Raised
      * for whoever owns the copy.
      */
-    yoursOnly: "Only your own workspaces can be in a project.",
+    samePlaceOnly: "A workspace can only join a project filed in the same place.",
     /**
      * The same rule, said by the server, when the client offered it anyway.
      *
-     * **The third string the server owns.** `yoursOnly` above is what the
+     * **The third string the server owns.** `samePlaceOnly` above is what the
      * picker draws instead of a choice it knows will be refused; this is what
      * arrives on the 400 when one is made regardless — a list read a moment
      * ago, or the workspace moved in another window. It is not constructed

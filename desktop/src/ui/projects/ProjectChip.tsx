@@ -202,7 +202,7 @@ export function ProjectPanel({
             {ordered.length === 0 &&
               (!shelf && owned !== undefined && owned > 0 ? (
                 <p className="px-3 py-2 text-ui text-mute" data-testid="project-picker-yours-only">
-                  {COPY.picker.yoursOnly}
+                  {COPY.picker.samePlaceOnly}
                 </p>
               ) : (
                 <p
