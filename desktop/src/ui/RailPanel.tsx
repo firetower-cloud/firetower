@@ -514,7 +514,7 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
               />
             ))}
             <div className="pband seam" data-testid="rail-ungrouped-seam">
-              <span>{COPY.chip.unset}</span>
+              <span>{COPY.rail.ungrouped}</span>
               <i />
             </div>
             {loose.length > 0 ? (

@@ -97,9 +97,17 @@ export const COPY = {
    * `Start something here` was `New workspace here`, and the change is not
    * cosmetic: the row opens the project with its composer, and a form-shaped
    * label on a control that opens a conversation describes the wrong product.
+   *
+   * **`ungrouped` is its own key even though it reads the same as
+   * `chip.unset`.** §07 specifies `rail-ungrouped-seam` and
+   * `home-project-chip · unset` independently and they happen to agree today;
+   * the seam was reading the chip's, so rewording the one the prototype spends
+   * two paragraphs arguing about would silently reword a band in the rail.
+   * `add.head` is the same sentence given its own key for the same reason.
    */
   rail: {
     start: "Start something here",
+    ungrouped: "Not in a project",
   },
 
   /** A workspace's own menu. */

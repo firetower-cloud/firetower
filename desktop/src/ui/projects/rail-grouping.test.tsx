@@ -20,6 +20,7 @@ import { getMeQueryKey } from "~/api/generated/auth/auth";
 import { getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
 import { getListProjectsQueryKey } from "~/api/generated/projects/projects";
 import { getListReposQueryKey } from "~/api/generated/repos/repos";
+import { COPY } from "~/ui/projects/copy";
 import type { Project, Session } from "~/api/generated/model";
 
 const fleet = vi.hoisted(() => ({ rows: [] as unknown[] }));
@@ -179,6 +180,44 @@ describe("somebody who has never made a project", () => {
   });
 });
 
+/**
+ * **The words, which nothing in this file used to assert.** P3's strings — the
+ * seam, the link, the invitation on an empty group — were drawn here and
+ * checked nowhere, so the one string §07 flags as deliberately reworded this
+ * round was the one with no test on it.
+ *
+ * They are asserted against `COPY`, and `COPY` is asserted against the
+ * prototype in `copy.test.ts`; between the two a reworded label has to pass a
+ * check that has read the contract.
+ */
+describe("the words the rail puts on screen", () => {
+  const banded = {
+    store: inProjectBanding(),
+    sessions: [
+      session({ id: "s_in", workspaceId: "w_in", name: "In it", projectId: "p_acme" }),
+      session({ id: "s_out", workspaceId: "w_out", name: "Loose" }),
+    ],
+    projects: [project()],
+  };
+
+  /**
+   * **Its own key, not the composer chip's.** The two read the same today and
+   * §07 specifies them separately; the seam was borrowing `chip.unset`, so
+   * rewording the chip — the one the prototype spends two paragraphs arguing
+   * about — would have reworded a band in the rail with it.
+   */
+  it("names the loose band with the rail's own string", async () => {
+    const html = await draw(banded);
+    expect(html).toContain(`<span>${COPY.rail.ungrouped}</span>`);
+  });
+
+  it("says Projects on the seam, and names the way to make one", async () => {
+    const html = await draw(banded);
+    expect(html).toContain(`>${COPY.page.title}</button>`);
+    expect(html).toContain(`title="${COPY.page.new}"`);
+  });
+});
+
 describe("once there is a project", () => {
   it("offers the third banding and lands in it", async () => {
     const html = await draw({
@@ -217,7 +256,7 @@ describe("once there is a project", () => {
     });
     expect(html).toContain('data-testid="rail-group-p_acme"');
     expect(html).toContain('data-testid="rail-group-p_acme-start"');
-    expect(html).toContain("Start something here");
+    expect(html).toContain(COPY.rail.start);
   });
 
   /**
