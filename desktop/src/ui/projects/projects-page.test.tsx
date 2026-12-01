@@ -13,7 +13,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ProjectsPage } from "~/ui/projects/ProjectsPage";
+import { ProjectsPage, sheetOn } from "~/ui/projects/ProjectsPage";
 import { ProjectForm } from "~/ui/projects/ProjectForm";
 import { COPY } from "~/ui/projects/copy";
 import { duplicateIn, permissionRoot } from "~/ui/projects/scope";
@@ -57,7 +57,10 @@ const project = (over: Partial<Project> = {}): Project => ({
   ...over,
 });
 
-function draw(projects: Project[] | undefined, directories: Directory[] = [backend]) {
+function draw(
+  projects: Project[] | undefined,
+  { makeOne, directories = [backend] }: { makeOne?: boolean; directories?: Directory[] } = {},
+) {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false } },
   });
@@ -67,7 +70,7 @@ function draw(projects: Project[] | undefined, directories: Directory[] = [backe
   return renderToStaticMarkup(
     <QueryClientProvider client={cache}>
       <ConfirmProvider>
-        <ProjectsPage />
+        <ProjectsPage makeOne={makeOne} />
       </ConfirmProvider>
     </QueryClientProvider>,
   );
@@ -160,6 +163,58 @@ describe("what a row says", () => {
 
     const read_only = draw([project({ mayWrite: false })]);
     expect(read_only).not.toContain('data-testid="project-menu"');
+  });
+});
+
+/**
+ * The create sheet follows the address.
+ *
+ * **`/projects` and `/projects/new` draw the same component at the same
+ * position**, so React keeps the instance between them and anything seeded in
+ * a `useState` initialiser is read once and never again. The rail's `+` from
+ * the list page was therefore dead: the hash changed, the sheet did not open,
+ * and the address described a screen that was not up. Same on
+ * close-then-reopen, because the address still said `new`.
+ *
+ * There is no DOM in this suite, so the press itself is not simulated; what is
+ * pinned is that the answer is a function of the address and of what is being
+ * edited, read fresh, with nothing latched at mount.
+ */
+describe("opening the create sheet", () => {
+  it("is shut on the list and open on new", () => {
+    expect(draw([project()])).not.toContain('data-testid="project-form"');
+
+    const made = draw([project()], { makeOne: true });
+    expect(made).toContain('data-testid="project-form"');
+    expect(made).toContain(COPY.form.newTitle);
+  });
+
+  /** The press that was missed: already on `/projects`, nothing being edited. */
+  it("opens when the address turns to new under a page that is already up", () => {
+    expect(sheetOn(undefined, null)).toBeUndefined();
+    expect(sheetOn(true, null)).toBeNull();
+  });
+
+  /**
+   * And the address is what shuts it again — which is why Cancel gives it
+   * back. Nothing is latched in either direction.
+   */
+  it("shuts when the address goes back to the list", () => {
+    expect(sheetOn(true, null)).toBeNull();
+    expect(sheetOn(undefined, null)).toBeUndefined();
+  });
+
+  /** Editing one that exists is the page's own state and outranks the route. */
+  it("shows the project being edited over the new one", () => {
+    const acme = project();
+    expect(sheetOn(true, acme)).toBe(acme);
+    expect(sheetOn(undefined, acme)).toBe(acme);
+  });
+
+  it("opens over the blank state too", () => {
+    const blank = draw([], { makeOne: true });
+    expect(blank).toContain('data-testid="projects-empty"');
+    expect(blank).toContain('data-testid="project-form"');
   });
 });
 

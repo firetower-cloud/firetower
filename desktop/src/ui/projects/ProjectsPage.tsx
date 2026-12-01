@@ -49,24 +49,31 @@ export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
   const change = useChangeProject();
 
   /**
-   * Open on a new project, open on one that exists, or shut.
-   *
-   * Seeded from the address, so the rail's `+` lands here with the form
-   * already open rather than on a list with a button to press next. Derived at
-   * mount rather than in an effect: an effect would paint the list for one
-   * frame first, which is the flash `useOpened` exists to avoid.
+   * The one being edited, or `null` for nobody. **Making a new one is not
+   * here**: that is the address's, and `sheetOn` reads the two together.
    */
-  const [editing, setEditing] = useState<Project | null | undefined>(
-    makeOne ? null : undefined,
-  );
+  const [editing, setEditing] = useState<Project | null>(null);
+  const sheet = sheetOn(makeOne, editing);
+
+  /* Shutting the sheet gives the address back, so `/projects/new` stops
+     describing a screen that is no longer up — and so pressing `+` again is a
+     navigation that changes something. */
+  const shut = () => {
+    setEditing(null);
+    if (makeOne) navigate("/projects");
+  };
 
   const data = projects.data ?? [];
   const bad = projects.error ? trouble(projects.error) : null;
   const refresh = () => cache.invalidateQueries({ queryKey: getListProjectsQueryKey() });
   const blank = !projects.isPending && !bad && data.length === 0;
 
+  /* **One way to make one, and it is a place.** The rail's `+` and this
+     button both arrive at `/projects/new`, so the form is open because of
+     where you are rather than because of which control you pressed — which is
+     also what makes reloading the window land back on it. */
   const newProject = (testId: string) => (
-    <button onClick={() => setEditing(null)} className="btn primary" data-testid={testId}>
+    <button onClick={() => navigate("/projects/new")} className="btn primary" data-testid={testId}>
       <Icon of={Plus} size={14} />
       {COPY.page.new}
     </button>
@@ -133,9 +140,9 @@ export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
         )}
       </Section>
 
-      {editing !== undefined && (
+      {sheet !== undefined && (
         <ProjectForm
-          project={editing}
+          project={sheet}
           /* Every project in the same permission root, by name. What the form
              checks a typed name against, so somebody is told the name is taken
              while they are typing it rather than after they press the button.
@@ -143,11 +150,30 @@ export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
           siblings={data}
           me={me.data?.user}
           onSave={save}
-          onClose={() => setEditing(undefined)}
+          onClose={shut}
         />
       )}
     </div>
   );
+}
+
+/**
+ * What the sheet shows: a project to edit, `null` for a new one, `undefined`
+ * for shut.
+ *
+ * **It is read on every render, which is the whole of the fix.** `/projects`
+ * and `/projects/new` both draw `ProjectsPage` at the same position, so React
+ * reconciles them to the same instance and preserves its state — a `useState`
+ * initialiser seeded from the address therefore runs once and never again, and
+ * pressing the rail's `+` while already on the list did nothing at all. Same
+ * bug on close-then-reopen, because the address still said `new`.
+ */
+export function sheetOn(
+  makeOne: boolean | undefined,
+  editing: Project | null,
+): Project | null | undefined {
+  if (editing) return editing;
+  return makeOne ? null : undefined;
 }
 
 function One({
