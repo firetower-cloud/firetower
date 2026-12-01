@@ -17,7 +17,7 @@
  * lands above without this being rearranged for it.
  */
 import { useState } from "react";
-import { Layers, Pencil, Plus, Trash2, UserPlus, X } from "lucide-react";
+import { Layers, Pencil, Trash2, UserPlus, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon, IconButton } from "~/components/ui";
 import {
@@ -34,12 +34,9 @@ import { group, placeBeat, type Workspace } from "~/api/workspaces";
 import { elapsed, minutesSince } from "~/api/view";
 import { useSessions, trouble, why } from "~/data";
 import { assign } from "~/ui/projects/assign";
-import { permissionRoot } from "~/ui/projects/scope";
 import { where } from "~/filing";
 import { navigate } from "~/shims/next-navigation";
 import { BeatMark } from "~/components/BeatMark";
-import { Pop } from "~/ui/Pop";
-import { Head, Opt, Sift } from "~/ui/menus";
 import { RowMenu } from "~/ui/RowMenu";
 import { useConfirm } from "~/ui/Confirm";
 import { StartComposer } from "~/ui/StartComposer";
@@ -60,7 +57,6 @@ export function ProjectPage({ id }: { id: string }) {
   const change = useChangeProject();
   const remove = useDeleteProject();
   const [editing, setEditing] = useState(false);
-  const [adding, setAdding] = useState<HTMLElement | null>(null);
   const [trouble_, setTrouble] = useState<string | null>(null);
 
   const places = group(sessions.data ?? []).groups.flatMap(([, p]) => p);
@@ -184,13 +180,25 @@ export function ProjectPage({ id }: { id: string }) {
             <div className="lrows" data-testid="project-rows">
               {held.map((place) => (
                 <div key={place.id} className="r" data-testid={`project-row-${place.id}`}>
-                  <span className="g">
-                    <BeatMark beat={placeBeat(place, places)} />
-                  </span>
-                  <span className="tx">
-                    <b>{place.name}</b>
-                  </span>
-                  <span className="said">{elapsed(minutesSince(place.startedAt))}</span>
+                  {/* **The row opens the workspace.** A list of the work in a
+                      project whose rows do nothing is a list you have to go
+                      somewhere else to use. The button carries the row's own
+                      content so the take-out control stays a sibling — one
+                      interactive element inside another is not a thing. */}
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/sessions/${place.id}`)}
+                    className="ropen"
+                    data-testid={`project-row-${place.id}-open`}
+                  >
+                    <span className="g">
+                      <BeatMark beat={placeBeat(place, places)} />
+                    </span>
+                    <span className="tx">
+                      <b>{place.name}</b>
+                    </span>
+                    <span className="said">{elapsed(minutesSince(place.startedAt))}</span>
+                  </button>
                   {it.mayWrite && (
                     <IconButton
                       of={X}
@@ -203,35 +211,10 @@ export function ProjectPage({ id }: { id: string }) {
                 </div>
               ))}
             </div>
-            {it.mayWrite && (
-              <button
-                onClick={(e) => setAdding(e.currentTarget)}
-                className="flex items-center gap-2.5 py-1.5 text-ui text-dim hover:text-bone"
-                data-testid="project-add-workspaces"
-              >
-                <span className="g">
-                  <Icon of={Plus} size={14} />
-                </span>
-                {COPY.one.add}
-              </button>
-            )}
           </section>
         )}
       </div>
 
-      {adding && (
-        <Pop anchor={adding} onClose={() => setAdding(null)} width={320}>
-          <AddWorkspaces
-            places={places}
-            every={places}
-            root={permissionRoot(it.path)}
-            onPick={(place) => {
-              setAdding(null);
-              void file(place, id);
-            }}
-          />
-        </Pop>
-      )}
 
       {editing && (
         <ProjectForm
@@ -250,73 +233,3 @@ export function ProjectPage({ id }: { id: string }) {
   );
 }
 
-/**
- * Which workspaces can be put in this one.
- *
- * **Scoped by the root, which is D3 drawn rather than refused.** A workspace
- * may only join a project filed under its own permission root, so one filed
- * in a directory is not offered here at all — the client asks the rule rather
- * than offering a control the server will turn down. §8 is a list of what
- * happens when a screen guesses instead.
- *
- * Already-filed workspaces are left out for the same reason the heading says
- * *Not in a project*: this is the list of what is loose.
- */
-function AddWorkspaces({
-  places,
-  every,
-  root,
-  onPick,
-}: {
-  places: Workspace[];
-  /** Every place there is — `placeBeat` reads one hop past what is drawn. */
-  every: Workspace[];
-  root: string;
-  onPick: (place: Workspace) => void;
-}) {
-  const loose = places.filter(
-    (p) =>
-      p.runs.every((r) => !r.projectId) &&
-      p.runs.some((r) => permissionRoot(String(r.path)) === root) &&
-      p.runs.some((r) => r.mayWrite !== false),
-  );
-
-  return (
-    /* The panel the contract names, rather than a fragment nothing can ask
-       for. A column, so `Sift`'s `shrink-0` box and `min-h-0` scroller keep
-       the flex context `Pop` was giving them. */
-    <div className="flex min-h-0 flex-col" data-testid="add-workspaces">
-      <Head>{COPY.add.head}</Head>
-      <Sift
-        items={loose}
-        when={loose.length > 5}
-        match={(p, q) => p.name.toLowerCase().includes(q.trim().toLowerCase())}
-        placeholder={COPY.add.find}
-        noun="workspace"
-        onlyOne={onPick}
-        testId="add-workspaces-find"
-      >
-        {(shown) => (
-          <>
-            {loose.length === 0 && (
-              <p className="px-3 py-2 text-ui text-mute" data-testid="add-workspaces-none">
-                {COPY.add.none}
-              </p>
-            )}
-            {shown.map((p) => (
-              <span key={p.id} data-testid={`add-workspaces-${p.id}`}>
-                <Opt
-                  on={false}
-                  onPick={() => onPick(p)}
-                  icon={<BeatMark beat={placeBeat(p, every)} />}
-                  title={p.name}
-                  chip={elapsed(minutesSince(p.startedAt))}
-                />
-              </span>
-            ))}
-          </>
-        )}
-      </Sift>
-    </div>
-  );
-}

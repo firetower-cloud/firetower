@@ -358,16 +358,12 @@ describe("the words, as the prototype wrote them", () => {
     expect(COPY.workspace.takeOut("Acme")).toBe("Take out of Acme");
 
     expect(COPY.one.workspaces).toBe("Workspaces");
-    expect(COPY.one.add).toBe("Add workspaces");
     expect(COPY.one.takeOut("Ledger rounding", "Acme")).toBe(
       "Take Ledger rounding out of Acme",
     );
     expect(COPY.one.emptyTitle).toBe("No workspaces in it yet");
     expect(COPY.one.emptyNote).toBe("Start one above, or move one in.");
 
-    expect(COPY.add.head).toBe("Not in a project");
-    expect(COPY.add.find).toBe("Find a workspace");
-    expect(COPY.add.none).toBe("Every workspace is already in a project.");
 
     expect(COPY.filing.leaving("Acme", "Backend")).toBe(
       "It leaves Acme too. That project is yours, and this will be Backend’s.",

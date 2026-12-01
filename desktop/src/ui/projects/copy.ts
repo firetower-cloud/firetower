@@ -180,7 +180,6 @@ export const COPY = {
   /** One project's page: what it holds, and the way to put more in it. */
   one: {
     workspaces: "Workspaces",
-    add: "Add workspaces",
     takeOut: (workspace: string, project: string) => `Take ${workspace} out of ${project}`,
     emptyTitle: "No workspaces in it yet",
     emptyNote: "Start one above, or move one in.",
@@ -192,12 +191,6 @@ export const COPY = {
        header it belongs to. */
   },
 
-  /** Choosing which workspaces to put in, from the project's own page. */
-  add: {
-    head: "Not in a project",
-    find: "Find a workspace",
-    none: "Every workspace is already in a project.",
-  },
 
   /**
    * Filing a workspace into a directory takes it out of its project.
