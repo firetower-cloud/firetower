@@ -414,7 +414,22 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
      today. The stored choice is left alone, so making a project again
      restores it. */
   const banding: By = by === "project" && projects.length === 0 ? "status" : by;
-  const loose = mine.flat.filter((p) => p.runs.every((r) => !r.projectId));
+
+  /* **A project holds what it holds, wherever that is filed.** A project in
+     a directory holds workspaces that are the directory's, so they arrive in
+     `theirs` — reading only `mine` drew a project that is not empty as empty,
+     with no chevron, which is the one thing an empty group is supposed to
+     mean. `projectId` is already absent on a workspace whose project this
+     person cannot see, so this cannot group under a name they were not told
+     exists. */
+  const ungrouped = (p: Workspace) => p.runs.every((r) => !r.projectId);
+  const inAProject = (p: Workspace, id: string) => p.runs.some((r) => r.projectId === id);
+  const everyone = [...mine.flat, ...theirs.flat];
+  const loose = mine.flat.filter(ungrouped);
+  /* What is left of the shared band once its grouped rows are drawn above —
+     the same subtraction `loose` makes for your own, and the reason there is
+     no row in two places. */
+  const sharedLoose = theirs.flat.filter(ungrouped);
 
   return (
     <>
@@ -506,7 +521,7 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
               <Group
                 key={project.id}
                 project={project}
-                held={mine.flat.filter((p) => p.runs.some((r) => r.projectId === project.id))}
+                held={everyone.filter((p) => inAProject(p, project.id))}
                 every={every}
                 shut={!!shut[project.id]}
                 onFold={() => fold(project.id)}
@@ -527,17 +542,24 @@ function Workspaces({ stale, pin }: { stale: boolean; pin: Pin }) {
             ) : (
               <p className="pquiet">Nothing here.</p>
             )}
-            {theirs.flat.length > 0 && (
+            {sharedLoose.length > 0 && (
               <>
                 <Label>Shared with you</Label>
-                {/* Never nested, and now a choice rather than a
-                    consequence. A workspace shared with you *can* be in a
-                    project: one filed in `d/backend` joins a project filed
-                    there, which is what D3 asks and all it asks. Grouping
-                    this band by project is a band nobody has drawn, so it
-                    stays flat whatever the switch says until somebody does.
-                    This run is the one place the two could disagree. */}
-                <Listing places={theirs} every={every} by="flat" path={path} />
+                {/* **What is left, not everything.** A shared workspace in a
+                    project is drawn in that project's group above, so this
+                    band is the shared ones that are in none — the same thing
+                    the ungrouped seam is for your own. Listing all of them
+                    here as well would draw a row twice.
+
+                    Flat, and never nested inside a project: the grouping is
+                    the project's, and a second level of banding inside this
+                    one is a different feature with its own argument. */}
+                <Listing
+                  places={{ flat: sharedLoose, byRepo: [] }}
+                  every={every}
+                  by="flat"
+                  path={path}
+                />
               </>
             )}
           </>
