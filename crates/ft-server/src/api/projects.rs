@@ -648,6 +648,97 @@ mod tests {
         assert_eq!(refusal.code.status(), StatusCode::NOT_FOUND);
     }
 
+    /// **A workspace started into a project filed in a directory is born at
+    /// that directory's root.**
+    ///
+    /// D3 requires it, so without this the start simply fails: the workspace
+    /// lands in the asker's own space and the assignment refuses it for being
+    /// in the wrong place — a start that fails for a reason nobody chose. The
+    /// project names the directory, and the server is what works that out.
+    ///
+    /// Asked of `born_in` rather than of `start`, which needs a machine the
+    /// fleet will answer for. This is the whole of the rule.
+    #[tokio::test]
+    async fn a_project_in_a_directory_says_where_a_new_workspace_is_born() {
+        use crate::api::sessions::born_in;
+        let (state, me) = fixture().await;
+        let bo = colleague(&state, "bo").await;
+        let who = me.user.as_ref().unwrap().id.as_str().to_string();
+        let directory = a_directory(&state, &me, "Backend").await;
+
+        let (_, Json(theirs)) = create_project(
+            State(state.clone()),
+            Extension(me.clone()),
+            Json(NewProject {
+                name: "Acme".into(),
+                description: None,
+                directory_id: Some(ft_core::DirectoryId::from_stored(directory.clone())),
+            }),
+        )
+        .await
+        .unwrap();
+        let (_, Json(mine)) = create_project(
+            State(state.clone()),
+            Extension(me.clone()),
+            Json(asked_for("Ledger")),
+        )
+        .await
+        .unwrap();
+
+        let asking = |project: Option<&str>, dir: Option<&str>| {
+            serde_json::from_value::<ft_core::NewSession>(serde_json::json!({
+                "prompt": "do a thing",
+                "projectId": project,
+                "directoryId": dir,
+            }))
+            .unwrap()
+        };
+
+        // The project is in Backend, so that is where the workspace is born.
+        assert_eq!(
+            born_in(&state, &who, &asking(Some(&theirs.id), None))
+                .await
+                .unwrap(),
+            Some(directory.clone()),
+        );
+
+        // A project in the asker's own space implies nothing: that is where a
+        // workspace starts anyway.
+        assert_eq!(
+            born_in(&state, &who, &asking(Some(&mine.id), None))
+                .await
+                .unwrap(),
+            None,
+        );
+
+        // Neither, which is the ordinary start.
+        assert_eq!(
+            born_in(&state, &who, &asking(None, None)).await.unwrap(),
+            None
+        );
+
+        // A directory named outright still wins. Naming both is answered
+        // rather than resolved — the assignment says so in words if the two
+        // disagree.
+        assert_eq!(
+            born_in(&state, &who, &asking(Some(&mine.id), Some(&directory)))
+                .await
+                .unwrap(),
+            Some(directory.clone()),
+        );
+
+        // A project they cannot see implies nothing, and the assignment then
+        // answers it as absent rather than filing them somewhere on the
+        // strength of a project they were never told exists.
+        let them = bo.user.as_ref().unwrap().id.as_str().to_string();
+        assert_eq!(
+            born_in(&state, &them, &asking(Some(&theirs.id), None))
+                .await
+                .unwrap(),
+            None,
+        );
+    }
+
     /// The acceptance line, end to end: file a project holding three
     /// workspaces into Backend, and somebody with viewer there sees the
     /// project **and** all three — through their own paths, which is the only

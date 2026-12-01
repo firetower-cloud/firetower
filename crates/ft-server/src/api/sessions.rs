@@ -495,6 +495,58 @@ impl Default for Launch {
 /// Start a session as somebody — whether they asked in person, or a session
 /// of theirs did.
 ///
+/// Which directory a workspace is born in, if any.
+///
+/// **A project in a directory names the directory.** D3 requires a workspace
+/// to be under its project's permission root, so one started into a project
+/// filed in `d/backend` has to be *born* at `d/backend`. Without this it
+/// lands in the asker's own space and the assignment refuses it for being in
+/// the wrong place — a start that fails for a reason nobody chose.
+///
+/// **Only when no directory was named.** Naming both is still answered rather
+/// than resolved: if the two disagree, the assignment says which, in words.
+/// That is the honest answer, and the one `create_session_as` argues for
+/// where it files.
+///
+/// A project they cannot see implies nothing — `Projects::one` passes at
+/// `Viewer` — and the assignment then answers it as absent, which is the
+/// same thing every other read says about something that is not theirs.
+///
+/// Resolved here rather than sent by the client: §8 of
+/// `docs/paths-and-ownership.md` is a list of what happens when a screen
+/// works out for itself what the server decides.
+pub(super) async fn born_in(
+    state: &AppState,
+    owner: &str,
+    req: &NewSession,
+) -> ApiResult<Option<String>> {
+    match (&req.directory_id, &req.project_id) {
+        (Some(directory), _) => Ok(Some(directory.as_str().to_string())),
+        (None, Some(project)) => {
+            let at = state
+                .projects
+                .one(owner, project.as_str())
+                .await?
+                .map(|p| ft_core::ResourcePath::from_stored(p.path.replace('/', ".")));
+            let Some(slug) = at.as_ref().and_then(|p| p.directory_slug()) else {
+                return Ok(None);
+            };
+            let org = state
+                .accounts
+                .user_by_id(&ft_core::UserId::from_stored(owner.to_string()))
+                .await?
+                .map(|u| u.org_id)
+                .ok_or_else(|| ApiError::not_found("person"))?;
+            Ok(state
+                .access
+                .directory_by_slug(org.as_str(), slug)
+                .await?
+                .map(|d| d.id.as_str().to_string()))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// The handler above is this with a principal unwrapped. A lead delegating
 /// part of its task comes through here directly, as its owner, carrying the
 /// lineage that makes the child a child. Nothing about who may do what is
@@ -1136,7 +1188,9 @@ pub(crate) async fn create_session_as(
     // After the place exists, for the same reason `bind_task` is here rather
     // than inside the insert. The failure is the safe one: a filing that does
     // not happen leaves the workspace private.
-    if let Some(directory) = &req.directory_id {
+    let into = born_in(&state, &owner, &req).await?;
+
+    if let Some(directory) = &into {
         let target = state
             .access
             .directory(directory.as_str())
