@@ -69,6 +69,20 @@ pub struct Principal {
     pub via: Via,
     /// Absent only when authentication is off.
     pub user: Option<User>,
+    /// Which organisation this request is acting in.
+    ///
+    /// Resolved from the `installation` row today, so every request on a
+    /// given deployment carries the same one. That changes when the
+    /// organisation comes from the URL and is checked against membership —
+    /// and the point of putting it here now is that everything downstream
+    /// reads it from the request rather than going and asking the
+    /// installation itself, so that later change touches this file and not
+    /// the ~580 places that filter by it.
+    ///
+    /// Absent only where there is genuinely no organisation to act in: first
+    /// boot, between the migrations running and the first administrator being
+    /// created.
+    pub org: Option<crate::org::Org>,
 }
 
 impl Principal {
@@ -329,6 +343,16 @@ async fn admit(
     query: Option<&str>,
     peer: IpAddr,
 ) -> Result<Option<Principal>> {
+    // Which organisation this request is acting in, resolved once and carried
+    // on the principal from here.
+    //
+    // An error is not a refusal: it means this deployment has no
+    // `installation` row yet, which is first boot, before the first
+    // administrator exists. There is nobody to admit in that state anyway —
+    // the lookups below find nothing — so the open-authentication branch is
+    // still allowed to answer, and everything else falls through to `None`.
+    let org = gate.accounts.org().await.ok();
+
     // The proxy first: it knows a name, and a session only knows that whoever
     // holds the token signed in at some point.
     if let Some(name) = &gate.policy.header {
@@ -387,14 +411,24 @@ async fn admit(
                     // The header names somebody. They still have to be
                     // somebody here — otherwise a misconfigured proxy admits
                     // strangers as themselves.
+                    //
+                    // "Here" now means *in this organisation*. Without that,
+                    // a header naming `admin` resolves to whichever `admin`
+                    // the database returns first, which with two tenants is
+                    // somebody signing in to an organisation they have no
+                    // account in.
+                    let Some(org) = &org else {
+                        return Ok(None);
+                    };
                     return Ok(gate
                         .accounts
-                        .user_by_name(who)
+                        .user_by_name(org, who)
                         .await?
                         .map(|user| Principal {
                             subject: user.username.clone().into(),
                             via: Via::Proxy,
                             user: Some(user),
+                            org: Some(org.clone()),
                         }));
                 }
             }
@@ -406,6 +440,7 @@ async fn admit(
             subject: "anyone".into(),
             via: Via::Open,
             user: None,
+            org: org.clone(),
         }));
     }
 
@@ -413,6 +448,11 @@ async fn admit(
         return Ok(None);
     };
 
+    // The token answers identity only, and deliberately so. It is globally
+    // unique, so there is no collision to filter away here — and when a
+    // person can belong to several organisations, the organisation will come
+    // from the URL and be checked against membership. Binding one onto the
+    // token instead would have to be undone at that point.
     Ok(gate
         .accounts
         .session_user(&token)
@@ -421,6 +461,7 @@ async fn admit(
             subject: user.username.clone().into(),
             via: Via::Session,
             user: Some(user),
+            org: org.clone(),
         }))
 }
 
@@ -955,7 +996,7 @@ mod tests {
         assert_eq!(admin.username, "kevin, dana");
         assert!(
             gate.accounts
-                .user_by_name("kevin, dana")
+                .user_by_name(&gate.accounts.org().await.unwrap(), "kevin, dana")
                 .await
                 .unwrap()
                 .is_some(),

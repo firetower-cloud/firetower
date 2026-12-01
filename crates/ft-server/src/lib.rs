@@ -27,6 +27,7 @@ pub mod library;
 pub mod marketplace;
 pub mod notify;
 pub mod oauth;
+pub mod org;
 pub mod preview;
 pub mod projects;
 pub mod providers;

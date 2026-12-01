@@ -4120,7 +4120,7 @@ mod tests {
         assert_eq!(shipped.len(), builtin::ALL.len(), "one row per built-in");
 
         // Both of them: the person who was here first, and Ana.
-        let admin = accounts.user_by_name("admin").await.unwrap().unwrap();
+        let admin = accounts.user_by_name(&accounts.org().await.unwrap(), "admin").await.unwrap().unwrap();
         for (who, id) in [("admin", admin.id.as_str()), ("ana", ana.id.as_str())] {
             assert_eq!(
                 skills.always_on(id).await.unwrap(),

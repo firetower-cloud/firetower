@@ -369,11 +369,12 @@ mod database_tests {
     ) {
         let (db, who) = crate::db::Db::open_for_test_owned().await.unwrap();
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
-        let user = accounts.user_by_name("admin").await.unwrap().unwrap();
+        let user = accounts.user_by_name(&accounts.org().await.unwrap(), "admin").await.unwrap().unwrap();
         let principal = Principal {
             subject: "admin".into(),
             via: crate::auth::Via::Session,
             user: Some(user),
+            org: None,
         };
         let host = db.ensure_test_host("localhost", &who).await.unwrap();
         let id = SessionId::new();

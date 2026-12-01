@@ -679,12 +679,41 @@ impl Accounts {
 
     // ── signing in ─────────────────────────────────────────────────────
 
-    pub async fn user_by_name(&self, username: &str) -> Result<Option<User>> {
-        let row = sqlx::query("SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.username = $1")
-            .bind(username.trim())
-            .fetch_optional(&self.pool)
-            .await
-            .context("looking up a user")?;
+    /// Which organisation this installation was seeded with.
+    ///
+    /// Here rather than only on [`crate::db::Db`] because the authentication
+    /// gate holds an `Accounts` and nothing else — it has to resolve the
+    /// organisation before it can build a [`crate::auth::Principal`] carrying
+    /// one.
+    pub async fn org(&self) -> Result<crate::org::Org> {
+        crate::org::of_installation(&self.pool).await
+    }
+
+    /// Look a user up by name, within an organisation.
+    ///
+    /// **The organisation is not optional, and that is the point.** This is
+    /// the query the trusted-proxy sign-in path calls: without a filter, a
+    /// header naming `admin` resolves to whichever `admin` Postgres happens
+    /// to return first. With two organisations that is cross-tenant
+    /// authentication — somebody signs in to a tenant they have no account
+    /// in, as a user who exists somewhere else entirely.
+    ///
+    /// `users` already carries `unique (org_id, username)`, so the pair is
+    /// exact and the index serves it directly.
+    pub async fn user_by_name(
+        &self,
+        org: &crate::org::Org,
+        username: &str,
+    ) -> Result<Option<User>> {
+        let row = sqlx::query(
+            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
+             WHERE u.org_id = $1 AND u.username = $2",
+        )
+        .bind(org.as_str())
+        .bind(username.trim())
+        .fetch_optional(&self.pool)
+        .await
+        .context("looking up a user")?;
         Ok(row.map(user_from_row))
     }
 
@@ -703,11 +732,24 @@ impl Accounts {
     /// Returns the user or nothing — never *why* not. "No such user" and "wrong
     /// password" are the same answer to whoever is asking, because the
     /// difference is how you learn which usernames exist.
-    pub async fn authenticate(&self, username: &str, password: &str) -> Result<Option<User>> {
-        let row = sqlx::query("SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.username = $1")
-            .bind(username.trim())
-            .fetch_optional(&self.pool)
-            .await?;
+    /// Scoped for the same reason [`Self::user_by_name`] is: this is the
+    /// other way in. A username is unique within an organisation, not across
+    /// the deployment, so without the filter two tenants' `admin` accounts
+    /// are one row apart and which one answers is whatever the planner chose.
+    pub async fn authenticate(
+        &self,
+        org: &crate::org::Org,
+        username: &str,
+        password: &str,
+    ) -> Result<Option<User>> {
+        let row = sqlx::query(
+            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
+             WHERE u.org_id = $1 AND u.username = $2",
+        )
+        .bind(org.as_str())
+        .bind(username.trim())
+        .fetch_optional(&self.pool)
+        .await?;
 
         let Some(row) = row else {
             // Hash anyway. Answering a missing username faster than a wrong
@@ -1009,7 +1051,7 @@ mod tests {
         );
 
         // And an address is still optional for whoever was here first.
-        let first = accounts.user_by_name("admin").await.unwrap().unwrap();
+        let first = accounts.user_by_name(&accounts.org().await.unwrap(), "admin").await.unwrap().unwrap();
         assert!(first.email.is_none(), "nothing was invented for them");
 
         let now = accounts
@@ -1041,7 +1083,7 @@ mod tests {
         accounts.delete_user(&first.id).await.unwrap();
 
         // The account is gone; the identity is not.
-        assert!(accounts.user_by_name("ana").await.unwrap().is_none());
+        assert!(accounts.user_by_name(&accounts.org().await.unwrap(), "ana").await.unwrap().is_none());
         let retired: (String, Option<chrono::DateTime<chrono::Utc>>) =
             sqlx::query_as("SELECT slug, retired_at FROM principals WHERE id = $1")
                 .bind(first.id.as_str())
@@ -1356,7 +1398,7 @@ mod tests {
         let admin = accounts.create_first_admin("admin", "admin").await.unwrap();
         assert!(admin.must_change_password, "it still has to be replaced");
         assert!(accounts
-            .authenticate("admin", "admin")
+            .authenticate(&accounts.org().await.unwrap(), "admin", "admin")
             .await
             .unwrap()
             .is_some());
@@ -1378,18 +1420,18 @@ mod tests {
             .unwrap();
 
         assert!(accounts
-            .authenticate("kevin", "a long enough password")
+            .authenticate(&accounts.org().await.unwrap(), "kevin", "a long enough password")
             .await
             .unwrap()
             .is_some());
         assert!(accounts
-            .authenticate("kevin", "a long enough passworD")
+            .authenticate(&accounts.org().await.unwrap(), "kevin", "a long enough passworD")
             .await
             .unwrap()
             .is_none());
         assert!(
             accounts
-                .authenticate("nobody", "a long enough password")
+                .authenticate(&accounts.org().await.unwrap(), "nobody", "a long enough password")
                 .await
                 .unwrap()
                 .is_none(),
@@ -1469,7 +1511,7 @@ mod tests {
         let after = accounts.user_by_id(&admin.id).await.unwrap().unwrap();
         assert!(!after.must_change_password, "that was the change it wanted");
         assert!(accounts
-            .authenticate("kevin", "a different long password")
+            .authenticate(&accounts.org().await.unwrap(), "kevin", "a different long password")
             .await
             .unwrap()
             .is_some());
@@ -1602,6 +1644,131 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("Ov23liTWO")
+        );
+    }
+
+    // ── one username, two organisations ────────────────────────────────
+
+    /// Put a second organisation in the same database and give it a user
+    /// with a name the first one already uses.
+    ///
+    /// Written out rather than hidden in a helper because the *collision* is
+    /// the point of every test below: two rows that are identical on
+    /// `username` and differ only on `org_id`.
+    async fn a_second_organisation_also_called(accounts: &Accounts, username: &str) -> User {
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
+            .bind("org_second")
+            .bind("Second")
+            .execute(&accounts.pool)
+            .await
+            .unwrap();
+        let (user, _) = accounts
+            .create_user(
+                &OrgId::from_stored("org_second".to_string()),
+                username,
+                "admin@second.test",
+                "admin",
+            )
+            .await
+            .unwrap();
+        user
+    }
+
+    /// **The worst unscoped query in the codebase, closed.**
+    ///
+    /// `user_by_name` had no organisation, so a trusted-proxy header naming
+    /// `admin` resolved to whichever `admin` Postgres happened to return
+    /// first. With two tenants that is cross-tenant authentication: somebody
+    /// signs in to an organisation they have no account in, as a user who
+    /// exists somewhere else entirely.
+    ///
+    /// Note this asserts the **negative** — that each organisation's lookup
+    /// does *not* return the other's user. A test that only checked "A finds
+    /// its own admin" passes happily while A also finds B's.
+    #[tokio::test]
+    async fn an_admin_in_one_organisation_is_not_the_admin_in_another() {
+        let accounts = accounts().await;
+        let mine = accounts
+            .create_first_admin("admin", "a long enough password")
+            .await
+            .unwrap();
+        let home = accounts.org().await.unwrap();
+        let theirs = a_second_organisation_also_called(&accounts, "admin").await;
+
+        assert_ne!(mine.id, theirs.id, "two different people, one username");
+
+        let found = accounts
+            .user_by_name(&home, "admin")
+            .await
+            .unwrap()
+            .expect("the installation's own admin is findable in its own org");
+        assert_eq!(found.id, mine.id);
+        assert_ne!(
+            found.id, theirs.id,
+            "the other organisation's admin must never answer here"
+        );
+
+        let next_door = crate::org::Org::resolved("org_second");
+        let found = accounts
+            .user_by_name(&next_door, "admin")
+            .await
+            .unwrap()
+            .expect("and the second organisation finds its own");
+        assert_eq!(found.id, theirs.id);
+        assert_ne!(found.id, mine.id);
+    }
+
+    /// The same hole on the password path.
+    ///
+    /// Scoping the proxy header while leaving this one open would be half a
+    /// fix: the username and password of one organisation's admin would sign
+    /// you in to whichever organisation the planner picked.
+    #[tokio::test]
+    async fn a_password_is_only_good_in_its_own_organisation() {
+        let accounts = accounts().await;
+        accounts
+            .create_first_admin("admin", "a long enough password")
+            .await
+            .unwrap();
+        let home = accounts.org().await.unwrap();
+        let theirs = a_second_organisation_also_called(&accounts, "admin").await;
+
+        // Give the second organisation's admin a password of its own.
+        accounts
+            .set_password(&theirs.id, "a different long password")
+            .await
+            .unwrap();
+
+        // Each password works where it belongs …
+        assert!(
+            accounts
+                .authenticate(&home, "admin", "a long enough password")
+                .await
+                .unwrap()
+                .is_some(),
+            "the installation's admin signs in to the installation"
+        );
+
+        // … and nowhere else. This is the assertion that would have caught
+        // the bug: the credential is valid, the username exists, and the
+        // answer is still nothing, because it is the wrong organisation.
+        assert!(
+            accounts
+                .authenticate(&home, "admin", "a different long password")
+                .await
+                .unwrap()
+                .is_none(),
+            "the other organisation's password must not open this one"
+        );
+
+        let next_door = crate::org::Org::resolved("org_second");
+        assert!(
+            accounts
+                .authenticate(&next_door, "admin", "a long enough password")
+                .await
+                .unwrap()
+                .is_none(),
+            "nor this one's password that one"
         );
     }
 }

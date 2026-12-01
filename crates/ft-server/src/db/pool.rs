@@ -269,9 +269,17 @@ enum Key {
     /// Read once from the `installation` row and kept. It cannot change: a
     /// control plane belongs to one organisation for the life of its database.
     Installation(Arc<RwLock<Installation>>),
-    /// For tests, which need two organisations on one pool to be able to show
-    /// that one of them cannot starve the other.
-    #[cfg(test)]
+    /// An organisation the caller already resolved — the request's own, via
+    /// [`crate::org::Scoped`].
+    ///
+    /// This is the arm ticket B1 added. Everything else in this file is
+    /// unchanged by it: not the map, not the permit, not the accounting. A
+    /// pool keyed this way rations the organisation that is actually acting,
+    /// rather than the one the installation happens to belong to.
+    ///
+    /// Also what the tests use, which is the point — two organisations
+    /// competing for one pool is now the same mechanism production uses, not
+    /// a test-only shape that could drift from it.
     Fixed(Arc<str>),
 }
 
@@ -373,11 +381,13 @@ impl Pool {
         }
     }
 
-    /// The same pool and the same limits, reading its key from somewhere else.
+    /// The same pool and the same limits, keyed to an organisation the caller
+    /// has already resolved.
     ///
-    /// The seam B1 arrives through, exercised here by the tests that need two
-    /// organisations competing for one pool.
-    #[cfg(test)]
+    /// **The seam B1 arrived through.** Reach for it via
+    /// [`crate::org::Scoped::new`] rather than directly: a pool keyed to an
+    /// organisation nobody checked rations the wrong tenant, and `Scoped` is
+    /// where that check is proven.
     pub fn as_org(&self, org: &str) -> Self {
         Self {
             inner: self.inner.clone(),
@@ -432,12 +442,10 @@ impl Pool {
 
     /// Which organisation the next query is for.
     async fn org(&self) -> Arc<str> {
-        // One arm without `cfg(test)`, which is the whole of the lint —
-        // and a `let` here would have to be undone the moment B1 adds the
-        // second real source.
-        #[allow(clippy::infallible_destructuring_match)]
+        // B1 added the second real source, so both arms are now reachable in
+        // a release build and the `cfg(test)` that used to sit on the first
+        // is gone.
         let cell = match &self.key {
-            #[cfg(test)]
             Key::Fixed(org) => return org.clone(),
             Key::Installation(cell) => cell,
         };

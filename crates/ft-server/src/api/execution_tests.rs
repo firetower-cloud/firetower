@@ -372,7 +372,8 @@ async fn frames_fixture() -> (
     let principal = crate::auth::Principal {
         subject: "admin".into(),
         via: crate::auth::Via::Session,
-        user: accounts.user_by_name("admin").await.unwrap(),
+        user: accounts.user_by_name(&accounts.org().await.unwrap(), "admin").await.unwrap(),
+        org: None,
     };
     let host = db.ensure_host("native", native(), &owner).await.unwrap();
     let ready = Arc::new(AtomicBool::new(true));
@@ -507,7 +508,8 @@ async fn watched_fixture() -> (
     let principal = crate::auth::Principal {
         subject: "admin".into(),
         via: crate::auth::Via::Session,
-        user: accounts.user_by_name("admin").await.unwrap(),
+        user: accounts.user_by_name(&accounts.org().await.unwrap(), "admin").await.unwrap(),
+        org: None,
     };
     let host = db.ensure_host("native", native(), &owner).await.unwrap();
     let ready = Arc::new(AtomicBool::new(false));
@@ -1057,6 +1059,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
         subject: "bob".into(),
         via: crate::auth::Via::Session,
         user: Some(bob.clone()),
+        org: None,
     };
 
     let id = ft_core::SessionId::new();
@@ -1283,6 +1286,7 @@ async fn a_writer_may_work_in_the_place_and_not_speak_for_its_owner() {
         subject: "kevin".into(),
         via: crate::auth::Via::Session,
         user: Some(kevin.clone()),
+        org: None,
     };
 
     let id = ft_core::SessionId::new();
@@ -1820,6 +1824,7 @@ async fn ending_a_place_a_writer_may_work_in_is_not_theirs_to_dispose_of() {
         subject: "kevin".into(),
         via: crate::auth::Via::Session,
         user: Some(kevin.clone()),
+        org: None,
     };
 
     let founder = ft_core::SessionId::new();
@@ -2111,6 +2116,7 @@ async fn a_machine_is_not_every_members_to_change() {
         subject: "ana".into(),
         via: crate::auth::Via::Session,
         user: Some(ana.clone()),
+        org: None,
     };
 
     // The fixture's machine was added by the administrator, so it is filed in
@@ -2197,6 +2203,7 @@ async fn an_agent_is_only_updated_on_machines_somebody_administers() {
         subject: "ana".into(),
         via: crate::auth::Via::Session,
         user: Some(ana.clone()),
+        org: None,
     };
 
     // Installed, and behind: the pair that puts a button on the row.
@@ -13408,6 +13415,7 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
         subject: "ana".into(),
         via: crate::auth::Via::Session,
         user: Some(ana.clone()),
+        org: None,
     };
     let change = |email: &str| {
         super::auth::change_email(
@@ -13423,7 +13431,7 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
     assert_eq!(changed.id, ana.id);
     assert_eq!(changed.email.as_deref(), Some("ana@elsewhere.test"));
 
-    let bob = state.accounts.user_by_name("bob").await.unwrap().unwrap();
+    let bob = state.accounts.user_by_name(&state.accounts.org().await.unwrap(), "bob").await.unwrap().unwrap();
     assert_eq!(bob.email.as_deref(), Some("bob@example.test"));
 
     let error = change("not an address").await.unwrap_err();
@@ -13441,6 +13449,6 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
         error.message
     );
 
-    let ana = state.accounts.user_by_name("ana").await.unwrap().unwrap();
+    let ana = state.accounts.user_by_name(&state.accounts.org().await.unwrap(), "ana").await.unwrap().unwrap();
     assert_eq!(ana.email.as_deref(), Some("ana@elsewhere.test"));
 }

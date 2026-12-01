@@ -1058,11 +1058,12 @@ mod tests {
     async fn fixture() -> (AppState, Principal) {
         let (db, _admin) = crate::db::Db::open_for_test_owned().await.unwrap();
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
-        let user = accounts.user_by_name("admin").await.unwrap().unwrap();
+        let user = accounts.user_by_name(&accounts.org().await.unwrap(), "admin").await.unwrap().unwrap();
         let principal = Principal {
             subject: "admin".into(),
             via: crate::auth::Via::Session,
             user: Some(user),
+            org: None,
         };
         let vault = Arc::new(crate::vault::Vault::new(
             db.pool().clone(),
@@ -1113,6 +1114,7 @@ mod tests {
             subject: name.into(),
             via: crate::auth::Via::Session,
             user: Some(user),
+            org: Some(crate::org::Org::resolved(org.as_str())),
         }
     }
 
