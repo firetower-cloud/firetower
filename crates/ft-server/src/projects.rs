@@ -153,9 +153,27 @@ fn check_description(description: Option<&str>) -> Result<Option<String>> {
 /// and a workspace in a project keeps whatever path it had. Counting by path
 /// here would be counting what is filed under the project's *root*, which is
 /// everything the owner has.
-const COLUMNS: &str = "p.id, p.path::text AS path, p.name, p.description, \
-     p.created_at, p.updated_at, \
-     (SELECT count(*) FROM workspaces w WHERE w.project_id = p.id) AS workspaces";
+///
+/// **And it is counted through [`filed_where`], like every other read.** An
+/// exception is written on one row, so a project and the workspaces in it do
+/// not have the same audience — that is the hole the security review found in
+/// A9's subset claim, and it is what makes a bare `count(*)` here a
+/// disclosure: somebody named on the project alone, holding nothing on its
+/// workspaces, would be told how many there are. They are told zero, which is
+/// how many of them they could open.
+///
+/// A function rather than a `const` because the predicate needs the person,
+/// and `$1` is the person's id in every caller — the convention the whole
+/// module already binds by.
+fn columns(person: usize) -> String {
+    format!(
+        "p.id, p.path::text AS path, p.name, p.description, \
+         p.created_at, p.updated_at, \
+         (SELECT count(*) FROM workspaces w \
+           WHERE w.project_id = p.id AND {visible}) AS workspaces",
+        visible = filed_where("w", person, Level::Viewer),
+    )
+}
 
 #[derive(Clone)]
 pub struct Projects {
@@ -173,8 +191,9 @@ impl Projects {
     /// project's directory does not get a redacted row here; they get no row.
     pub async fn visible(&self, person: &str) -> Result<Vec<Project>> {
         let sql = format!(
-            "SELECT {COLUMNS}, {writable} AS may_write \
+            "SELECT {columns}, {writable} AS may_write \
                FROM projects p WHERE {visible} ORDER BY lower(p.name)",
+            columns = columns(1),
             visible = filed_where("p", 1, Level::Viewer),
             writable = filed_where("p", 1, Level::Writer),
         );
@@ -201,8 +220,9 @@ impl Projects {
 
     async fn fetch(&self, person: &str, id: &str, at_least: Level) -> Result<Option<Project>> {
         let sql = format!(
-            "SELECT {COLUMNS}, {writable} AS may_write \
+            "SELECT {columns}, {writable} AS may_write \
                FROM projects p WHERE p.id = $2 AND {visible}",
+            columns = columns(1),
             visible = filed_where("p", 1, at_least),
             writable = filed_where("p", 1, Level::Writer),
         );
@@ -835,6 +855,63 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(!projects.delete(me.as_str(), id.as_str()).await.unwrap());
+    }
+
+    /// **The count is what the asker can see, and nothing more.**
+    ///
+    /// An exception is written on one row, so a project and the workspaces in
+    /// it have different audiences — §2 of the ADR, and the hole S1 found in
+    /// A9's subset claim. Somebody let into the project alone holds nothing on
+    /// its workspaces, and a count that said how many there were would tell
+    /// them how much work is in a folder they can see the name of and nothing
+    /// else.
+    #[tokio::test]
+    async fn the_count_tells_somebody_only_what_they_could_open() {
+        let (db, projects, accounts, org, me, my_slug) = set_up().await;
+        let ana = person(&accounts, &org, "ana").await;
+        let root = format!("u.{my_slug}");
+
+        let id = projects
+            .create(org.as_str(), me.as_str(), &my_slug, &asked_for("Acme"))
+            .await
+            .unwrap();
+        for name in ["ledger rounding", "invoice retries", "tax tables"] {
+            let w = a_workspace(&db, &org, me.as_str(), &root, name).await;
+            assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
+        }
+
+        // Ana is named on the project and on nothing else. Her route in is
+        // `extra_perms` on this one row.
+        let ana_slug = slug_of(&db, ana.as_str()).await;
+        sqlx::query("UPDATE projects SET extra_perms = $2::jsonb WHERE id = $1")
+            .bind(id.as_str())
+            .bind(format!(r#"{{"u/{ana_slug}": "viewer"}}"#))
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            projects
+                .one(me.as_str(), id.as_str())
+                .await
+                .unwrap()
+                .unwrap()
+                .workspaces,
+            3,
+            "the owner sees all three",
+        );
+
+        let hers = projects.one(ana.as_str(), id.as_str()).await.unwrap();
+        assert!(hers.is_some(), "she can see the project itself");
+        assert_eq!(
+            hers.unwrap().workspaces,
+            0,
+            "and is told nothing about what is in it",
+        );
+        // The same count, from the list rather than the single read.
+        let listed = projects.visible(ana.as_str()).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].workspaces, 0);
     }
 
     /// D6 — deleting a project releases its workspaces rather than deleting
