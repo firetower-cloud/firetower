@@ -24,6 +24,14 @@
 //! proxy, anyone can set that header and be anyone — so it is believed only
 //! from an address in `FIRETOWER_TRUSTED_PROXY`, and configuring the header
 //! without that list stops start-up rather than quietly trusting the internet.
+//!
+//! **And the address being right is not enough.** A proxy that *appends* the
+//! header instead of replacing it leaves the client's own value in front of
+//! the proxy's, where reading "the header" finds it first — and every check
+//! above still passes, because the request did come from the proxy. That used
+//! to be a line in the deployment notes asking operators to get their Caddy
+//! configuration right. It is now a refusal: the header arriving more than
+//! once admits nobody, whatever else the request carries.
 
 use crate::accounts::{Accounts, User};
 use anyhow::{bail, Context, Result};
@@ -325,8 +333,56 @@ async fn admit(
     // holds the token signed in at some point.
     if let Some(name) = &gate.policy.header {
         if gate.policy.upstreams.iter().any(|c| c.contains(peer)) {
+            // More than one of it, and nobody gets in.
+            //
+            // `get` below returns the *first* value of a repeated header. A
+            // proxy that appends rather than replaces leaves a value the
+            // client sent sitting in front of the one the proxy set — and the
+            // address check above still passes, because the request really did
+            // come through the proxy. That is identity spoofing with the whole
+            // defence resting on somebody's proxy configuration.
+            //
+            // There is nothing safe to do with two values. Taking the last one
+            // assumes the proxy appends; taking the first assumes it prepends;
+            // comparing them admits whoever wins a tie. All three are guesses
+            // about a deployment that has already proved it does not do what
+            // this code believes it does. So the request is refused outright,
+            // session token or not: the lie is about *this* deployment, not
+            // about this request.
+            //
+            // Only inside the trusted block, where it means the proxy is
+            // misconfigured. Outside it the header is ignored anyway, and
+            // warning there would hand anyone who can reach the port a way to
+            // fill the log.
+            let offered = headers.get_all(name).iter().count();
+            if offered > 1 {
+                refuse_mixed_claims(peer, name, "repeated", offered);
+                return Ok(None);
+            }
+
             if let Some(who) = headers.get(name).and_then(|v| v.to_str().ok()) {
                 let who = who.trim();
+
+                // The same misconfiguration wearing one header instead of two.
+                //
+                // Counting header values is not counting claims. A repeated
+                // field may legally be written as one value with the claims
+                // comma separated, and a proxy that *combines* rather than
+                // appends produces exactly that: `kevin, dana`, one value,
+                // past the count above. It was tempting to call this already
+                // safe on the grounds that no account is named that — but
+                // `create_first_admin` checks only that a username is not
+                // empty, so a bootstrapped account holding a comma can exist,
+                // and then the combined string matches it.
+                //
+                // A comma has no business in a name a proxy vouched for. It
+                // is refused before the lookup, not after, so this does not
+                // depend on which accounts happen to exist.
+                if who.contains(',') {
+                    refuse_mixed_claims(peer, name, "combined", who.split(',').count());
+                    return Ok(None);
+                }
+
                 if !who.is_empty() {
                     // The header names somebody. They still have to be
                     // somebody here — otherwise a misconfigured proxy admits
@@ -366,6 +422,34 @@ async fn admit(
             via: Via::Session,
             user: Some(user),
         }))
+}
+
+/// One warning for both shapes of a proxy that did not replace this header.
+///
+/// `repeated` is two copies of the field; `combined` is one copy carrying two
+/// comma-separated claims. They are the same misconfiguration written two
+/// ways, they have the same cause and the same fix, and an operator chasing
+/// either wants the same line in the log.
+///
+/// `warn`, where every other refusal in this file is `debug`. The default
+/// filter is `info` (`ft-cli/src/main.rs`), so a `debug` here would mean the
+/// one piece of evidence that identity is forgeable never appears on a real
+/// deployment.
+///
+/// The address is the point of the line: it names the proxy to go and fix.
+/// The values are deliberately absent — they are attacker-controlled identity
+/// claims, and writing them into the log is its own problem.
+fn refuse_mixed_claims(peer: IpAddr, name: &HeaderName, shape: &'static str, claims: usize) {
+    tracing::warn!(
+        %peer,
+        header = %name.as_str(),
+        shape,
+        claims,
+        "refusing: the trusted proxy header carries more than one identity claim, so \
+         which one this proxy set cannot be known. The proxy in front must delete this \
+         header and then set it — never append to it, and never combine it with what \
+         arrived."
+    );
 }
 
 /// The session token, from wherever it can be.
@@ -511,10 +595,19 @@ mod tests {
         }
     }
 
+    /// `append`, and deliberately not `insert`.
+    ///
+    /// `insert` replaces, which makes this helper structurally unable to build
+    /// the one request the gate most needs to refuse: the same header twice.
+    /// A regression test written against an `insert` helper constructs a
+    /// single-header request, passes, and proves nothing — so the same name
+    /// twice in `pairs` arrives as two values here, the way it would on the
+    /// wire. Every other caller passes distinct names, where the two behave
+    /// identically.
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
         for (k, v) in pairs {
-            map.insert(
+            map.append(
                 HeaderName::try_from(*k).unwrap(),
                 v.parse().expect("a header value"),
             );
@@ -686,6 +779,238 @@ mod tests {
             .is_none(),
             "a header naming nobody here must not admit a stranger"
         );
+    }
+
+    /// The hole the address check cannot see.
+    ///
+    /// Every other gate in this file passes for this request: the header is
+    /// configured, the peer really is the proxy, and the name really is
+    /// somebody here. The only thing wrong is that there are two of them —
+    /// the client sent one and the proxy appended its own instead of
+    /// replacing — and `HeaderMap::get` hands back the first, which is the
+    /// client's. Whoever asks gets to be whoever they typed.
+    ///
+    /// Both names exist here on purpose. If only the spoofed one were real,
+    /// this would pass against the unfixed code for the wrong reason, and if
+    /// only the proxy's were, it would pass because nobody is named `kevin`.
+    /// With both real, the single thing under test is the duplication.
+    #[tokio::test]
+    async fn a_trusted_header_arriving_twice_admits_nobody() {
+        let policy = Policy {
+            disabled: false,
+            header: Some(HeaderName::from_static("x-forwarded-email")),
+            upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
+        };
+        let gate = gate(policy).await;
+        let admin = gate
+            .accounts
+            .create_first_admin("kevin", "a long enough password")
+            .await
+            .unwrap();
+        gate.accounts
+            .create_user(&admin.org_id, "dana", "dana@example.com", "member")
+            .await
+            .unwrap();
+
+        let inside: IpAddr = "172.18.0.5".parse().unwrap();
+
+        // What the client set, and then what the proxy appended.
+        let spoofed = headers(&[
+            ("x-forwarded-email", "kevin"),
+            ("x-forwarded-email", "dana"),
+        ]);
+
+        // Check the request before checking the gate. A helper that replaced
+        // rather than appended would leave one value here, every assertion
+        // below would pass against the unfixed code, and this test would be
+        // the kind that proves nothing while looking like it does.
+        assert_eq!(
+            spoofed.get_all("x-forwarded-email").iter().count(),
+            2,
+            "this test is worthless unless the request really carries two"
+        );
+
+        assert!(
+            admit(&gate, &spoofed, None, inside)
+                .await
+                .unwrap()
+                .is_none(),
+            "a `get` returns the first value, so the client's own claim would win"
+        );
+
+        // And the other way round, so this does not quietly become a rule
+        // about which value is believed. Neither is.
+        let other_way = headers(&[
+            ("x-forwarded-email", "dana"),
+            ("x-forwarded-email", "kevin"),
+        ]);
+        assert!(
+            admit(&gate, &other_way, None, inside)
+                .await
+                .unwrap()
+                .is_none(),
+            "order must not decide it — two values are refused either way"
+        );
+
+        // Two copies of the *same* name, refused as well. This is the case
+        // that separates counting the values from comparing them: an
+        // implementation that read both and admitted the request when they
+        // agreed would pass every assertion above and still be wrong, because
+        // agreeing proves nothing — the proxy is appending either way, and it
+        // appends whatever the client sends the moment the client sends
+        // something else. Carried over from the parallel attempt at this
+        // ticket (#579), which caught it and this test did not.
+        let twice_the_same = headers(&[
+            ("x-forwarded-email", "kevin"),
+            ("x-forwarded-email", "kevin"),
+        ]);
+        assert_eq!(
+            twice_the_same.get_all("x-forwarded-email").iter().count(),
+            2,
+            "two identical values are still two values"
+        );
+        assert!(
+            admit(&gate, &twice_the_same, None, inside)
+                .await
+                .unwrap()
+                .is_none(),
+            "identical duplicates are the same misconfiguration and must not look benign"
+        );
+
+        // A session token does not rescue it. The duplicated header is a fact
+        // about the deployment, not about this one request, and a deployment
+        // whose proxy appends cannot be trusted to have set the header on any
+        // request at all.
+        let token = gate.accounts.open_session(&admin.id).await.unwrap();
+        let bearer = format!("Bearer {token}");
+        let signed_in_too = headers(&[
+            ("x-forwarded-email", "kevin"),
+            ("x-forwarded-email", "dana"),
+            ("authorization", &bearer),
+        ]);
+        assert!(
+            admit(&gate, &signed_in_too, None, inside)
+                .await
+                .unwrap()
+                .is_none(),
+            "an unsafe deployment serves nobody, credential or not"
+        );
+
+        // The regression this is most likely to cause: one header is every
+        // proxy-mode deployment there is, and it must still work exactly as
+        // it did.
+        let ordinary = headers(&[("x-forwarded-email", "kevin")]);
+        assert_eq!(
+            ordinary.get_all("x-forwarded-email").iter().count(),
+            1,
+            "and the helper must still build a single-value request"
+        );
+        let who = admit(&gate, &ordinary, None, inside)
+            .await
+            .unwrap()
+            .expect("one header is the normal case and still gets in");
+        assert_eq!(who.via, Via::Proxy);
+        assert_eq!(&*who.subject, "kevin");
+
+        // Outside the trusted block nothing changes and nothing is logged:
+        // the header is ignored there whether it came once or twice, and a
+        // warning would be one anybody could provoke.
+        assert!(
+            admit(&gate, &spoofed, None, SOMEWHERE)
+                .await
+                .unwrap()
+                .is_none(),
+            "a forgery from anywhere else is still just a forgery"
+        );
+    }
+
+    /// The same hole wearing one header instead of two.
+    ///
+    /// A repeated field may legally be written as a single value with the
+    /// claims comma separated, so a proxy that *combines* rather than appends
+    /// produces `kevin, dana` in one header — one value, past a count of the
+    /// header values, and then looked up whole.
+    ///
+    /// The first version of this fix called that already safe, reasoning that
+    /// no account could be named `kevin, dana`. That was wrong, and this test
+    /// is built on exactly why: `create_first_admin` requires only that a
+    /// username is not empty, so the account below can be created and the
+    /// combined claim then matches it. Found by the security review of #581.
+    #[tokio::test]
+    async fn a_trusted_header_combining_two_claims_admits_nobody() {
+        let policy = Policy {
+            disabled: false,
+            header: Some(HeaderName::from_static("x-forwarded-email")),
+            upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
+        };
+        let gate = gate(policy).await;
+
+        // The account that makes this exploitable, and proof it can exist:
+        // `create_user` rejects a comma, `create_first_admin` does not.
+        let admin = gate
+            .accounts
+            .create_first_admin("kevin, dana", "a long enough password")
+            .await
+            .expect("the bootstrap path does not check the character set");
+        assert_eq!(admin.username, "kevin, dana");
+        assert!(
+            gate.accounts
+                .user_by_name("kevin, dana")
+                .await
+                .unwrap()
+                .is_some(),
+            "and the combined claim really does name somebody, which is the whole risk"
+        );
+
+        let inside: IpAddr = "172.18.0.5".parse().unwrap();
+        let combined = headers(&[("x-forwarded-email", "kevin, dana")]);
+
+        // One header, so the count check cannot be what refuses this.
+        assert_eq!(
+            combined.get_all("x-forwarded-email").iter().count(),
+            1,
+            "this must be the one-header shape or it tests the wrong guard"
+        );
+
+        assert!(
+            admit(&gate, &combined, None, inside)
+                .await
+                .unwrap()
+                .is_none(),
+            "a combined claim must be refused before the lookup, not matched by it"
+        );
+
+        // Spacing is the proxy's choice and must not be a way through.
+        for value in ["kevin,dana", "kevin , dana", ",kevin", "kevin,"] {
+            assert!(
+                admit(
+                    &gate,
+                    &headers(&[("x-forwarded-email", value)]),
+                    None,
+                    inside
+                )
+                .await
+                .unwrap()
+                .is_none(),
+                "a comma means claims were combined, however it is spaced: {value:?}"
+            );
+        }
+
+        // And the account still signs in the ordinary way, so this refuses a
+        // shape of claim rather than locking an existing account out of
+        // Firetower altogether.
+        let token = gate.accounts.open_session(&admin.id).await.unwrap();
+        let bearer = format!("Bearer {token}");
+        let who = admit(
+            &gate,
+            &headers(&[("authorization", &bearer)]),
+            None,
+            SOMEWHERE,
+        )
+        .await
+        .unwrap()
+        .expect("a session is unaffected by what the proxy header may carry");
+        assert_eq!(who.via, Via::Session);
     }
 
     #[tokio::test]
