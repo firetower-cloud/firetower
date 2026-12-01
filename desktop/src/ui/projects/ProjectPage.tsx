@@ -31,7 +31,7 @@ import { getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
 import { useMe } from "~/api/generated/auth/auth";
 import type { Project } from "~/api/generated/model";
 import { group, type Workspace } from "~/api/workspaces";
-import { useSessions, trouble, why } from "~/data";
+import { useSessions, trouble, useDirectories, why } from "~/data";
 import { assign } from "~/ui/projects/assign";
 import { Recent } from "~/ui/Home";
 import { navigate } from "~/shims/next-navigation";
@@ -53,6 +53,9 @@ export function ProjectPage({ id }: { id: string }) {
      taken while they are typing it. One project is not enough to check
      against: the collision is with the *others*. */
   const siblings = useListProjects().data ?? [];
+  /* To name the directory this project is in, for the duplicate-name
+     sentence the edit form draws. */
+  const directories = useDirectories().data;
   const sessions = useSessions();
   const change = useChangeProject();
   const remove = useDeleteProject();
@@ -208,6 +211,7 @@ export function ProjectPage({ id }: { id: string }) {
         <ProjectForm
           project={it}
           siblings={siblings}
+          directories={directories}
           me={me}
           onSave={async (draft) => {
             await change.mutateAsync({ id, data: draft });

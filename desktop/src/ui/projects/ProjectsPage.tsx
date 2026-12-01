@@ -32,7 +32,7 @@ import {
 } from "~/api/generated/projects/projects";
 import { useMe } from "~/api/generated/auth/auth";
 import type { Project } from "~/api/generated/model";
-import { trouble, why } from "~/data";
+import { trouble, useDirectories, why } from "~/data";
 import { navigate } from "~/shims/next-navigation";
 import { useConfirm } from "~/ui/Confirm";
 import { RowMenu } from "~/ui/RowMenu";
@@ -46,6 +46,9 @@ export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
   const confirm = useConfirm();
   const me = useMe();
   const projects = useListProjects();
+  /* To name the directory a project is in, which the duplicate-name sentence
+     says. The query is one the app already holds. */
+  const directories = useDirectories().data;
   const remove = useDeleteProject();
   const create = useCreateProject();
   const change = useChangeProject();
@@ -150,6 +153,7 @@ export function ProjectsPage({ makeOne }: { makeOne?: boolean } = {}) {
              while they are typing it rather than after they press the button.
              The server is what enforces it and says the same sentence. */
           siblings={data}
+          directories={directories}
           me={me.data?.user}
           onSave={save}
           onClose={shut}
