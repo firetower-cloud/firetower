@@ -196,22 +196,102 @@ describe("the tags a release writes", () => {
   });
 });
 
+describe("a release's image build is not evicted while it waits", () => {
+  /** The workflow-level `concurrency:` block, which carries no comments. */
+  const concurrency = (workflow) => workflow.slice(workflow.indexOf("\nconcurrency:"), workflow.indexOf("\njobs:"));
+
+  it("keeps the whole queue and not just one pending run", () => {
+    // `cancel-in-progress: false` protects the run that is *executing*. What
+    // happens to the runs *waiting* is `queue`, and its default holds exactly
+    // one of them — so a third arrival cancels the pending run even where
+    // nothing is ever cancelled in progress.
+    //
+    // 2026-11-30, group `images-refs/heads/main`: two pushes and the release
+    // of firetower-v0.64.1 arrived inside three minutes, the release's
+    // `image / publish` was the run waiting when the next push landed at
+    // 11:34:23, and it was cancelled — so 0.64.1's control-plane image was
+    // never pushed. The pin was then correctly withheld, and
+    // `control_plane:beta` stayed on 0.64.0 while `desktop:beta` moved to
+    // 0.41.1, carrying a desktop fix to the Tauri app but not to the control
+    // plane that compiles the same interface into its binary.
+    assert.match(concurrency(IMAGES), /^ {2}queue: max$/m);
+    assert.match(concurrency(IMAGES), /^ {2}cancel-in-progress: false$/m);
+
+    // Known rather than guessed: `desktop-release.yml` has carried it since
+    // the same eviction cost a desktop release, and its header records the
+    // difference being measured on this repository.
+    assert.match(concurrency(DESKTOP), /^ {2}queue: max$/m);
+  });
+
+  it("keeps one group per ref, so a release's two builds of a commit share a layer cache", () => {
+    // A release merge commit triggers `images.yml` twice — on `push`, because
+    // it touches `Cargo.toml` and `crates/**`, and by `workflow_call` from
+    // `release.yml` — so the versioned build queues behind the `edge` build of
+    // the same commit. Giving the versioned build a group of its own would
+    // stop that, and was rejected: the two write disjoint tags, so neither can
+    // clobber the other whichever order they run in, and the only thing ever
+    // lost was the evicted run, which is what `queue` answers. The cache scope
+    // is keyed by image and by nothing else, so serialised the second build
+    // reads the first's layers rather than cross-compiling the same commit
+    // again while writing `mode=max` over the same scope.
+    assert.match(concurrency(IMAGES), /group: images-\$\{\{ github\.ref \}\}/);
+    assert.doesNotMatch(concurrency(IMAGES), /inputs\.version/, "the group does not split on whether a version was passed");
+    assert.match(IMAGES, /cache-to: type=gha,mode=max,scope=\$\{\{ matrix\.name \}\}/);
+  });
+});
+
 describe("the channel manifest on a release", () => {
-  it("is written after the artifacts, and only for a package that published", () => {
-    const channels = job(RELEASE, "channels");
-    assert.match(channels, /needs: \[please, image, desktop\]/);
+  it("writes each package's pin after that package's own artifacts, and nothing else's", () => {
+    // **One job for both packages made the desktop's manual approval the
+    // control plane's release gate.** It was a single `channels` job needing
+    // `[please, image, desktop]`, deciding per package inside. The per-package
+    // decisions were right, but `needs:` is not a condition — a job does not
+    // start until every job it needs has *finished*, whatever it then decides
+    // about each one. `desktop-release.yml` signs in the `release` environment
+    // behind a manual approval, so `needs: desktop` put the control plane's
+    // pin behind a human.
+    //
+    // Observed on release run 46449269513: firetower-v0.65.0's control-plane
+    // images published successfully at 15:20 UTC and the pin did not move,
+    // because three `desktop / build` jobs were `waiting` on somebody to
+    // approve desktop code signing. The image was live in the registry and the
+    // document every installation reads still said 0.64.0.
+    const cp = code(job(RELEASE, "channels_control_plane"));
+    assert.match(cp, /needs: \[please, image\]/);
+    assert.doesNotMatch(cp, /needs\.desktop|desktop_released/, "the control plane's pin does not wait on the desktop");
+
+    const desktop = code(job(RELEASE, "channels_desktop"));
+    assert.match(desktop, /needs: \[please, desktop\]/);
+    assert.doesNotMatch(desktop, /needs\.image|needs\.please\.outputs\.released/, "and the desktop's does not wait on the images");
+  });
+
+  it("is written only for a package whose artifacts published", () => {
     // A manifest saying 0.57.0 is on beta when the image never pushed points
-    // every beta installation at something that is not in the registry.
-    assert.match(channels, /needs\.image\.result == 'success'/);
-    assert.match(channels, /needs\.desktop\.result == 'success'/);
-    assert.match(channels, /publish-channel-pin\.sh/);
+    // every beta installation at something that is not in the registry. Per
+    // package, because the two release independently, and `!cancelled()`
+    // rather than `always()` so a cancelled run does not publish half a
+    // release — both of which the split has to keep.
+    for (const name of ["channels_control_plane", "channels_desktop"]) {
+      const text = code(job(RELEASE, name));
+      assert.match(text, /!cancelled\(\)/, `${name} does not publish from a cancelled run`);
+      assert.doesNotMatch(text, /always\(\)/, `${name} does not use always()`);
+      assert.match(text, /publish-channel-pin\.sh/, `${name} writes through the one writer`);
+    }
+    // Each on the result of its own package's publishing job, and that check
+    // is in the step rather than the job's `if:` so a withheld pin says so in
+    // a log somebody can read.
+    assert.match(code(job(RELEASE, "channels_control_plane")), /needs\.image\.result == 'success'/);
+    assert.match(code(job(RELEASE, "channels_desktop")), /needs\.desktop\.result == 'success'/);
   });
 
   it("writes beta pins and never a general one", () => {
-    const channels = job(RELEASE, "channels");
-    assert.match(channels, /control_plane:beta=/);
-    assert.match(channels, /desktop:beta=/);
-    assert.doesNotMatch(channels, /:general=/);
+    const cp = job(RELEASE, "channels_control_plane");
+    const desktop = job(RELEASE, "channels_desktop");
+    assert.match(cp, /control_plane:beta=/);
+    assert.match(desktop, /desktop:beta=/);
+    // General access is `promote.yml`'s and is moved by hand. A release
+    // writing it would make it a consequence of merging.
+    assert.doesNotMatch(cp + desktop, /:general=/);
   });
 });
 
@@ -1302,6 +1382,32 @@ describe("promotion refuses, and moves nothing when it does", { skip: process.pl
     assert.equal(r.status, 0, r.output);
     assert.equal(reader(repo).control_plane.beta, "0.59.0", "the release's pin landed");
     assert.equal(reader(repo).control_plane.general, "0.57.0", "and the promotion was not undone");
+  });
+
+  it("lets each package publish its own beta pin on its own, and both survive", () => {
+    // What the release's two `channels_*` jobs rely on. Splitting them means
+    // two writers of this document on one release rather than one writing both
+    // pins — which is the case the loop is for and not a new hazard: the pins
+    // commute, being different packages, and neither moves backwards.
+    //
+    // The order here is the one that was broken. The control plane's images
+    // published and its pin goes up *while the desktop's installers are still
+    // waiting on an approval* — which, as one job needing both, it could not.
+    const repo = repository({ manifest: published });
+
+    assert.equal(commit(repo, "control_plane:beta=0.59.0").status, 0);
+    assert.equal(reader(repo).control_plane.beta, "0.59.0", "the control plane went on beta without the desktop");
+    assert.equal(reader(repo).desktop.beta, "0.21.0", "and the desktop is left exactly where it was");
+
+    // Then the approval arrives and the desktop's pin lands on top of a
+    // document that already holds the control plane's.
+    assert.equal(commit(repo, "desktop:beta=0.22.0").status, 0);
+    assert.equal(reader(repo).desktop.beta, "0.22.0", "the desktop's pin landed");
+    assert.equal(reader(repo).control_plane.beta, "0.59.0", "and did not undo the control plane's");
+
+    // Neither of them is a route to general access.
+    assert.equal(reader(repo).control_plane.general, "0.55.0");
+    assert.equal(reader(repo).desktop.general, "0.20.0");
   });
 
   it("re-reads and re-applies rather than failing when it is raced", () => {

@@ -62,8 +62,61 @@ on:
 
 # Two merges in quick succession publish in order rather than racing for the
 # `edge` tag.
+#
+# **`queue: max` is the half that keeps the queue, and it is a separate setting
+# from `cancel-in-progress`.** That one protects the run that is *executing*;
+# what happens to the runs *waiting* is `queue`, and its default holds exactly
+# one of them. So a third arrival cancels the pending run even here, where
+# nothing is ever cancelled in progress — `cancel-in-progress: false` reads
+# like "no run is ever thrown away" and does not mean it.
+#
+# **This stranded a release.** 2026-11-30, group `images-refs/heads/main`:
+#
+#   11:22:37  push fbcf746a             → ran, succeeded
+#   11:23:14  push 9b5b73a4             → pending, then cancelled
+#   11:25:00  release firetower-v0.64.1 → `image / publish` pending, then cancelled
+#   11:34:23  push f1252d44             → ran, succeeded
+#
+# Every arrival evicted whatever was waiting, and one of the evicted was the
+# release's own versioned build — so 0.64.1's control-plane image was never
+# pushed. `release.yml` then did the right thing with that: `needs.image.result`
+# was not `success`, so `control_plane` was deliberately left off the channel
+# manifest rather than pointed at an image that is not in the registry. The
+# desktop's artifacts published normally, so `desktop:beta` moved to 0.41.1 and
+# `control_plane:beta` stayed on 0.64.0 — carrying a desktop fix to the Tauri
+# app but not to the control plane, which compiles the same interface into its
+# binary. **The drift was caused here and has to be fixed here**; the withheld
+# pin downstream was the guard working.
+#
+# `queue: max` holds up to 100, first in first out. `desktop-release.yml` has
+# carried it against this exact failure since it cost a desktop release, and
+# its header records the difference being measured on this repository rather
+# than read off the page. (`queue: max` with `cancel-in-progress: true` is a
+# validation error, which is the right way round.)
+#
+# **`actionlint` reports `unexpected key "queue"` here, and it is wrong — do
+# not delete the key to quiet it.** Its bundled schema predates the setting. It
+# has reported the same thing about `desktop-release.yml:129` since that line
+# landed on 2026-11-15, and GitHub has parsed and run that workflow on every
+# release since, including the two above. Nothing in CI runs `actionlint`.
+#
+# **One group for every build of a ref, a release's own included, and that is
+# deliberate.** A release merge commit triggers this workflow twice — once on
+# `push`, because it touches `Cargo.toml` and `crates/**`, and once by
+# `workflow_call` from `release.yml` — so a versioned build does now queue
+# behind an `edge` build of the same commit. Giving the versioned build a group
+# of its own was considered and rejected. There is no correctness in it: the
+# two write disjoint tags (`edge` against `beta`/`latest`/the semver pair), so
+# neither can clobber the other whichever order they run in, and the only thing
+# ever lost was the evicted run. And it would cost something real — the two
+# share one layer cache, `scope=${{ matrix.name }}` being keyed by image and by
+# nothing else. Serialised, the second build of a release commit reads the
+# first's layers and is mostly cache hits. In parallel, both cross-compile the
+# same commit from scratch and both write `cache-to mode=max` over the same
+# scope. Queueing them is the cheaper half as well as the simpler one.
 concurrency:
   group: images-${{ github.ref }}
+  queue: max
   cancel-in-progress: false
 
 jobs:
