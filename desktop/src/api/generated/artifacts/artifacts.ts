@@ -679,6 +679,135 @@ export const useGetDownloadArtifactQueryData = () => {
 }
 
 
+export const getProjectArtifactsUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/projects/${id}/artifacts`
+}
+
+/**
+ * **Here rather than in `api::projects`, because it is a filter on this list
+ * and not a shape of its own** — the same argument the module opens with for
+ * "the artifacts in this session". `present` is what builds a row, and one
+ * handler is not a reason to widen it.
+ *
+ * **Two gates, and they are not the same gate.** The project has to be
+ * visible, or this is a 404 like every other read of one. Then each artifact
+ * is filtered by its *own* path: an artifact is born at its owner's root
+ * rather than in the workspace's directory, so being let into a project
+ * grants nothing over what its workspaces made. Somebody who can see the
+ * project and none of its artifacts gets an empty list, which is how many of
+ * them they could open.
+ * @summary What the workspaces in one project have published.
+ */
+export const projectArtifacts = async (id: string, options?: Parameters<typeof http>[1]): Promise<Artifact[]> => {
+
+  return http<Artifact[]>(getProjectArtifactsUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getProjectArtifactsQueryKey = (id: string,) => {
+    return [
+    `/api/v1/projects/${id}/artifacts`
+    ] as const;
+    }
+
+
+export const getProjectArtifactsQueryOptions = <TData = Awaited<ReturnType<typeof projectArtifacts>>, TError = ApiError>(id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof projectArtifacts>>, TError, TData>>, request?: SecondParameter<typeof http>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getProjectArtifactsQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof projectArtifacts>>> = ({ signal }) => projectArtifacts(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof projectArtifacts>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ProjectArtifactsQueryResult = NonNullable<Awaited<ReturnType<typeof projectArtifacts>>>
+export type ProjectArtifactsQueryError = ApiError
+
+
+export function useProjectArtifacts<TData = Awaited<ReturnType<typeof projectArtifacts>>, TError = ApiError>(
+ id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof projectArtifacts>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof projectArtifacts>>,
+          TError,
+          Awaited<ReturnType<typeof projectArtifacts>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useProjectArtifacts<TData = Awaited<ReturnType<typeof projectArtifacts>>, TError = ApiError>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof projectArtifacts>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof projectArtifacts>>,
+          TError,
+          Awaited<ReturnType<typeof projectArtifacts>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useProjectArtifacts<TData = Awaited<ReturnType<typeof projectArtifacts>>, TError = ApiError>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof projectArtifacts>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary What the workspaces in one project have published.
+ */
+
+export function useProjectArtifacts<TData = Awaited<ReturnType<typeof projectArtifacts>>, TError = ApiError>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof projectArtifacts>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getProjectArtifactsQueryOptions(id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+/**
+ * @summary What the workspaces in one project have published.
+ */
+export const useSetProjectArtifactsQueryData = () => {
+  const queryClient = useQueryClient();
+  return (id: string,updater: Awaited<ReturnType<typeof projectArtifacts>> | undefined | ((old: Awaited<ReturnType<typeof projectArtifacts>> | undefined) => Awaited<ReturnType<typeof projectArtifacts>> | undefined), $exactMatch: boolean = true) => {
+    queryClient.setQueriesData<Awaited<ReturnType<typeof projectArtifacts>>>({ exact: $exactMatch, queryKey: getProjectArtifactsQueryKey(id) }, updater);
+  };
+}
+
+/**
+ * @summary What the workspaces in one project have published.
+ */
+export const useGetProjectArtifactsQueryData = () => {
+  const queryClient = useQueryClient();
+  return (id: string,) =>
+    queryClient.getQueryData<Awaited<ReturnType<typeof projectArtifacts>>>(getProjectArtifactsQueryKey(id));
+}
+
+
 export const getSessionArtifactFoldersUrl = (id: string,) => {
 
 

@@ -842,6 +842,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(agents::install_agent))
         .routes(routes!(agents::update_agent))
         .routes(routes!(artifacts::list_artifacts))
+        .routes(routes!(artifacts::project_artifacts))
         .routes(routes!(
             artifacts::publish_artifact,
             artifacts::session_artifact_folders

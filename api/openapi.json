@@ -3425,6 +3425,52 @@
         }
       }
     },
+    "/api/v1/projects/{id}/artifacts": {
+      "get": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "What the workspaces in one project have published.",
+        "description": "**Here rather than in `api::projects`, because it is a filter on this list\nand not a shape of its own** — the same argument the module opens with for\n\"the artifacts in this session\". `present` is what builds a row, and one\nhandler is not a reason to widen it.\n\n**Two gates, and they are not the same gate.** The project has to be\nvisible, or this is a 404 like every other read of one. Then each artifact\nis filtered by its *own* path: an artifact is born at its owner's root\nrather than in the workspace's directory, so being let into a project\ngrants nothing over what its workspaces made. Somebody who can see the\nproject and none of its artifacts gets an empty list, which is how many of\nthem they could open.",
+        "operationId": "project_artifacts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Artifact"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/provider-kinds": {
       "get": {
         "tags": [

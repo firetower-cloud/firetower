@@ -239,8 +239,14 @@ export function Home({ backend, onSwitch }: { backend: Backend; onSwitch: (serve
   );
 }
 
-/** One artifact, as a poster. Never a live frame — see `ArtifactShot`. */
-function Poster({ artifact }: { artifact: Artifact }) {
+/**
+ * One artifact, as a poster. Never a live frame — see `ArtifactShot`.
+ *
+ * Exported for the project page, which draws the same tile under its own
+ * heading: a second artifact tile that looked almost like this one is the copy
+ * that drifts. The same reason `Recent` is exported, and it was right there.
+ */
+export function Poster({ artifact }: { artifact: Artifact }) {
   return (
     <button onClick={() => navigate(`/artifacts/${artifact.id}`)} className="art" title={artifact.title}>
       <ArtifactShot artifact={artifact} framed={false} className="shot" />

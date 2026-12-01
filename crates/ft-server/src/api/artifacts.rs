@@ -95,6 +95,48 @@ pub(super) async fn list_artifacts(
     ))
 }
 
+/// What the workspaces in one project have published.
+///
+/// **Here rather than in `api::projects`, because it is a filter on this list
+/// and not a shape of its own** — the same argument the module opens with for
+/// "the artifacts in this session". `present` is what builds a row, and one
+/// handler is not a reason to widen it.
+///
+/// **Two gates, and they are not the same gate.** The project has to be
+/// visible, or this is a 404 like every other read of one. Then each artifact
+/// is filtered by its *own* path: an artifact is born at its owner's root
+/// rather than in the workspace's directory, so being let into a project
+/// grants nothing over what its workspaces made. Somebody who can see the
+/// project and none of its artifacts gets an empty list, which is how many of
+/// them they could open.
+#[utoipa::path(
+    get, path = "/api/v1/projects/{id}/artifacts", tag = "artifacts",
+    params(("id" = String, Path, description = "Project id")),
+    responses((status = 200, body = Vec<Artifact>), (status = 404, body = ApiError)),
+)]
+pub(super) async fn project_artifacts(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<Artifact>>> {
+    let owner = principal
+        .owner()
+        .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "Sign in to see your artifacts."))?;
+
+    if state.projects.one(owner, &id).await?.is_none() {
+        return Err(ApiError::not_found("project"));
+    }
+
+    let rows = state.db.artifacts_in_project(owner, &id).await?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|row| present(&state, &headers, row))
+            .collect(),
+    ))
+}
+
 /// Where one artifact can be opened.
 #[utoipa::path(
     get, path = "/api/v1/artifacts/{id}/address", tag = "artifacts",
@@ -1229,5 +1271,90 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error.code, ErrorCode::NotFound), "{error:?}");
         assert!(worker.actions.lock().unwrap().is_empty());
+    }
+
+    /// **Two gates, and they are not the same gate.**
+    ///
+    /// The project has to be visible, or this is a 404 like every other read
+    /// of one — somebody holding no grant is not told it exists. And the
+    /// artifacts come back through `filed_where` on their *own* paths, which
+    /// is what makes being let into a project grant nothing over what its
+    /// workspaces made.
+    #[tokio::test]
+    async fn a_project_lists_what_its_workspaces_published_and_is_absent_to_everyone_else() {
+        let (state, principal, session, _worker) = fixture().await;
+        let me = principal.user.clone().unwrap();
+        let owner = me.id.as_str().to_string();
+
+        let project = state
+            .projects
+            .create(
+                me.org_id.as_str(),
+                &owner,
+                &crate::projects::Root::Personal(me.slug.clone()),
+                &crate::projects::NewProject {
+                    name: "Acme".into(),
+                    description: None,
+                    directory_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        let workspace =
+            sqlx::query_scalar::<_, String>("SELECT workspace_id FROM sessions WHERE id = $1")
+                .bind(session.as_str())
+                .fetch_one(state.db.pool())
+                .await
+                .unwrap();
+        assert!(state
+            .projects
+            .assign(&owner, &workspace, project.as_str())
+            .await
+            .unwrap());
+
+        publish(
+            &state,
+            &owner,
+            "pricing",
+            vec![page(b"<html>one</html>")],
+            Some(&session),
+        )
+        .await;
+
+        let listed = project_artifacts(
+            State(state.clone()),
+            Extension(principal.clone()),
+            HeaderMap::new(),
+            Path(project.to_string()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].row.title, "Pricing, three tiers");
+        // The same shape the library hands back, so one component draws both.
+        assert!(listed[0].poster_url.contains("?v="));
+
+        // Somebody with no grant on the project is not told it exists.
+        let ana = state
+            .accounts
+            .create_user(&me.org_id, "ana", "ana@example.test", "member")
+            .await
+            .unwrap()
+            .0;
+        let hers = Principal {
+            subject: "ana".into(),
+            via: crate::auth::Via::Session,
+            user: Some(ana),
+        };
+        let error = project_artifacts(
+            State(state.clone()),
+            Extension(hers),
+            HeaderMap::new(),
+            Path(project.to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error.code, ErrorCode::NotFound), "{error:?}");
     }
 }
