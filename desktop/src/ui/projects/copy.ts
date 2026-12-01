@@ -97,7 +97,22 @@ export const COPY = {
      * a directory it has somewhere true to say so.
      */
     scope: "Your projects",
+    /** Nothing to offer because there is nothing: no projects exist yet. */
     none: "None yet.",
+    /**
+     * Nothing to offer because none of them may hold *this* workspace.
+     *
+     * **Its own key, and not `none`'s, because the two cases are different
+     * and must read differently.** Somebody who owns three projects and opens
+     * this on a workspace filed in a directory was told `None yet.`, which is
+     * false — they have three. The list is scoped by D3 rather than empty,
+     * and this says which rule did the scoping instead of apologising for an
+     * absence.
+     *
+     * True in v1 for the reason C2 makes it true: every project is personal,
+     * so nothing filed in a directory can ever be eligible for one.
+     */
+    directory: "A workspace filed in a directory can't be in a project.",
     find: "Find a project",
     new: "New project…",
   },

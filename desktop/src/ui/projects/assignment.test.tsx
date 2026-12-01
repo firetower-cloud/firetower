@@ -43,6 +43,7 @@ function panel(
   projects: Project[],
   chosen: Project | null = null,
   as?: "home-project" | "project-picker",
+  owned?: number,
 ) {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
@@ -53,6 +54,7 @@ function panel(
         onPick={() => {}}
         onNew={() => {}}
         as={as}
+        owned={owned}
       />
     </QueryClientProvider>,
   );
@@ -246,14 +248,41 @@ describe("which projects a workspace may actually join", () => {
   });
 
   /**
-   * And the panel says so rather than drawing an empty list: the heading names
-   * the scope, and `project-picker-none` is the line under it.
+   * And the panel says which of the two empties it is.
+   *
+   * **`None yet.` is about the world, not about this workspace.** Somebody
+   * who owns three projects and opens this on a workspace filed in a
+   * directory was told they had none, which is false — the list is scoped by
+   * D3, not empty. The two cases read differently and are chosen between on
+   * what the person owns, not on what survived the scoping.
    */
-  it("leaves the picker saying none rather than listing what it cannot take", () => {
-    const html = panel(joinableBy([mine], "d/backend/ledger_rounding"), null, "project-picker");
+  it("says the rule scoped the list, not that there are no projects", () => {
+    const html = panel(
+      joinableBy([mine], "d/backend/ledger_rounding"),
+      null,
+      "project-picker",
+      1,
+    );
+    expect(html).toContain('data-testid="project-picker-directory"');
+    /* React escapes the apostrophe into the markup; the sentence is the same
+       one and this is where that is said rather than left as a near miss. */
+    expect(html.replace(/&#x27;/g, "'")).toContain(COPY.picker.directory);
+    expect(html).not.toContain(COPY.picker.none);
+    expect(html).not.toContain('data-testid="project-picker-p_acme"');
+  });
+
+  it("still says there are none to somebody who has none", () => {
+    const html = panel(joinableBy([], "d/backend/ledger_rounding"), null, "project-picker", 0);
     expect(html).toContain('data-testid="project-picker-none"');
     expect(html).toContain(COPY.picker.none);
-    expect(html).not.toContain('data-testid="project-picker-p_acme"');
+    expect(html).not.toContain('data-testid="project-picker-directory"');
+  });
+
+  /** The shelf is never handed a scoped list, so it never says the other thing. */
+  it("leaves the composer's shelf with the one empty line it has always had", () => {
+    const html = panel([], null, "home-project");
+    expect(html).toContain('data-testid="home-project-empty"');
+    expect(html).not.toContain('data-testid="project-picker-directory"');
   });
 });
 
@@ -301,6 +330,9 @@ describe("the words, as the prototype wrote them", () => {
 
     expect(COPY.picker.scope).toBe("Your projects");
     expect(COPY.picker.none).toBe("None yet.");
+    expect(COPY.picker.directory).toBe(
+      "A workspace filed in a directory can't be in a project.",
+    );
     expect(COPY.picker.find).toBe("Find a project");
     expect(COPY.picker.new).toBe("New project…");
 

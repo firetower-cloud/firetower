@@ -834,6 +834,9 @@ function Place({ place, places, every, on }: { place: Workspace; places: Workspa
         <ProjectPanel
           as="project-picker"
           projects={joinable}
+          /* What was scoped away, so an empty list can say which of the two
+             empty it is: none made yet, or none that may hold this one. */
+          owned={projects.length}
           chosen={inProject}
           onPick={(p) => {
             setPicking(false);

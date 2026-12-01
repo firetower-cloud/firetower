@@ -103,7 +103,9 @@ export function ProjectPanel({
   onPick,
   onNew,
   as = "home-project",
+  owned,
 }: {
+  /** The ones this may actually be filed into — already scoped by the caller. */
   projects: Project[];
   chosen: Project | null;
   onPick: (project: Project | null) => void;
@@ -125,6 +127,20 @@ export function ProjectPanel({
    * itself.
    */
   as?: "home-project" | "project-picker";
+  /**
+   * How many projects this person has in total, when `projects` above is a
+   * scoped subset of them.
+   *
+   * **It is the difference that decides which empty line is true.** Nothing
+   * offered *and* nothing owned is `None yet.`; nothing offered while owning
+   * some is D3 having scoped the list, which is a different sentence. Without
+   * this the panel cannot tell the two apart and tells somebody with three
+   * projects that they have none.
+   *
+   * The composer's shelf passes nothing: it starts a workspace in your own
+   * space, so the list it is handed is never scoped.
+   */
+  owned?: number;
 }) {
   /* Ordered by what has happened *inside* each project, which is A4. The
      query is the one the rail and the dashboard already hold, so this costs a
@@ -171,14 +187,19 @@ export function ProjectPanel({
             <Head>
               <span data-testid={`${as}-scope`}>{COPY.picker.scope}</span>
             </Head>
-            {ordered.length === 0 && (
-              <p
-                className="px-3 py-2 text-ui text-mute"
-                data-testid={shelf ? "home-project-empty" : "project-picker-none"}
-              >
-                {COPY.picker.none}
-              </p>
-            )}
+            {ordered.length === 0 &&
+              (!shelf && owned !== undefined && owned > 0 ? (
+                <p className="px-3 py-2 text-ui text-mute" data-testid="project-picker-directory">
+                  {COPY.picker.directory}
+                </p>
+              ) : (
+                <p
+                  className="px-3 py-2 text-ui text-mute"
+                  data-testid={shelf ? "home-project-empty" : "project-picker-none"}
+                >
+                  {COPY.picker.none}
+                </p>
+              ))}
             {shown.map((p) => (
               <span key={p.id} data-testid={`${as}-${p.id}`}>
                 <Opt
