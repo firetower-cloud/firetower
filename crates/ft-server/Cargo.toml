@@ -86,3 +86,8 @@ tempfile.workspace = true
 # The real worker, so the tunnel tests exercise the code that actually runs
 # rather than a fake that agrees with them.
 ft-worker.workspace = true
+# To read back what this crate logged. The scheduler's sweep reports itself
+# through `tracing` and nothing else — there is no metrics system here — so a
+# test that the slow-sweep warning fires has to collect events, and collecting
+# them needs a subscriber. Already a workspace dependency of the binaries.
+tracing-subscriber.workspace = true

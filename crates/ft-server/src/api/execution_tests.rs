@@ -11200,6 +11200,166 @@ async fn a_schedule_left_alone_for_a_year_gets_one_history_row_rather_than_thous
     assert!(next > Utc::now() - chrono::TimeDelta::minutes(20));
 }
 
+/// The sweep's own `tracing` event, read back. Defined beside `report`, in
+/// `schedules::testing`, because the unit tests there use it too.
+use crate::schedules::testing::{sweep_event, Logged};
+
+/// **A pass that runs longer than half the interval is a warning.**
+///
+/// The sweep is a single loop awaiting each due trigger in turn, so the thing
+/// that breaks it is the loop outgrowing the sixty seconds between passes.
+/// This is the notice that it is heading there, with a pass to spare.
+///
+/// The pass here is real and so are the counts on its event; the synthetic
+/// part is the clock it is measured against, because a test that genuinely
+/// took thirty-one seconds is a test nobody runs.
+#[tokio::test]
+async fn a_pass_that_takes_longer_than_half_the_interval_warns() {
+    let (state, principal, _, _, _) = fixture().await;
+    let made = armed(&state, &principal, "A slow pass").await;
+    due_since(&state, &made.id, Utc::now()).await;
+    let booted = clock_at(&state, &made.id).await.unwrap() - chrono::TimeDelta::seconds(1);
+
+    let began = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(31))
+        .expect("this machine has been up for longer than half a sweep interval");
+    let (started, said) = Logged::around(crate::schedules::swept(&state, booted, began)).await;
+    assert_eq!(started.unwrap(), 1, "it did its ordinary work as well");
+
+    let line = sweep_event(&said);
+    assert_eq!(line.level, tracing::Level::WARN, "{line:?}");
+    assert!(
+        line.message.contains("longer than half the interval"),
+        "the line says what is wrong rather than leaving it to be derived: {:?}",
+        line.message
+    );
+    // **What this does and does not prove.** `began` is injected, so this
+    // says the duration is measured from `began` and not from some later
+    // point inside the pass — it does *not* say where the production clock
+    // starts, because `sweep` is what chooses that and this calls `swept`.
+    // `the_duration_covers_the_wait_for_a_connection_to_take_the_lock_with`
+    // is the test that pins the origin, through `sweep` itself.
+    assert!(
+        line.fields["duration_ms"].parse::<u64>().unwrap() >= 30_000,
+        "measured from when the pass began: {line:?}"
+    );
+    assert_eq!(line.fields["triggers"], "1");
+    assert_eq!(line.fields["started"], "1");
+    assert_eq!(line.fields["outcome"], "ok");
+    assert_eq!(line.fields["error"], "");
+}
+
+/// **And an ordinary pass is not a warning**, so the one above means
+/// something.
+#[tokio::test]
+async fn an_ordinary_pass_reports_its_duration_and_what_it_looked_at() {
+    let (state, principal, _, _, _) = fixture().await;
+    let made = armed(&state, &principal, "An ordinary pass").await;
+    due_since(&state, &made.id, Utc::now()).await;
+    let booted = clock_at(&state, &made.id).await.unwrap() - chrono::TimeDelta::seconds(1);
+
+    let (started, said) = Logged::around(crate::schedules::sweep(&state, booted)).await;
+    assert_eq!(started.unwrap(), 1);
+
+    let line = sweep_event(&said);
+    assert_eq!(line.level, tracing::Level::INFO, "{line:?}");
+    assert_eq!(
+        line.fields["triggers"], "1",
+        "one due trigger was looked at"
+    );
+    assert_eq!(line.fields["started"], "1");
+    assert_eq!(line.fields["outcome"], "ok");
+    // Present and numeric is the whole assertion: the value is the machine's
+    // business, the field name is the contract.
+    line.fields["duration_ms"].parse::<u64>().expect("a number");
+    line.fields["lock_ms"].parse::<u64>().expect("a number");
+}
+
+/// **The clock starts before the lock, and this is what says so.**
+///
+/// The duration has to cover the whole pass — including the wait for a pool
+/// connection to take the advisory lock with — or it reads as healthy in
+/// exactly the case this ticket exists to catch: a scheduler that is late
+/// because the pool is busy. Every other test here injects the instant the
+/// pass began, so none of them can see where `sweep` puts it.
+///
+/// So the wait is made real. The test pool is two connections; both are held,
+/// and both are given back a few hundred milliseconds later, which `sweep`
+/// spends inside `pool.acquire()` before it has done anything at all.
+///
+/// `acquire` rather than anything else on the pool deliberately — it is the
+/// one call that means the same thing on both sides of the pool rework
+/// happening in parallel to this.
+#[tokio::test]
+async fn the_duration_covers_the_wait_for_a_connection_to_take_the_lock_with() {
+    let (state, _, _, _, _) = fixture().await;
+
+    let first = state.db.pool().acquire().await.expect("a connection");
+    let second = state.db.pool().acquire().await.expect("the other one");
+
+    // Both back at once: the pass needs one for the lock it holds throughout
+    // and one for its queries, so releasing only half of them would starve it
+    // rather than delay it.
+    let give_back = async {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        drop(first);
+        drop(second);
+    };
+    let sweeping = Logged::around(crate::schedules::sweep(&state, Utc::now()));
+    let (_, (outcome, said)) = tokio::join!(give_back, sweeping);
+    outcome.expect("the pass ran once it had a connection");
+
+    let line = sweep_event(&said);
+    let duration: u64 = line.fields["duration_ms"].parse().expect("a number");
+    let waited: u64 = line.fields["lock_ms"].parse().expect("a number");
+
+    assert!(
+        waited >= 300,
+        "the wait for a connection is what `lock_ms` is for: {line:?}"
+    );
+    // **The assertion that pins the origin.** Were the clock started after
+    // the lock, `duration_ms` would be the pass alone — single-digit
+    // milliseconds here — and would fall below a `lock_ms` of 400.
+    assert!(
+        duration >= waited,
+        "the duration covers the lock rather than starting after it: {line:?}"
+    );
+}
+
+/// **A pass that found the lock held still reports itself.**
+///
+/// One of the two paths a duration recorded at the end of the happy path
+/// would be missing from — and the one that makes a standby control plane
+/// tell itself apart from a scheduler that has stopped looking.
+///
+/// At `DEBUG`, not `INFO`: a standby idles once a minute for as long as it
+/// runs, and 1,440 lines a day saying "not me" is noise in the log this
+/// event exists to make readable.
+#[tokio::test]
+async fn a_pass_that_could_not_take_the_lock_still_reports_itself() {
+    let (state, _, _, _, _) = fixture().await;
+    let held = state
+        .db
+        .take_scheduler_lock()
+        .await
+        .unwrap()
+        .expect("nothing else holds it");
+
+    let (started, said) = Logged::around(crate::schedules::sweep(&state, Utc::now())).await;
+    assert_eq!(started.unwrap(), 0);
+
+    let line = sweep_event(&said);
+    assert_eq!(line.fields["outcome"], "idle");
+    assert_eq!(
+        line.level,
+        tracing::Level::DEBUG,
+        "a standby is not worth a line a minute at INFO"
+    );
+    line.fields["duration_ms"].parse::<u64>().expect("a number");
+
+    held.release().await;
+}
+
 /// **Criterion 56: a disabled owner stops the schedule.**
 ///
 /// `set_disabled` ends their browser sessions and nothing else, so without

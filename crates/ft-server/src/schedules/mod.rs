@@ -63,6 +63,33 @@ pub mod settle;
 /// changes and this is worth reopening.
 const EVERY: Duration = Duration::from_secs(60);
 
+/// Past this, a pass is reported at `WARN` rather than `INFO`.
+///
+/// Half of [`EVERY`], derived rather than written out, because the number it
+/// is about is the interval and not thirty: a pass taking longer than half
+/// the gap between passes has used up its headroom, and one reaching `EVERY`
+/// has the next sweep starting as it ends. This is the warning that the
+/// second case is coming, with a sweep's worth of notice.
+///
+/// The loop is one task awaiting each trigger in turn, so there is no slack
+/// anywhere else to take it out of.
+const SLOW: Duration = Duration::from_secs(EVERY.as_secs() / 2);
+
+/// The target every pass reports itself on.
+///
+/// A target of its own rather than the module path, for the reason
+/// `transport.rs` gives the worker's lines one: this is the handle somebody
+/// filters on — `RUST_LOG=warn,scheduler=info` — and a module path moves when a
+/// file does.
+///
+/// **The field names on that event are a contract.** Nothing in this process
+/// collects metrics, so one structured event per pass is what stands in for
+/// them, and `duration_ms`, `lock_ms`, `triggers`, `started` and `outcome`
+/// are what a chart or an alert gets written against. Renaming one breaks
+/// every chart drawn on it as silently as renaming a column would. See
+/// [`report`] for what each of them means.
+const REPORTED_ON: &str = "scheduler";
+
 /// The most occurrences to start in one pass.
 ///
 /// A cap rather than a batch size: a backlog is worked off over several
@@ -171,13 +198,34 @@ pub async fn watch(state: AppState) {
     let booted = Utc::now();
     tokio::time::sleep(SETTLE_IN).await;
     loop {
-        match sweep(&state, booted).await {
-            Ok(0) => {}
-            Ok(n) => tracing::info!("started {n} scheduled run(s)"),
-            Err(e) => tracing::warn!("starting scheduled runs: {e:#}"),
-        }
+        // Nothing is said here. Every pass reports itself — see [`report`] —
+        // with the count this used to print and the failure this used to warn
+        // about, beside the duration neither of them carried.
+        let _ = sweep(&state, booted).await;
         tokio::time::sleep(EVERY).await;
     }
+}
+
+/// What one pass did, counted as it goes.
+///
+/// A tally rather than a `Pass`, because [`settle::pass`] is called from the
+/// middle of the same function and two different passes in one scope is a
+/// stumble for nothing.
+///
+/// Filled in through a `&mut` rather than returned, so a pass that fails
+/// half-way still reports what it had reached. Counts that only survive the
+/// happy path are missing from exactly the sweeps worth looking at.
+#[derive(Default)]
+struct Tally {
+    /// Whether this process took the scheduler lock at all.
+    locked: bool,
+    /// How long taking it took: a pool connection, then one
+    /// `pg_try_advisory_lock`.
+    waited: Duration,
+    /// Due triggers this pass looked at, whatever it then decided about each.
+    triggers: usize,
+    /// Runs it started.
+    started: usize,
 }
 
 /// One pass. Returns how many runs were started.
@@ -186,15 +234,120 @@ pub async fn watch(state: AppState) {
 /// finished: a reconciled claim is one the overlap check no longer counts as
 /// busy, and a settled run is one the next occurrence is no longer skipped
 /// behind.
+///
+/// The clock starts here, outside everything — before the lock and before the
+/// first phase — because what a reader of the event needs is the wall clock
+/// against [`EVERY`], not the part of it this code finds interesting.
 pub async fn sweep(state: &AppState, booted: DateTime<Utc>) -> anyhow::Result<usize> {
+    swept(state, booted, std::time::Instant::now()).await
+}
+
+/// A pass that began at `began`.
+///
+/// `Instant::now()` everywhere but a test, which needs a pass that *started*
+/// long enough ago to be a slow one without taking that long to run.
+pub(crate) async fn swept(
+    state: &AppState,
+    booted: DateTime<Utc>,
+    began: std::time::Instant,
+) -> anyhow::Result<usize> {
+    let mut tally = Tally::default();
+    let outcome = phases(state, booted, &mut tally).await;
+    // Before the `?` that the caller will apply, and on every path out of
+    // `phases`. This is the whole point: an early return and a failure are
+    // the two sweeps a duration must not be missing from.
+    report(began.elapsed(), &tally, &outcome);
+    outcome.map(|()| tally.started)
+}
+
+/// One event per pass, whatever the pass did.
+///
+/// The field names, which are the part that converts to a real metric later:
+///
+/// * `duration_ms` — the whole pass, wall clock, from before the advisory
+///   lock to after it is released. The number to compare against [`EVERY`].
+/// * `lock_ms` — how much of that went on taking the lock, which is mostly
+///   waiting for one of the process's pool connections. A pass slow *here* is
+///   a busy pool rather than a scheduler with too much to do, and the two
+///   want different fixes.
+/// * `triggers` — due triggers the pass looked at, capped by [`AT_ONCE`].
+///   Zero when the pass was idle or failed before the due phase.
+/// * `started` — runs it launched. What [`sweep`] returns.
+/// * `outcome` — `ok`, `idle` when another control plane holds the lock, or
+///   `error`.
+/// * `error` — the failure, and empty unless `outcome` is `error`. Always
+///   present, so a consumer never has to tell "no error" from "no field".
+///
+/// **Levels.** `WARN` when the pass failed or ran past [`SLOW`]; `INFO`
+/// ordinarily; `DEBUG` when it was `idle` and nothing was wrong. The last of
+/// those is not a detail: a standby control plane idles every sixty seconds
+/// for as long as it runs, and at `INFO` that is **1,440 lines a day saying
+/// "not me"** in the log this event exists to make readable. A standby that
+/// is *slow* still warns, because that is the pool making it wait and is
+/// worth hearing about.
+fn report(took: Duration, tally: &Tally, ran: &anyhow::Result<()>) {
+    let error = match ran {
+        Ok(()) => String::new(),
+        Err(e) => format!("{e:#}"),
+    };
+    let outcome = match (ran.is_ok(), tally.locked) {
+        (false, _) => "error",
+        // Reported rather than passed over: a standby control plane and a
+        // scheduler that has stopped looking are the same shape in a log, and
+        // this is what tells them apart.
+        (true, false) => "idle",
+        (true, true) => "ok",
+    };
+
+    // One field list used three times, written once so the three cannot drift:
+    // the level and the sentence differ between them and the fields must not.
+    macro_rules! say {
+        ($level:ident, $said:literal) => {
+            tracing::$level!(
+                target: REPORTED_ON,
+                duration_ms = took.as_millis() as u64,
+                lock_ms = tally.waited.as_millis() as u64,
+                triggers = tally.triggers,
+                started = tally.started,
+                outcome,
+                error = error.as_str(),
+                $said
+            )
+        };
+    }
+
+    match (ran.is_err(), took >= SLOW, tally.locked) {
+        (true, _, _) => say!(warn, "a scheduler sweep failed"),
+        (false, true, _) => say!(
+            warn,
+            "a scheduler sweep took longer than half the interval between sweeps"
+        ),
+        // Idle and unremarkable: another control plane has the scheduler and
+        // this one did nothing. Still emitted — it is how a standby tells
+        // itself apart from a scheduler that has stopped looking — but at a
+        // level somebody opts into, because it is otherwise a line a minute
+        // forever.
+        (false, false, false) => say!(debug, "scheduler sweep"),
+        (false, false, true) => say!(info, "scheduler sweep"),
+    }
+}
+
+/// The pass itself, with [`swept`] holding the clock around it.
+async fn phases(state: &AppState, booted: DateTime<Utc>, tally: &mut Tally) -> anyhow::Result<()> {
     // Not needed for correctness — the unique index stops a double launch and
     // every settle step is a compare-and-set. What it buys is that two control
     // planes degrade to one scheduler and one idle loop, which is a sentence
     // somebody can write down.
-    let Some(lock) = state.db.take_scheduler_lock().await? else {
-        tracing::debug!("another control plane holds the scheduler; idling");
-        return Ok(0);
+    //
+    // Timed as well as awaited, and recorded *before* the `?`, so a pass that
+    // could not take the lock still says how long it spent trying.
+    let waiting = std::time::Instant::now();
+    let taken = state.db.take_scheduler_lock().await;
+    tally.waited = waiting.elapsed();
+    let Some(lock) = taken? else {
+        return Ok(());
     };
+    tally.locked = true;
 
     let now = Utc::now();
     let outcome = async {
@@ -214,7 +367,7 @@ pub async fn sweep(state: &AppState, booted: DateTime<Utc>) -> anyhow::Result<us
         // teardown a clean one waits for. Both used to hold the *state* up;
         // neither does now. See [`settle::owed`].
         settle::owed(state, now).await?;
-        due(state, now, booted).await
+        due(state, now, booted, tally).await
     }
     .await;
 
@@ -321,15 +474,23 @@ async fn reconcile(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
 }
 
 /// The due phase: one occurrence per trigger that wants one.
-async fn due(state: &AppState, now: DateTime<Utc>, booted: DateTime<Utc>) -> anyhow::Result<usize> {
+async fn due(
+    state: &AppState,
+    now: DateTime<Utc>,
+    booted: DateTime<Utc>,
+    tally: &mut Tally,
+) -> anyhow::Result<()> {
     let wanted = state.db.schedules_due(now, AT_ONCE).await?;
     if wanted.is_empty() {
-        return Ok(0);
+        return Ok(());
     }
 
-    let mut started = 0usize;
-
     for trigger in wanted {
+        // Counted on the way in, ahead of every `continue` below, because what
+        // this number is for is how much work the pass had — not how much of
+        // it came to a run.
+        tally.triggers += 1;
+
         let Some(schedule) = state.db.schedule(&trigger.schedule_id).await? else {
             continue;
         };
@@ -451,10 +612,10 @@ async fn due(state: &AppState, now: DateTime<Utc>, booted: DateTime<Utc>) -> any
         // per-host cap unreachable for an ordinary schedule. See
         // `launch::permits`.
         launch::spawn(state.clone(), schedule, claim, launch::Why::Clock);
-        started += 1;
+        tally.started += 1;
     }
 
-    Ok(started)
+    Ok(())
 }
 
 /// Record an occurrence that will never be run.
@@ -611,4 +772,209 @@ pub fn trigger_of(row: &crate::db::TriggerRow, active: bool) -> Option<ft_core::
 pub fn schedule_url(state: &AppState, id: &ScheduleId) -> Option<String> {
     let base = state.public_url.trim_end_matches('/');
     (!base.is_empty()).then(|| format!("{base}/schedules/{id}"))
+}
+
+/// **What this process logged, for a test to read back.**
+///
+/// The scheduler reports every pass through `tracing` and nothing else —
+/// there is no metrics system in this binary — so collecting the events is
+/// the only way to assert that a slow pass warns, or that the duration and
+/// the counts are on the event at all.
+///
+/// Thread-scoped through `set_default` rather than installed globally, which
+/// is both correct and necessary: a `#[tokio::test]` polls its future on the
+/// thread that called it, and a global subscriber can only be set once per
+/// process while this suite has thousands of tests.
+///
+/// Here rather than beside the tests that use it, because it is used from
+/// two places: the unit tests below and the end-to-end sweeps in
+/// `api::execution_tests`.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    /// One event, flattened to the parts a test asks about.
+    #[derive(Clone, Debug)]
+    pub(crate) struct Line {
+        pub(crate) level: tracing::Level,
+        pub(crate) target: String,
+        pub(crate) message: String,
+        pub(crate) fields: HashMap<String, String>,
+    }
+
+    #[derive(Clone, Default)]
+    pub(crate) struct Logged(Arc<Mutex<Vec<Line>>>);
+
+    impl Logged {
+        /// Every event emitted while `during` runs, beside what it returned.
+        pub(crate) async fn around<F: std::future::Future>(during: F) -> (F::Output, Vec<Line>) {
+            let said = Logged::default();
+            let collected = said.clone();
+            let out = {
+                let _held =
+                    tracing::subscriber::set_default(tracing_subscriber::registry().with(said));
+                during.await
+            };
+            let lines = collected.0.lock().unwrap().clone();
+            (out, lines)
+        }
+
+        /// The same, for something that is not a future.
+        pub(crate) fn around_sync(during: impl FnOnce()) -> Vec<Line> {
+            let said = Logged::default();
+            let collected = said.clone();
+            tracing::subscriber::with_default(tracing_subscriber::registry().with(said), during);
+            let lines = collected.0.lock().unwrap().clone();
+            lines
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logged {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut message = String::new();
+            let mut fields = HashMap::new();
+            event.record(&mut Fields {
+                message: &mut message,
+                fields: &mut fields,
+            });
+            self.0.lock().unwrap().push(Line {
+                level: *event.metadata().level(),
+                target: event.metadata().target().to_string(),
+                message,
+                fields,
+            });
+        }
+    }
+
+    /// An event's fields as strings.
+    struct Fields<'a> {
+        message: &'a mut String,
+        fields: &'a mut HashMap<String, String>,
+    }
+
+    impl tracing::field::Visit for Fields<'_> {
+        /// Everything arrives here: the typed `record_*` methods all default
+        /// to this one, so a single implementation reads a field whatever its
+        /// type.
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            let shown = format!("{value:?}");
+            // `Debug` for `str` quotes, and a test comparing against `"ok"`
+            // with the quotes still on is a test that reads wrong.
+            let shown = shown
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(shown.as_str())
+                .to_string();
+            match field.name() {
+                "message" => *self.message = shown,
+                name => {
+                    self.fields.insert(name.to_string(), shown);
+                }
+            }
+        }
+    }
+
+    /// The one event a pass reports itself with.
+    ///
+    /// Asserting there is exactly one is half the point: the contract is one
+    /// event per sweep, and two would double every count drawn from it.
+    pub(crate) fn sweep_event(said: &[Line]) -> &Line {
+        let mut found = said.iter().filter(|l| l.target == super::REPORTED_ON);
+        let one = found.next().expect("every pass reports itself");
+        assert!(found.next().is_none(), "one event per pass, not two");
+        one
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{sweep_event, Logged};
+    use super::{report, Tally, EVERY, SLOW};
+    use std::time::Duration;
+
+    /// **The threshold is half the interval, and that is asserted rather than
+    /// assumed.**
+    ///
+    /// The two sweep tests in `api::execution_tests` bracket `SLOW` from
+    /// outside — one pass under it, one at thirty-one seconds over — which
+    /// pins it to a range and not to a number. Nothing there fails if
+    /// somebody changes [`EVERY`] or the divisor, and the whole point of
+    /// deriving one from the other is that they move together.
+    #[test]
+    fn the_warning_threshold_is_half_the_interval_between_sweeps() {
+        assert_eq!(
+            SLOW * 2,
+            EVERY,
+            "the threshold is half the interval, derived and not written out"
+        );
+        assert_eq!(SLOW, Duration::from_secs(30), "half of sixty");
+        assert_eq!(
+            EVERY,
+            Duration::from_secs(60),
+            "and the interval itself is unchanged by this ticket"
+        );
+    }
+
+    /// **A pass that failed is a warning, and the event says what failed.**
+    ///
+    /// Driven through `report` directly rather than by breaking a real
+    /// database. Forcing a genuine failure means reaching into the pool, and
+    /// the pool's surface belongs to another ticket in this slice — a test
+    /// that reached for it would compile on one branch and not the other.
+    /// What has to be true here is about the event, and the event is this
+    /// function's whole output. That `report` is reached at all on a failing
+    /// pass is structural: `swept` calls it before the caller's `?`, and
+    /// `a_pass_that_could_not_take_the_lock_still_reports_itself` covers the
+    /// other early exit end to end.
+    #[test]
+    fn a_pass_that_failed_is_a_warning_naming_the_failure() {
+        let tally = Tally {
+            locked: true,
+            waited: Duration::from_millis(7),
+            triggers: 3,
+            started: 1,
+        };
+        let said = Logged::around_sync(|| {
+            report(
+                Duration::from_millis(120),
+                &tally,
+                &Err(anyhow::anyhow!("the database went away")),
+            )
+        });
+
+        let line = sweep_event(&said);
+        assert_eq!(line.level, tracing::Level::WARN, "{line:?}");
+        assert_eq!(line.fields["outcome"], "error");
+        assert!(
+            line.fields["error"].contains("the database went away"),
+            "it carries the failure rather than only the fact of one: {line:?}"
+        );
+        // And the counts it had reached survive the failure, which is the
+        // reason `Tally` is filled through a `&mut` instead of returned.
+        assert_eq!(line.fields["duration_ms"], "120");
+        assert_eq!(line.fields["lock_ms"], "7");
+        assert_eq!(line.fields["triggers"], "3");
+        assert_eq!(line.fields["started"], "1");
+    }
+
+    /// **A failure outranks the clock.** A pass that failed quickly is still
+    /// a warning, and one that failed slowly says it failed rather than that
+    /// it was slow.
+    #[test]
+    fn a_quick_failure_is_still_a_warning() {
+        let said = Logged::around_sync(|| {
+            report(
+                Duration::from_millis(1),
+                &Tally::default(),
+                &Err(anyhow::anyhow!("gone")),
+            )
+        });
+        assert_eq!(sweep_event(&said).level, tracing::Level::WARN);
+    }
 }
