@@ -453,14 +453,26 @@ impl Projects {
     /// A project's audience is a subset of its workspaces' **by construction**
     /// rather than by a predicate somebody has to remember to paste in.
     ///
-    /// **Written in its general form on purpose.** In v1 every project is
-    /// personal, so this reduces to "the workspace is in its owner's own
-    /// space" — and writing the reduced version would be a security bug the
-    /// day a project can be filed in a directory, invisible until then.
+    /// **Written in its general form on purpose**, which is what made it
+    /// correct the day a project could be filed in a directory rather than a
+    /// security bug that had been invisible until then.
     ///
     /// The rule is in the `WHERE` of the statement that does the write, not
     /// only in the checks above it: the checks exist to say *which* thing was
     /// in the way, and the statement is what cannot be raced.
+    ///
+    /// **And it takes the project's row lock first, which is not belt and
+    /// braces.** `Access::transfer` moves a project and the workspaces in it
+    /// in one transaction, holding `FOR UPDATE` on the project row. Without
+    /// the matching lock here, this could read the project's *old* path under
+    /// `READ COMMITTED` while that transfer was in flight, pass D3 against a
+    /// root the project was one statement from leaving, and commit a
+    /// workspace into a project that had already gone somewhere else — the
+    /// one stranded workspace the transfer exists to make impossible, created
+    /// a moment after it.
+    ///
+    /// Taking the same lock makes the two serialise: this waits, then reads
+    /// the path the transfer committed, and D3 decides against the truth.
     ///
     /// `Writer` on the workspace, `Viewer` on the project. Putting your work
     /// into something is not administering that thing, and a project you can
@@ -473,15 +485,33 @@ impl Projects {
         let Some(here) = self.workspace_root(person, workspace).await? else {
             return Ok(false);
         };
-        let Some(there) = self.one(person, project).await? else {
+
+        let mut tx = self.pool.begin().await?;
+        // The lock a transfer of this project also takes, and everything
+        // below reads the project through this same transaction — so the path
+        // D3 is decided against is one no transfer can be halfway through
+        // changing. Visible at `Viewer`, because putting your work into
+        // something is not administering that thing.
+        let found: Option<(String, String)> = sqlx::query_as(&format!(
+            "SELECT p.name, p.path::text FROM projects p \
+              WHERE p.id = $2 AND {visible} FOR UPDATE",
+            visible = filed_where("p", 1, Level::Viewer),
+        ))
+        .bind(person)
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("holding a project still while a workspace joins it")?;
+        let Some((name, path)) = found else {
             return Ok(false);
         };
-        let theirs = root_of(&there.path);
+
+        let theirs = path.split('.').take(2).collect::<Vec<_>>().join(".");
         if here != theirs {
             return Err(no(format!(
                 "{} is in {} and this workspace is in {}. A project can only hold workspaces \
                  filed in the same place.",
-                there.name,
+                name,
                 spelled(&theirs),
                 spelled(&here),
             )));
@@ -499,9 +529,10 @@ impl Projects {
             .bind(person)
             .bind(workspace)
             .bind(project)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .context("putting a workspace in a project")?;
+        tx.commit().await?;
         Ok(done.rows_affected() == 1)
     }
 
@@ -2039,6 +2070,100 @@ mod tests {
             .unwrap();
         access.delete_directory("d_b").await.unwrap();
         let _ = me;
+    }
+
+    /// **The stranded workspace, created a moment after the move that exists
+    /// to prevent it.**
+    ///
+    /// `transfer` moves a project and everything in it in one transaction. A
+    /// join arriving while that transaction is open used to read the
+    /// project's *old* path — `READ COMMITTED` shows the committed value —
+    /// pass D3 against a root the project was one statement from leaving, and
+    /// write a workspace into a project that had already gone. Exactly the
+    /// state the transaction is for, one step later.
+    ///
+    /// `assign` now takes the project's row lock, so it waits and then reads
+    /// the path the transfer committed. D3 decides against the truth and
+    /// refuses.
+    #[tokio::test]
+    async fn a_workspace_cannot_join_a_project_while_it_is_being_filed_away() {
+        let (db, projects, _accounts, org, me, my_slug) = set_up().await;
+        let (access, vault) = moving(&db);
+        let root = format!("u.{my_slug}");
+        let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
+        let was = placed(&db, &w).await.0;
+        let id = projects
+            .create(
+                org.as_str(),
+                me.as_str(),
+                &own(&my_slug),
+                &asked_for("Acme"),
+            )
+            .await
+            .unwrap();
+        a_directory(&db, &org, "d_b", "Backend", "backend").await;
+        // Granted, so that what comes back is the D3 refusal rather than
+        // "no such project" — a project filed somewhere you hold nothing is
+        // absent, which is a true answer and a different one.
+        granted(&db, "d_b", me.as_str(), "admin").await;
+
+        // The transfer, begun and held open: the project row is locked and
+        // its new path is written but not yet visible to anybody else.
+        let mut tx = db.pool().begin().await.unwrap();
+        access
+            .transfer_in(
+                &mut tx,
+                &vault,
+                crate::access::FiledKind::Project,
+                id.as_str(),
+                &ft_core::ResourcePath::in_directory("backend", "acme"),
+                "kevin",
+            )
+            .await
+            .unwrap();
+
+        // The join, arriving in the middle of it.
+        let joining = tokio::spawn({
+            let projects = projects.clone();
+            let (me, w, id) = (me.as_str().to_string(), w.clone(), id.as_str().to_string());
+            async move { projects.assign(&me, &w, &id).await }
+        });
+
+        // **Waited for rather than slept past, so this cannot pass
+        // vacuously.** Holding the lock is the whole claim, and the first
+        // version of this test committed immediately — the join then ran
+        // entirely after the transfer and the final statement's own D3
+        // predicate caught it, which it would have done with no lock at all.
+        //
+        // So: give the join every chance to get in first. Without the lock it
+        // finishes here, in well under a second, having written the thing
+        // this test says is impossible. With it, it is still waiting when the
+        // wait runs out, which is the only reason this takes five seconds.
+        for _ in 0..50 {
+            if joining.is_finished() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+
+        tx.commit().await.unwrap();
+
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(20), joining)
+            .await
+            .expect("the join should wait for the transfer, not hang on it")
+            .unwrap();
+
+        // Refused, in words, against where the project actually is now.
+        let said = answer.unwrap_err();
+        let said = said.downcast_ref::<Refused>().unwrap().0.as_str();
+        assert!(said.starts_with("Acme is in d/backend"), "{said}");
+
+        // And nothing was written: the workspace is where it was, in no
+        // project, rather than in one that has gone somewhere it cannot
+        // follow.
+        let (now, in_project) = placed(&db, &w).await;
+        assert_eq!(now, was);
+        assert_eq!(in_project, None);
     }
 
     /// A project can be born in a directory. Three labels either way, so the
