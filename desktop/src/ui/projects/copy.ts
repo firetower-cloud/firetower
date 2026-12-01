@@ -6,11 +6,16 @@
  * screens so the set can be read, reviewed and replaced as a set — and so the
  * pass that checks them against that table is reading one file.
  *
- * Two of them are the server's as well, because the server is what decides
+ * Some of them are the server's as well, because the server is what decides
  * them: the duplicate-name refusal arrives as the message on a 400, and the
  * form draws it live from what it already has in hand so somebody is not told
  * about it only after pressing the button. `crates/ft-server/src/projects.rs`
  * holds the other half, and the two have to say the same sentence.
+ *
+ * `picker.refused` is the same arrangement with the halves the other way
+ * round: the server builds it and the screen only renders it. It is here so
+ * that it can be read and reviewed with the rest, and `copy.test.ts` reads the
+ * Rust to keep the pair from drifting.
  */
 
 export const COPY = {
@@ -120,6 +125,21 @@ export const COPY = {
      * to have to.
      */
     yoursOnly: "Only your own workspaces can be in a project.",
+    /**
+     * The same rule, said by the server, when the client offered it anyway.
+     *
+     * **The third string the server owns.** `yoursOnly` above is what the
+     * picker draws instead of a choice it knows will be refused; this is what
+     * arrives on the 400 when one is made regardless — a list read a moment
+     * ago, or the workspace moved in another window. It is not constructed
+     * here: `assign` in `crates/ft-server/src/projects.rs` builds it and the
+     * rail renders whatever came back. It is written down because it goes on
+     * screen, and a sentence nobody can find is a sentence nobody reviews.
+     *
+     * `copy.test.ts` holds the two halves to the same words.
+     */
+    refused: (project: string, there: string, here: string) =>
+      `${project} is in ${there} and this workspace is in ${here}. A project can only hold workspaces filed in the same place.`,
     find: "Find a project",
     new: "New project…",
   },

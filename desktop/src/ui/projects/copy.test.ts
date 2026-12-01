@@ -35,6 +35,19 @@ const PROTOTYPE = readFileSync(
 );
 
 /**
+ * The server's half of the strings it owns.
+ *
+ * Rust wraps long literals with a trailing `\` that eats the newline and the
+ * indent after it, so the source does not hold the sentence contiguously. Put
+ * back together, it does — and that is what is compared, rather than a second
+ * transcription of it in a Rust test and a third one here.
+ */
+const SERVER = readFileSync(
+  new URL("../../../../crates/ft-server/src/projects.rs", import.meta.url),
+  "utf8",
+).replace(/\\\r?\n\s*/g, "");
+
+/**
  * What each function member is called with.
  *
  * `page.holds` takes the three numbers §07 prints side by side; everything
@@ -44,6 +57,7 @@ const PROTOTYPE = readFileSync(
  */
 const ARGS: Record<string, unknown[][]> = {
   "page.holds": [[7], [1], [0]],
+  "picker.refused": [["{project}", "{there}", "{here}"]],
   "form.duplicate": [["{name}"]],
   "chip.set": [["{project}"]],
   "workspace.takeOut": [["{project}"]],
@@ -81,5 +95,35 @@ describe("the words, against the prototype itself", () => {
 
   it.each(EVERY)("%s is in the prototype", (_name, text) => {
     expect(PROTOTYPE).toContain(text);
+  });
+});
+
+/**
+ * The two the server says too, held to the same words.
+ *
+ * **Both halves existed and neither knew about the other.** The duplicate-name
+ * refusal was transcribed once in `copy.ts` and again in a Rust test, which is
+ * two copies that can drift and a build that goes green either way. The D3
+ * refusal had no client-side half at all until the rail started drawing it —
+ * so a sentence a person reads was in no string table and under no test.
+ *
+ * Rust builds both with `format!`, so what is comparable is the fixed text
+ * around the holes. Each fragment long enough to be a sentence has to appear
+ * in `projects.rs`; the placeholders are what the two sides fill differently.
+ */
+describe("the two the server says as well", () => {
+  const fixed = (text: string) =>
+    text
+      .split(/\{[a-z]+\}/i)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 8);
+
+  it.each([
+    ["form.duplicate", COPY.form.duplicate("{name}")],
+    ["picker.refused", COPY.picker.refused("{project}", "{there}", "{here}")],
+  ])("%s says what projects.rs says", (_name, text) => {
+    const parts = fixed(text);
+    expect(parts.length).toBeGreaterThan(0);
+    for (const part of parts) expect(SERVER).toContain(part);
   });
 });
