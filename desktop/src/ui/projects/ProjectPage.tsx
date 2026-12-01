@@ -17,7 +17,7 @@
  * lands above without this being rearranged for it.
  */
 import { useState } from "react";
-import { Layers, Pencil, Trash2, UserPlus, X } from "lucide-react";
+import { Layers, LogOut, Pencil, Trash2, UserPlus, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon, IconButton } from "~/components/ui";
 import {
@@ -30,11 +30,12 @@ import {
 import { getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
 import { useMe } from "~/api/generated/auth/auth";
 import type { Project } from "~/api/generated/model";
-import { group, placeBeat, type Workspace } from "~/api/workspaces";
+import { childrenElsewhere, group, placeBeat, type Workspace } from "~/api/workspaces";
 import { elapsed, minutesSince } from "~/api/view";
 import { useSessions, trouble, why } from "~/data";
 import { assign } from "~/ui/projects/assign";
 import { where } from "~/filing";
+import { useEndWorkspace } from "~/ui/end";
 import { navigate } from "~/shims/next-navigation";
 import { BeatMark } from "~/components/BeatMark";
 import { RowMenu } from "~/ui/RowMenu";
@@ -47,6 +48,7 @@ import { ProjectForm } from "~/ui/projects/ProjectForm";
 export function ProjectPage({ id }: { id: string }) {
   const cache = useQueryClient();
   const confirm = useConfirm();
+  const endWorkspace = useEndWorkspace();
   const me = useMe().data?.user;
   const project = useOneProject(id);
   /* Every project this person can see, so the edit form can say a name is
@@ -200,12 +202,45 @@ export function ProjectPage({ id }: { id: string }) {
                     <span className="said">{elapsed(minutesSince(place.startedAt))}</span>
                   </button>
                   {it.mayWrite && (
-                    <IconButton
-                      of={X}
-                      onClick={() => void file(place, null)}
-                      label={COPY.one.takeOut(place.name, it.name)}
-                      testId={`project-row-${place.id}-takeout`}
-                      className="hov hover:text-brick"
+                    /* **The same menu the rail gives a workspace**, so the two
+                       screens do not disagree about what you may do to one.
+                       Taking it out of a project and ending it are different
+                       acts and a bare × said neither — it looked like a delete
+                       and silently did the other.
+
+                       Ending goes through `ui/end.ts`, which is the teardown
+                       everywhere else: it reads `sessionWork` and asks with
+                       the uncommitted files, the unpushed commits, how many
+                       agents stop and how many it started elsewhere. No second
+                       question here — that would be the same one in worse
+                       words. */
+                    <RowMenu
+                      testId={`project-row-${place.id}-menu`}
+                      className=""
+                      label={COPY.one.menu(place.name)}
+                      items={[
+                        {
+                          label: COPY.one.open,
+                          testId: `project-row-${place.id}-menu-open`,
+                          onPick: () => navigate(`/sessions/${place.id}`),
+                        },
+                        "-",
+                        {
+                          label: COPY.one.takeOut(place.name, it.name),
+                          icon: LogOut,
+                          testId: `project-row-${place.id}-takeout`,
+                          onPick: () => void file(place, null),
+                        },
+                        "-",
+                        {
+                          label: COPY.one.end,
+                          icon: Trash2,
+                          tone: "danger" as const,
+                          testId: `project-row-${place.id}-end`,
+                          onPick: () =>
+                            void endWorkspace(place, childrenElsewhere(place, places)),
+                        },
+                      ]}
                     />
                   )}
                 </div>

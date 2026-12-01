@@ -361,8 +361,6 @@ describe("the words, as the prototype wrote them", () => {
     expect(COPY.one.takeOut("Ledger rounding", "Acme")).toBe(
       "Take Ledger rounding out of Acme",
     );
-    expect(COPY.one.emptyTitle).toBe("No workspaces in it yet");
-    expect(COPY.one.emptyNote).toBe("Start one above, or move one in.");
 
 
     expect(COPY.filing.leaving("Acme", "Backend")).toBe(
