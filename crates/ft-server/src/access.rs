@@ -184,7 +184,8 @@ const DIRECTORY_COLUMNS: &str = "d.id, d.name, d.slug, \
      (SELECT count(*) FROM hosts          x WHERE x.path <@ ('d.' || d.slug)::ltree) AS hosts, \
      (SELECT count(*) FROM agent_accounts x WHERE x.path <@ ('d.' || d.slug)::ltree) AS agent_accounts, \
      (SELECT count(*) FROM secrets        x WHERE x.path <@ ('d.' || d.slug)::ltree) AS secrets, \
-     (SELECT count(*) FROM skills         x WHERE x.path <@ ('d.' || d.slug)::ltree) AS skills";
+     (SELECT count(*) FROM skills         x WHERE x.path <@ ('d.' || d.slug)::ltree) AS skills, \
+     (SELECT count(*) FROM projects       x WHERE x.path <@ ('d.' || d.slug)::ltree) AS projects";
 
 /// A named group of people.
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -217,12 +218,26 @@ pub struct Directory {
     pub agent_accounts: i64,
     pub secrets: i64,
     pub skills: i64,
+    /// **Counted so a directory holding one cannot be deleted.** Directory
+    /// slugs are reusable, and §5 of the ADR says that exemption "rests
+    /// entirely on `delete_directory` requiring emptiness" — nothing can be
+    /// pointing at `d/backend` at the moment it dies. A project is Placed and
+    /// can be filed in one now, so leaving it out of this count would free
+    /// the slug with `d.backend.acme` still on it, and the next `Backend`
+    /// would inherit somebody else's project along with whatever is in it.
+    pub projects: i64,
 }
 
 impl Directory {
     /// Whether anything at all is filed here.
     pub fn holds_anything(&self) -> bool {
-        self.workspaces + self.hosts + self.agent_accounts + self.secrets + self.skills > 0
+        self.workspaces
+            + self.hosts
+            + self.agent_accounts
+            + self.secrets
+            + self.skills
+            + self.projects
+            > 0
     }
 }
 
@@ -353,6 +368,16 @@ pub enum FiledKind {
     Role,
     /// A lead profile and the tree of positions under it.
     AgentTeam,
+    /// A group of workspaces. **It grants nothing**, and filing one is the
+    /// only reason it is here.
+    ///
+    /// A project is Placed — it has a path, so `filed_where` decides who may
+    /// see one — and it is orthogonal to permission: no access check is
+    /// written against a project, and nothing reaches a workspace *through*
+    /// one. What filing a project does is move its workspaces with it, so the
+    /// directory still grants them and the path is still the only answer to
+    /// "who may reach this". See the arm in [`Access::transfer_in`].
+    Project,
     /// The one kind that is never in a directory.
     ///
     /// It is in this enum because the screens that list what somebody owns,
@@ -373,6 +398,7 @@ impl FiledKind {
             "artifact" => FiledKind::Artifact,
             "role" => FiledKind::Role,
             "agentTeam" => FiledKind::AgentTeam,
+            "project" => FiledKind::Project,
             "repository" => FiledKind::Repository,
             other => bail!("{other} is not something a directory holds"),
         })
@@ -389,6 +415,7 @@ impl FiledKind {
             FiledKind::Artifact => "artifact",
             FiledKind::Role => "role",
             FiledKind::AgentTeam => "agent team",
+            FiledKind::Project => "project",
             FiledKind::Repository => "repository",
         }
     }
@@ -861,6 +888,7 @@ impl Access {
             agent_accounts: 0,
             skills: 0,
             secrets: 0,
+            projects: 0,
         })
     }
 
@@ -927,6 +955,7 @@ impl Access {
             FiledKind::Artifact => "artifacts",
             FiledKind::Role => "roles",
             FiledKind::AgentTeam => "agent_teams",
+            FiledKind::Project => "projects",
             // Never reached by a move: `is_filable` refuses before this, and
             // `may_share` would refuse again on the personal path. Named
             // anyway, because the one place a kind becomes a table name should
@@ -1575,6 +1604,116 @@ impl Access {
                     .execute(&mut **tx)
                     .await?;
             }
+            FiledKind::Project => {
+                // **The project and every workspace in it, or neither.**
+                //
+                // A project grants nothing, and nothing reaches a workspace
+                // *through* one. What filing a project does is move the
+                // workspaces in it to the same root, so the directory grants
+                // them by their own paths and the path stays the only answer
+                // to "who may reach this" — which is the failure §1 of the
+                // ADR exists to prevent. The project is what moves them
+                // together; it is never what lets anybody in.
+                //
+                // **Half-moved is the state that must be impossible.** A
+                // workspace left at the old root while its project sits at
+                // the new one breaks D3 and is stranded: it is in a project
+                // it may not be in, and nothing would ever put it right. Two
+                // statements in one transaction, in the one function a
+                // transfer goes through, so there is no second call to fail
+                // between them and no later caller to forget the second half.
+                let held: (String, String) = sqlx::query_as(
+                    "SELECT name, path::text FROM projects WHERE id = $1 FOR UPDATE",
+                )
+                .bind(id)
+                .fetch_optional(&mut **tx)
+                .await?
+                .context("no project here to file")?;
+                let (name, was) = held;
+
+                // Names are unique per permission root, so the destination
+                // may already have one of this name. Asked before the write
+                // so the refusal names the project already there rather than
+                // a path nobody typed; the index is still what decides.
+                let root = to.to_ltree();
+                let root = root.split('.').take(2).collect::<Vec<_>>().join(".");
+                if crate::projects::named_in(&mut **tx, &root, &name, Some(id)).await? {
+                    bail!(
+                        "{}",
+                        crate::projects::taken(whose_root(&mut **tx, to).await?.as_deref(), &name)
+                    );
+                }
+
+                let done = sqlx::query("UPDATE projects SET path = $1::ltree WHERE id = $2")
+                    .bind(to.to_ltree())
+                    .bind(id)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("there is already something filed at {to}"))?;
+                anyhow::ensure!(done.rows_affected() == 1, "no project here to file");
+
+                // The workspaces, to the same root, each keeping the name it
+                // already had: `subpath(path, 2)` is everything after the
+                // root, so one prefix differs and a move stays legible in a
+                // log.
+                //
+                // **`project_id` is deliberately left alone.** D4 clears it
+                // when a workspace's root changes on its own, because a
+                // project lives under one root and a workspace that left has
+                // left the project. Here the project is going with them, so
+                // there is nothing to leave — and D3 holds on the other side
+                // because both ended up at the same root.
+                //
+                // Nothing is re-sealed: a workspace carries no secret of its
+                // own. What hangs off one — runs, events, usage — is a record
+                // of the past, and a record of the past does not change hands.
+                //
+                // Asked first, for the same reason the name is: the index is
+                // what decides, and this is what makes the answer name the
+                // two workspaces in the way rather than a path nobody typed.
+                // Both names, because a display name and its label are not
+                // the same thing — `Ledger Rounding!` and `ledger rounding`
+                // are one label and two names, and the asker can only act on
+                // the one that is in the project.
+                let clash: Option<(String, String)> = sqlx::query_as(
+                    "SELECT x.name, w.name FROM workspaces w \
+                       JOIN workspaces x \
+                         ON x.path = subpath($1::ltree, 0, 2) || subpath(w.path, 2) \
+                        AND x.id <> w.id \
+                      WHERE w.project_id = $2 \
+                      ORDER BY w.name LIMIT 1",
+                )
+                .bind(to.to_ltree())
+                .bind(id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("looking for something already filed there")?;
+                if let Some((theirs, mine)) = clash {
+                    bail!(
+                        "{}",
+                        crate::projects::in_the_way(
+                            whose_root(&mut **tx, to).await?.as_deref(),
+                            &theirs,
+                            &mine,
+                        )
+                    );
+                }
+
+                let moved = sqlx::query(
+                    "UPDATE workspaces SET path = subpath($1::ltree, 0, 2) || subpath(path, 2) \
+                      WHERE project_id = $2",
+                )
+                .bind(to.to_ltree())
+                .bind(id)
+                .execute(&mut **tx)
+                .await
+                .context("filing the workspaces in a project")?;
+
+                tracing::info!(
+                    project = %name, from = %was, to = %to, by = %by,
+                    workspaces = moved.rows_affected(), "project filed, with what it holds",
+                );
+            }
             other => {
                 // **A profile can be refused for a reason the path does not
                 // show.** It carries the key of the folder its `PROFILE.md`
@@ -2061,7 +2200,29 @@ fn directory_from_row(r: sqlx::postgres::PgRow) -> Result<Directory> {
         agent_accounts: r.get("agent_accounts"),
         secrets: r.get("secrets"),
         skills: r.get("skills"),
+        projects: r.get("projects"),
     })
+}
+
+/// Whose root this is, by the name people read, or `None` for a personal one.
+///
+/// A project only ever reaches a personal root by its owner taking it back —
+/// that is the only route the product offers — so `None` here is the asker's
+/// own space, which [`crate::projects::taken`] says as "You".
+async fn whose_root<'e, E>(x: E, to: &ResourcePath) -> Result<Option<String>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    match to.root() {
+        Some((ft_core::path::DIRECTORY, slug)) => {
+            sqlx::query_scalar::<_, String>("SELECT name FROM directories WHERE slug = $1")
+                .bind(slug)
+                .fetch_optional(x)
+                .await
+                .context("looking up where something is going")
+        }
+        _ => Ok(None),
+    }
 }
 
 /// What is in the way of removing a directory, in words.
@@ -2073,6 +2234,7 @@ fn what_it_holds(directory: &Directory) -> String {
         (directory.agent_accounts, "agent account", "agent accounts"),
         (directory.secrets, "secret", "secrets"),
         (directory.skills, "skill", "skills"),
+        (directory.projects, "project", "projects"),
     ] {
         if n > 0 {
             parts.push(format!("{n} {}", if n == 1 { one } else { many }));
