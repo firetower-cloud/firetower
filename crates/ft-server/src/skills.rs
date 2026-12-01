@@ -4168,6 +4168,83 @@ mod tests {
         );
     }
 
+    /// A path is unique within an organisation, not across the installation.
+    ///
+    /// `skills_by_path` was `unique (path)` until
+    /// `20261201120000_skills_path_per_org.sql` widened it to `(org_id, path)`.
+    /// The two are indistinguishable while there is one organisation, which is
+    /// what this test exists to stop being true again: a built-in lands on a
+    /// fixed path, so the second organisation to boot writes the same one the
+    /// first did. `ensure_builtin` reads `WHERE org_id = $1 AND path = $2`,
+    /// correctly finds nothing, and inserts — and the narrow index refuses it,
+    /// as a hard failure on the first thing a new organisation does.
+    #[tokio::test]
+    async fn two_organisations_may_hold_a_skill_at_the_same_path() {
+        let (db, _admin) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let skills = Skills::new(db.pool().clone());
+        let first = db.org().await.unwrap();
+
+        assert!(
+            skills.seed_builtins().await.unwrap() > 0,
+            "something shipped"
+        );
+        let taken: String = sqlx::query_scalar(
+            "SELECT path::text FROM skills WHERE path <@ 'd.firetower'::ltree \
+             ORDER BY id LIMIT 1",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
+            .bind("org_second")
+            .bind("Second")
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        // The same path, under a different organisation. This is the insert
+        // the old index refused.
+        sqlx::query(
+            "INSERT INTO skills (id, org_id, path, name, slug, description) \
+             VALUES ($1, $2, $3::ltree, $4, $5, $6)",
+        )
+        .bind("sk_second_org")
+        .bind("org_second")
+        .bind(&taken)
+        .bind("skill-creator")
+        .bind("skill_creator_second")
+        .bind("Write a skill.")
+        .execute(db.pool())
+        .await
+        .expect("a second organisation may hold a skill at the same path");
+
+        // And the claim the index still makes: one of these per organisation.
+        let twice = sqlx::query(
+            "INSERT INTO skills (id, org_id, path, name, slug, description) \
+             VALUES ($1, $2, $3::ltree, $4, $5, $6)",
+        )
+        .bind("sk_same_org_again")
+        .bind(&first)
+        .bind(&taken)
+        .bind("skill-creator-again")
+        .bind("skill_creator_again")
+        .bind("Write a skill.")
+        .execute(db.pool())
+        .await;
+
+        let refused = twice.unwrap_err();
+        let refused = refused
+            .as_database_error()
+            .expect("the database refused it, rather than the pool");
+        assert!(refused.is_unique_violation());
+        assert_eq!(
+            refused.constraint(),
+            Some("skills_by_path"),
+            "it has to be the path index that refuses, not the slug or the name one"
+        );
+    }
+
     #[test]
     fn the_fingerprint_is_over_the_manifest() {
         let bundle = |runs: bool| {
