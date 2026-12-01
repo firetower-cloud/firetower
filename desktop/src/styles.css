@@ -6300,12 +6300,6 @@ html[data-shell="browser"] .panel-float {
     border-left: 1px solid var(--color-line-soft);
   }
 
-  /* The one row an empty group has: the way to fill a project is to
-     start talking in it. */
-  .prow.sub {
-    color: var(--color-dim);
-  }
-
   /* Nothing loose, said quietly. Not a `Blank` — this is one region of
      a panel being empty, not the panel. */
   .pquiet {

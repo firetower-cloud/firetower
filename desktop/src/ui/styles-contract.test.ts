@@ -173,7 +173,6 @@ const ALSO = [
      the whole of how a collapsed group's mark and its count share the right
      edge. */
   { file: "./RailPanel.tsx", token: "pband seam", rules: [".pband.seam", ".pband.seam .lk", ".pband.seam .gly"] },
-  { file: "./RailPanel.tsx", token: "prow sub", rules: [".prow.sub"] },
   { file: "./RailPanel.tsx", token: "rollup", rules: [".pgroup .rollup", ".pgroup .rollup ~ .n"] },
 ];
 
