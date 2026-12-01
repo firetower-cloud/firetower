@@ -134,12 +134,17 @@ describe("what order projects come in", () => {
   const newer = project({ id: "p_new", workspaces: 1, updatedAt: "2026-11-01T00:00:00Z" });
   const empty = project({ id: "p_empty", workspaces: 0, updatedAt: "2026-11-30T00:00:00Z" });
 
-  const place = (id: string, projectId: string | null, updatedAt: string) =>
+  const place = (
+    id: string,
+    projectId: string | null,
+    updatedAt: string,
+    status: Session["status"] = "Working",
+  ) =>
     ({
       id,
       name: id,
       startedAt: updatedAt,
-      runs: [{ id: `s_${id}`, projectId, updatedAt } as unknown as Session],
+      runs: [{ id: `s_${id}`, projectId, updatedAt, status } as unknown as Session],
     }) as unknown as Parameters<typeof latestIn>[0][number];
 
   /**
@@ -165,6 +170,23 @@ describe("what order projects come in", () => {
   /** A workspace in no project contributes nothing to anybody's order. */
   it("ignores workspaces that are in no project", () => {
     expect(latestIn([place("w_loose", null, "2026-11-30T00:00:00Z")]).size).toBe(0);
+  });
+
+  /**
+   * **A4 is about recent work, and the rule is asked once.** The rail dropped
+   * ended runs before it grouped anything and the composer's shelf did not, so
+   * a project whose only recent work had since finished sorted high in one
+   * list and low in the other, in the same window, at the same moment. The
+   * filter is inside `latestIn` now, so whichever list is handed in gets the
+   * same answer.
+   */
+  it("does not count work that has ended", () => {
+    const latest = latestIn([
+      place("w_done", "p_busy", "2026-11-30T00:00:00Z", "Ended"),
+      place("w_live", "p_new", "2026-11-02T00:00:00Z"),
+    ]);
+    expect(latest.get("p_busy")).toBeUndefined();
+    expect(byActivity([busy, newer], latest).map((p) => p.id)).toEqual(["p_new", "p_busy"]);
   });
 
   /** With nothing to go on it still answers, on the projects' own clocks. */

@@ -127,7 +127,8 @@ export function ProjectPanel({
 }) {
   /* Ordered by what has happened *inside* each project, which is A4. The
      query is the one the rail and the dashboard already hold, so this costs a
-     subscription and no request. */
+     subscription and no request. The ended runs are dropped by `latestIn`
+     rather than here, so this list and the rail's cannot disagree. */
   const sessions = useSessions();
   const places = group(sessions.data ?? []).groups.flatMap(([, p]) => p);
   const ordered = byActivity(projects, latestIn(places));

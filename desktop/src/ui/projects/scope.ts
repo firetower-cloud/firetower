@@ -77,12 +77,19 @@ export function joinableBy(projects: Project[], path: string): Project[] {
  * `updatedAt` moves when somebody renames or describes it, which is rare and
  * is not what "the project you are working in" means. What orders this list is
  * the last thing that happened *inside* it.
+ *
+ * **A run that has ended is not recent work, and the rule lives here rather
+ * than in each caller.** The rail filtered ended runs out before grouping and
+ * the composer's shelf did not, so a project whose only recent work had since
+ * finished sorted high in one list and low in the other, in the same window,
+ * at the same moment. Asking it once means whatever list is handed in gets the
+ * same answer.
  */
 export function latestIn(places: Workspace[]): Map<string, string> {
   const latest = new Map<string, string>();
   for (const place of places) {
     for (const run of place.runs) {
-      if (!run.projectId) continue;
+      if (!run.projectId || run.status === "Ended") continue;
       const held = latest.get(run.projectId);
       if (!held || run.updatedAt > held) latest.set(run.projectId, run.updatedAt);
     }
