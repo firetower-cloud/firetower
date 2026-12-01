@@ -523,6 +523,10 @@ pub(super) async fn born_in(
     match (&req.directory_id, &req.project_id) {
         (Some(directory), _) => Ok(Some(directory.as_str().to_string())),
         (None, Some(project)) => {
+            // `Project::path` is already in the wire's slashes and
+            // `from_stored` takes the database's dots, so it goes back
+            // through them rather than being split by hand here —
+            // `ResourcePath` stays the only place either spelling is written.
             let at = state
                 .projects
                 .one(owner, project.as_str())
