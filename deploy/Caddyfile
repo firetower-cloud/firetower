@@ -123,5 +123,18 @@
 	#
 	# tls /certs/fullchain.pem /certs/privkey.pem
 
+	# Putting `forward_auth` in front of this, or setting a trusted identity
+	# header any other way? Delete that header and then set it, never append:
+	# `header_up X-Forwarded-Email <value>`, not `header_up +X-Forwarded-Email
+	# <value>`. Appending leaves whatever the client sent in front of the name
+	# you just authenticated, and Firetower refuses a request carrying the
+	# header twice — or one copy of it carrying two comma-separated claims.
+	#
+	# With `forward_auth`, strip the header explicitly as well as populating
+	# it, and use Caddy v2.11.4 or later: before that, `copy_headers` had a
+	# stripping bypass (GHSA-f59h-q822-g45g).
+	#
+	# .env.example says the rest of it, including a test worth running, under
+	# FIRETOWER_TRUSTED_PROXY_HEADER.
 	reverse_proxy firetower:4400
 }

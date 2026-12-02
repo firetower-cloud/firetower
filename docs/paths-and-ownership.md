@@ -81,8 +81,40 @@ be filed, moved, and listed in a directory. It gets:
 - `path ltree not null` (nullable only if some rows of the same table are
   *attached* — see `secrets`),
 - a GiST index on `path`,
-- a unique index on `path`,
+- a unique index on `(org_id, path)`,
 - `created_by text references users(id) on delete set null`.
+
+#### The unique index is `(org_id, path)`, and the GiST index is not
+
+A path is unique **within an organisation**, which is as far as it ever has to
+be. While there is one organisation the two are indistinguishable — the narrower
+index refuses exactly the rows the wider one would — which is how most of the
+tables below came to carry the narrower one. They stop being indistinguishable
+the moment there are two: both would want a `d.firetower.skill-creator`, and
+`unique (path)` refuses the second, as a hard failure on the first thing a new
+organisation does. Widening costs nothing and can never conflict, because
+anything unique on `(path)` is unique on `(org_id, path)` by construction.
+
+The **GiST index stays on `path` alone**. It enforces nothing — it is what
+`filed_where` reads with `<@`, and it is the one indexed predicate the access
+model rests on. Putting a column in front of a subtree test would change the
+plan of every list in the product and buy nothing, because a path's first two
+labels already name a permission root and a permission root already sits inside
+exactly one organisation.
+
+Where the schema actually is, so that this section is a rule and not an
+aspiration:
+
+| | |
+| --- | --- |
+| `(org_id, path)` | `skills` |
+| still `(path)` | `workspaces`, `hosts`, `agent_accounts`, `secrets`, `roles`, `agent_teams`, `artifacts`, `projects` |
+
+Those eight are known rather than overlooked: each is listed with a judgement in
+[`global-uniques.md`](./global-uniques.md), and three of them (`workspaces`,
+`agent_accounts`, `secrets`) have no `org_id` column at all, so widening those
+is a backfill rather than an index swap. **Do not copy them.** A table added
+from here gets `(org_id, path)`.
 
 ### Attached — it has no path, and moves with its parent
 
@@ -450,3 +482,4 @@ rule exists to prevent is easier to cause than to prevent.
 | `crates/ft-server/src/vault.rs` | `hand_over`, `names_for`, `owner_for` |
 | `migrations/server/…people_teams_and_paths.sql` | the schema, with the reasoning |
 | `docs/teams-and-directories.md` | the same thing for somebody using it |
+| `docs/global-uniques.md` | which uniqueness claims carry an organisation and which do not |

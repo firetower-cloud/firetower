@@ -16,20 +16,23 @@
 //! DATABASE_URL=postgres://… cargo test -p ft-server --test catalogue_query -- --ignored
 //! ```
 
+use ft_server::db::pool::Settings;
+use ft_server::db::Pool;
 use ft_server::marketplace::{self, Asked, PER_PAGE};
 use sqlx::postgres::PgPoolOptions;
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<Pool> {
     let at = std::env::var("DATABASE_URL").ok()?;
-    PgPoolOptions::new()
+    let connected = PgPoolOptions::new()
         .max_connections(2)
         .connect(&at)
         .await
-        .ok()
+        .ok()?;
+    Some(Pool::over(connected, Settings::chosen()))
 }
 
 /// Any organisation will do; the query is the subject, not the rows.
-async fn an_org(pool: &sqlx::PgPool) -> String {
+async fn an_org(pool: &Pool) -> String {
     sqlx::query_scalar::<_, String>("SELECT id FROM organizations LIMIT 1")
         .fetch_optional(pool)
         .await

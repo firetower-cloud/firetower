@@ -16,6 +16,7 @@ pub mod agent_teams;
 pub mod api;
 pub mod artifact;
 pub mod auth;
+pub mod backfill;
 pub mod connectors;
 pub mod db;
 pub mod delegate;
@@ -27,6 +28,7 @@ pub mod library;
 pub mod marketplace;
 pub mod notify;
 pub mod oauth;
+pub mod org;
 pub mod preview;
 pub mod projects;
 pub mod providers;
@@ -286,6 +288,14 @@ pub async fn run(config: Config) -> Result<()> {
     // progress when this process was last replaced — which, for the run that
     // recreates the control plane, is the ordinary way it ends.
     tokio::spawn(updates::status::watch(state.clone()));
+    // How full the pool is, every half minute. Quiet at `debug` until it is
+    // actually full, and then a warning with the counts — see `db::pool` for
+    // the field names, which are what these become when there is somewhere to
+    // send metrics.
+    tokio::spawn(db::pool::watch(state.db.pool().clone()));
+    // Filling in `org_id` on the two tables that were too big to do it in a
+    // migration. Deliberately slow and nothing waits on it — see `backfill`.
+    tokio::spawn(backfill::run(state.db.pool().clone()));
     // What finished workspaces were holding. Also the first thing that clears
     // whatever built up before there was anything to clear it.
     tokio::spawn(reclaim::watch(state.clone()));
@@ -356,8 +366,26 @@ async fn seed_builtin_skills(state: AppState) {
     }
     // And turn each on for everybody the first time it ships — once, so that
     // somebody who turns it off does not find it back on after a restart.
-    if let Err(e) = state.skills.offer_builtins_once(&state.accounts).await {
-        tracing::warn!("offering built-in skills: {e:#}");
+    //
+    // Per organisation, and at start-up that is the installation's own —
+    // which is every organisation there is until one can be created. When
+    // that changes, a new organisation gets its built-ins offered when it is
+    // made, the way a new *person* already does in `offer_builtins_to`;
+    // start-up is not the place to discover organisations that appeared
+    // while it was running.
+    match state.accounts.org().await {
+        Ok(org) => {
+            if let Err(e) = state
+                .skills
+                .offer_builtins_once(&state.accounts, &org)
+                .await
+            {
+                tracing::warn!("offering built-in skills: {e:#}");
+            }
+        }
+        // First boot, before the first administrator. There is nobody to
+        // offer anything to yet.
+        Err(e) => tracing::debug!("not offering built-in skills yet: {e:#}"),
     }
 
     // **The source is added; the catalogue is not read here.** Booting must

@@ -1,0 +1,52 @@
+-- One skill per path, *per organisation*.
+--
+-- `skills_by_path` has been `unique (path)` since skills were added, while
+-- `skills_slug` on the line below it has always been `(org_id, slug)`. Both
+-- indexes mean "one of these per organisation"; only one of them said so. With
+-- a single organisation the two are indistinguishable — the narrower index
+-- refuses exactly the rows the wider one would — which is why it survived
+-- unnoticed. It stops being indistinguishable the moment there is a second
+-- organisation for paths to be distinct *within*.
+--
+-- What it would cost then is not a slow query. `Skills::ensure_builtin` reads
+--
+--     SELECT id FROM skills WHERE org_id = $1 AND path = $2::ltree
+--
+-- and inserts when that finds nothing (`crates/ft-server/src/skills.rs`). The
+-- read is already org-scoped, so a second organisation's
+-- `d.firetower.skill-creator` would be looked for, correctly not found, and then
+-- refused by the index on the way in — a hard, user-visible failure on the
+-- first thing a new organisation does. Nothing anywhere infers this index as an
+-- `ON CONFLICT` arbiter, so there is no query to change alongside it; the whole
+-- fix is the shape of the index.
+--
+-- Widening a unique index cannot conflict with the rows already under it:
+-- anything unique on `(path)` is unique on `(org_id, path)` by construction. So
+-- this applies over a populated `skills` table without rewriting, moving or
+-- dropping a row — only the index is rebuilt.
+--
+-- The name is kept, because this is the same claim made properly rather than a
+-- different claim — the same way `users_by_email` kept its name when it became
+-- `(org_id, lower(email))` in `20260929120000_people_teams_and_paths.sql`.
+--
+-- `org_id` leads. Every read of this table that tests a path for equality
+-- already carries `org_id`, so the pair is the prefix those queries ask for;
+-- and the column order makes the index a usable substitute for an org-wide
+-- scan of skills, which `(path, org_id)` would not be.
+
+drop index skills_by_path;
+create unique index skills_by_path on skills (org_id, path);
+
+-- ── and the GiST index is deliberately left alone ─────────────────────
+--
+-- `skills_path_tree` is not a uniqueness constraint. It is the subtree index
+-- `access::filed_where` reads with `<@`, which is the one indexed predicate the
+-- whole access model rests on. Putting `org_id` in front of it would change the
+-- plan of every skills list in the product to buy nothing: a path's first two
+-- labels already name a permission root, and a permission root already sits
+-- inside exactly one organisation.
+--
+-- The eight other Placed kinds still carry a bare unique on `path`. That is
+-- known, listed with a judgement each in `docs/global-uniques.md`, and
+-- deliberately not changed here — widening them is a larger change with its own
+-- risk, and the inventory is what makes it schedulable.

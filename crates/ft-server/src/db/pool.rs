@@ -1,0 +1,1183 @@
+//! The pool, and the share of it any one organisation may hold.
+//!
+//! Two separate things live here, and they fix two separate faults.
+//!
+//! **How many connections there are.** This was `max_connections(8)` for the
+//! whole process — every HTTP request and all worker event ingestion through
+//! eight connections, so one slow query took an eighth of the control plane
+//! with it and eight of them took all of it. A Postgres connection is an OS
+//! process, so the number cannot simply be raised either: past roughly four
+//! per core the server spends its time context-switching and contending on
+//! locks, and a bigger pool produces a *worse* failure rather than a later
+//! one. So: sized from the machine, clamped at both ends, and configurable
+//! for the case where the database is not on this machine at all.
+//!
+//! **Who may hold them.** Sizing alone does not stop one tenant occupying the
+//! pool — it only raises the number of slow queries it takes. [`Pool`] keeps a
+//! semaphore per organisation and holds a permit for as long as the query
+//! holds a connection, so no organisation can be using more than
+//! [`Settings::per_org`] of the pool at once and there is always a share left
+//! for everybody else.
+//!
+//! Today the key is the installation's single organisation, read once from the
+//! `installation` row, which makes it a global limit with one key in the map.
+//! That is deliberate: the mechanism is the part that is hard to get right and
+//! the key is one line. See [`Key`].
+//!
+//! ## What does *not* take a permit
+//!
+//! Three things, and they are listed because "everything goes through the gate"
+//! is the kind of sentence that stops the next person checking. Each is here on
+//! purpose; none of them is a hole to be closed later.
+//!
+//! | route | why |
+//! |---|---|
+//! | [`Pool::raw`] — migrations | **Required.** The organisation lives in a table these statements are in the middle of creating, and a migration is nobody's query. One call site, in [`super::Db::migrated`]. |
+//! | [`sample`] — the saturation probe | **Required.** It exists to time a real acquisition against the pool. Through the gate it would be timing the gate. One connection every [`SAMPLE_EVERY`]. |
+//! | [`Pool::org`] — resolving the key | **Required, and must stay that way.** You need the key to pick the semaphore, so a permit here would be waiting on itself. It is instead bounded by [`LOOK_AGAIN_AFTER`], which is why that throttle is load-bearing rather than tidiness. |
+//!
+//! Nothing else can reach a connection. `Pool` has no `Deref` to `PgPool` and
+//! does not implement `sqlx::Acquire`, so [`Pool::raw`] is the only way out and
+//! it greps in one line.
+//!
+//! ## What it reports
+//!
+//! There is no metrics system in this process — `tracing` is the whole of the
+//! observability — so these go out as structured events on the `db.pool`
+//! target ([`TARGET`]), with field names chosen to survive being turned into
+//! real metrics later. The names, and nothing else, are the contract:
+//!
+//! | field                | meaning                                              |
+//! |----------------------|------------------------------------------------------|
+//! | `pool_size`          | `max_connections` — the ceiling                      |
+//! | `pool_connections`   | connections actually established right now           |
+//! | `pool_idle`          | established and not checked out                      |
+//! | `pool_in_use`        | established and checked out                          |
+//! | `pool_used_pct`      | `pool_in_use` as a percentage of `pool_size`         |
+//! | `acquire_wait_ms`    | how long a connection took to come, just now         |
+//! | `org`                | which organisation's share is being spoken about     |
+//! | `org_limit`          | how many connections one organisation may hold       |
+//! | `org_in_use`         | how many it is holding                               |
+//! | `wait_ms`            | how long it waited for its share                     |
+//! | `timeout_ms`         | how long it was willing to wait                      |
+//! | `cores`              | what the default was computed from                   |
+//! | `size_from`          | `"default"` or the variable it was read from         |
+//!
+//! Four events carry them. `opened` once at start-up (info); `pool` every
+//! [`SAMPLE_EVERY`] (debug, or warn when the pool is full); `waited` when an
+//! organisation had to queue for its share (debug); and `gave up` when it
+//! waited past the timeout (warn).
+
+use anyhow::{Context, Result};
+use futures::stream::{BoxStream, Stream};
+use futures::FutureExt;
+use sqlx::pool::PoolConnection;
+use sqlx::postgres::{PgPoolOptions, PgQueryResult, PgRow, PgStatement, PgTypeInfo};
+use sqlx::{
+    Describe, Either, Error, Execute, Executor, PgConnection, PgPool, Postgres, Transaction,
+};
+use std::collections::HashMap;
+use std::pin::Pin;
+use std::sync::{Arc, RwLock};
+use std::task::{Context as TaskContext, Poll};
+use std::time::{Duration, Instant};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// Where every event here is published. A target of its own so that turning
+/// this on is `RUST_LOG=db.pool=debug` and not the whole crate.
+pub const TARGET: &str = "db.pool";
+
+/// How many connections to open, if the machine's shape is the wrong guess —
+/// a database on another machine, mostly, where the cores that matter are not
+/// the ones this process can count.
+pub const SIZE_ENV: &str = "FIRETOWER_DB_POOL";
+
+/// How much of that pool one organisation may hold at once. Rarely worth
+/// setting; the default leaves a quarter of the pool for everybody else.
+pub const PER_ORG_ENV: &str = "FIRETOWER_DB_POOL_PER_ORG";
+
+/// Connections per core, for the default.
+///
+/// The useful range for Postgres is about two to four per core and four is the
+/// top of it. Higher is not "more throughput, more risk" — it is less
+/// throughput, because every connection is an OS process and the server starts
+/// spending its time switching between them and contending for locks.
+const PER_CORE: usize = 4;
+
+/// The narrowest and widest pools that can be asked for, whatever is
+/// configured. The floor is there so a mistyped variable cannot produce a
+/// control plane with two connections; the ceiling is [`PER_CORE`]'s argument
+/// again, as a number rather than a rule, for the machines where the variable
+/// is set by hand.
+const MIN: usize = 4;
+const MAX: usize = 64;
+
+/// What the pool this replaces made available: eight connections, every one of
+/// them usable by the single organisation an installation has.
+const REPLACED: usize = 8;
+
+/// What the default never drops below.
+///
+/// **Not [`REPLACED`] itself**, which is the obvious answer and leaves a small
+/// machine worse off than it started. Three quarters of 8 is 6, so a floor of
+/// eight would have handed a one- or two-core box six usable connections where
+/// it had eight — this change costing capacity on exactly the machines with the
+/// least of it. The floor is instead the smallest pool whose *share* is still
+/// [`REPLACED`], which is what makes "nothing comes out of this smaller than it
+/// went in" true rather than nearly true.
+const DEFAULT_FLOOR: usize = (REPLACED * 4).div_ceil(3);
+
+/// How long to wait for a connection before giving up. Unchanged.
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often the pool says how full it is.
+pub const SAMPLE_EVERY: Duration = Duration::from_secs(30);
+
+/// How much of the pool one organisation may hold: three quarters of it, so a
+/// quarter is always there for everybody else.
+///
+/// Not a half, which is the obvious number and the wrong one. Every
+/// installation today has exactly one organisation, so the per-organisation
+/// limit *is* the usable size of the pool for almost everybody, and halving it
+/// would be this change handing back most of what it just gained. Three
+/// quarters keeps the single-organisation case nearly whole while still making
+/// "one tenant takes all of it" impossible.
+fn share_of(size: usize) -> usize {
+    ((size * 3) / 4).max(1)
+}
+
+/// How many cores this process can see. One, if the platform will not say.
+fn cores() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+}
+
+/// The shape of the pool, worked out once at start-up.
+#[derive(Debug, Clone, Copy)]
+pub struct Settings {
+    /// `max_connections`.
+    pub size: usize,
+    /// How many of those one organisation may hold at once.
+    pub per_org: usize,
+    /// How long either queue will be waited in.
+    pub acquire_timeout: Duration,
+    /// What the default was computed from.
+    pub cores: usize,
+    /// `"default"`, or the variable the size was read from.
+    pub size_from: &'static str,
+}
+
+impl Settings {
+    /// From the machine, and from the environment where it says otherwise.
+    pub fn chosen() -> Self {
+        let cores = cores();
+        let (size, size_from) = match read(SIZE_ENV) {
+            Some(n) => (held(n, SIZE_ENV, MIN, MAX), SIZE_ENV),
+            None => (default_size(cores), "default"),
+        };
+        // Both ends of this one bite, and neither should bite silently. Above
+        // the pool size it is not a limit at all — one tenant is handed the
+        // whole pool, which is the fault this exists to fix. Below
+        // [`PER_ORG_MIN`] it wedges: the scheduler pins a connection for the
+        // whole of every sweep, so a share of one leaves an organisation able
+        // to do nothing else while that runs.
+        let per_org = read(PER_ORG_ENV)
+            .map(|n| held(n, PER_ORG_ENV, PER_ORG_MIN, size))
+            .unwrap_or_else(|| share_of(size));
+        Self {
+            size,
+            per_org,
+            acquire_timeout: ACQUIRE_TIMEOUT,
+            cores,
+            size_from,
+        }
+    }
+
+    /// For a test that wants a pool of a known shape.
+    #[cfg(test)]
+    pub fn of(size: usize, per_org: usize, acquire_timeout: Duration) -> Self {
+        Self {
+            size,
+            per_org,
+            acquire_timeout,
+            cores: cores(),
+            size_from: "test",
+        }
+    }
+}
+
+/// What to open when nobody has said. [`PER_CORE`] of them, never so few that
+/// the share falls below what [`REPLACED`] made available, and never more than
+/// [`MAX`].
+fn default_size(cores: usize) -> usize {
+    (cores * PER_CORE).clamp(DEFAULT_FLOOR, MAX)
+}
+
+/// A number from the environment, or nothing if it is absent or not a number.
+fn read(name: &'static str) -> Option<usize> {
+    let raw = std::env::var(name).ok()?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    match raw.parse::<usize>() {
+        Ok(0) | Err(_) => {
+            tracing::warn!(
+                target: TARGET,
+                "{name}={raw} is not a number of connections — using the default"
+            );
+            None
+        }
+        Ok(n) => Some(n),
+    }
+}
+
+/// The least of the pool one organisation may be given.
+///
+/// One is not a share, it is a wedge. The scheduler holds a connection for the
+/// duration of every sweep, so an organisation limited to a single connection
+/// can do nothing else while one is running.
+const PER_ORG_MIN: usize = 2;
+
+/// Held to a range, out loud when it bites — for both variables, because a
+/// number that was quietly ignored is worse than one that was refused.
+///
+/// For the pool size the ceiling is the part that matters: a pool of 200 does
+/// not fail later than a pool of 8, it fails worse, with the database too busy
+/// switching between connections to finish any of them.
+fn held(asked: usize, name: &'static str, low: usize, high: usize) -> usize {
+    let kept = asked.clamp(low, high);
+    if kept != asked {
+        tracing::warn!(
+            target: TARGET,
+            "{name}={asked} is outside {low}-{high} — using {kept}"
+        );
+    }
+    kept
+}
+
+/// Which organisation a query is being run for.
+///
+/// **The one line that ticket B1 replaces.** It will carry the organisation on
+/// the request instead, at which point this becomes "read it from there" and
+/// nothing else in this file changes — not the map, not the permit, not the
+/// accounting. Until then every installation has exactly one organisation, so
+/// there is one key in the map and the limit is global.
+#[derive(Clone, Debug)]
+enum Key {
+    /// Read once from the `installation` row and kept. It cannot change: a
+    /// control plane belongs to one organisation for the life of its database.
+    Installation(Arc<RwLock<Installation>>),
+    /// An organisation the caller already resolved — the request's own, via
+    /// [`crate::org::Scoped`].
+    ///
+    /// This is the arm ticket B1 added. Everything else in this file is
+    /// unchanged by it: not the map, not the permit, not the accounting. A
+    /// pool keyed this way rations the organisation that is actually acting,
+    /// rather than the one the installation happens to belong to.
+    ///
+    /// Also what the tests use, which is the point — two organisations
+    /// competing for one pool is now the same mechanism production uses, not
+    /// a test-only shape that could drift from it.
+    Fixed(Arc<str>),
+}
+
+/// What an organisation is called before there is one — first boot, between
+/// the migrations running and the first administrator being created.
+const UNKNOWN: &str = "unknown";
+
+/// How often to go and look again while that is still the answer.
+///
+/// Without this the lookup is a second round trip on *every* query for as
+/// long as an installation has no organisation — which is a short window on a
+/// real first boot, and for ever in a test fixture that never creates one.
+/// Half a second bounds it to two extra queries a second however much load
+/// there is, and still picks the organisation up as soon as it appears.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(500);
+
+/// What has been learned about which organisation this Firetower is.
+#[derive(Debug, Default)]
+struct Installation {
+    /// The answer, once there is one. A control plane belongs to one
+    /// organisation for the life of its database, so this is never re-read.
+    org: Option<Arc<str>>,
+    /// When the last fruitless look was, so that the lookup does not run once
+    /// per query while there is nothing to find.
+    looked: Option<Instant>,
+    /// How many looks have been claimed.
+    ///
+    /// Instrumentation, and deliberately not a comment. This lookup has been
+    /// wrong twice — once caching only a successful answer, once stamping its
+    /// claim after the query instead of before it — and **neither showed up as
+    /// a failing test**. Both were about how often it runs, which nothing
+    /// could see. Counting the claims is what makes "one look per burst, and
+    /// none at all once it is known" an assertion rather than an argument.
+    ///
+    /// Incremented under the same write lock that makes the claim, so it
+    /// counts the decision rather than the round trip, and the two are one to
+    /// one.
+    #[cfg(test)]
+    looks: usize,
+}
+
+/// The semaphores, one per organisation.
+#[derive(Debug)]
+struct Limits {
+    settings: Settings,
+    /// Written once per organisation and read on every query. Never held
+    /// across an await.
+    shares: RwLock<HashMap<Arc<str>, Arc<Semaphore>>>,
+}
+
+impl Limits {
+    fn share(&self, org: &Arc<str>) -> Arc<Semaphore> {
+        if let Some(found) = self.shares.read().expect("db.pool shares").get(org) {
+            return found.clone();
+        }
+        self.shares
+            .write()
+            .expect("db.pool shares")
+            .entry(org.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(self.settings.per_org)))
+            .clone()
+    }
+}
+
+/// The control plane's connection pool.
+///
+/// Stands in for `PgPool` everywhere a query is run — it is an
+/// [`sqlx::Executor`], so `sqlx::query(..).execute(&pool)` reads the same as
+/// it always did — and takes an organisation's permit before the query goes
+/// anywhere near a connection.
+#[derive(Clone, Debug)]
+pub struct Pool {
+    inner: PgPool,
+    limits: Arc<Limits>,
+    key: Key,
+}
+
+impl Pool {
+    /// Connect, with the shape [`Settings::chosen`] worked out.
+    pub async fn open(url: &str, settings: Settings) -> Result<Self> {
+        let inner = PgPoolOptions::new()
+            .max_connections(settings.size as u32)
+            .acquire_timeout(settings.acquire_timeout)
+            .connect(url)
+            .await
+            .with_context(|| format!("connecting to {}", super::redacted(url)))?;
+        Ok(Self::over(inner, settings))
+    }
+
+    /// Around a pool somebody else built — the per-test one, and the tests here.
+    pub fn over(inner: PgPool, settings: Settings) -> Self {
+        Self {
+            inner,
+            limits: Arc::new(Limits {
+                settings,
+                shares: RwLock::new(HashMap::new()),
+            }),
+            key: Key::Installation(Arc::new(RwLock::new(Installation::default()))),
+        }
+    }
+
+    /// The same pool and the same limits, keyed to an organisation the caller
+    /// has already resolved.
+    ///
+    /// **The seam B1 arrived through.** Reach for it via
+    /// [`crate::org::Scoped::new`] rather than directly: a pool keyed to an
+    /// organisation nobody checked rations the wrong tenant, and `Scoped` is
+    /// where that check is proven.
+    pub fn as_org(&self, org: &str) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            limits: self.limits.clone(),
+            key: Key::Fixed(org.into()),
+        }
+    }
+
+    /// The pool underneath, for the two things that are not queries:
+    /// running migrations, and sweeping the schemas the tests leave behind.
+    pub fn raw(&self) -> &PgPool {
+        &self.inner
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.limits.settings
+    }
+
+    /// How many times this pool has gone to the `installation` row.
+    #[cfg(test)]
+    fn lookups(&self) -> usize {
+        match &self.key {
+            Key::Installation(cell) => cell.read().expect("db.pool org").looks,
+            Key::Fixed(_) => 0,
+        }
+    }
+
+    /// Which organisation this pool has worked out it belongs to, if it has.
+    #[cfg(test)]
+    fn resolved(&self) -> Option<Arc<str>> {
+        match &self.key {
+            Key::Installation(cell) => cell.read().expect("db.pool org").org.clone(),
+            Key::Fixed(org) => Some(org.clone()),
+        }
+    }
+
+    /// Say what was opened. Once, at start-up, so that the first question
+    /// anybody asks about a saturated pool — how big is it — is already
+    /// answered in the log.
+    pub fn announce(&self) {
+        let s = self.limits.settings;
+        tracing::info!(
+            target: TARGET,
+            pool_size = s.size,
+            org_limit = s.per_org,
+            cores = s.cores,
+            size_from = s.size_from,
+            timeout_ms = s.acquire_timeout.as_millis() as u64,
+            "opened"
+        );
+    }
+
+    /// Which organisation the next query is for.
+    async fn org(&self) -> Arc<str> {
+        // B1 added the second real source, so both arms are now reachable in
+        // a release build and the `cfg(test)` that used to sit on the first
+        // is gone.
+        let cell = match &self.key {
+            Key::Fixed(org) => return org.clone(),
+            Key::Installation(cell) => cell,
+        };
+        // Resolved, and it never changes again — a read lock, because this is
+        // every query after the first.
+        if let Some(org) = cell.read().expect("db.pool org").org.clone() {
+            return org;
+        }
+
+        // **The next look is claimed before it happens, not stamped after.**
+        // Stamping on the way out bounds nothing: every query arriving while a
+        // lookup is in flight sees no stamp and goes as well, so the burst is
+        // the size of the concurrency rather than one. And the in-flight window
+        // is the pool's own acquire latency, which under load stretches towards
+        // the timeout — so those ungoverned lookups would pile into the very
+        // pool they are contending for, at the moment it can least afford it.
+        // Deciding under the write lock makes it one caller, before anybody
+        // queries.
+        {
+            let mut known = cell.write().expect("db.pool org");
+            if let Some(org) = &known.org {
+                return org.clone();
+            }
+            if known
+                .looked
+                .is_some_and(|at| at.elapsed() < LOOK_AGAIN_AFTER)
+            {
+                return UNKNOWN.into();
+            }
+            known.looked = Some(Instant::now());
+            #[cfg(test)]
+            {
+                known.looks += 1;
+            }
+        }
+
+        // Straight at the pool, not through `self`: this is the lookup that
+        // decides which permit to take, so it cannot be waiting on one.
+        //
+        // A failure here is first boot — no `installation` row yet, or the
+        // migrations still running — and is not worth saying anything about.
+        let found: Option<String> = sqlx::query_scalar("SELECT org_id FROM installation")
+            .fetch_optional(&self.inner)
+            .await
+            .ok()
+            .flatten();
+        match found {
+            Some(org) => {
+                let org: Arc<str> = org.into();
+                cell.write().expect("db.pool org").org = Some(org.clone());
+                org
+            }
+            None => UNKNOWN.into(),
+        }
+    }
+
+    /// This organisation's place in the pool, waited for if it has to be.
+    ///
+    /// Gives up after [`Settings::acquire_timeout`] rather than waiting for
+    /// ever, and gives up the same way the pool itself does — a caller that
+    /// could already see `PoolTimedOut` when the pool was full sees it when
+    /// its organisation is full, and nothing above here has to learn a new
+    /// error.
+    async fn permit(&self) -> Result<OwnedSemaphorePermit, Error> {
+        let org = self.org().await;
+        let share = self.limits.share(&org);
+        if let Ok(permit) = share.clone().try_acquire_owned() {
+            return Ok(permit);
+        }
+
+        let settings = self.limits.settings;
+        let queued = Instant::now();
+        let waiting = share.clone().acquire_owned();
+        match tokio::time::timeout(settings.acquire_timeout, waiting).await {
+            Ok(Ok(permit)) => {
+                tracing::debug!(
+                    target: TARGET,
+                    org = %org,
+                    wait_ms = queued.elapsed().as_millis() as u64,
+                    org_limit = settings.per_org,
+                    org_in_use = settings.per_org - share.available_permits(),
+                    pool_size = settings.size,
+                    "waited"
+                );
+                Ok(permit)
+            }
+            // Nothing ever closes these semaphores, so this is unreachable;
+            // it is reported as the pool being gone rather than panicked on.
+            Ok(Err(_)) => Err(Error::PoolClosed),
+            Err(_) => {
+                tracing::warn!(
+                    target: TARGET,
+                    org = %org,
+                    wait_ms = queued.elapsed().as_millis() as u64,
+                    timeout_ms = settings.acquire_timeout.as_millis() as u64,
+                    org_limit = settings.per_org,
+                    pool_size = settings.size,
+                    "gave up"
+                );
+                Err(Error::PoolTimedOut)
+            }
+        }
+    }
+
+    /// A transaction, holding this organisation's permit until it ends.
+    ///
+    /// The permit covers the whole transaction and not each statement in it,
+    /// which is the point: a transaction holds a connection from `BEGIN` to
+    /// `COMMIT`, and that is exactly the span a slow tenant occupies the pool
+    /// for.
+    pub async fn begin(&self) -> Result<Tx<'_>, Error> {
+        let permit = self.permit().await?;
+        let tx = self.inner.begin().await?;
+        Ok(Tx {
+            tx,
+            _permit: permit,
+        })
+    }
+
+    /// One connection, held until it is dropped, with the permit alongside it.
+    pub async fn acquire(&self) -> Result<Conn, Error> {
+        let permit = self.permit().await?;
+        let conn = self.inner.acquire().await?;
+        Ok(Conn {
+            conn,
+            _permit: permit,
+        })
+    }
+}
+
+/// A transaction and the permit it is running under.
+///
+/// Derefs to the connection, the way [`Transaction`] itself does, so `&mut *tx`
+/// is still what a statement runs against and `tx.commit()` still ends it.
+/// [`Tx::tx`] is for the handful of helpers that want the transaction itself.
+pub struct Tx<'c> {
+    tx: Transaction<'c, Postgres>,
+    _permit: OwnedSemaphorePermit,
+}
+
+// Straight through to the connection, the way `Transaction` itself derefs,
+// so that `&mut *tx` is the same `&mut PgConnection` every statement in this
+// crate is already written against.
+impl std::ops::Deref for Tx<'_> {
+    type Target = PgConnection;
+    fn deref(&self) -> &Self::Target {
+        &self.tx
+    }
+}
+
+impl std::ops::DerefMut for Tx<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.tx
+    }
+}
+
+impl<'c> Tx<'c> {
+    /// The transaction itself, for the handful of helpers that take one so
+    /// that a caller can pass their own transaction in.
+    pub fn tx(&mut self) -> &mut Transaction<'c, Postgres> {
+        &mut self.tx
+    }
+}
+
+impl Tx<'_> {
+    pub async fn commit(self) -> Result<(), Error> {
+        self.tx.commit().await
+    }
+
+    #[allow(dead_code)]
+    pub async fn rollback(self) -> Result<(), Error> {
+        self.tx.rollback().await
+    }
+}
+
+/// A connection and the permit it is running under.
+pub struct Conn {
+    conn: PoolConnection<Postgres>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl std::ops::Deref for Conn {
+    type Target = PgConnection;
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for Conn {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.conn
+    }
+}
+
+/// A stream with a permit riding along, so the permit is given back when the
+/// rows stop rather than when the query was issued.
+struct Held<S> {
+    inner: S,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl<S: Stream + Unpin> Stream for Held<S> {
+    type Item = S::Item;
+    fn poll_next(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<S::Item>> {
+        Pin::new(&mut self.get_mut().inner).poll_next(cx)
+    }
+}
+
+/// Every query in the control plane goes through here.
+///
+/// Each method is the pool's own, with a permit taken first and held for as
+/// long as the query holds a connection. The permit is this organisation's,
+/// so the most of the pool it can ever be occupying is its share of it.
+impl<'p> Executor<'p> for &'p Pool {
+    type Database = Postgres;
+
+    fn fetch_many<'e, 'q: 'e, E>(
+        self,
+        query: E,
+    ) -> BoxStream<'e, Result<Either<PgQueryResult, PgRow>, Error>>
+    where
+        'p: 'e,
+        E: 'q + Execute<'q, Postgres>,
+    {
+        Box::pin(
+            async move {
+                match self.permit().await {
+                    Ok(permit) => Box::pin(Held {
+                        inner: self.inner.fetch_many(query),
+                        _permit: permit,
+                    }) as BoxStream<'e, _>,
+                    Err(e) => Box::pin(futures::stream::once(std::future::ready(Err(e)))),
+                }
+            }
+            .flatten_stream(),
+        )
+    }
+
+    fn fetch_optional<'e, 'q: 'e, E>(
+        self,
+        query: E,
+    ) -> futures::future::BoxFuture<'e, Result<Option<PgRow>, Error>>
+    where
+        'p: 'e,
+        E: 'q + Execute<'q, Postgres>,
+    {
+        Box::pin(async move {
+            let _permit = self.permit().await?;
+            self.inner.fetch_optional(query).await
+        })
+    }
+
+    fn prepare_with<'e, 'q: 'e>(
+        self,
+        sql: &'q str,
+        parameters: &'e [PgTypeInfo],
+    ) -> futures::future::BoxFuture<'e, Result<PgStatement<'q>, Error>>
+    where
+        'p: 'e,
+    {
+        Box::pin(async move {
+            let _permit = self.permit().await?;
+            self.inner.prepare_with(sql, parameters).await
+        })
+    }
+
+    fn describe<'e, 'q: 'e>(
+        self,
+        sql: &'q str,
+    ) -> futures::future::BoxFuture<'e, Result<Describe<Postgres>, Error>>
+    where
+        'p: 'e,
+    {
+        Box::pin(async move {
+            let _permit = self.permit().await?;
+            self.inner.describe(sql).await
+        })
+    }
+}
+
+/// How full the pool is, every [`SAMPLE_EVERY`], for as long as the process runs.
+///
+/// The wait is measured rather than inferred: it asks the pool for a
+/// connection and times how long that took. Counts alone cannot tell a pool
+/// that is busy from a pool that is blocking, and the second one is the
+/// failure this ticket exists to make visible.
+pub async fn watch(pool: Pool) {
+    loop {
+        tokio::time::sleep(SAMPLE_EVERY).await;
+        sample(&pool).await;
+    }
+}
+
+async fn sample(pool: &Pool) {
+    let settings = pool.limits.settings;
+    let asked = Instant::now();
+    // The pool's own, not an organisation's: this is measuring the pool.
+    let got = pool.inner.acquire().await;
+    let waited = asked.elapsed().as_millis() as u64;
+    let open = pool.inner.size() as usize;
+    let idle = pool.inner.num_idle();
+    let in_use = open.saturating_sub(idle);
+    drop(got);
+
+    let used_pct = (in_use * 100 / settings.size.max(1)) as u64;
+    // Warned about rather than noted once it is actually full, because by
+    // then somebody is being made to wait and the counts are the evidence.
+    if in_use >= settings.size || waited >= settings.acquire_timeout.as_millis() as u64 / 2 {
+        tracing::warn!(
+            target: TARGET,
+            pool_size = settings.size,
+            pool_connections = open,
+            pool_idle = idle,
+            pool_in_use = in_use,
+            pool_used_pct = used_pct,
+            acquire_wait_ms = waited,
+            org_limit = settings.per_org,
+            "pool"
+        );
+    } else {
+        tracing::debug!(
+            target: TARGET,
+            pool_size = settings.size,
+            pool_connections = open,
+            pool_idle = idle,
+            pool_in_use = in_use,
+            pool_used_pct = used_pct,
+            acquire_wait_ms = waited,
+            org_limit = settings.per_org,
+            "pool"
+        );
+    }
+}
+
+/// Where the tests' Postgres is. One place, because two of them want it: the
+/// per-test schema in [`super::Db::open_for_test`], and the pools built here.
+#[cfg(test)]
+pub fn test_url() -> String {
+    std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://firetower:firetower@localhost:5433/firetower".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// How big the pools in these tests are, and how much of one organisation
+    /// may have. The same arithmetic as production — `share_of(4) == 3` — so
+    /// what these show is the shipped rule and not a rule invented for a test.
+    const SIZE: usize = 4;
+    const PER_ORG: usize = 3;
+    /// Long enough to be unambiguously slow, short enough that the suite does
+    /// not notice.
+    const SLOW: &str = "SELECT pg_sleep(3)";
+    /// A second to get a connection, against three-second queries: the gap is
+    /// what makes "it timed out" and "it did not" a fact rather than a race.
+    const GIVE_UP_AFTER: Duration = Duration::from_secs(1);
+    /// More work than the pool can hold at once.
+    const BUSY: usize = 8;
+
+    async fn connected() -> PgPool {
+        let url = test_url();
+        PgPoolOptions::new()
+            .max_connections(SIZE as u32)
+            .acquire_timeout(GIVE_UP_AFTER)
+            .connect(&url)
+            .await
+            .unwrap_or_else(|e| {
+                panic!(
+                    "these tests need Postgres. Start it with `just db`, or set \
+                     DATABASE_URL. Tried {}: {e}",
+                    super::super::redacted(&url)
+                )
+            })
+    }
+
+    fn governed(inner: PgPool) -> Pool {
+        Pool::over(inner, Settings::of(SIZE, PER_ORG, GIVE_UP_AFTER))
+    }
+
+    /// Long enough for the slow queries to have taken what they are going to
+    /// take, short enough to be nowhere near [`SLOW`].
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+
+    /// **The fault, reproduced.** One tenant's slow queries, one pool, and
+    /// everybody else gets an error.
+    ///
+    /// This is the control for the test below it, and it is here rather than
+    /// in a script because the difference between the two is the whole of
+    /// what this change claims.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn ungoverned_one_tenant_takes_the_whole_pool() {
+        let pool = connected().await;
+
+        let mut busy = Vec::new();
+        for _ in 0..BUSY {
+            let pool = pool.clone();
+            busy.push(tokio::spawn(async move {
+                let _ = sqlx::query(SLOW).execute(&pool).await;
+            }));
+        }
+        settle().await;
+
+        let asked = Instant::now();
+        let answer = sqlx::query("SELECT 1").execute(&pool).await;
+        let waited = asked.elapsed();
+
+        assert!(
+            answer.is_err(),
+            "a pool with no per-organisation limit let a second tenant through \
+             in {waited:?} — the control for the test below does not reproduce \
+             the fault it is the control for"
+        );
+        eprintln!(
+            "  before: pool of {SIZE}, {BUSY} slow queries from one tenant — \
+             a second tenant waited {waited:?} and got {:?}",
+            answer.err()
+        );
+        for task in busy {
+            let _ = task.await;
+        }
+    }
+
+    /// **The fix.** The same load, the same pool size, a second organisation
+    /// that is served anyway.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_organisation_cannot_starve_another() {
+        let pool = governed(connected().await);
+        let noisy = pool.as_org("org-noisy");
+        let quiet = pool.as_org("org-quiet");
+
+        let mut busy = Vec::new();
+        for _ in 0..BUSY {
+            let noisy = noisy.clone();
+            busy.push(tokio::spawn(async move {
+                let _ = sqlx::query(SLOW).execute(&noisy).await;
+            }));
+        }
+        settle().await;
+
+        let asked = Instant::now();
+        let answer = sqlx::query("SELECT 1").execute(&quiet).await;
+        let waited = asked.elapsed();
+
+        assert!(
+            answer.is_ok(),
+            "a second organisation was refused after {waited:?}: {:?}",
+            answer.err()
+        );
+        assert!(
+            waited < GIVE_UP_AFTER,
+            "a second organisation was served, but only after {waited:?} — it \
+             queued behind the first rather than having a share of its own"
+        );
+        eprintln!(
+            "  after:  pool of {SIZE}, share of {PER_ORG}, {BUSY} slow queries \
+             from one organisation — another was served in {waited:?}"
+        );
+        for task in busy {
+            let _ = task.await;
+        }
+    }
+
+    /// The share is a ceiling and not an average: at no instant is one
+    /// organisation holding more than [`Settings::per_org`] connections.
+    ///
+    /// Counted inside the gate — a transaction is only handed back once the
+    /// permit is in hand — so what this measures is connections held and not
+    /// requests made.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_organisation_never_holds_more_than_its_share() {
+        let inner = connected().await;
+        // A patient timeout here, because this test wants every task to get
+        // its turn rather than to watch the ones that do not.
+        let pool = Pool::over(inner, Settings::of(SIZE, PER_ORG, Duration::from_secs(10)));
+        let org = pool.as_org("org-counting");
+
+        let now = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+
+        let mut busy = Vec::new();
+        for _ in 0..BUSY {
+            let org = org.clone();
+            let (now, most) = (now.clone(), most.clone());
+            busy.push(tokio::spawn(async move {
+                let tx = org.begin().await.expect("a transaction");
+                let holding = now.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(holding, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                now.fetch_sub(1, Ordering::SeqCst);
+                tx.commit().await.expect("committing");
+            }));
+        }
+        for task in busy {
+            task.await.expect("a task");
+        }
+
+        let seen = most.load(Ordering::SeqCst);
+        assert!(
+            seen <= PER_ORG,
+            "{BUSY} queries from one organisation held {seen} connections at \
+             once, and its share is {PER_ORG}"
+        );
+        assert!(
+            seen > 1,
+            "nothing ever overlapped, so this proved nothing — saw {seen}"
+        );
+    }
+
+    /// A transaction holds the permit until it ends, not until its first
+    /// statement does — otherwise the span that actually occupies a connection
+    /// is the one span that is not counted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_transaction_holds_its_share_until_it_commits() {
+        let pool = governed(connected().await);
+        let org = pool.as_org("org-transacting");
+
+        let mut held = Vec::new();
+        for _ in 0..PER_ORG {
+            held.push(org.begin().await.expect("a transaction"));
+        }
+
+        // Every one of this organisation's permits is now inside a
+        // transaction, so its next query waits and gives up.
+        let refused = sqlx::query("SELECT 1").execute(&org).await;
+        assert!(
+            matches!(refused, Err(Error::PoolTimedOut)),
+            "an organisation at its limit was served anyway: {refused:?}"
+        );
+
+        // Another organisation is unaffected, which is the point of keying it.
+        let other = pool.as_org("org-elsewhere");
+        sqlx::query("SELECT 1")
+            .execute(&other)
+            .await
+            .expect("another organisation while the first is full");
+
+        for tx in held {
+            tx.commit().await.expect("committing");
+        }
+        sqlx::query("SELECT 1")
+            .execute(&org)
+            .await
+            .expect("the share comes back when the transactions end");
+    }
+
+    /// The key is the installation's organisation, read from the row rather
+    /// than configured — and read once, not once per query.
+    ///
+    /// This is the one line ticket B1 replaces, so it is worth a test of its
+    /// own: everything above keys off whatever this returns.
+    #[tokio::test]
+    async fn the_key_is_the_installations_organisation() {
+        let (db, _who) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let wanted = db.org().await.expect("an organisation");
+
+        // Past the throttle, so the next query is one that actually looks.
+        // Everything before this ran while the row was still being created.
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        sqlx::query("SELECT 1")
+            .execute(db.pool())
+            .await
+            .expect("a query");
+
+        let got = db
+            .pool()
+            .resolved()
+            .expect("the organisation, after a query");
+        assert_eq!(
+            &*got, wanted,
+            "the pool keyed its limit on something other than the installation's organisation"
+        );
+    }
+
+    /// **One look, not one per query.** The defect review found: the claim was
+    /// stamped *after* the lookup returned, so every query arriving while one
+    /// was in flight saw no stamp and went as well — the burst was the size of
+    /// the concurrency. Worse, the in-flight window is the pool's own acquire
+    /// latency, so under load the ungoverned lookups piled into the pool they
+    /// were contending for.
+    ///
+    /// A database with no organisation in it yet, which is first boot: the
+    /// migrations have run and nobody has been created.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_burst_with_no_organisation_yet_looks_once() {
+        let db = crate::db::Db::open_for_test().await.unwrap();
+        let pool = db.pool().clone();
+        assert_eq!(pool.lookups(), 0, "nothing has looked yet");
+
+        const ARRIVING: usize = 24;
+        let mut asking = Vec::new();
+        for _ in 0..ARRIVING {
+            let pool = pool.clone();
+            asking.push(tokio::spawn(async move { pool.org().await }));
+        }
+        for task in asking {
+            let got = task.await.expect("a task");
+            assert_eq!(&*got, UNKNOWN, "there is no organisation to find yet");
+        }
+
+        let looks = pool.lookups();
+        assert_eq!(
+            looks, 1,
+            "{ARRIVING} queries arrived with the key unresolved and {looks} of them went to \
+             the database. The claim is being stamped after the lookup rather than before \
+             it, so the burst is the size of the concurrency."
+        );
+    }
+
+    /// **And none at all once it is known.** The defect found by reading a
+    /// killed run's log: only a *successful* answer was cached, so an
+    /// installation with no row re-read it on every single query.
+    ///
+    /// The waits are what make this mean something. Resolving happens past the
+    /// throttle, so it is a real look and not a stale one; asking again happens
+    /// well past it, so what stops the second look is the cached answer rather
+    /// than the window.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn once_the_organisation_is_known_it_is_never_asked_for_again() {
+        let (db, _who) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let pool = db.pool().clone();
+
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        let org = pool.org().await;
+        assert_ne!(
+            &*org, UNKNOWN,
+            "the organisation exists and should be found"
+        );
+        let settled = pool.lookups();
+
+        tokio::time::sleep(LOOK_AGAIN_AFTER * 3).await;
+        for _ in 0..24 {
+            assert_eq!(pool.org().await, org, "the answer changed");
+        }
+        sqlx::query("SELECT 1")
+            .execute(&pool)
+            .await
+            .expect("an ordinary query");
+
+        assert_eq!(
+            pool.lookups(),
+            settled,
+            "the row was read again after it was already known — three throttle windows \
+             later, so this is a cache that does not cache rather than a window that expired"
+        );
+    }
+
+    /// **Nothing to find degrades, rather than hammering or wedging.** It
+    /// answers immediately every time, goes back to the database only once a
+    /// window, and never stops going back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn with_nothing_to_find_it_looks_again_on_the_throttle_and_no_sooner() {
+        let db = crate::db::Db::open_for_test().await.unwrap();
+        let pool = db.pool().clone();
+
+        assert_eq!(&*pool.org().await, UNKNOWN);
+        assert_eq!(pool.lookups(), 1, "the first ask should look");
+
+        for _ in 0..8 {
+            assert_eq!(&*pool.org().await, UNKNOWN, "it should still answer");
+        }
+        assert_eq!(
+            pool.lookups(),
+            1,
+            "it went back to the database inside its own throttle"
+        );
+
+        tokio::time::sleep(LOOK_AGAIN_AFTER + Duration::from_millis(100)).await;
+        assert_eq!(&*pool.org().await, UNKNOWN);
+        assert_eq!(
+            pool.lookups(),
+            2,
+            "it stopped looking altogether — an organisation created after this pool \
+             opened would never be noticed"
+        );
+    }
+
+    /// The number the ticket asks for: not eight, and not a hundred either.
+    #[test]
+    fn the_default_is_sized_from_the_machine() {
+        assert_eq!(default_size(1), DEFAULT_FLOOR, "a one-core box");
+        assert_eq!(default_size(2), DEFAULT_FLOOR, "a two-core box");
+        assert!(
+            (32..=64).contains(&default_size(16)),
+            "a sixteen-core box should get 32-64, got {}",
+            default_size(16)
+        );
+        assert_eq!(default_size(1024), MAX, "and never more than the ceiling");
+    }
+
+    /// **No machine loses capacity.** The share is what an organisation can
+    /// actually use, and every installation has exactly one organisation, so
+    /// the share — not the pool size — is what has to beat the eight this
+    /// replaced. A floor of eight would not have: three quarters of 8 is 6.
+    #[test]
+    fn a_small_machine_is_not_left_worse_off() {
+        for cores in 1..=256 {
+            let usable = share_of(default_size(cores));
+            assert!(
+                usable >= REPLACED,
+                "a {cores}-core box gets {usable} usable connections where it had {REPLACED}"
+            );
+        }
+    }
+
+    /// Both ends, for both variables, because a number quietly ignored is
+    /// worse than one refused — and the ceiling is the one that matters: a
+    /// pool of 200 fails worse than a pool of 8, not later.
+    #[test]
+    fn a_configured_number_is_held_to_something_sane() {
+        assert_eq!(held(200, SIZE_ENV, MIN, MAX), MAX);
+        assert_eq!(held(1, SIZE_ENV, MIN, MAX), MIN);
+        assert_eq!(held(24, SIZE_ENV, MIN, MAX), 24);
+
+        // A share bigger than the pool is no share at all, and a share of one
+        // wedges anything that holds a connection for a while.
+        assert_eq!(held(999, PER_ORG_ENV, PER_ORG_MIN, 16), 16);
+        assert_eq!(held(1, PER_ORG_ENV, PER_ORG_MIN, 16), PER_ORG_MIN);
+        assert_eq!(held(4, PER_ORG_ENV, PER_ORG_MIN, 16), 4);
+    }
+
+    /// Three quarters, so a single-organisation installation keeps nearly all
+    /// of its pool and still cannot have all of it.
+    #[test]
+    fn a_share_leaves_room_for_somebody_else() {
+        for size in [MIN, 8, 16, 32, MAX] {
+            let share = share_of(size);
+            assert!(share < size, "{size} leaves nothing for anybody else");
+            assert!(share >= size / 2, "{size} gives away more than it keeps");
+        }
+    }
+}

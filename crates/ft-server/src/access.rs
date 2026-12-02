@@ -41,7 +41,7 @@
 use anyhow::{bail, Context, Result};
 use ft_core::{DirectoryId, OrgId, ResourcePath, TeamId, UserId};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use utoipa::ToSchema;
 
 /// Said here as well as in `ft_core`, because a caller reaching for a level is
@@ -495,11 +495,11 @@ where
 /// Teams, directories and grants, over the control plane's pool.
 #[derive(Clone)]
 pub struct Access {
-    pool: PgPool,
+    pool: crate::db::Pool,
 }
 
 impl Access {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: crate::db::Pool) -> Self {
         Self { pool }
     }
 
@@ -612,7 +612,7 @@ impl Access {
         // The identity first: `teams.id` references it, and a team is a
         // principal like a person — it can be granted, it can be named in an
         // exception, and its name must never be reissued to a second team.
-        Self::provision_principal(&mut tx, org, id.as_str(), SubjectKind::Team, &name).await?;
+        Self::provision_principal(tx.tx(), org, id.as_str(), SubjectKind::Team, &name).await?;
 
         let done = sqlx::query(
             "INSERT INTO teams (id, org_id, name) VALUES ($1, $2, $3)
@@ -688,9 +688,9 @@ impl Access {
         // `backend_2`, so an exception naming `t/backend` cannot be inherited by
         // it — the same rule as a person.
         if let Some(slug) = slug {
-            Self::forget_exceptions(&mut tx, &format!("t/{slug}")).await?;
+            Self::forget_exceptions(tx.tx(), &format!("t/{slug}")).await?;
         }
-        Self::retire_principal(&mut tx, team).await?;
+        Self::retire_principal(tx.tx(), team).await?;
 
         tx.commit().await?;
         Ok(())
@@ -860,7 +860,7 @@ impl Access {
             if g.subject_id == by.as_str() {
                 continue;
             }
-            Self::exists(&mut tx, g.subject_kind, &g.subject_id).await?;
+            Self::exists(tx.tx(), g.subject_kind, &g.subject_id).await?;
             sqlx::query(
                 "INSERT INTO grants (directory_id, subject_kind, subject_id, level, granted_by)
                  VALUES ($1, $2, $3, $4, $5)
@@ -1483,7 +1483,7 @@ impl Access {
         by: &str,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        self.transfer_in(&mut tx, vault, kind, id, to, by).await?;
+        self.transfer_in(tx.tx(), vault, kind, id, to, by).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -2002,10 +2002,10 @@ impl Access {
             .await?
             .ok_or_else(|| anyhow::anyhow!("no directory here"))?;
 
-        Self::exists(&mut tx, kind, subject).await?;
+        Self::exists(tx.tx(), kind, subject).await?;
 
         if level < Level::Admin {
-            Self::keep_an_administrator(&mut tx, directory, kind, subject).await?;
+            Self::keep_an_administrator(tx.tx(), directory, kind, subject).await?;
         }
 
         sqlx::query(
@@ -2036,7 +2036,7 @@ impl Access {
             .await?
             .ok_or_else(|| anyhow::anyhow!("no directory here"))?;
 
-        Self::keep_an_administrator(&mut tx, directory, kind, subject).await?;
+        Self::keep_an_administrator(tx.tx(), directory, kind, subject).await?;
 
         sqlx::query(
             "DELETE FROM grants WHERE directory_id = $1 AND subject_kind = $2 AND subject_id = $3",

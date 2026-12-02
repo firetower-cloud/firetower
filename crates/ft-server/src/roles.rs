@@ -12,7 +12,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use utoipa::ToSchema;
 
 use crate::access::{filed_where, Level};
@@ -620,11 +620,11 @@ fn read(row: sqlx::postgres::PgRow) -> Result<Role> {
 
 #[derive(Clone)]
 pub struct Roles {
-    pool: PgPool,
+    pool: crate::db::Pool,
 }
 
 impl Roles {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: crate::db::Pool) -> Self {
         Self { pool }
     }
 

@@ -73,7 +73,6 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::postgres::PgPool;
 use sqlx::Row;
 use std::collections::BTreeMap;
 use utoipa::ToSchema;
@@ -258,7 +257,7 @@ pub fn install_id(org_id: &str, salt: &str) -> String {
 
 /// The install's salt, minting one the first time it is asked for.
 pub async fn salt(accounts: &Accounts) -> Result<String> {
-    if let Some(existing) = accounts.setting(keys::SALT).await? {
+    if let Some(existing) = accounts.deployment_setting(keys::SALT).await? {
         if !existing.trim().is_empty() {
             return Ok(existing);
         }
@@ -269,7 +268,7 @@ pub async fn salt(accounts: &Accounts) -> Result<String> {
     // shape as everything else here.
     let seed = format!("{}{}", ulid::Ulid::new(), ulid::Ulid::new());
     let minted = format!("{:x}", Sha256::digest(seed.as_bytes()));
-    accounts.set_setting(keys::SALT, &minted).await?;
+    accounts.set_deployment_setting(keys::SALT, &minted).await?;
     Ok(minted)
 }
 
@@ -279,7 +278,7 @@ pub async fn salt(accounts: &Accounts) -> Result<String> {
 /// otherwise has no row.
 pub async fn enabled(accounts: &Accounts) -> Result<bool> {
     Ok(accounts
-        .setting(keys::ENABLED)
+        .deployment_setting(keys::ENABLED)
         .await?
         .map(|v| v.trim() != "false")
         .unwrap_or(true))
@@ -287,7 +286,7 @@ pub async fn enabled(accounts: &Accounts) -> Result<bool> {
 
 pub async fn set_enabled(accounts: &Accounts, on: bool) -> Result<()> {
     accounts
-        .set_setting(keys::ENABLED, if on { "true" } else { "false" })
+        .set_deployment_setting(keys::ENABLED, if on { "true" } else { "false" })
         .await
 }
 
@@ -317,10 +316,12 @@ pub async fn note_courier(accounts: &Accounts, version: &str) -> Result<()> {
     if version.is_empty() || version.len() > 64 {
         return Ok(());
     }
-    if accounts.setting(keys::COURIER).await?.as_deref() == Some(version) {
+    if accounts.deployment_setting(keys::COURIER).await?.as_deref() == Some(version) {
         return Ok(());
     }
-    accounts.set_setting(keys::COURIER, version).await
+    accounts
+        .set_deployment_setting(keys::COURIER, version)
+        .await
 }
 
 // ── building one ────────────────────────────────────────────────────────────
@@ -335,7 +336,7 @@ pub async fn note_courier(accounts: &Accounts, version: &str) -> Result<()> {
 const BUCKETS: [(&str, i64, i64); 3] = [("01-03", 1, 3), ("04-10", 4, 10), ("11-28", 11, 28)];
 
 /// Which organisation this install is, and when it started.
-async fn installed(pool: &PgPool) -> Result<Option<(String, DateTime<Utc>)>> {
+async fn installed(pool: &crate::db::Pool) -> Result<Option<(String, DateTime<Utc>)>> {
     let row = sqlx::query(
         "SELECT o.id, o.created_at
            FROM installation i
@@ -386,7 +387,7 @@ pub async fn build(db: &Db, accounts: &Accounts, day: NaiveDate) -> Result<Diges
         generated_at: Utc::now(),
         versions: Versions {
             control_plane: Some(env!("CARGO_PKG_VERSION").to_string()),
-            courier_desktop: accounts.setting(keys::COURIER).await?,
+            courier_desktop: accounts.deployment_setting(keys::COURIER).await?,
             workers: worker_versions(pool, &org_id).await?,
         },
         people: People {
@@ -418,7 +419,7 @@ pub async fn build(db: &Db, accounts: &Accounts, day: NaiveDate) -> Result<Diges
 /// the more honest reading of "used it", and because it is the only definition
 /// that survives `reclaim`.
 async fn active_people(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -439,7 +440,7 @@ async fn active_people(
 
 /// The frequency histogram: how many days each active person appeared on.
 async fn active_days(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -485,7 +486,7 @@ async fn active_days(
 }
 
 /// Seats, as at the end of the day being reported.
-async fn registered(pool: &PgPool, org: &str, as_of: DateTime<Utc>) -> Result<i64> {
+async fn registered(pool: &crate::db::Pool, org: &str, as_of: DateTime<Utc>) -> Result<i64> {
     sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM users
           WHERE org_id = $1 AND NOT disabled AND created_at < $2",
@@ -498,7 +499,7 @@ async fn registered(pool: &PgPool, org: &str, as_of: DateTime<Utc>) -> Result<i6
 }
 
 /// Teams. Point-in-time: the table carries no `created_at` to read a day from.
-async fn teams(pool: &PgPool, org: &str) -> Result<i64> {
+async fn teams(pool: &crate::db::Pool, org: &str) -> Result<i64> {
     sqlx::query_scalar::<_, i64>("SELECT count(*) FROM teams WHERE org_id = $1")
         .bind(org)
         .fetch_one(pool)
@@ -511,7 +512,7 @@ async fn teams(pool: &PgPool, org: &str) -> Result<i64> {
 /// One query for three counts, because they are three `count(DISTINCT …)` over
 /// exactly the same rows and the index is already open.
 async fn activity(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -536,7 +537,7 @@ async fn activity(
 /// Which agents were actually used, by sessions rather than turns — a long
 /// conversation is one session's worth of adoption, not two hundred.
 async fn sessions_by_agent(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -562,7 +563,7 @@ async fn sessions_by_agent(
 
 /// Which trackers are in use. The provider, never the key.
 async fn task_providers(
-    pool: &PgPool,
+    pool: &crate::db::Pool,
     org: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -587,7 +588,7 @@ async fn task_providers(
         .collect())
 }
 
-async fn hosts_count(pool: &PgPool, org: &str, as_of: DateTime<Utc>) -> Result<i64> {
+async fn hosts_count(pool: &crate::db::Pool, org: &str, as_of: DateTime<Utc>) -> Result<i64> {
     sqlx::query_scalar::<_, i64>("SELECT count(*) FROM hosts WHERE org_id = $1 AND created_at < $2")
         .bind(org)
         .bind(as_of)
@@ -598,7 +599,7 @@ async fn hosts_count(pool: &PgPool, org: &str, as_of: DateTime<Utc>) -> Result<i
 
 /// Worker builds across the fleet. Point-in-time, which is the only thing a
 /// version distribution can be.
-async fn worker_versions(pool: &PgPool, org: &str) -> Result<Vec<WorkerVersion>> {
+async fn worker_versions(pool: &crate::db::Pool, org: &str) -> Result<Vec<WorkerVersion>> {
     let rows = sqlx::query(
         "SELECT worker_version, count(*) AS n
            FROM hosts
@@ -1467,7 +1468,11 @@ mod tests {
         // An upgrade is the case this exists to record, and it still lands.
         note_courier(&accounts, "0.47.0").await.unwrap();
         assert_eq!(
-            accounts.setting(keys::COURIER).await.unwrap().as_deref(),
+            accounts
+                .deployment_setting(keys::COURIER)
+                .await
+                .unwrap()
+                .as_deref(),
             Some("0.47.0")
         );
     }

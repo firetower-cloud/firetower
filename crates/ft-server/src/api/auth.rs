@@ -91,9 +91,17 @@ pub(super) async fn login(
         ));
     }
 
+    // Sign-in is the one place there is no principal to read the organisation
+    // from — proving who you are is what this request is for. So it comes
+    // from the installation, which is the same answer every request on this
+    // deployment gets today. When a person can belong to several
+    // organisations, the organisation will come from the URL and this is the
+    // line that reads it from there instead.
+    let org = state.accounts.org().await?;
+
     let Some(user) = state
         .accounts
-        .authenticate(&username, &credentials.password)
+        .authenticate(&org, &username, &credentials.password)
         .await?
     else {
         record_failure(&username);
@@ -160,13 +168,21 @@ pub(super) async fn change_password(
     Extension(principal): Extension<Principal>,
     Json(request): Json<NewPassword>,
 ) -> ApiResult<Json<Rotated>> {
+    // The organisation comes off the request rather than being looked up
+    // again — this is the shape every scoped call site should have, and the
+    // reason the principal carries one.
+    let org = principal
+        .org
+        .clone()
+        .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))?;
+
     let user = principal
         .user
         .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))?;
 
     if state
         .accounts
-        .authenticate(&user.username, &request.current)
+        .authenticate(&org, &user.username, &request.current)
         .await?
         .is_none()
     {

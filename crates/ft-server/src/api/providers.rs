@@ -835,7 +835,7 @@ pub(super) async fn update_provider(
         {
             if let Err(e) = state
                 .accounts
-                .set_setting(&providers::setting_key(&conn.id), client_id)
+                .set_deployment_setting(&providers::setting_key(&conn.id), client_id)
                 .await
             {
                 tracing::warn!(
@@ -1263,7 +1263,7 @@ pub(super) async fn set_client_id(
     if conn.builtin {
         state
             .accounts
-            .set_setting(&providers::setting_key(&conn.id), value)
+            .set_deployment_setting(&providers::setting_key(&conn.id), value)
             .await?;
     }
 

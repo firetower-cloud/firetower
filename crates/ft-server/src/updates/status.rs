@@ -172,7 +172,12 @@ async fn tell_once(state: &AppState, latest: &Version) {
     if !state.updates.notify.configured() {
         return;
     }
-    let told = state.accounts.setting(NOTIFIED).await.ok().flatten();
+    let told = state
+        .accounts
+        .deployment_setting(NOTIFIED)
+        .await
+        .ok()
+        .flatten();
     if told.as_deref() == Some(latest.to_string().as_str()) {
         return;
     }
@@ -189,7 +194,7 @@ async fn tell_once(state: &AppState, latest: &Version) {
     );
     let _ = state
         .accounts
-        .set_setting(NOTIFIED, &latest.to_string())
+        .set_deployment_setting(NOTIFIED, &latest.to_string())
         .await;
 }
 

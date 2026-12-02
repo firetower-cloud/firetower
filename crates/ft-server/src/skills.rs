@@ -20,7 +20,7 @@ use chrono::{DateTime, Utc};
 use ft_core::{SkillId, SkillVersionId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use std::collections::BTreeMap;
 use utoipa::ToSchema;
 
@@ -2096,7 +2096,7 @@ pub fn slug_of(name: &str) -> String {
 /// Skills over the control plane's pool.
 #[derive(Clone)]
 pub struct Skills {
-    pool: PgPool,
+    pool: crate::db::Pool,
 }
 
 /// Columns every list of skills reads.
@@ -2125,7 +2125,7 @@ const FROM: &str = "FROM skills k \
      LEFT JOIN principals u ON u.id = k.created_by";
 
 impl Skills {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: crate::db::Pool) -> Self {
         Self { pool }
     }
 
@@ -2614,7 +2614,7 @@ impl Skills {
         .await
         .context("writing a bundle")?;
 
-        write_version(&mut tx, id.as_str(), person, new, 1, hold).await?;
+        write_version(tx.tx(), id.as_str(), person, new, 1, hold).await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -2669,7 +2669,7 @@ impl Skills {
                 .fetch_one(&mut *tx)
                 .await?;
         let version = last.unwrap_or(0) + 1;
-        write_version(&mut tx, id, person, new, version, hold).await?;
+        write_version(tx.tx(), id, person, new, version, hold).await?;
         if !hold {
             // The two editable fields follow the version that introduced them.
             sqlx::query(
@@ -2725,25 +2725,43 @@ impl Skills {
     ///
     /// Somebody who joins afterwards is handled where they are made — see
     /// `offer_builtins_to`.
-    pub async fn offer_builtins_once(&self, accounts: &crate::accounts::Accounts) -> Result<()> {
+    /// **Once per organisation, not once per deployment.** The marker used to
+    /// live in the deployment's settings, so the first organisation to run
+    /// this set the flag for all of them and the second never had its
+    /// built-ins offered at all — its people would simply find the defaults
+    /// missing, with nothing in a log to say why. The same shape as a unique
+    /// index that forgot its organisation: correct with one tenant, silently
+    /// wrong with two.
+    pub async fn offer_builtins_once(
+        &self,
+        accounts: &crate::accounts::Accounts,
+        org: &crate::org::Org,
+    ) -> Result<()> {
         for one in builtin::ALL {
             let key = format!("offered_builtin:{}", one.slug);
-            if accounts.setting(&key).await?.is_some() {
+            if accounts.org_setting(org, &key).await?.is_some() {
                 continue;
             }
             sqlx::query(
                 "INSERT INTO skill_defaults (user_id, repo_id, skill_id)
                  SELECT u.id, NULL, k.id FROM users u
                    CROSS JOIN skills k
-                  WHERE k.path = ('d.firetower.' || $1)::ltree AND k.org_id = u.org_id
+                  WHERE k.path = ('d.firetower.' || $1)::ltree
+                    AND k.org_id = u.org_id
+                    AND u.org_id = $2
                  ON CONFLICT DO NOTHING",
             )
             .bind(one.slug)
+            .bind(org.as_str())
             .execute(&self.pool)
             .await
             .context("offering a built-in to everybody")?;
-            accounts.set_setting(&key, "done").await?;
-            tracing::info!(skill = one.slug, "turned a built-in on for everybody, once");
+            accounts.set_org_setting(org, &key, "done").await?;
+            tracing::info!(
+                skill = one.slug,
+                org = org.as_str(),
+                "turned a built-in on for everybody in this organisation, once"
+            );
         }
         Ok(())
     }
@@ -2862,8 +2880,8 @@ impl Skills {
             .await
             .context("writing a built-in bundle")?;
             // No `created_by`: nobody made this, Firetower ships it.
-            write_version(&mut tx, id.as_str(), "", &new, 1, false).await?;
-            write_connector(&mut tx, id.as_str(), one).await?;
+            write_version(tx.tx(), id.as_str(), "", &new, 1, false).await?;
+            write_connector(tx.tx(), id.as_str(), one).await?;
             tx.commit().await?;
             return Ok(true);
         };
@@ -2874,7 +2892,7 @@ impl Skills {
             .bind(kind)
             .execute(&mut *tx)
             .await?;
-        write_connector(&mut tx, &id, one).await?;
+        write_connector(tx.tx(), &id, one).await?;
         tx.commit().await?;
 
         // Content-addressed, so an unchanged bundle writes nothing at all.
@@ -3512,7 +3530,7 @@ impl Skills {
     /// Narrow on purpose: `connector_clients` and `connector_pending` hang off
     /// a skill row and nothing else reads them, so they live beside the API
     /// that owns them rather than growing a store of their own.
-    pub fn pool(&self) -> &PgPool {
+    pub fn pool(&self) -> &crate::db::Pool {
         &self.pool
     }
 
@@ -4109,7 +4127,10 @@ mod tests {
             skills.seed_builtins().await.unwrap() > 0,
             "something shipped"
         );
-        skills.offer_builtins_once(&accounts).await.unwrap();
+        skills
+            .offer_builtins_once(&accounts, &accounts.org().await.unwrap())
+            .await
+            .unwrap();
 
         let shipped: Vec<String> = sqlx::query_scalar(
             "SELECT id FROM skills WHERE path <@ 'd.firetower'::ltree ORDER BY id",
@@ -4120,7 +4141,11 @@ mod tests {
         assert_eq!(shipped.len(), builtin::ALL.len(), "one row per built-in");
 
         // Both of them: the person who was here first, and Ana.
-        let admin = accounts.user_by_name("admin").await.unwrap().unwrap();
+        let admin = accounts
+            .user_by_name(&accounts.org().await.unwrap(), "admin")
+            .await
+            .unwrap()
+            .unwrap();
         for (who, id) in [("admin", admin.id.as_str()), ("ana", ana.id.as_str())] {
             assert_eq!(
                 skills.always_on(id).await.unwrap(),
@@ -4143,7 +4168,10 @@ mod tests {
                 .await
                 .unwrap();
         }
-        skills.offer_builtins_once(&accounts).await.unwrap();
+        skills
+            .offer_builtins_once(&accounts, &accounts.org().await.unwrap())
+            .await
+            .unwrap();
         assert!(
             skills.always_on(ana.id.as_str()).await.unwrap().is_empty(),
             "turning a built-in off has to survive a restart"
@@ -4165,6 +4193,83 @@ mod tests {
             skills.always_on(zoe.id.as_str()).await.unwrap(),
             shipped,
             "a new account gets what Firetower ships"
+        );
+    }
+
+    /// A path is unique within an organisation, not across the installation.
+    ///
+    /// `skills_by_path` was `unique (path)` until
+    /// `20261201121000_skills_path_per_org.sql` widened it to `(org_id, path)`.
+    /// The two are indistinguishable while there is one organisation, which is
+    /// what this test exists to stop being true again: a built-in lands on a
+    /// fixed path, so the second organisation to boot writes the same one the
+    /// first did. `ensure_builtin` reads `WHERE org_id = $1 AND path = $2`,
+    /// correctly finds nothing, and inserts — and the narrow index refuses it,
+    /// as a hard failure on the first thing a new organisation does.
+    #[tokio::test]
+    async fn two_organisations_may_hold_a_skill_at_the_same_path() {
+        let (db, _admin) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let skills = Skills::new(db.pool().clone());
+        let first = db.org().await.unwrap();
+
+        assert!(
+            skills.seed_builtins().await.unwrap() > 0,
+            "something shipped"
+        );
+        let taken: String = sqlx::query_scalar(
+            "SELECT path::text FROM skills WHERE path <@ 'd.firetower'::ltree \
+             ORDER BY id LIMIT 1",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
+            .bind("org_second")
+            .bind("Second")
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        // The same path, under a different organisation. This is the insert
+        // the old index refused.
+        sqlx::query(
+            "INSERT INTO skills (id, org_id, path, name, slug, description) \
+             VALUES ($1, $2, $3::ltree, $4, $5, $6)",
+        )
+        .bind("sk_second_org")
+        .bind("org_second")
+        .bind(&taken)
+        .bind("skill-creator")
+        .bind("skill_creator_second")
+        .bind("Write a skill.")
+        .execute(db.pool())
+        .await
+        .expect("a second organisation may hold a skill at the same path");
+
+        // And the claim the index still makes: one of these per organisation.
+        let twice = sqlx::query(
+            "INSERT INTO skills (id, org_id, path, name, slug, description) \
+             VALUES ($1, $2, $3::ltree, $4, $5, $6)",
+        )
+        .bind("sk_same_org_again")
+        .bind(&first)
+        .bind(&taken)
+        .bind("skill-creator-again")
+        .bind("skill_creator_again")
+        .bind("Write a skill.")
+        .execute(db.pool())
+        .await;
+
+        let refused = twice.unwrap_err();
+        let refused = refused
+            .as_database_error()
+            .expect("the database refused it, rather than the pool");
+        assert!(refused.is_unique_violation());
+        assert_eq!(
+            refused.constraint(),
+            Some("skills_by_path"),
+            "it has to be the path index that refuses, not the slug or the name one"
         );
     }
 

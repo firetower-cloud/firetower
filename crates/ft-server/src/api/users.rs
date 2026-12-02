@@ -356,7 +356,7 @@ pub(super) async fn offboard_user(
 
     let mut tx = state.db.pool().begin().await?;
     if remove {
-        state.accounts.delete_user_in(&mut tx, &id).await?;
+        state.accounts.delete_user_in(tx.tx(), &id).await?;
     } else {
         sqlx::query("UPDATE users SET disabled = true WHERE id = $1")
             .bind(id.as_str())

@@ -706,12 +706,12 @@ pub fn kinds() -> Vec<KindInfo> {
 /// list.
 #[derive(Clone)]
 pub struct Connections {
-    pool: sqlx::PgPool,
+    pool: crate::db::Pool,
     cache: Arc<tokio::sync::RwLock<Arc<Vec<Arc<Connection>>>>>,
 }
 
 impl Connections {
-    pub fn new(pool: sqlx::PgPool) -> Self {
+    pub fn new(pool: crate::db::Pool) -> Self {
         Self {
             pool,
             cache: Arc::new(tokio::sync::RwLock::new(Arc::new(Vec::new()))),
@@ -723,7 +723,7 @@ impl Connections {
     /// The migration guarantees the built-in host is there, so a failure here
     /// is a database that cannot be read at all — which every caller would
     /// rather hear about now than on the first push.
-    pub async fn opened(pool: sqlx::PgPool) -> Result<Self> {
+    pub async fn opened(pool: crate::db::Pool) -> Result<Self> {
         let it = Self::new(pool);
         it.reload().await?;
         Ok(it)
@@ -1369,7 +1369,7 @@ mod tests {
         // copy is done by hand here — the point under test is that the two
         // places agree, not the order they were filled in.
         accounts
-            .set_setting(&setting_key("github"), "Ov23liALREADYSET")
+            .set_deployment_setting(&setting_key("github"), "Ov23liALREADYSET")
             .await
             .unwrap();
         sqlx::query("UPDATE git_connections SET client_id = $1 WHERE id = 'github'")
@@ -1387,7 +1387,7 @@ mod tests {
         // to before the migration still finds it.
         assert_eq!(
             accounts
-                .setting(&setting_key("github"))
+                .deployment_setting(&setting_key("github"))
                 .await
                 .unwrap()
                 .as_deref(),

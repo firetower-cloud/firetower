@@ -34,7 +34,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use utoipa::ToSchema;
 
 use crate::access::{filed_where, Level};
@@ -239,11 +239,11 @@ fn columns(person: usize) -> String {
 
 #[derive(Clone)]
 pub struct Projects {
-    pool: PgPool,
+    pool: crate::db::Pool,
 }
 
 impl Projects {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: crate::db::Pool) -> Self {
         Self { pool }
     }
 
@@ -2407,7 +2407,7 @@ mod tests {
         let mut tx = db.pool().begin().await.unwrap();
         access
             .transfer_in(
-                &mut tx,
+                tx.tx(),
                 &vault,
                 crate::access::FiledKind::Project,
                 id.as_str(),

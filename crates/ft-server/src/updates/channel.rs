@@ -710,7 +710,7 @@ async fn read_one_before(accounts: &crate::accounts::Accounts, holds_one: bool) 
 /// is not offered, and being wrong the other way costs an installation
 /// accepting an older pin from a manifest that vanished.
 async fn a_first_start(accounts: &crate::accounts::Accounts) -> bool {
-    let marker = accounts.setting(EVER_READ).await;
+    let marker = accounts.deployment_setting(EVER_READ).await;
     if let Err(e) = &marker {
         tracing::warn!("reading whether a channel manifest has ever been read: {e:#}");
     }
@@ -733,7 +733,7 @@ fn never_read_one(marker: &Result<Option<String>>) -> bool {
 /// and dropped** — see [`refresh`] for what is done about it.
 async fn remember_a_read(accounts: &crate::accounts::Accounts) -> Result<()> {
     accounts
-        .set_setting(EVER_READ, &Utc::now().to_rfc3339())
+        .set_deployment_setting(EVER_READ, &Utc::now().to_rfc3339())
         .await
 }
 

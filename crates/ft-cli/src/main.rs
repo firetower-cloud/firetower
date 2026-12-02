@@ -392,8 +392,14 @@ async fn set_password(username: &str, database_url: &str) -> Result<()> {
     let db = ft_server::db::Db::open(database_url).await?;
     let accounts = ft_server::accounts::Accounts::new(db.pool().clone());
 
+    // Run from a shell on the control plane's own machine, where there is no
+    // request to take an organisation from — so it acts in the one the
+    // installation was seeded with, the same answer every other
+    // no-request-context caller gets.
+    let org = accounts.org().await?;
+
     let user = accounts
-        .user_by_name(username)
+        .user_by_name(&org, username)
         .await?
         .with_context(|| format!("there is no user called {username}"))?;
 
