@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.68.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.67.0...firetower-v0.68.0) (2026-12-02)
+
+
+### Features
+
+* multi-tenancy slices A, B and C — one branch, in dependency order ([f44797c](https://github.com/firetower-cloud/firetower/commit/f44797c7df3304ab956ff9f918141a62b0f2185c))
+
+
+### Bug Fixes
+
+* **db:** move A4's migration past a version that main now uses ([884b01b](https://github.com/firetower-cloud/firetower/commit/884b01b53fd043d55e773e402826ff4b6e64bede))
+
 ## [0.67.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.66.0...firetower-v0.67.0) (2026-12-01)
 
 
