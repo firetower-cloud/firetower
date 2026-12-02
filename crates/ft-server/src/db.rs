@@ -4697,7 +4697,16 @@ pub struct WorkspacePlace {
 /// * `SELECT … FOR UPDATE` followed by an `UPDATE` would also be correct, and
 ///   holds the lock from the `SELECT` rather than from the write.
 /// * Reading, incrementing in Rust and writing back is **wrong**, and would
-///   pass every sequential test in this file.
+///   pass every sequential test in this file. The signature helps a little:
+///   `E: Executor` is consumed by the one call, so the two-statement version
+///   cannot be written here without changing it first.
+///
+/// That is reasoning, so it was checked. Replacing the `SET` below with
+/// `SET last_number = (SELECT … WHERE org_id = $1) + 1` — a form that looks
+/// equivalent, is still one statement, and reads the counter from the
+/// snapshot rather than from the locked row — makes
+/// `the_claim_alone_is_atomic` fail with `[1, 2, 2, 2, 2, 2, 2, 2]`: seven of
+/// eight callers handed the same number.
 ///
 /// **The upsert is not tidiness either.** An organisation created after
 /// `20261204120000` ran has no counter row — the migration seeded the ones
@@ -9630,6 +9639,461 @@ mod tests {
 /// row's path is under the asker's own prefix and gets `true` for the other
 /// organisation's workspace. The organisation is the only thing that tells
 /// them apart.
+/// **Does this migration keep the numbers that are already there?**
+///
+/// The one question a migration that replaces a sequence has to answer, and
+/// the one an empty database cannot be asked. Every other test in this file
+/// starts from `Db::open_for_test`, which runs every migration and then
+/// inserts — so the rows it sees were numbered by the counter this ticket
+/// added, and a migration that silently renumbered an installation's history
+/// would pass all of them.
+///
+/// So this one applies the real migrations in order, stops **before** the
+/// one this ticket ships, seeds sessions the way an existing installation
+/// holds them, and then applies that file as it ships — `m.sql`, straight out
+/// of `migrations/server/`, not a hand-written equivalent that could drift
+/// from it.
+#[cfg(test)]
+mod numbers_across_the_migration {
+    use super::*;
+    use sqlx::Executor;
+
+    /// The migration this ticket ships.
+    ///
+    /// Named once, and asserted to exist below: a file renamed without this
+    /// being changed would otherwise leave the test applying everything and
+    /// seeding nothing, which passes.
+    const THIS_ONE: i64 = 20261204120000;
+
+    /// A schema with every migration *before* this ticket's applied to it.
+    ///
+    /// Returns a plain `PgPool`. Not a [`Db`] — a `Db` is the thing that runs
+    /// all the migrations, which is precisely what must not happen yet.
+    async fn as_it_was() -> sqlx::PgPool {
+        let schema = format!("test_{}", ulid::Ulid::new().to_string().to_lowercase());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .after_connect(move |conn, _| {
+                let schema = schema.clone();
+                Box::pin(async move {
+                    conn.execute(format!("CREATE SCHEMA IF NOT EXISTS {schema}").as_str())
+                        .await?;
+                    conn.execute(format!("SET search_path TO {schema}, public").as_str())
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&pool::test_url())
+            .await
+            .expect("these tests need Postgres. Start it with `just db`, or set DATABASE_URL");
+
+        let mut applied = 0;
+        for m in sqlx::migrate!("../../migrations/server").iter() {
+            if m.version >= THIS_ONE {
+                break;
+            }
+            sqlx::raw_sql(&m.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("applying {}: {e}", m.version));
+            applied += 1;
+        }
+        assert!(
+            applied > 0,
+            "nothing ran before {THIS_ONE} — the version in this test does not match any file"
+        );
+        pool
+    }
+
+    /// The migration under test, as it ships.
+    async fn and_then_this_ticket(pool: &sqlx::PgPool) {
+        let this = sqlx::migrate!("../../migrations/server")
+            .iter()
+            .find(|m| m.version == THIS_ONE)
+            .unwrap_or_else(|| {
+                panic!("no migration {THIS_ONE} — it was renamed and this test was not")
+            })
+            .clone();
+        sqlx::raw_sql(&this.sql)
+            .execute(pool)
+            .await
+            .expect("the migration this ticket ships");
+    }
+
+    /// An organisation with a person, a machine and a workspace in it, ready
+    /// for sessions.
+    ///
+    /// Written out rather than reached through `Db`, because `Db` is on the
+    /// other side of the migration.
+    async fn an_organisation(pool: &sqlx::PgPool, org: &str, slug: &str) {
+        for sql in [
+            "INSERT INTO organizations (id, name) VALUES ($1, $1)",
+            "INSERT INTO principals (id, org_id, kind, slug, name) \
+             VALUES ($1 || '_p', $1, 'user', $2, $2)",
+            "INSERT INTO users (id, org_id, username, password_hash) \
+             VALUES ($1 || '_p', $1, $2, 'x')",
+            "INSERT INTO hosts (id, org_id, name, state, compute, path, created_by) \
+             VALUES ($1 || '_h', $1, 'fire-01', 'Online', '{}'::jsonb, \
+                     ('u.' || $2)::ltree, $1 || '_p')",
+            "INSERT INTO workspaces (id, org_id, host_id, created_by, name, path) \
+             VALUES ($1 || '_w', $1, $1 || '_h', $1 || '_p', 'Ledger', \
+                     ('u.' || $2 || '.ledger')::ltree)",
+        ] {
+            sqlx::query(sql)
+                .bind(org)
+                .bind(slug)
+                .execute(pool)
+                .await
+                .unwrap_or_else(|e| panic!("seeding {org}: {e}"));
+        }
+    }
+
+    /// A session numbered the way the old global sequence numbered them:
+    /// every organisation drawing from one counter, so the numbers interleave.
+    async fn a_session(pool: &sqlx::PgPool, org: &str, id: &str) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO sessions \
+               (id, user_id, workspace_id, title, prompt, agent, status) \
+             VALUES ($2, $1 || '_p', $1 || '_w', $2, 'do it', 'ClaudeCode', 'Ended') \
+             RETURNING number",
+        )
+        .bind(org)
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or_else(|e| panic!("seeding a session in {org}: {e}"))
+    }
+
+    async fn numbers(pool: &sqlx::PgPool) -> Vec<(String, i64)> {
+        sqlx::query_as("SELECT id, number FROM sessions ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    /// **The headline.** Nothing is renumbered, and each organisation's
+    /// counter picks up from where that organisation had got to.
+    #[tokio::test]
+    async fn every_session_keeps_the_number_it_had() {
+        let pool = as_it_was().await;
+        an_organisation(&pool, "org_one", "kevin").await;
+        an_organisation(&pool, "org_two", "ana").await;
+
+        // Interleaved on purpose, which is the state this ticket exists to
+        // end: one sequence, so the second organisation's sessions are
+        // numbered around the first's.
+        a_session(&pool, "org_one", "s_one_a").await;
+        a_session(&pool, "org_two", "s_two_a").await;
+        a_session(&pool, "org_one", "s_one_b").await;
+        a_session(&pool, "org_two", "s_two_b").await;
+        let highest_two = a_session(&pool, "org_two", "s_two_c").await;
+        let highest_one = a_session(&pool, "org_one", "s_one_c").await;
+
+        // The gaps are real, and this is the evidence they were there: an
+        // organisation's own sessions are not consecutive.
+        let before = numbers(&pool).await;
+        assert_eq!(
+            before,
+            vec![
+                ("s_one_a".to_string(), 1),
+                ("s_one_b".to_string(), 3),
+                ("s_one_c".to_string(), 6),
+                ("s_two_a".to_string(), 2),
+                ("s_two_b".to_string(), 4),
+                ("s_two_c".to_string(), 5),
+            ],
+            "the old global sequence interleaves two organisations"
+        );
+
+        and_then_this_ticket(&pool).await;
+
+        assert_eq!(
+            numbers(&pool).await,
+            before,
+            "every session keeps the number it had — the gaps that exist are \
+             history, and renumbering them would change what a person has \
+             already called a session to a colleague"
+        );
+
+        // And each counter starts at that organisation's maximum, so the next
+        // number continues rather than repeating one already issued.
+        let counters: Vec<(String, i64)> =
+            sqlx::query_as("SELECT org_id, last_number FROM session_numbers ORDER BY org_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            counters,
+            vec![
+                ("org_one".to_string(), highest_one),
+                ("org_two".to_string(), highest_two),
+            ],
+            "each organisation's counter starts at its own maximum"
+        );
+
+        // The sessions themselves carry their organisation now, taken through
+        // `user_id`.
+        let filed: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, org_id FROM sessions ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            filed,
+            vec![
+                ("s_one_a".to_string(), "org_one".to_string()),
+                ("s_one_b".to_string(), "org_one".to_string()),
+                ("s_one_c".to_string(), "org_one".to_string()),
+                ("s_two_a".to_string(), "org_two".to_string()),
+                ("s_two_b".to_string(), "org_two".to_string()),
+                ("s_two_c".to_string(), "org_two".to_string()),
+            ]
+        );
+    }
+
+    /// An organisation that has never started a session seeds at zero, so its
+    /// first session is `#1` rather than `#0` or a null.
+    #[tokio::test]
+    async fn an_organisation_with_no_sessions_still_gets_a_counter() {
+        let pool = as_it_was().await;
+        an_organisation(&pool, "org_one", "kevin").await;
+        an_organisation(&pool, "org_quiet", "nobody").await;
+        a_session(&pool, "org_one", "s_one_a").await;
+
+        and_then_this_ticket(&pool).await;
+
+        let quiet: i64 =
+            sqlx::query_scalar("SELECT last_number FROM session_numbers WHERE org_id = 'org_quiet'")
+                .fetch_one(&pool)
+                .await
+                .expect("an organisation with no sessions still gets a row");
+        assert_eq!(quiet, 0, "none issued, so the first one issued will be #1");
+    }
+
+    /// The old claim was `unique (number)` across the whole installation.
+    /// After this it is `unique (org_id, number)`, which is what lets two
+    /// organisations each have a `#1` — and still refuses a repeat inside one.
+    #[tokio::test]
+    async fn the_number_is_unique_within_an_organisation_and_not_across_them() {
+        let pool = as_it_was().await;
+        an_organisation(&pool, "org_one", "kevin").await;
+        an_organisation(&pool, "org_two", "ana").await;
+        and_then_this_ticket(&pool).await;
+
+        let numbered = |org: &str, id: &str, n: i64| {
+            let pool = pool.clone();
+            let (org, id) = (org.to_string(), id.to_string());
+            async move {
+                sqlx::query(
+                    "INSERT INTO sessions \
+                       (id, user_id, workspace_id, org_id, title, prompt, agent, status, number) \
+                     VALUES ($2, $1 || '_p', $1 || '_w', $1, $2, 'do it', 'ClaudeCode', 'Ended', $3)",
+                )
+                .bind(org)
+                .bind(id)
+                .bind(n)
+                .execute(&pool)
+                .await
+            }
+        };
+
+        numbered("org_one", "s_one", 1).await.expect("the first #1");
+        numbered("org_two", "s_two", 1)
+            .await
+            .expect("and the organisation next door may also have a #1");
+
+        let refused = numbered("org_one", "s_again", 1)
+            .await
+            .expect_err("but not twice within one organisation");
+        let refused = refused
+            .as_database_error()
+            .expect("the database refused it, rather than the pool");
+        assert!(refused.is_unique_violation());
+        assert_eq!(refused.constraint(), Some("sessions_number_per_org"));
+    }
+}
+
+/// **A sequence could not hand the same number out twice. A row can.**
+///
+/// `nextval('session_number_seq')` was atomic and never blocked, whatever
+/// arrived at once. Replacing it with a counter row replaces that guarantee
+/// with one the statement has to earn, and the window is narrow enough that a
+/// test creating sessions one after another will never open it — which is
+/// exactly why the test below creates them at once instead.
+#[cfg(test)]
+mod numbers_under_load {
+    use super::*;
+
+    /// How many at once.
+    ///
+    /// Enough that a read-then-write in Rust loses the race on essentially
+    /// every run — eight tasks each yielding at the read is eight chances for
+    /// two of them to hold the same value — and small enough that the pool
+    /// and the suite do not notice.
+    const AT_ONCE: usize = 8;
+
+    async fn a_place_to_start_from(db: &Db) -> (String, HostId) {
+        let accounts = crate::accounts::Accounts::new(db.pool().clone());
+        let user = accounts
+            .create_first_admin("admin", "first-password")
+            .await
+            .unwrap();
+        let owner = user.id.as_str().to_string();
+        let host = db.ensure_test_host("fire-01", &owner).await.unwrap();
+        (owner, host.id)
+    }
+
+    /// **The one that bites.** Eight sessions started in one organisation at
+    /// the same moment take eight different numbers.
+    ///
+    /// A real runtime with real threads, and a pool with room for all of
+    /// them — see [`Db::open_for_test_sized`]. With the suite's usual two
+    /// connections this would be two at a time and six queued, and an
+    /// implementation that reads the counter, adds one in Rust and writes it
+    /// back would pass.
+    ///
+    /// Asserted as the exact run `1..=8` rather than as a count of distinct
+    /// values, because that is the stronger claim and the one a person
+    /// cares about: not merely that nothing collided, but that the
+    /// organisation's numbering is gapless from its own point of view.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn claiming_a_number_under_load_hands_out_each_one_once() {
+        let db = Db::open_for_test_sized(AT_ONCE + 2).await.unwrap();
+        let (owner, host) = a_place_to_start_from(&db).await;
+
+        let mut starting = Vec::with_capacity(AT_ONCE);
+        for n in 0..AT_ONCE {
+            let db = db.clone();
+            let owner = owner.clone();
+            let host = host.clone();
+            starting.push(tokio::spawn(async move {
+                let id = SessionId::new();
+                db.insert_session(
+                    &id,
+                    &host,
+                    &owner,
+                    None,
+                    &format!("task {n}"),
+                    "do it",
+                    None,
+                    None,
+                    "ClaudeCode",
+                    WorkspaceSize::Medium,
+                    ft_core::Share::Equal,
+                    &[],
+                    None,
+                )
+                .await
+                .expect("a session started while seven others were starting");
+            }));
+        }
+        for one in starting {
+            one.await.expect("a session start panicked");
+        }
+
+        let handed_out: Vec<i64> =
+            sqlx::query_scalar("SELECT number FROM sessions ORDER BY number")
+                .fetch_all(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            handed_out,
+            (1..=AT_ONCE as i64).collect::<Vec<_>>(),
+            "eight sessions started at once take #1 to #8 — a repeat here is \
+             two agents answering to one number, and a gap is the counter \
+             having been read twice before it was written once"
+        );
+    }
+
+    /// The same statement, hammered directly, with nothing else in the
+    /// transaction to widen the window.
+    ///
+    /// [`Db::insert_session`] holds its counter row from the claim to the
+    /// commit, which makes the race *easier* to win and the test above a
+    /// weaker probe than it looks. This one claims and commits immediately,
+    /// which is the narrowest the window gets — and the shape a future caller
+    /// that claims outside a transaction would have.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_claim_alone_is_atomic() {
+        let db = Db::open_for_test_sized(AT_ONCE + 2).await.unwrap();
+        a_place_to_start_from(&db).await;
+        let scoped = db.scoped().await.unwrap();
+
+        let mut claiming = Vec::with_capacity(AT_ONCE);
+        for _ in 0..AT_ONCE {
+            let scoped = scoped.clone();
+            claiming.push(tokio::spawn(async move {
+                claim_session_number(scoped.org_id(), scoped.pool())
+                    .await
+                    .expect("claiming a number")
+            }));
+        }
+        let mut taken = Vec::with_capacity(AT_ONCE);
+        for one in claiming {
+            taken.push(one.await.expect("a claim panicked"));
+        }
+        taken.sort_unstable();
+        assert_eq!(
+            taken,
+            (1..=AT_ONCE as i64).collect::<Vec<_>>(),
+            "each caller is handed a number nobody else was handed"
+        );
+    }
+
+    /// And the case the counter row does not exist for yet: an organisation
+    /// created after the migration ran.
+    ///
+    /// "Create the counter" and "increment the counter" are different
+    /// statements, and doing them as two is a window of its own — both
+    /// callers find no row, both insert, one fails on the primary key. So
+    /// several at once, from nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_organisation_with_no_counter_row_yet_starts_at_one() {
+        let db = Db::open_for_test_sized(AT_ONCE + 2).await.unwrap();
+        a_place_to_start_from(&db).await;
+
+        // An organisation the migration never saw, so `session_numbers` holds
+        // nothing for it.
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ('org_later', 'Later')")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let later = db.as_org(crate::org::Org::resolved("org_later"));
+        let scoped = later.scoped().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM session_numbers WHERE org_id = 'org_later'"
+            )
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+            0,
+            "the premise: no counter row for this organisation"
+        );
+
+        let mut claiming = Vec::with_capacity(AT_ONCE);
+        for _ in 0..AT_ONCE {
+            let scoped = scoped.clone();
+            claiming.push(tokio::spawn(async move {
+                claim_session_number(scoped.org_id(), scoped.pool())
+                    .await
+                    .expect("the first session in a new organisation")
+            }));
+        }
+        let mut taken = Vec::with_capacity(AT_ONCE);
+        for one in claiming {
+            taken.push(one.await.expect("a claim panicked"));
+        }
+        taken.sort_unstable();
+        assert_eq!(
+            taken,
+            (1..=AT_ONCE as i64).collect::<Vec<_>>(),
+            "the first number in a new organisation is #1, even when several \
+             callers ask for it at once"
+        );
+    }
+}
+
 #[cfg(test)]
 mod two_organisations {
     use super::*;
@@ -9688,6 +10152,40 @@ mod two_organisations {
             ft_core::Share::Equal,
             &[],
             Some("Ledger rounding"),
+        )
+        .await
+        .unwrap();
+        id
+    }
+
+    /// The same, with the work named — so that two of them in one
+    /// organisation do not land on one path.
+    ///
+    /// They would: `insert_session` builds the path from the name and eight
+    /// characters of the session id, and those eight are the **head** of the
+    /// ULID, which is its millisecond timestamp. Two workspaces of one name
+    /// started in one organisation inside the same 256 ms therefore collide
+    /// on `workspaces_path_unique`. That is a real defect and it is reported
+    /// rather than fixed here — it predates this ticket, and changing how a
+    /// workspace path is built is a product-visible decision. Named
+    /// differently is enough for a test about numbering.
+    async fn a_workspace_called(db: &Db, owner: &str, machine: &str, called: &str) -> SessionId {
+        let host = db.ensure_test_host(machine, owner).await.unwrap();
+        let id = SessionId::new();
+        db.insert_session(
+            &id,
+            &host.id,
+            owner,
+            Some("acme/web"),
+            called,
+            "do it",
+            Some("ledger"),
+            Some("main"),
+            "ClaudeCode",
+            WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &[],
+            Some(called),
         )
         .await
         .unwrap();
@@ -9829,6 +10327,274 @@ mod two_organisations {
             refused.constraint(),
             Some("workspaces_path_unique"),
             "it has to be the path index that refuses"
+        );
+    }
+
+    /// **Each organisation counts from one.**
+    ///
+    /// The product half of this ticket. Under the old global sequence the
+    /// second organisation's first session would have been `#2` here and
+    /// `#4817` on a busy installation — a gap that is both a disclosure and
+    /// a thing a customer reports as a bug.
+    #[tokio::test]
+    async fn each_organisation_numbers_its_sessions_from_one() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = a_workspace(&db, &mine, "our-machine").await;
+        let next = a_workspace(&theirs, &them, "their-machine").await;
+        let ours_again =
+            a_workspace_called(&db, &mine, "our-second-machine", "Second piece of work").await;
+
+        let number = |db: &Db, id: &SessionId| {
+            let (db, id) = (db.clone(), id.clone());
+            async move { db.session(&id).await.unwrap().unwrap().number }
+        };
+
+        assert_eq!(number(&db, &ours).await, 1, "the first session here is #1");
+        assert_eq!(
+            number(&theirs, &next).await,
+            1,
+            "and the first session next door is also #1, rather than #2"
+        );
+        assert_eq!(
+            number(&db, &ours_again).await,
+            2,
+            "this organisation's second session is #2 — the one next door did \
+             not take a number out of the middle of it"
+        );
+    }
+
+    /// **Org A cannot read org B's session by id — the empty result.**
+    ///
+    /// The id is the whole of the request here: a ULID that cannot collide,
+    /// so nothing but the organisation filter is telling these apart. Every
+    /// one of these reads was unfiltered before this ticket and every one
+    /// answered about the session next door.
+    ///
+    /// Asserted as *absent* rather than refused, for `session_of`'s reason: a
+    /// 403 and a 404 differ only in confirming the session exists, which is
+    /// itself the thing the asker was not meant to learn.
+    #[tokio::test]
+    async fn one_organisation_cannot_read_another_s_session_by_id() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = a_workspace(&db, &mine, "our-machine").await;
+        let next = a_workspace(&theirs, &them, "their-machine").await;
+
+        // Each organisation finds its own. First, so that an empty answer
+        // below cannot be "the read is broken for everybody".
+        assert!(db.session(&ours).await.unwrap().is_some());
+        assert!(db.session_exists(&ours).await.unwrap());
+        assert!(db.session_status(&ours).await.unwrap().is_some());
+        assert!(db.session_agent(&ours).await.unwrap().is_some());
+
+        assert!(
+            db.session(&next).await.unwrap().is_none(),
+            "the organisation next door's session must not resolve here"
+        );
+        assert!(
+            !db.session_exists(&next).await.unwrap(),
+            "and 'does it exist' must answer no — it is what a failed launch \
+             asks, so a yes confirms somebody else's session to a caller \
+             holding only an id"
+        );
+        assert!(
+            db.session_status(&next).await.unwrap().is_none(),
+            "nor what it is doing"
+        );
+        assert!(
+            db.session_agent(&next).await.unwrap().is_none(),
+            "nor which agent it runs, nor the prompt it was given"
+        );
+        assert!(
+            db.persona(&next).await.unwrap().is_none(),
+            "nor the system prompt it was launched with"
+        );
+        assert!(
+            db.parent_of(&next).await.unwrap().is_none(),
+            "nor what asked for it"
+        );
+        assert!(
+            db.sessions_in_workspace_of(&next).await.unwrap().is_empty(),
+            "nor what else is running in its workspace"
+        );
+
+        // And it holds in the other direction, which is the half that fails
+        // when a filter is bound to the wrong handle rather than missing.
+        assert!(theirs.session(&ours).await.unwrap().is_none());
+        assert!(!theirs.session_exists(&ours).await.unwrap());
+    }
+
+    /// A write keyed by another organisation's session id changes nothing.
+    ///
+    /// An id is unguessable, so this is not exploitable today — it is the
+    /// defence `docs/org-scoping.md` asks for anyway, because an id that
+    /// leaks in a log or a support ticket should not by itself be enough to
+    /// drive somebody else's agent.
+    #[tokio::test]
+    async fn a_write_aimed_at_another_organisation_s_session_lands_nowhere() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = a_workspace(&db, &mine, "our-machine").await;
+        let next = a_workspace(&theirs, &them, "their-machine").await;
+
+        db.set_persona(&next, "you are somebody else's agent")
+            .await
+            .unwrap();
+        assert!(
+            theirs.persona(&next).await.unwrap().is_none(),
+            "a persona written from the wrong organisation does not land"
+        );
+
+        db.record_proposal(&next, "Taken over", "by the wrong tenant")
+            .await
+            .unwrap();
+        let next_door_still = theirs.session(&next).await.unwrap().unwrap();
+        assert!(
+            next_door_still.proposed_title.is_none(),
+            "nor a proposal"
+        );
+
+        // And the same write against our own session does land, so the
+        // assertions above are about the organisation and not about the
+        // method being broken.
+        db.set_persona(&ours, "you are our agent").await.unwrap();
+        assert_eq!(
+            db.persona(&ours).await.unwrap().as_deref(),
+            Some("you are our agent")
+        );
+    }
+
+    /// The tables keyed by a session, which had no route to an organisation
+    /// at all before this ticket.
+    #[tokio::test]
+    async fn a_session_s_controls_and_deliveries_stay_in_their_organisation() {
+        use ft_core::controls::ControlKind;
+
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = a_workspace(&db, &mine, "our-machine").await;
+        let next = a_workspace(&theirs, &them, "their-machine").await;
+
+        db.remember_control(&ours, ControlKind::Model, "gpt-5.6-sol")
+            .await
+            .unwrap();
+        theirs
+            .remember_control(&next, ControlKind::Model, "claude-opus-5")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            db.chosen_controls(&ours).await.unwrap(),
+            vec![(ControlKind::Model, "gpt-5.6-sol".to_string())],
+            "each organisation reads its own choice"
+        );
+        assert!(
+            db.chosen_controls(&next).await.unwrap().is_empty(),
+            "and nothing of the one next door's"
+        );
+
+        // A choice written from the wrong organisation is not written at all,
+        // rather than written and then filtered out of the read.
+        db.remember_control(&next, ControlKind::Model, "something-else")
+            .await
+            .unwrap();
+        assert_eq!(
+            theirs.chosen_controls(&next).await.unwrap(),
+            vec![(ControlKind::Model, "claude-opus-5".to_string())],
+            "the session next door still has the choice it had"
+        );
+
+        // Deliveries, which are how a child hands a result back to its lead.
+        db.queue_delivery(&ours, None, "ours").await.unwrap();
+        theirs
+            .queue_delivery(&next, None, "theirs")
+            .await
+            .unwrap();
+        db.queue_delivery(&next, None, "aimed next door")
+            .await
+            .unwrap();
+
+        assert!(
+            db.take_deliveries(&next).await.unwrap().is_empty(),
+            "a result waiting for a lead next door is not ours to take"
+        );
+        assert_eq!(
+            theirs.take_deliveries(&next).await.unwrap().len(),
+            1,
+            "and the only thing waiting for it is what its own organisation \
+             queued — the delivery aimed at it from outside was never written"
+        );
+        assert_eq!(db.take_deliveries(&ours).await.unwrap().len(), 1);
+    }
+
+    /// **`Db::host_by_name` was `WHERE h.name = $1` against `unique (org_id,
+    /// name)`.**
+    ///
+    /// Not strictly C1, and fixed here because it was unowned — found by C3
+    /// and reported rather than fixed. It is the same shape as the
+    /// cross-tenant authentication hole B1 closed, and it is load bearing:
+    /// [`Db::ensure_host`] returns the row this finds, so the second
+    /// organisation to add a `build-server` was handed the **first
+    /// organisation's machine**, and every workspace started on it
+    /// afterwards was filed on hardware belonging to somebody else.
+    #[tokio::test]
+    async fn a_machine_of_the_same_name_next_door_does_not_resolve_here() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = db.ensure_test_host("build-server", &mine).await.unwrap();
+
+        assert!(
+            theirs.host_by_name("build-server").await.unwrap().is_none(),
+            "a machine of that name in the organisation next door must not \
+             resolve here — this is the empty result the fix is about"
+        );
+
+        // And `ensure_host`, which is what the hole was reachable through:
+        // the second organisation gets a machine of its own rather than a
+        // handle on the first organisation's.
+        let next = theirs
+            .ensure_test_host("build-server", &them)
+            .await
+            .unwrap();
+        assert_ne!(
+            next.id, ours.id,
+            "adding `build-server` next door makes a second machine, rather \
+             than handing back ours"
+        );
+
+        // Each still finds its own, by the name, which is the half that
+        // would break if the filter were bound to the wrong organisation.
+        assert_eq!(
+            db.host_by_name("build-server").await.unwrap().unwrap().id,
+            ours.id
+        );
+        assert_eq!(
+            theirs
+                .host_by_name("build-server")
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            next.id
+        );
+
+        // And a workspace started next door lands on *their* machine, which
+        // is the consequence the hole actually had.
+        let started = a_workspace(&theirs, &them, "build-server").await;
+        let place = theirs
+            .workspace_for(&them, &WorkspaceId::from_stored(started.as_str().to_string()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            place.host_id, next.id,
+            "work started next door runs on the machine next door"
         );
     }
 

@@ -191,7 +191,37 @@ drop sequence session_number_seq;
 alter table sessions drop constraint sessions_number_key;
 create unique index sessions_number_per_org on sessions (org_id, number);
 
--- ── 5. and the keys that are deliberately left alone ────────────────────
+-- ── 5. the machine path key, which meant "per organisation" and did not ─
+--
+-- **Not strictly this ticket, and here because the ticket's own fix cannot
+-- be tested without it.** C1 was asked to scope `Db::host_by_name`, which
+-- was `WHERE h.name = $1` against a table whose uniqueness claim is
+-- `unique (org_id, name)` — so two organisations each with a `build-server`
+-- got each other's row. Writing the test for that found that the scenario
+-- cannot be created at all: a machine is filed at `u.<slug>.<name>`, both
+-- organisations' administrators slug to `admin`, and `hosts_path_unique` is
+-- `(path)` with no organisation in it. The second `build-server` is refused
+-- by an index before `host_by_name` is ever reached.
+--
+-- So the scoped lookup and the widened index are one fix in two halves, and
+-- shipping the first without the second would be a filter guarding a case
+-- the schema still refuses.
+--
+-- `docs/global-uniques.md` §3 already judged this one **"Widen."** — "Placed,
+-- and `hosts.org_id` exists. Two organisations filing a machine at
+-- `d.shared.ci_01` is the ordinary case, not a collision." C3 widened the two
+-- it needed, `workspaces_path_unique` and `agent_accounts_path_unique`, and
+-- left this one; nobody owned it.
+--
+-- Widening cannot conflict with the rows already under it: anything unique on
+-- `(path)` is unique on `(org_id, path)` by construction. The name is kept,
+-- for `20261203120000`'s reason — this is the same claim made properly rather
+-- than a different claim.
+
+drop index hosts_path_unique;
+create unique index hosts_path_unique on hosts (org_id, path);
+
+-- ── 6. and the keys that are deliberately left alone ────────────────────
 --
 -- Listed so nobody works out a second time whether they are bugs. Each is
 -- already org-scoped by construction, under `docs/global-uniques.md` §1 — a
