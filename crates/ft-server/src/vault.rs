@@ -28,8 +28,9 @@ pub mod crypto;
 mod log;
 pub mod root;
 
+use crate::org::Org;
 use anyhow::{Context, Result};
-use crypto::{Identity, RootKey, Sealed};
+use crypto::{Identity, RootKey, Sealed, SealedWith};
 use sqlx::{Postgres, Row, Transaction};
 use zeroize::Zeroizing;
 
@@ -67,6 +68,14 @@ pub const CONNECTOR_CLIENT: &str = "connector-client";
 /// could ever agree on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key<'a> {
+    /// Which organisation's vault this is.
+    ///
+    /// On the key rather than passed beside it, so the compiler finds every
+    /// place a secret is reached for. A `Key` that could be built without one
+    /// would let a call site forget, and a forgotten filter here is one
+    /// tenant reading another's git tokens — the worst thing this programme
+    /// could ship.
+    pub org: &'a str,
     pub scope: &'a str,
     pub name: &'a str,
     pub owner: &'a str,
@@ -74,13 +83,23 @@ pub struct Key<'a> {
 
 impl<'a> Key<'a> {
     /// A secret belonging to one person.
-    pub fn of(scope: &'a str, name: &'a str, owner: &'a str) -> Self {
-        Self { scope, name, owner }
+    pub fn of(org: &'a Org, scope: &'a str, name: &'a str, owner: &'a str) -> Self {
+        Self {
+            org: org.as_str(),
+            scope,
+            name,
+            owner,
+        }
     }
 
-    /// A secret belonging to the install rather than to anybody in it.
-    pub fn shared(scope: &'a str, name: &'a str) -> Self {
+    /// A secret belonging to the organisation rather than to anybody in it.
+    ///
+    /// Was "belonging to the install" — the distinction this ticket draws is
+    /// that an installation can now hold more than one organisation, and a
+    /// shared secret is shared within *one of them*.
+    pub fn shared(org: &'a Org, scope: &'a str, name: &'a str) -> Self {
         Self {
+            org: org.as_str(),
             scope,
             name,
             owner: "",
@@ -194,6 +213,47 @@ pub struct Vault {
     root: RootKey,
 }
 
+/// The vault, as one organisation.
+///
+/// On a request the organisation is read off the principal and handed to each
+/// call beside the vault. Off a request there is no principal to read: a
+/// supervised host, an ssh connection being made, a credential an agent
+/// rotated mid-session. Those are held by something long-lived that already
+/// held the vault, and it now has to hold the organisation with it.
+///
+/// One field rather than two, because the places that hold it hold it
+/// optionally — a fleet is startable without a vault, and a host whose ssh key
+/// is a path on disk needs nothing from one — and two `Option`s can disagree
+/// about whether there is one. This cannot: the organisation arrives with the
+/// vault or not at all.
+#[derive(Clone)]
+pub struct OrgVault {
+    vault: std::sync::Arc<Vault>,
+    org: Org,
+}
+
+impl OrgVault {
+    pub fn new(vault: std::sync::Arc<Vault>, org: Org) -> Self {
+        Self { vault, org }
+    }
+
+    pub fn vault(&self) -> &Vault {
+        &self.vault
+    }
+
+    pub fn org(&self) -> &Org {
+        &self.org
+    }
+}
+
+impl std::fmt::Debug for OrgVault {
+    /// The organisation, never anything of the vault's. Nothing here should
+    /// ever make it easier to print a credential by accident.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrgVault").field("org", &self.org).finish()
+    }
+}
+
 impl Vault {
     pub fn new(pool: crate::db::Pool, root: RootKey) -> Self {
         Self { pool, root }
@@ -230,8 +290,10 @@ impl Vault {
         reason: &str,
     ) -> Result<()> {
         let version: i32 = sqlx::query(
-            "SELECT version FROM secrets WHERE scope = $1 AND name = $2 AND owner = $3",
+            "SELECT version FROM secrets
+              WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4",
         )
+        .bind(key.org)
         .bind(key.scope)
         .bind(key.name)
         .bind(key.owner)
@@ -240,15 +302,16 @@ impl Vault {
         .map(|r| r.get::<i32, _>("version") + 1)
         .unwrap_or(1);
 
+        // Always the new shape. A write is the moment a row stops being one
+        // of the old ones — there is no path that writes shape 1 again, which
+        // is what makes the old shape drain away on its own rather than
+        // needing a migration of its own.
         let sealed = self.root.seal(
             Identity {
                 scope: key.scope,
                 name: key.name,
                 owner: key.owner,
-                // No organisation in the identity yet: B3 adds it, and it
-                // must stay absent until `sealed_with` exists to record
-                // which shape sealed each row.
-                org: None,
+                org: Some(key.org),
                 version,
             },
             value.as_bytes(),
@@ -256,14 +319,15 @@ impl Vault {
 
         sqlx::query(&format!(
             "INSERT INTO secrets (scope, name, owner, version, wrapped_key, ciphertext,
-                                  updated_at, path, created_by)
+                                  updated_at, path, created_by, org_id, sealed_with)
              VALUES ($1, $2, $3, $4, $5, $6, now(), {WHERE_A_NEW_SECRET_LANDS},
-                     (SELECT id FROM users WHERE id = $3))
-             ON CONFLICT (scope, name, owner)
+                     (SELECT id FROM users WHERE id = $3), $7, $8)
+             ON CONFLICT (org_id, scope, name, owner)
              DO UPDATE SET version     = excluded.version,
                            wrapped_key = excluded.wrapped_key,
                            ciphertext  = excluded.ciphertext,
-                           updated_at  = excluded.updated_at"
+                           updated_at  = excluded.updated_at,
+                           sealed_with = excluded.sealed_with"
         ))
         .bind(key.scope)
         .bind(key.name)
@@ -271,6 +335,8 @@ impl Vault {
         .bind(version)
         .bind(&sealed.wrapped_key)
         .bind(&sealed.ciphertext)
+        .bind(key.org)
+        .bind(SealedWith::WithOrg.as_column())
         .execute(&mut **tx)
         .await?;
 
@@ -315,9 +381,10 @@ impl Vault {
         reason: &str,
     ) -> Result<()> {
         let row = sqlx::query(
-            "SELECT version, wrapped_key, ciphertext FROM secrets
-              WHERE scope = $1 AND name = $2 AND owner = $3 FOR UPDATE",
+            "SELECT version, wrapped_key, ciphertext, sealed_with FROM secrets
+              WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4 FOR UPDATE",
         )
+        .bind(key.org)
         .bind(key.scope)
         .bind(key.name)
         .bind(key.owner)
@@ -326,15 +393,18 @@ impl Vault {
         .with_context(|| format!("no {key} to hand over"))?;
 
         let version: i32 = row.get("version");
+        // Opened under whatever sealed it, and re-sealed under the new shape:
+        // handing a secret over is a write, so the row stops being an old one
+        // here the same way it would on any other write.
         let plain = self.root.open(
             Identity {
                 scope: key.scope,
                 name: key.name,
                 owner: key.owner,
-                // No organisation in the identity yet: B3 adds it, and it
-                // must stay absent until `sealed_with` exists to record
-                // which shape sealed each row.
-                org: None,
+                org: match SealedWith::from_column(row.get("sealed_with")) {
+                    SealedWith::WithOrg => Some(key.org),
+                    SealedWith::WithoutOrg => None,
+                },
                 version,
             },
             &Sealed {
@@ -348,7 +418,7 @@ impl Vault {
                 scope: key.scope,
                 name: key.name,
                 owner: to,
-                org: None,
+                org: Some(key.org),
                 version: version + 1,
             },
             &plain,
@@ -358,13 +428,15 @@ impl Vault {
         // editing a column beside it.
         sqlx::query(
             "UPDATE secrets SET owner = $1, version = $2, wrapped_key = $3, ciphertext = $4,
-                                updated_at = now()
-              WHERE scope = $5 AND name = $6 AND owner = $7",
+                                updated_at = now(), sealed_with = $5
+              WHERE org_id = $6 AND scope = $7 AND name = $8 AND owner = $9",
         )
         .bind(to)
         .bind(version + 1)
         .bind(&sealed.wrapped_key)
         .bind(&sealed.ciphertext)
+        .bind(SealedWith::WithOrg.as_column())
+        .bind(key.org)
         .bind(key.scope)
         .bind(key.name)
         .bind(key.owner)
@@ -404,9 +476,11 @@ impl Vault {
         reason: &str,
     ) -> Result<Option<Zeroizing<String>>> {
         let Some(row) = sqlx::query(
-            "SELECT version, wrapped_key, ciphertext
-             FROM secrets WHERE scope = $1 AND name = $2 AND owner = $3",
+            "SELECT version, wrapped_key, ciphertext, sealed_with
+             FROM secrets
+              WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4",
         )
+        .bind(key.org)
         .bind(key.scope)
         .bind(key.name)
         .bind(key.owner)
@@ -420,11 +494,18 @@ impl Vault {
             wrapped_key: row.get("wrapped_key"),
             ciphertext: row.get("ciphertext"),
         };
+        // **Which shape sealed this row decides how it is opened**, and the
+        // row says so. It is emphatically not "we have an organisation, so
+        // use it" — every row has one after the migration, and the ones that
+        // predate this release were sealed without it.
         let id = Identity {
             scope: key.scope,
             name: key.name,
             owner: key.owner,
-            org: None,
+            org: match SealedWith::from_column(row.get("sealed_with")) {
+                SealedWith::WithOrg => Some(key.org),
+                SealedWith::WithoutOrg => None,
+            },
             version: row.get("version"),
         };
 
@@ -455,13 +536,16 @@ impl Vault {
     /// Whether one is set. Decrypts nothing, logs nothing, and is what a screen
     /// should ask — rendering a page is not a reason to touch a credential.
     pub async fn holds(&self, key: Key<'_>) -> Result<bool> {
-        let row =
-            sqlx::query("SELECT 1 FROM secrets WHERE scope = $1 AND name = $2 AND owner = $3")
-                .bind(key.scope)
-                .bind(key.name)
-                .bind(key.owner)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row = sqlx::query(
+            "SELECT 1 FROM secrets
+                  WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4",
+        )
+        .bind(key.org)
+        .bind(key.scope)
+        .bind(key.name)
+        .bind(key.owner)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.is_some())
     }
 
@@ -473,14 +557,17 @@ impl Vault {
     pub async fn forget(&self, key: Key<'_>, reason: &str) -> Result<()> {
         let mut tx = self.pool.begin().await?;
 
-        let removed =
-            sqlx::query("DELETE FROM secrets WHERE scope = $1 AND name = $2 AND owner = $3")
-                .bind(key.scope)
-                .bind(key.name)
-                .bind(key.owner)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
+        let removed = sqlx::query(
+            "DELETE FROM secrets
+                  WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4",
+        )
+        .bind(key.org)
+        .bind(key.scope)
+        .bind(key.name)
+        .bind(key.owner)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
 
         if removed > 0 {
             self.append(tx.tx(), key, "Delete", reason).await?;
@@ -495,16 +582,19 @@ impl Vault {
     /// everybody at once: the git host it belonged to has been removed, so
     /// every token anybody held for it is now a string that opens nothing. The
     /// log keeps one entry per row, because each was somebody's.
-    pub async fn forget_all(&self, scope: &str, name: &str, reason: &str) -> Result<()> {
-        let owners: Vec<String> =
-            sqlx::query_scalar("SELECT owner FROM secrets WHERE scope = $1 AND name = $2")
-                .bind(scope)
-                .bind(name)
-                .fetch_all(&self.pool)
-                .await?;
+    pub async fn forget_all(&self, org: &Org, scope: &str, name: &str, reason: &str) -> Result<()> {
+        let owners: Vec<String> = sqlx::query_scalar(
+            "SELECT owner FROM secrets WHERE org_id = $1 AND scope = $2 AND name = $3",
+        )
+        .bind(org.as_str())
+        .bind(scope)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?;
 
         for owner in owners {
-            self.forget(Key::of(scope, name, &owner), reason).await?;
+            self.forget(Key::of(org, scope, name, &owner), reason)
+                .await?;
         }
         Ok(())
     }
@@ -523,17 +613,19 @@ impl Vault {
     /// read, and [`crate::api::secrets`] decides who may ask for it.
     pub async fn names_for(
         &self,
+        org: &Org,
         person: &str,
         at_least: crate::access::Level,
     ) -> Result<Vec<Held>> {
         let rows = sqlx::query(&format!(
             "SELECT s.scope, s.name, s.owner, s.path::text AS path
                FROM secrets s
-              WHERE (s.owner = $1 OR {visible})
+              WHERE s.org_id = $2 AND (s.owner = $1 OR {visible})
               ORDER BY s.scope, s.name, s.owner",
             visible = crate::access::filed_where("s", 1, at_least)
         ))
         .bind(person)
+        .bind(org.as_str())
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.iter().map(held_from_row).collect())
@@ -548,6 +640,7 @@ impl Vault {
     /// considered: it belongs to the deployment and is asked for by name.
     pub async fn owner_for(
         &self,
+        org: &Org,
         scope: &str,
         name: &str,
         person: &str,
@@ -555,18 +648,57 @@ impl Vault {
     ) -> Result<Option<String>> {
         Ok(sqlx::query_scalar(&format!(
             "SELECT s.owner FROM secrets s
-              WHERE s.scope = $2 AND s.name = $3 AND (s.owner = $1 OR {visible})
+              WHERE s.org_id = $4 AND s.scope = $2 AND s.name = $3
+                AND (s.owner = $1 OR {visible})
               ORDER BY (s.owner = $1) DESC LIMIT 1",
             visible = crate::access::filed_where("s", 1, at_least)
         ))
         .bind(person)
         .bind(scope)
         .bind(name)
+        .bind(org.as_str())
         .fetch_optional(&self.pool)
         .await?)
     }
 
-    /// Every row, whoever may see it. For a sweep, never for a screen.
+    /// Every row one organisation holds, whoever in it may see it.
+    ///
+    /// The scoped answer to the question [`Self::names`] answers for the whole
+    /// installation. Two callers want this one and neither wants the other:
+    /// the Secrets screen listing what the deployment itself holds, and a
+    /// session collecting a repository's variables. Both arrive on a request,
+    /// and a request is always acting in one organisation.
+    ///
+    /// Ignores who may see what, exactly as `names` does — the two callers
+    /// filter on `owner` themselves, and both are about rows nobody owns.
+    /// [`Self::names_for`] is the one that answers "what may *this person*
+    /// see".
+    pub async fn names_in(&self, org: &Org) -> Result<Vec<Held>> {
+        let rows = sqlx::query(
+            "SELECT s.scope, s.name, s.owner, s.path::text AS path
+               FROM secrets s WHERE s.org_id = $1
+              ORDER BY s.scope, s.name, s.owner",
+        )
+        .bind(org.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(held_from_row).collect())
+    }
+
+    /// Every row in every organisation, whoever may see it.
+    ///
+    /// **Deliberately not scoped**, which is the one exception the convention
+    /// in `docs/org-scoping.md` asks to be written down. Its callers are
+    /// maintenance over the whole store — re-sealing every secret when the
+    /// root key rotates, and the start-up sweep — and both are properties of
+    /// the installation rather than of anybody in it. A per-organisation
+    /// version would have to be called once per organisation and would miss
+    /// any row whose organisation had been removed.
+    ///
+    /// Not reachable from a request: the two handlers that used to call it now
+    /// call [`Self::names_in`], which is the same question asked of one
+    /// organisation. `names_for` is what a screen calls to ask what somebody
+    /// may see.
     pub async fn names(&self) -> Result<Vec<Held>> {
         let rows = sqlx::query(
             "SELECT s.scope, s.name, s.owner, s.path::text AS path
@@ -577,13 +709,14 @@ impl Vault {
         Ok(rows.iter().map(held_from_row).collect())
     }
 
-    /// The log, most recent first.
-    pub async fn access(&self, limit: i64) -> Result<Vec<Access>> {
+    /// The log, most recent first, for one organisation.
+    pub async fn access(&self, org: &Org, limit: i64) -> Result<Vec<Access>> {
         let rows = sqlx::query(
             "SELECT id, scope, name, owner, action, reason, at
-             FROM secret_access ORDER BY id DESC LIMIT $1",
+             FROM secret_access WHERE org_id = $2 ORDER BY id DESC LIMIT $1",
         )
         .bind(limit.clamp(1, 500))
+        .bind(org.as_str())
         .fetch_all(&self.pool)
         .await?;
 
@@ -604,6 +737,11 @@ impl Vault {
     /// Walk the chain from the beginning and report the first link that doesn't
     /// hold. Reads every row, so it is something you run, not something a page
     /// calls.
+    /// **Deliberately not scoped.** The digest chain is one chain across the
+    /// whole installation — each entry's digest follows from the one before
+    /// it, whoever owned that one — so walking a per-organisation subset
+    /// would find a break at every point the other organisation wrote. The
+    /// chain is an installation-level artefact and this verifies all of it.
     pub async fn verify(&self) -> Result<Verification> {
         let key = self.root.log_key();
         let rows = sqlx::query(
@@ -668,6 +806,14 @@ impl Vault {
             .execute(&mut **tx)
             .await?;
 
+        // **Deliberately not scoped, and it has to match [`Self::verify`].**
+        // The digest chain is one chain across the whole installation: each
+        // entry follows from the one before it whoever owned that one. Taking
+        // the previous digest from this organisation's entries alone would
+        // build a chain `verify` cannot walk, because `verify` walks all of
+        // them in id order. The entry *written* below carries `org_id`, so the
+        // log can still answer whose a touch was; what is unscoped is only
+        // which link this one follows.
         let previous: Option<Vec<u8>> =
             sqlx::query("SELECT digest FROM secret_access ORDER BY id DESC LIMIT 1")
                 .fetch_optional(&mut **tx)
@@ -689,8 +835,9 @@ impl Vault {
         let digest = entry.digest(&*self.root.log_key(), previous.as_deref());
 
         sqlx::query(
-            "INSERT INTO secret_access (scope, name, owner, action, reason, at, previous, digest)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            "INSERT INTO secret_access
+                 (scope, name, owner, action, reason, at, previous, digest, org_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(key.scope)
         .bind(key.name)
@@ -700,6 +847,7 @@ impl Vault {
         .bind(at)
         .bind(previous)
         .bind(digest.as_slice())
+        .bind(key.org)
         .execute(&mut **tx)
         .await?;
 
@@ -717,6 +865,23 @@ mod tests {
         Vault::new(db.pool().clone(), RootKey::generate())
     }
 
+    /// The organisation these tests act in.
+    ///
+    /// `Org::resolved` is crate-visible exactly so that tests can stand in
+    /// for the resolution paths — see `crate::org`. Nothing here needs a real
+    /// `organizations` row: `secrets.org_id` is a plain column with no
+    /// foreign key, because the vault's rows outlive nothing and the
+    /// migration that added it had to work on a database where the
+    /// organisation was being backfilled.
+    fn org() -> Org {
+        crate::org::Org::resolved("org_acme")
+    }
+
+    /// A second one, for the tests about two of them.
+    fn other_org() -> Org {
+        crate::org::Org::resolved("org_globex")
+    }
+
     /// Two people, one name, two secrets.
     ///
     /// The point of the owner being part of the key: `git/github` has to mean
@@ -724,19 +889,24 @@ mod tests {
     #[tokio::test]
     async fn one_persons_token_is_not_another_persons() {
         let vault = vault().await;
+        let org = org();
 
         vault
-            .put(Key::of(GIT, "github", "u_alice"), "alice-token", "hers")
+            .put(
+                Key::of(&org, GIT, "github", "u_alice"),
+                "alice-token",
+                "hers",
+            )
             .await
             .unwrap();
         vault
-            .put(Key::of(GIT, "github", "u_bob"), "bob-token", "his")
+            .put(Key::of(&org, GIT, "github", "u_bob"), "bob-token", "his")
             .await
             .unwrap();
 
         assert_eq!(
             vault
-                .get(Key::of(GIT, "github", "u_alice"), "pushing")
+                .get(Key::of(&org, GIT, "github", "u_alice"), "pushing")
                 .await
                 .unwrap()
                 .as_deref()
@@ -745,7 +915,7 @@ mod tests {
         );
         assert_eq!(
             vault
-                .get(Key::of(GIT, "github", "u_bob"), "pushing")
+                .get(Key::of(&org, GIT, "github", "u_bob"), "pushing")
                 .await
                 .unwrap()
                 .as_deref()
@@ -755,21 +925,24 @@ mod tests {
 
         // And the install's own is a third thing again, not either of theirs.
         assert!(vault
-            .get(Key::shared(GIT, "github"), "?")
+            .get(Key::shared(&org, GIT, "github"), "?")
             .await
             .unwrap()
             .is_none());
 
         // Forgetting one leaves the other alone.
         vault
-            .forget(Key::of(GIT, "github", "u_alice"), "she left")
+            .forget(Key::of(&org, GIT, "github", "u_alice"), "she left")
             .await
             .unwrap();
         assert!(!vault
-            .holds(Key::of(GIT, "github", "u_alice"))
+            .holds(Key::of(&org, GIT, "github", "u_alice"))
             .await
             .unwrap());
-        assert!(vault.holds(Key::of(GIT, "github", "u_bob")).await.unwrap());
+        assert!(vault
+            .holds(Key::of(&org, GIT, "github", "u_bob"))
+            .await
+            .unwrap());
     }
 
     /// The owner is sealed in, not merely stored beside the ciphertext.
@@ -780,8 +953,13 @@ mod tests {
     #[tokio::test]
     async fn a_secret_moved_to_another_owner_does_not_open() {
         let vault = vault().await;
+        let org = org();
         vault
-            .put(Key::of(GIT, "github", "u_alice"), "alice-token", "hers")
+            .put(
+                Key::of(&org, GIT, "github", "u_alice"),
+                "alice-token",
+                "hers",
+            )
             .await
             .unwrap();
 
@@ -792,7 +970,7 @@ mod tests {
 
         assert!(
             vault
-                .get(Key::of(GIT, "github", "u_bob"), "?")
+                .get(Key::of(&org, GIT, "github", "u_bob"), "?")
                 .await
                 .is_err(),
             "a row wearing somebody else's owner must not decrypt"
@@ -802,9 +980,10 @@ mod tests {
     #[tokio::test]
     async fn a_stored_secret_comes_back() {
         let vault = vault().await;
+        let org = org();
         vault
             .put(
-                Key::shared(AGENT, "ClaudeCode"),
+                Key::shared(&org, AGENT, "ClaudeCode"),
                 "a-token",
                 "the user pasted it",
             )
@@ -813,7 +992,7 @@ mod tests {
 
         assert_eq!(
             vault
-                .get(Key::shared(AGENT, "ClaudeCode"), "starting a session")
+                .get(Key::shared(&org, AGENT, "ClaudeCode"), "starting a session")
                 .await
                 .unwrap()
                 .as_deref()
@@ -825,19 +1004,21 @@ mod tests {
     #[tokio::test]
     async fn nothing_stored_is_not_an_error() {
         let vault = vault().await;
+        let org = org();
         assert!(vault
-            .get(Key::shared(GIT, "github"), "cloning")
+            .get(Key::shared(&org, GIT, "github"), "cloning")
             .await
             .unwrap()
             .is_none());
-        assert!(!vault.holds(Key::shared(GIT, "github")).await.unwrap());
+        assert!(!vault.holds(Key::shared(&org, GIT, "github")).await.unwrap());
     }
 
     #[tokio::test]
     async fn the_value_is_not_in_the_row() {
         let vault = vault().await;
+        let org = org();
         vault
-            .put(Key::shared(GIT, "github"), "gho_secret", "authorized")
+            .put(Key::shared(&org, GIT, "github"), "gho_secret", "authorized")
             .await
             .unwrap();
 
@@ -858,18 +1039,19 @@ mod tests {
     #[tokio::test]
     async fn replacing_a_secret_bumps_the_version_and_returns_the_new_value() {
         let vault = vault().await;
+        let org = org();
         vault
-            .put(Key::shared(GIT, "github"), "first", "authorized")
+            .put(Key::shared(&org, GIT, "github"), "first", "authorized")
             .await
             .unwrap();
         vault
-            .put(Key::shared(GIT, "github"), "second", "re-authorized")
+            .put(Key::shared(&org, GIT, "github"), "second", "re-authorized")
             .await
             .unwrap();
 
         assert_eq!(
             vault
-                .get(Key::shared(GIT, "github"), "cloning")
+                .get(Key::shared(&org, GIT, "github"), "cloning")
                 .await
                 .unwrap()
                 .as_deref()
@@ -890,8 +1072,9 @@ mod tests {
     #[tokio::test]
     async fn an_old_ciphertext_cannot_be_replayed_into_the_current_row() {
         let vault = vault().await;
+        let org = org();
         vault
-            .put(Key::shared(GIT, "github"), "first", "authorized")
+            .put(Key::shared(&org, GIT, "github"), "first", "authorized")
             .await
             .unwrap();
 
@@ -902,7 +1085,7 @@ mod tests {
         let (key, value): (Vec<u8>, Vec<u8>) = (old.get("wrapped_key"), old.get("ciphertext"));
 
         vault
-            .put(Key::shared(GIT, "github"), "second", "rotated")
+            .put(Key::shared(&org, GIT, "github"), "second", "rotated")
             .await
             .unwrap();
 
@@ -916,7 +1099,7 @@ mod tests {
 
         assert!(
             vault
-                .get(Key::shared(GIT, "github"), "cloning")
+                .get(Key::shared(&org, GIT, "github"), "cloning")
                 .await
                 .is_err(),
             "a replayed ciphertext must not open"
@@ -927,8 +1110,9 @@ mod tests {
     #[tokio::test]
     async fn a_row_moved_to_another_name_does_not_open() {
         let vault = vault().await;
+        let org = org();
         vault
-            .put(Key::shared(AGENT, "ClaudeCode"), "a-token", "pasted")
+            .put(Key::shared(&org, AGENT, "ClaudeCode"), "a-token", "pasted")
             .await
             .unwrap();
 
@@ -938,7 +1122,7 @@ mod tests {
             .unwrap();
 
         assert!(vault
-            .get(Key::shared(AGENT, "Codex"), "starting a session")
+            .get(Key::shared(&org, AGENT, "Codex"), "starting a session")
             .await
             .is_err());
     }
@@ -947,18 +1131,19 @@ mod tests {
     async fn another_root_key_reads_nothing() {
         let db = Db::open_for_test().await.unwrap();
         let ours = Vault::new(db.pool().clone(), RootKey::generate());
-        ours.put(Key::shared(AGENT, "ClaudeCode"), "a-token", "pasted")
+        let org = org();
+        ours.put(Key::shared(&org, AGENT, "ClaudeCode"), "a-token", "pasted")
             .await
             .unwrap();
 
         let theirs = Vault::new(db.pool().clone(), RootKey::generate());
         assert!(theirs
-            .get(Key::shared(AGENT, "ClaudeCode"), "starting")
+            .get(Key::shared(&org, AGENT, "ClaudeCode"), "starting")
             .await
             .is_err());
         assert!(
             theirs
-                .holds(Key::shared(AGENT, "ClaudeCode"))
+                .holds(Key::shared(&org, AGENT, "ClaudeCode"))
                 .await
                 .unwrap(),
             "it still knows one is set — that much is not a secret"
@@ -968,18 +1153,19 @@ mod tests {
     #[tokio::test]
     async fn forgetting_removes_the_value_and_keeps_the_trail() {
         let vault = vault().await;
+        let org = org();
         vault
-            .put(Key::shared(GIT, "github"), "a-token", "authorized")
+            .put(Key::shared(&org, GIT, "github"), "a-token", "authorized")
             .await
             .unwrap();
         vault
-            .forget(Key::shared(GIT, "github"), "signed out")
+            .forget(Key::shared(&org, GIT, "github"), "signed out")
             .await
             .unwrap();
 
-        assert!(!vault.holds(Key::shared(GIT, "github")).await.unwrap());
+        assert!(!vault.holds(Key::shared(&org, GIT, "github")).await.unwrap());
         assert!(vault
-            .access(50)
+            .access(&org, 50)
             .await
             .unwrap()
             .iter()
@@ -989,31 +1175,39 @@ mod tests {
     #[tokio::test]
     async fn forgetting_what_was_never_there_is_fine() {
         let vault = vault().await;
+        let org = org();
         vault
-            .forget(Key::shared(GIT, "github"), "signed out")
+            .forget(Key::shared(&org, GIT, "github"), "signed out")
             .await
             .unwrap();
-        assert!(vault.access(50).await.unwrap().is_empty());
+        assert!(vault.access(&org, 50).await.unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn every_touch_is_recorded_with_its_reason() {
         let vault = vault().await;
+        let org = org();
         vault
             .put(
-                Key::shared(AGENT, "ClaudeCode"),
+                Key::shared(&org, AGENT, "ClaudeCode"),
                 "a-token",
                 "the user pasted it",
             )
             .await
             .unwrap();
         vault
-            .get(Key::shared(AGENT, "ClaudeCode"), "starting session s_01")
+            .get(
+                Key::shared(&org, AGENT, "ClaudeCode"),
+                "starting session s_01",
+            )
             .await
             .unwrap();
-        vault.holds(Key::shared(AGENT, "ClaudeCode")).await.unwrap();
+        vault
+            .holds(Key::shared(&org, AGENT, "ClaudeCode"))
+            .await
+            .unwrap();
 
-        let entries = vault.access(50).await.unwrap();
+        let entries = vault.access(&org, 50).await.unwrap();
         let seen: Vec<_> = entries.iter().map(|a| (&*a.action, &*a.reason)).collect();
 
         assert_eq!(
@@ -1031,14 +1225,18 @@ mod tests {
     #[tokio::test]
     async fn revealing_is_recorded_as_its_own_kind_of_read() {
         let vault = vault().await;
+        let org = org();
         vault
-            .put(Key::shared(GIT, "github"), "a-token", "authorized")
+            .put(Key::shared(&org, GIT, "github"), "a-token", "authorized")
             .await
             .unwrap();
 
         assert_eq!(
             vault
-                .reveal(Key::shared(GIT, "github"), "shown on the Secrets screen")
+                .reveal(
+                    Key::shared(&org, GIT, "github"),
+                    "shown on the Secrets screen"
+                )
                 .await
                 .unwrap()
                 .as_deref()
@@ -1046,12 +1244,12 @@ mod tests {
             Some("a-token")
         );
         vault
-            .get(Key::shared(GIT, "github"), "cloning acme/backend")
+            .get(Key::shared(&org, GIT, "github"), "cloning acme/backend")
             .await
             .unwrap();
 
         let seen: Vec<_> = vault
-            .access(50)
+            .access(&org, 50)
             .await
             .unwrap()
             .iter()
@@ -1064,20 +1262,21 @@ mod tests {
     #[tokio::test]
     async fn the_log_never_holds_the_value() {
         let vault = vault().await;
+        let org = org();
         vault
             .put(
-                Key::shared(AGENT, "ClaudeCode"),
+                Key::shared(&org, AGENT, "ClaudeCode"),
                 "sk-ant-oat01-abc",
                 "pasted",
             )
             .await
             .unwrap();
         vault
-            .get(Key::shared(AGENT, "ClaudeCode"), "starting")
+            .get(Key::shared(&org, AGENT, "ClaudeCode"), "starting")
             .await
             .unwrap();
 
-        for entry in vault.access(50).await.unwrap() {
+        for entry in vault.access(&org, 50).await.unwrap() {
             let line = format!("{entry:?}");
             assert!(!line.contains("sk-ant"), "the log leaked a value: {line}");
         }
@@ -1087,17 +1286,21 @@ mod tests {
     async fn a_read_that_fails_is_still_recorded() {
         let db = Db::open_for_test().await.unwrap();
         let ours = Vault::new(db.pool().clone(), RootKey::generate());
-        ours.put(Key::shared(AGENT, "ClaudeCode"), "a-token", "pasted")
+        let org = org();
+        ours.put(Key::shared(&org, AGENT, "ClaudeCode"), "a-token", "pasted")
             .await
             .unwrap();
 
         let theirs = Vault::new(db.pool().clone(), RootKey::generate());
         let _ = theirs
-            .get(Key::shared(AGENT, "ClaudeCode"), "starting session s_01")
+            .get(
+                Key::shared(&org, AGENT, "ClaudeCode"),
+                "starting session s_01",
+            )
             .await;
 
         assert!(
-            ours.access(50)
+            ours.access(&org, 50)
                 .await
                 .unwrap()
                 .iter()
@@ -1109,16 +1312,17 @@ mod tests {
     #[tokio::test]
     async fn an_untouched_log_verifies() {
         let vault = vault().await;
+        let org = org();
         vault
-            .put(Key::shared(GIT, "github"), "a-token", "authorized")
+            .put(Key::shared(&org, GIT, "github"), "a-token", "authorized")
             .await
             .unwrap();
         vault
-            .get(Key::shared(GIT, "github"), "cloning")
+            .get(Key::shared(&org, GIT, "github"), "cloning")
             .await
             .unwrap();
         vault
-            .forget(Key::shared(GIT, "github"), "signed out")
+            .forget(Key::shared(&org, GIT, "github"), "signed out")
             .await
             .unwrap();
 
@@ -1131,16 +1335,17 @@ mod tests {
     #[tokio::test]
     async fn an_edited_entry_is_found() {
         let vault = vault().await;
+        let org = org();
         vault
-            .put(Key::shared(GIT, "github"), "a-token", "authorized")
+            .put(Key::shared(&org, GIT, "github"), "a-token", "authorized")
             .await
             .unwrap();
         vault
-            .get(Key::shared(GIT, "github"), "cloning for the user")
+            .get(Key::shared(&org, GIT, "github"), "cloning for the user")
             .await
             .unwrap();
         vault
-            .get(Key::shared(GIT, "github"), "cloning again")
+            .get(Key::shared(&org, GIT, "github"), "cloning again")
             .await
             .unwrap();
 
@@ -1165,16 +1370,20 @@ mod tests {
     #[tokio::test]
     async fn a_deleted_entry_is_found() {
         let vault = vault().await;
+        let org = org();
         vault
-            .put(Key::shared(GIT, "github"), "a-token", "authorized")
+            .put(Key::shared(&org, GIT, "github"), "a-token", "authorized")
             .await
             .unwrap();
         vault
-            .get(Key::shared(GIT, "github"), "the read someone wants gone")
+            .get(
+                Key::shared(&org, GIT, "github"),
+                "the read someone wants gone",
+            )
             .await
             .unwrap();
         vault
-            .get(Key::shared(GIT, "github"), "cloning again")
+            .get(Key::shared(&org, GIT, "github"), "cloning again")
             .await
             .unwrap();
 
@@ -1204,7 +1413,8 @@ mod tests {
     async fn a_rewritten_chain_without_the_root_key_does_not_verify() {
         let db = Db::open_for_test().await.unwrap();
         let ours = Vault::new(db.pool().clone(), RootKey::generate());
-        ours.put(Key::shared(GIT, "github"), "a-token", "authorized")
+        let org = org();
+        ours.put(Key::shared(&org, GIT, "github"), "a-token", "authorized")
             .await
             .unwrap();
 
@@ -1213,7 +1423,7 @@ mod tests {
         let impostor = Vault::new(db.pool().clone(), RootKey::generate());
         impostor
             .record(
-                Key::shared(GIT, "github"),
+                Key::shared(&org, GIT, "github"),
                 "Read",
                 "entirely routine, honest",
             )
@@ -1224,5 +1434,433 @@ mod tests {
             ours.verify().await.unwrap(),
             Verification::Broken { .. }
         ));
+    }
+
+    // ── Two organisations, one installation ──────────────────────────────
+    //
+    // The three the ticket turns on. Each is written to fail if the filter it
+    // checks is taken out, which is the only property that makes a test about
+    // an absence worth anything.
+
+    /// Two organisations hold `git/github` for the same person, and they are
+    /// two rows.
+    ///
+    /// The primary key used to be `(scope, name, owner)`, so this was one row
+    /// and the second write replaced the first. The migration widened it to
+    /// `(org_id, scope, name, owner)`, and this is what that buys.
+    #[tokio::test]
+    async fn two_organisations_hold_the_same_name_without_collision() {
+        let vault = vault().await;
+        let acme = org();
+        let globex = other_org();
+
+        vault
+            .put(
+                Key::of(&acme, GIT, "github", "u_ana"),
+                "acme-token",
+                "hers at acme",
+            )
+            .await
+            .unwrap();
+        vault
+            .put(
+                Key::of(&globex, GIT, "github", "u_ana"),
+                "globex-token",
+                "hers at globex",
+            )
+            .await
+            .unwrap();
+
+        // Both are still there — the second write did not land on the first.
+        assert_eq!(
+            vault
+                .get(Key::of(&acme, GIT, "github", "u_ana"), "pushing")
+                .await
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("acme-token")
+        );
+        assert_eq!(
+            vault
+                .get(Key::of(&globex, GIT, "github", "u_ana"), "pushing")
+                .await
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("globex-token")
+        );
+
+        // And two rows, not one that changed its mind. Counted directly so
+        // this fails on the schema as well as on the reads.
+        // Unscoped on purpose — counting *across* organisations is the whole
+        // assertion, and a filter here would make this pass on one row.
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM secrets WHERE scope = $1 AND name = $2 AND owner = $3",
+        )
+        .bind(GIT)
+        .bind("github")
+        .bind("u_ana")
+        .fetch_one(&vault.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, 2, "one row per organisation, not one shared");
+    }
+
+    /// Reading another organisation's secret finds nothing.
+    ///
+    /// **The assertion is the empty one.** A test that checks acme sees its
+    /// own value passes just as happily when acme can also see globex's — it
+    /// is the absence that has to be asserted, so every read below is for a
+    /// `None` or a `false`.
+    #[tokio::test]
+    async fn one_organisation_cannot_read_anothers() {
+        let vault = vault().await;
+        let acme = org();
+        let globex = other_org();
+
+        // Only globex stores anything. Nothing below is acme's.
+        vault
+            .put(
+                Key::of(&globex, GIT, "gitlab", "u_bo"),
+                "globex-token",
+                "theirs",
+            )
+            .await
+            .unwrap();
+        vault
+            .put(
+                Key::shared(&globex, "firetower", "ssh-identity"),
+                "globex-ssh-key",
+                "theirs",
+            )
+            .await
+            .unwrap();
+
+        // Every door acme could try, and each one answers empty.
+        assert_eq!(
+            vault
+                .get(Key::of(&acme, GIT, "gitlab", "u_bo"), "pushing")
+                .await
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            None,
+            "a read must not reach another organisation's row"
+        );
+        assert_eq!(
+            vault
+                .reveal(Key::of(&acme, GIT, "gitlab", "u_bo"), "on screen")
+                .await
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            None,
+            "nor may a reveal"
+        );
+        assert!(
+            !vault
+                .holds(Key::of(&acme, GIT, "gitlab", "u_bo"))
+                .await
+                .unwrap(),
+            "nor may the question a screen asks"
+        );
+        assert!(
+            !vault
+                .holds(Key::shared(&acme, "firetower", "ssh-identity"))
+                .await
+                .unwrap(),
+            "nor the organisation's own row, which has no owner to tell them apart"
+        );
+        assert!(
+            vault.names_in(&acme).await.unwrap().is_empty(),
+            "nor may the listing a screen draws"
+        );
+        assert!(
+            vault.access(&acme, 100).await.unwrap().is_empty(),
+            "nor may the audit log, which says what globex did"
+        );
+        assert_eq!(
+            vault
+                .owner_for(&acme, GIT, "gitlab", "u_bo", crate::access::Level::Viewer)
+                .await
+                .unwrap(),
+            None,
+            "nor may the resolution of whose row a name means"
+        );
+
+        // A delete must not reach across either — this one is checked by its
+        // effect, because `forget` treats absent as success.
+        vault
+            .forget(Key::of(&acme, GIT, "gitlab", "u_bo"), "acme tidying up")
+            .await
+            .unwrap();
+        assert!(
+            vault
+                .holds(Key::of(&globex, GIT, "gitlab", "u_bo"))
+                .await
+                .unwrap(),
+            "acme must not be able to delete globex's row"
+        );
+        vault
+            .forget_all(&acme, GIT, "gitlab", "acme removing a git host")
+            .await
+            .unwrap();
+        assert!(
+            vault
+                .holds(Key::of(&globex, GIT, "gitlab", "u_bo"))
+                .await
+                .unwrap(),
+            "nor to delete every copy of it"
+        );
+    }
+
+    /// A secret sealed before this release still opens after the migration.
+    ///
+    /// **The one that cannot be caught by a test over fresh data**, and the
+    /// one that decides whether this ticket is shippable: every credential on
+    /// every existing installation was sealed with associated data that had
+    /// no organisation in it. If the migration's backfill made the code treat
+    /// those rows as new, each would be reopened under an organisation it was
+    /// never sealed with and none of them would decrypt.
+    ///
+    /// So this runs the real migration file over a real pre-migration row:
+    ///
+    /// 1. the schema is wound back to what it was before `vault_per_org`;
+    /// 2. a secret is sealed the way the old code path sealed one — identity
+    ///    with `org: None` — and inserted with no `org_id` and no
+    ///    `sealed_with`, because those columns do not exist yet;
+    /// 3. `20261202140000_vault_per_org.sql` is applied, exactly as it ships;
+    /// 4. the row is opened through the ordinary scoped path.
+    ///
+    /// If `open` ever starts inferring the shape from `org_id` — which the
+    /// migration has just filled in on this very row — step 4 fails.
+    #[tokio::test]
+    async fn a_secret_sealed_before_this_release_still_opens_after_the_migration() {
+        let (db, _admin) = Db::open_for_test_owned().await.unwrap();
+        let root = RootKey::generate();
+        let vault = Vault::new(db.pool().clone(), root.clone());
+
+        // 1. Back to the schema as it was the moment before this migration.
+        sqlx::raw_sql(
+            "DROP INDEX IF EXISTS secret_access_by_secret; \
+             CREATE INDEX secret_access_by_secret \
+                       ON secret_access (scope, name, owner, id); \
+             ALTER TABLE secret_access DROP COLUMN org_id; \
+             ALTER TABLE secrets DROP CONSTRAINT secrets_pkey; \
+             ALTER TABLE secrets ADD PRIMARY KEY (scope, name, owner); \
+             ALTER TABLE secrets DROP COLUMN org_id; \
+             ALTER TABLE secrets DROP COLUMN sealed_with;",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        // 2. A secret as the old code path wrote one. `org: None` is the old
+        //    associated data, and `crypto`'s own byte-for-byte test is what
+        //    pins it to what shipped.
+        let sealed = root
+            .seal(
+                Identity {
+                    scope: GIT,
+                    name: "github",
+                    owner: "u_ana",
+                    org: None,
+                    version: 1,
+                },
+                b"gho_from_before_the_migration",
+            )
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO secrets (scope, name, owner, version, wrapped_key, ciphertext)
+             VALUES ($1, $2, $3, 1, $4, $5)",
+        )
+        .bind(GIT)
+        .bind("github")
+        .bind("u_ana")
+        .bind(&sealed.wrapped_key)
+        .bind(&sealed.ciphertext)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        // 3. The migration itself, as it ships. Not a paraphrase of it: the
+        //    backfill and the widened key are the things under test.
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/server/20261202140000_vault_per_org.sql"
+        ))
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        // The migration attributed the row to the installation's organisation
+        // and left it marked as sealed under the old shape. Both halves
+        // matter: the first is what makes the row reachable, the second is
+        // what keeps it readable.
+        let org = crate::org::of_installation(db.pool()).await.unwrap();
+        let (org_id, sealed_with): (String, i16) =
+            sqlx::query_as("SELECT org_id, sealed_with FROM secrets")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(org_id, org.as_str(), "the backfill attributed the row");
+        assert_eq!(
+            SealedWith::from_column(sealed_with),
+            SealedWith::WithoutOrg,
+            "and recorded that it was sealed without an organisation"
+        );
+
+        // 4. And it opens, through the ordinary scoped read.
+        assert_eq!(
+            vault
+                .get(Key::of(&org, GIT, "github", "u_ana"), "after the migration")
+                .await
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("gho_from_before_the_migration"),
+            "a credential sealed before this release has to keep opening"
+        );
+    }
+
+    /// Writing an old row again moves it to the new shape, and it still opens.
+    ///
+    /// The other half of the promise the migration makes: nothing
+    /// re-encrypts, old rows drain away as they are written, and there is no
+    /// moment in between where the value cannot be read.
+    #[tokio::test]
+    async fn rewriting_an_old_row_moves_it_to_the_new_shape() {
+        let (db, _admin) = Db::open_for_test_owned().await.unwrap();
+        let root = RootKey::generate();
+        let vault = Vault::new(db.pool().clone(), root.clone());
+        let org = crate::org::of_installation(db.pool()).await.unwrap();
+
+        // A row as the migration would have left it: attributed to the
+        // organisation, sealed without one.
+        let sealed = root
+            .seal(
+                Identity {
+                    scope: GIT,
+                    name: "github",
+                    owner: "u_ana",
+                    org: None,
+                    version: 1,
+                },
+                b"the-old-token",
+            )
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO secrets
+                 (scope, name, owner, version, wrapped_key, ciphertext, org_id, sealed_with)
+             VALUES ($1, $2, $3, 1, $4, $5, $6, 1)",
+        )
+        .bind(GIT)
+        .bind("github")
+        .bind("u_ana")
+        .bind(&sealed.wrapped_key)
+        .bind(&sealed.ciphertext)
+        .bind(org.as_str())
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        // Replacing it is a write, so it is sealed under the new shape.
+        vault
+            .put(
+                Key::of(&org, GIT, "github", "u_ana"),
+                "the-new-token",
+                "rotated",
+            )
+            .await
+            .unwrap();
+
+        let sealed_with: i16 = sqlx::query_scalar("SELECT sealed_with FROM secrets")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            SealedWith::from_column(sealed_with),
+            SealedWith::WithOrg,
+            "a write moves a row to the new shape"
+        );
+        assert_eq!(
+            vault
+                .get(Key::of(&org, GIT, "github", "u_ana"), "after the rotation")
+                .await
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("the-new-token")
+        );
+    }
+
+    /// Handing a pre-migration secret to somebody else opens it under the old
+    /// shape and re-seals it under the new one.
+    ///
+    /// `hand_over` is the third place the shape is read, and the only one
+    /// that both opens and seals in the same call — so it is the one where
+    /// reading the shape from the wrong side would be hardest to notice.
+    #[tokio::test]
+    async fn an_old_row_can_still_be_handed_over() {
+        let (db, _admin) = Db::open_for_test_owned().await.unwrap();
+        let root = RootKey::generate();
+        let vault = Vault::new(db.pool().clone(), root.clone());
+        let org = crate::org::of_installation(db.pool()).await.unwrap();
+
+        let sealed = root
+            .seal(
+                Identity {
+                    scope: GIT,
+                    name: "github",
+                    owner: "u_ana",
+                    org: None,
+                    version: 1,
+                },
+                b"the-old-token",
+            )
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO secrets
+                 (scope, name, owner, version, wrapped_key, ciphertext, org_id, sealed_with)
+             VALUES ($1, $2, $3, 1, $4, $5, $6, 1)",
+        )
+        .bind(GIT)
+        .bind("github")
+        .bind("u_ana")
+        .bind(&sealed.wrapped_key)
+        .bind(&sealed.ciphertext)
+        .bind(org.as_str())
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        vault
+            .hand_over(
+                Key::of(&org, GIT, "github", "u_ana"),
+                "d_backend",
+                "filed into a directory",
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            vault
+                .get(Key::of(&org, GIT, "github", "d_backend"), "using it")
+                .await
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("the-old-token"),
+            "the value survives the move"
+        );
+        let sealed_with: i16 = sqlx::query_scalar("SELECT sealed_with FROM secrets")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            SealedWith::from_column(sealed_with),
+            SealedWith::WithOrg,
+            "and the row has moved to the new shape"
+        );
     }
 }

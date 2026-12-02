@@ -364,16 +364,21 @@ mod tests {
         use crate::vault::{Key, Vault, GIT};
         let db = crate::db::Db::open_for_test().await.unwrap();
         let vault = Vault::new(db.pool().clone(), crate::vault::crypto::RootKey::generate());
+        let org = crate::org::Org::resolved("org_acme");
 
         // What every existing installation has: a plain GitHub token, written
         // by a Firetower that had never heard of a grant.
         vault
-            .put(Key::of(GIT, "github", "u_ana"), "gho_plain", "as it was")
+            .put(
+                Key::of(&org, GIT, "github", "u_ana"),
+                "gho_plain",
+                "as it was",
+            )
             .await
             .unwrap();
         let read = Grant::parse(
             &vault
-                .get(Key::of(GIT, "github", "u_ana"), "reading it back")
+                .get(Key::of(&org, GIT, "github", "u_ana"), "reading it back")
                 .await
                 .unwrap()
                 .unwrap(),
@@ -390,7 +395,7 @@ mod tests {
         };
         vault
             .put(
-                Key::of(GIT, "gitlab", "u_ana"),
+                Key::of(&org, GIT, "gitlab", "u_ana"),
                 &gitlab.to_stored(),
                 "authorized in a browser",
             )
@@ -398,7 +403,7 @@ mod tests {
             .unwrap();
         let read = Grant::parse(
             &vault
-                .get(Key::of(GIT, "gitlab", "u_ana"), "reading it back")
+                .get(Key::of(&org, GIT, "gitlab", "u_ana"), "reading it back")
                 .await
                 .unwrap()
                 .unwrap(),
@@ -415,7 +420,7 @@ mod tests {
         };
         vault
             .put(
-                Key::of(GIT, "gitlab", "u_ana"),
+                Key::of(&org, GIT, "gitlab", "u_ana"),
                 &lapsed.to_stored(),
                 "two hours later",
             )
@@ -423,7 +428,7 @@ mod tests {
             .unwrap();
         let read = Grant::parse(
             &vault
-                .get(Key::of(GIT, "gitlab", "u_ana"), "reading it back")
+                .get(Key::of(&org, GIT, "gitlab", "u_ana"), "reading it back")
                 .await
                 .unwrap()
                 .unwrap(),

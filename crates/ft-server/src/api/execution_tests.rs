@@ -337,6 +337,16 @@ impl Transport for Worker {
     }
 }
 
+/// The organisation the fixture's installation belongs to.
+///
+/// One installation, one organisation, so this is the answer every scoped
+/// call in this file wants. Read from the `installation` row rather than
+/// invented, because these tests write rows against real users and the
+/// organisation has to be the one those users are in.
+async fn org_of(state: &AppState) -> crate::org::Org {
+    state.installation_org().await.unwrap()
+}
+
 async fn fixture() -> (
     AppState,
     crate::auth::Principal,
@@ -376,7 +386,7 @@ async fn frames_fixture() -> (
             .user_by_name(&accounts.org().await.unwrap(), "admin")
             .await
             .unwrap(),
-        org: None,
+        org: Some(accounts.org().await.unwrap()),
     };
     let host = db.ensure_host("native", native(), &owner).await.unwrap();
     let ready = Arc::new(AtomicBool::new(true));
@@ -515,7 +525,7 @@ async fn watched_fixture() -> (
             .user_by_name(&accounts.org().await.unwrap(), "admin")
             .await
             .unwrap(),
-        org: None,
+        org: Some(accounts.org().await.unwrap()),
     };
     let host = db.ensure_host("native", native(), &owner).await.unwrap();
     let ready = Arc::new(AtomicBool::new(false));
@@ -862,6 +872,7 @@ async fn an_address_that_is_an_ssh_option_is_refused_at_the_api() {
 
     let probed = hosts::probe_host(
         State(state.clone()),
+        Extension(principal.clone()),
         Json(serde_json::from_value(payload).unwrap()),
     )
     .await
@@ -879,6 +890,7 @@ async fn an_address_that_is_an_ssh_option_is_refused_at_the_api() {
         .unwrap_err(),
         hosts::probe_host(
             State(state.clone()),
+            Extension(principal.clone()),
             Json(serde_json::from_value(as_the_account).unwrap()),
         )
         .await
@@ -909,7 +921,7 @@ async fn firetower_refuses_to_add_itself() {
 
     let created = hosts::create_host(
         State(state.clone()),
-        Extension(principal),
+        Extension(principal.clone()),
         Json(serde_json::from_value(payload.clone()).unwrap()),
     )
     .await
@@ -923,6 +935,7 @@ async fn firetower_refuses_to_add_itself() {
 
     let probed = hosts::probe_host(
         State(state.clone()),
+        Extension(principal.clone()),
         Json(serde_json::from_value(payload).unwrap()),
     )
     .await
@@ -1065,7 +1078,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
         subject: "bob".into(),
         via: crate::auth::Via::Session,
         user: Some(bob.clone()),
-        org: None,
+        org: Some(state.accounts.org().await.unwrap()),
     };
 
     let id = ft_core::SessionId::new();
@@ -1292,7 +1305,7 @@ async fn a_writer_may_work_in_the_place_and_not_speak_for_its_owner() {
         subject: "kevin".into(),
         via: crate::auth::Via::Session,
         user: Some(kevin.clone()),
-        org: None,
+        org: Some(state.accounts.org().await.unwrap()),
     };
 
     let id = ft_core::SessionId::new();
@@ -1830,7 +1843,7 @@ async fn ending_a_place_a_writer_may_work_in_is_not_theirs_to_dispose_of() {
         subject: "kevin".into(),
         via: crate::auth::Via::Session,
         user: Some(kevin.clone()),
-        org: None,
+        org: Some(state.accounts.org().await.unwrap()),
     };
 
     let founder = ft_core::SessionId::new();
@@ -2122,7 +2135,7 @@ async fn a_machine_is_not_every_members_to_change() {
         subject: "ana".into(),
         via: crate::auth::Via::Session,
         user: Some(ana.clone()),
-        org: None,
+        org: Some(state.accounts.org().await.unwrap()),
     };
 
     // The fixture's machine was added by the administrator, so it is filed in
@@ -2209,7 +2222,7 @@ async fn an_agent_is_only_updated_on_machines_somebody_administers() {
         subject: "ana".into(),
         via: crate::auth::Via::Session,
         user: Some(ana.clone()),
-        org: None,
+        org: Some(state.accounts.org().await.unwrap()),
     };
 
     // Installed, and behind: the pair that puts a button on the row.
@@ -2467,7 +2480,7 @@ async fn a_github_remote_is_handed_its_vault_token() {
     state
         .vault
         .put(
-            crate::vault::Key::of(crate::vault::GIT, "github", &owner),
+            crate::vault::Key::of(&org_of(&state).await, crate::vault::GIT, "github", &owner),
             "gho_from_the_vault",
             "test",
         )
@@ -2478,7 +2491,8 @@ async fn a_github_remote_is_handed_its_vault_token() {
         "git@github.com:acme/backend.git",
         "https://github.com/acme/backend.git",
     ] {
-        let env = super::sessions::gh_env(&state, remote, &owner, "test").await;
+        let env =
+            super::sessions::gh_env(&state, &org_of(&state).await, remote, &owner, "test").await;
 
         assert_eq!(
             env,
@@ -2496,15 +2510,21 @@ async fn a_gitlab_remote_is_handed_nothing_even_holding_a_token() {
     state
         .vault
         .put(
-            crate::vault::Key::of(crate::vault::GIT, "gitlab", &owner),
+            crate::vault::Key::of(&org_of(&state).await, crate::vault::GIT, "gitlab", &owner),
             "glpat_from_the_vault",
             "test",
         )
         .await
         .unwrap();
 
-    let env =
-        super::sessions::gh_env(&state, "git@gitlab.com:acme/backend.git", &owner, "test").await;
+    let env = super::sessions::gh_env(
+        &state,
+        &org_of(&state).await,
+        "git@gitlab.com:acme/backend.git",
+        &owner,
+        "test",
+    )
+    .await;
 
     assert!(env.is_empty(), "{env:?}");
 }
@@ -2515,8 +2535,14 @@ async fn a_gitlab_remote_is_handed_nothing_even_holding_a_token() {
 async fn holding_no_token_hands_nothing_over() {
     let (state, _, _, _, owner) = fixture().await;
 
-    let env =
-        super::sessions::gh_env(&state, "git@github.com:acme/backend.git", &owner, "test").await;
+    let env = super::sessions::gh_env(
+        &state,
+        &org_of(&state).await,
+        "git@github.com:acme/backend.git",
+        &owner,
+        "test",
+    )
+    .await;
 
     assert!(env.is_empty(), "{env:?}");
 }
@@ -2527,8 +2553,14 @@ async fn holding_no_token_hands_nothing_over() {
 async fn a_remote_on_no_connected_host_hands_nothing_over() {
     let (state, _, _, _, owner) = fixture().await;
 
-    let env =
-        super::sessions::gh_env(&state, "git@git.example.invalid:acme/x.git", &owner, "test").await;
+    let env = super::sessions::gh_env(
+        &state,
+        &org_of(&state).await,
+        "git@git.example.invalid:acme/x.git",
+        &owner,
+        "test",
+    )
+    .await;
 
     assert!(env.is_empty(), "{env:?}");
 }
@@ -2542,7 +2574,7 @@ async fn one_persons_token_is_not_handed_to_another() {
     state
         .vault
         .put(
-            crate::vault::Key::of(crate::vault::GIT, "github", &owner),
+            crate::vault::Key::of(&org_of(&state).await, crate::vault::GIT, "github", &owner),
             "gho_mine",
             "test",
         )
@@ -2551,6 +2583,7 @@ async fn one_persons_token_is_not_handed_to_another() {
 
     let env = super::sessions::gh_env(
         &state,
+        &org_of(&state).await,
         "git@github.com:acme/backend.git",
         "somebody-else",
         "test",
@@ -2590,7 +2623,11 @@ async fn somebody_elses_repository(state: &AppState, name: &str) -> (String, ft_
     state
         .vault
         .put(
-            crate::vault::Key::shared(&super::repos::env_scope(&repo.id), "STRIPE_KEY"),
+            crate::vault::Key::shared(
+                &org_of(state).await,
+                &super::repos::env_scope(&repo.id),
+                "STRIPE_KEY",
+            ),
             "sk_live_theirs",
             "test",
         )
@@ -2608,7 +2645,7 @@ async fn somebody_elses_repository(state: &AppState, name: &str) -> (String, ft_
 async fn secrets_read_in(state: &AppState, scope: &str) -> Vec<String> {
     state
         .vault
-        .access(500)
+        .access(&org_of(state).await, 500)
         .await
         .unwrap()
         .into_iter()
@@ -2669,6 +2706,7 @@ async fn another_persons_repository_cannot_be_added_to_a_session_of_mine() {
 
     let mine = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -3079,6 +3117,7 @@ async fn a_renamed_branch_does_not_move_the_directory_an_agent_returns_to() {
 
     let first = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -3131,13 +3170,14 @@ async fn a_renamed_branch_does_not_move_the_directory_an_agent_returns_to() {
     );
 
     // Sender one: a relaunch.
-    super::sessions::relaunch(&state, &renamed, &owner)
+    super::sessions::relaunch(&state, &org_of(&state).await, &renamed, &owner)
         .await
         .expect("a renamed workspace relaunches");
 
     // Sender two: a second agent in the same place.
     let second = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -4170,6 +4210,7 @@ async fn launch_on(
     }
     super::sessions::create_session_as(
         state.clone(),
+        org_of(state).await,
         owner.to_string(),
         "admin".into(),
         serde_json::from_value(req).unwrap(),
@@ -4832,7 +4873,7 @@ async fn list_compute_answers_machines_engines_and_subscriptions_together() {
         state
             .vault
             .put(
-                crate::vault::Key::of(crate::vault::AGENT, id, &owner),
+                crate::vault::Key::of(&org_of(&state).await, crate::vault::AGENT, id, &owner),
                 "token",
                 "test",
             )
@@ -4943,7 +4984,12 @@ async fn list_compute_leaves_out_a_subscription_this_person_may_only_see() {
     state
         .vault
         .put(
-            crate::vault::Key::of(crate::vault::AGENT, "a_anas", ana.id.as_str()),
+            crate::vault::Key::of(
+                &org_of(&state).await,
+                crate::vault::AGENT,
+                "a_anas",
+                ana.id.as_str(),
+            ),
             "token",
             "test",
         )
@@ -5134,7 +5180,7 @@ async fn a_subscription(state: &AppState, owner: &str, id: &str, kind: Agent) ->
     state
         .vault
         .put(
-            crate::vault::Key::of(crate::vault::AGENT, id, owner),
+            crate::vault::Key::of(&org_of(state).await, crate::vault::AGENT, id, owner),
             "{\"token\":\"t\"}",
             "fixture",
         )
@@ -5445,6 +5491,7 @@ async fn a_cross_engine_continuation_stays_the_child_it_was() {
     let detached = state.db.session(&plain.id).await.unwrap().unwrap();
     let next = crate::api::sessions::continue_with_account(
         &state,
+        &org_of(&state).await,
         &owner,
         &detached,
         &codex,
@@ -8033,7 +8080,7 @@ async fn a_scheduled_run_is_refused_when_the_owner_holds_no_git_authorization() 
     // Nothing is held for this person on that host — which is exactly the
     // state a disconnected provider leaves behind.
     assert!(
-        crate::api::credential_for_repo(&state, &repo, &owner, "test")
+        crate::api::credential_for_repo(&state, &org_of(&state).await, &repo, &owner, "test")
             .await
             .is_none(),
         "the vault holds nothing, which is the state under test"
@@ -8096,7 +8143,7 @@ async fn a_scheduled_run_will_not_reach_a_remote_over_the_machines_own_identity(
     state
         .vault
         .put(
-            crate::vault::Key::of(crate::vault::GIT, "github", &owner),
+            crate::vault::Key::of(&org_of(&state).await, crate::vault::GIT, "github", &owner),
             "gho_still_valid",
             "test",
         )
@@ -8115,7 +8162,7 @@ async fn a_scheduled_run_will_not_reach_a_remote_over_the_machines_own_identity(
         .await
         .unwrap();
     assert!(
-        crate::api::credential_for_repo(&state, &repo, &owner, "test")
+        crate::api::credential_for_repo(&state, &org_of(&state).await, &repo, &owner, "test")
             .await
             .is_some(),
         "a token is held — the point is that ssh would not present it"
@@ -8513,6 +8560,7 @@ async fn a_scheduled_launch_inherits_nothing_a_person_picked_later() {
     // it and somebody is present.
     let mine = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -8911,6 +8959,7 @@ async fn started_as_a_scoped_profile(sent: Option<Vec<&str>>) -> Vec<String> {
 
     super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(req).unwrap(),
@@ -9017,6 +9066,7 @@ async fn a_launch_approved_against_named_versions_will_not_start_with_fewer() {
 
     let refused = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -9171,6 +9221,7 @@ async fn a_run_awaiting_teardown(
 
     let session = super::sessions::create_session_as(
         state.clone(),
+        org_of(state).await,
         owner.to_string(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -9461,6 +9512,7 @@ async fn a_working_second_agent_keeps_the_workspace() {
         .expect("the run has a workspace");
     let sibling = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -10704,6 +10756,7 @@ async fn a_handed_back_run_is_finished_at_once_and_gets_its_words_later() {
 
     let session = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -10827,6 +10880,7 @@ async fn a_run_waiting_on_a_question_says_so_while_it_waits() {
 
     let session = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -10909,6 +10963,7 @@ async fn a_run_keeps_its_line_and_loses_its_workspace_when_reclaim_purges_it() {
 
     let session = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -13240,6 +13295,7 @@ async fn only_a_name_somebody_typed_is_closed_to_the_agent() {
 
     let chosen = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -13261,6 +13317,7 @@ async fn only_a_name_somebody_typed_is_closed_to_the_agent() {
     // chose it, because nobody did.
     let derived = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -13299,6 +13356,7 @@ async fn a_child_is_not_told_to_name_the_workspace() {
 
     let mine = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -13317,6 +13375,7 @@ async fn a_child_is_not_told_to_name_the_workspace() {
 
     let child = super::sessions::create_session_as(
         state.clone(),
+        org_of(&state).await,
         owner.clone(),
         "admin".into(),
         serde_json::from_value(serde_json::json!({
@@ -13428,7 +13487,7 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
         subject: "ana".into(),
         via: crate::auth::Via::Session,
         user: Some(ana.clone()),
-        org: None,
+        org: Some(state.accounts.org().await.unwrap()),
     };
     let change = |email: &str| {
         super::auth::change_email(

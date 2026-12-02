@@ -136,6 +136,33 @@ pub struct AppState {
     pub updates: updates::Updates,
 }
 
+impl AppState {
+    /// The vault as one organisation, for the long-lived things that hold it
+    /// past the end of a request: a supervised host, an ssh connection being
+    /// made. See [`vault::OrgVault`].
+    pub fn vault_in(&self, org: &org::Org) -> vault::OrgVault {
+        vault::OrgVault::new(self.vault.clone(), org.clone())
+    }
+
+    /// The organisation for work with no request behind it.
+    ///
+    /// Background work — an upgrade run, a scheduled launch, a host coming
+    /// back — has no principal to read an organisation off, so it asks the
+    /// same [`org::Home`] every component owning an org-bearing table asks.
+    /// **Not a second resolution path**: it is `Db`'s own `Home`, so a
+    /// background write sealed against this organisation and a scoped read
+    /// filtered on one cannot disagree, and [`db::Db::as_org`] moves both.
+    ///
+    /// It is the right answer for exactly as long as an installation holds
+    /// one organisation. When that stops being true, every caller of this is
+    /// a site that has to learn whose work it is doing — which is why it is
+    /// one named method rather than a lookup scattered through the background
+    /// paths.
+    pub async fn installation_org(&self) -> anyhow::Result<org::Org> {
+        Ok(self.db.scoped().await?.org().clone())
+    }
+}
+
 pub struct Config {
     pub home: PathBuf,
     /// Where the control plane's database lives.
@@ -194,15 +221,28 @@ pub async fn run(config: Config) -> Result<()> {
 
     let vault = Arc::new(Vault::new(db.pool().clone(), root));
 
+    // Which organisation start-up acts in. Through `Db`'s own
+    // [`org::Home`] — the one resolution path in this crate — rather than
+    // reading the `installation` row a second way, so start-up and every
+    // scoped query below agree about which organisation this process is. The
+    // row exists by now: `ensure_admin` above has just guaranteed it.
+    //
+    // It is the installation's own until a request can act in another, at
+    // which point everything that reads an organisation off a principal is
+    // already right and this stays the answer for the things that have no
+    // principal.
+    let org = db.scoped().await?.org().clone();
+    let org_vault = vault::OrgVault::new(vault.clone(), org.clone());
+
     // Before a single host is supervised. What a fleet opens the vault for is
     // the credential a describing run authenticates with, and that run is
     // started the moment the first session hands back.
-    let fleet = fleet.holding(vault.clone());
+    let fleet = fleet.holding(vault.clone(), org.clone());
 
     // Made now rather than when the first server is added, so that start-up can
     // print it: the next thing anyone does after installing is add a machine,
     // and the key has to exist before it can be put on one.
-    let ssh_identity = sshkey::ensure(&vault).await?;
+    let ssh_identity = sshkey::ensure(&vault, &org).await?;
     let key_source: Arc<str> = match source {
         vault::root::Source::Environment => "the FIRETOWER_ROOT_KEY variable".into(),
         vault::root::Source::File(_) | vault::root::Source::NewFile(_) => {
@@ -220,7 +260,7 @@ pub async fn run(config: Config) -> Result<()> {
     // machines added since the last restart would silently lose the rest — and
     // restarting is meant to cost nothing.
     for host in db.hosts().await? {
-        let transport = match Fleet::transport_for(&host, &config.home, Some(&vault)) {
+        let transport = match Fleet::transport_for(&host, &config.home, Some(&org_vault)) {
             Ok(t) => t,
             Err(e) => {
                 tracing::error!(host = %host.name, "no transport: {e:#}");

@@ -613,12 +613,25 @@ impl Accounts {
         .await
         .context("removing the machines that were theirs")?;
 
+        // **Scoped, and the `path` half is why.** `owner = $1` is a user id
+        // and unique everywhere, so that half could never have reached
+        // another organisation. `path <@ 'u.<slug>'` could: a slug is unique
+        // within an organisation (`principals_by_slug` is `(org_id, slug)`),
+        // so removing `kevin` from one organisation would have deleted the
+        // secrets another organisation's `kevin` had filed in their own root.
+        //
+        // The organisation comes from the row being deleted rather than from
+        // a caller — deleting this person's credentials means the ones in
+        // this person's organisation, and there is no second reading of it.
         sqlx::query(
             "DELETE FROM secrets
-              WHERE owner = $1
-                 OR path <@ ('u.' || (SELECT slug FROM principals WHERE id = $1))::ltree",
+              WHERE org_id = $2
+                AND (owner = $1
+                     OR path <@ ('u.' || (SELECT slug FROM principals \
+                                           WHERE id = $1 AND org_id = $2))::ltree)",
         )
         .bind(id.as_str())
+        .bind(user.org_id.as_str())
         .execute(&mut **tx)
         .await
         .context("removing their credentials")?;
@@ -1232,7 +1245,12 @@ mod tests {
             crate::vault::Vault::new(db.pool().clone(), crate::vault::crypto::RootKey::generate());
         vault
             .put(
-                crate::vault::Key::of(crate::vault::GIT, "github", ana.as_str()),
+                crate::vault::Key::of(
+                    &crate::org::Org::resolved(org.as_str()),
+                    crate::vault::GIT,
+                    "github",
+                    ana.as_str(),
+                ),
                 "a-token",
                 "test setup",
             )
@@ -1252,6 +1270,7 @@ mod tests {
         // rotate is worse than no credential.
         assert!(!vault
             .holds(crate::vault::Key::of(
+                &crate::org::Org::resolved(org.as_str()),
                 crate::vault::GIT,
                 "github",
                 ana.as_str()
