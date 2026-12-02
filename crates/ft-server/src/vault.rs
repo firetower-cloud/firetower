@@ -208,6 +208,22 @@ const WHERE_A_NEW_SECRET_LANDS: &str = "CASE \
 /// otherwise both believe they are the start of the chain.
 const APPEND_LOCK: i64 = 0x_f13e_7043;
 
+/// What [`Vault::derive`] actually asks the root key for.
+///
+/// **Length-prefixed, for the reason `preview::Names::sign` is.** Joining two
+/// strings with a separator means trusting that neither can contain it, and
+/// the whole value of this is that no two organisations can be made to derive
+/// the same key. The count of bytes says where the purpose ends, so the pair
+/// is recoverable from the string and two different pairs cannot write the
+/// same one — whatever an organisation id turns out to look like.
+///
+/// It is also why the organisation is in here rather than appended by each
+/// caller: one place decides, so a second derived key cannot arrive next year
+/// with a different joining rule and collide with this one.
+fn derived_purpose(org: &Org, purpose: &str) -> String {
+    format!("{}:{purpose}:{org}", purpose.len())
+}
+
 pub struct Vault {
     pool: crate::db::Pool,
     root: RootKey,
@@ -259,14 +275,22 @@ impl Vault {
         Self { pool, root }
     }
 
-    /// A key for something outside the vault, derived from the root.
+    /// A key for something outside the vault, derived from the root — for one
+    /// organisation.
     ///
     /// The root never leaves this type. What comes back is scoped to a purpose
     /// and cannot open anything sealed here — which is what lets a preview
     /// hostname be signed by the same installation without handing the signer
     /// the ability to read a credential.
-    pub fn derive(&self, purpose: &str) -> [u8; 32] {
-        self.root.derive(purpose)
+    ///
+    /// **It takes an `Org` for the reason [`Key`] does.** A derived key signs
+    /// something a tenant then holds — a preview hostname *is* the credential
+    /// that reaches a workspace — so one key for the whole process means one
+    /// leak exposes every customer rather than one. A parameter that could be
+    /// left off would be left off, and a forgotten one here looks exactly like
+    /// a key that never needed one. The compiler is the control.
+    pub fn derive(&self, org: &Org, purpose: &str) -> [u8; 32] {
+        self.root.derive(&derived_purpose(org, purpose))
     }
 
     /// Store a value, replacing whatever was there.
@@ -880,6 +904,48 @@ mod tests {
     /// A second one, for the tests about two of them.
     fn other_org() -> Org {
         crate::org::Org::resolved("org_globex")
+    }
+
+    /// A key derived from the root is one organisation's, not the process's.
+    ///
+    /// The negative is the one that matters: before B6 these two were the
+    /// same thirty-two bytes, so the preview hostname signed for one tenant
+    /// verified for every other.
+    #[tokio::test]
+    async fn a_derived_key_is_one_organisations() {
+        let vault = vault().await;
+
+        assert_ne!(
+            vault.derive(&org(), "preview-hostname-v1"),
+            vault.derive(&other_org(), "preview-hostname-v1"),
+            "two organisations must not share a derived signer"
+        );
+        // Still a key per purpose as well, so a second thing derived here
+        // cannot be signed with the first's key by accident.
+        assert_ne!(
+            vault.derive(&org(), "preview-hostname-v1"),
+            vault.derive(&org(), "something-else-v1"),
+        );
+        // And the same organisation and purpose still answer the same, or a
+        // restart would invalidate everything signed before it.
+        assert_eq!(
+            vault.derive(&org(), "preview-hostname-v1"),
+            vault.derive(&org(), "preview-hostname-v1"),
+        );
+    }
+
+    /// What the length prefix in [`derived_purpose`] buys.
+    ///
+    /// Without it both of these are `a:b:c`, and an organisation named `b:c`
+    /// derives the key belonging to purpose `a:b` in organisation `c`. Org
+    /// ids are `o_` and a ULID today, so neither pair is reachable now — the
+    /// point is that nothing *here* depends on that staying true.
+    #[test]
+    fn a_purpose_and_an_organisation_cannot_be_read_as_each_other() {
+        assert_ne!(
+            derived_purpose(&Org::resolved("b:c"), "a"),
+            derived_purpose(&Org::resolved("c"), "a:b"),
+        );
     }
 
     /// Two people, one name, two secrets.

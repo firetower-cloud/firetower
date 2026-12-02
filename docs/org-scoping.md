@@ -185,6 +185,32 @@ sequential test in the crate — which is why
 asserts the exact run `1..=8`. A test that creates sessions one after another
 proves nothing here.
 
+## A key that is a tenant's, not the deployment's
+
+**Not every tenant boundary is a `WHERE` clause.** A preview is reached at
+`<session>-<port>-<signature>.<domain>`, and the hostname *is* the
+credential — an eighty-bit HMAC is the whole of what gets somebody to a port
+on a workspace. That signature came from a key derived once per process from
+one purpose string, so one key signed every organisation's preview hostnames,
+artifact hostnames and poster paths. No query was wrong. There was no query.
+
+`vault::Vault::derive` now takes an `Org`, for the reason `vault::Key` does:
+the compiler finds every call site, and a parameter that *could* be left off
+would be. The organisation is mixed into what the root key is asked for —
+length-prefixed, so no two purpose-and-organisation pairs can write the same
+string — rather than into the name, so nothing a caller does afterwards can
+make two organisations agree. Ticket B6.
+
+**It invalidated every hostname in flight, deliberately.** Changing the
+derivation is the only revocation this design has. A grace period would have
+meant keeping the un-scoped key alive, which is the thing being removed; an
+open preview tab gets one failure and opening it again from the session
+gives a working address.
+
+The general form is worth carrying: **anything derived from the root key is a
+tenant's.** Ask of the next one what this asked — whose is it, and what does
+one leak reach?
+
 ## The clock, which is also the deployment's
 
 Three queries in `db.rs` touch `sessions` and do not filter: `schedules_due`,

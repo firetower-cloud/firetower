@@ -427,7 +427,10 @@ async fn frames_fixture() -> (
         db.pool().clone(),
         crate::vault::crypto::RootKey::generate(),
     ));
-    let names = crate::preview::Names::from_vault(&vault);
+    // The installation's own organisation, through `Db`'s `org::Home` — the
+    // one resolution path — because the signing key is derived for one.
+    let org = db.scoped().await.unwrap().org().clone();
+    let names = crate::preview::Names::from_vault(&vault, &org);
     let connections = crate::providers::Connections::opened(db.pool().clone())
         .await
         .unwrap();
@@ -550,7 +553,10 @@ async fn watched_fixture() -> (
         db.pool().clone(),
         crate::vault::crypto::RootKey::generate(),
     ));
-    let names = crate::preview::Names::from_vault(&vault);
+    // The installation's own organisation, through `Db`'s `org::Home` — the
+    // one resolution path — because the signing key is derived for one.
+    let org = db.scoped().await.unwrap().org().clone();
+    let names = crate::preview::Names::from_vault(&vault, &org);
     let connections = crate::providers::Connections::opened(db.pool().clone())
         .await
         .unwrap();
