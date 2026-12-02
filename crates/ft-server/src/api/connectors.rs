@@ -16,7 +16,7 @@ use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::access::{acting_in, whoever};
+use super::access::whoever;
 use super::{ApiError, ApiResult, AppState, ErrorCode};
 use crate::auth::Principal;
 use crate::connectors::{self, Discovered};
@@ -93,7 +93,6 @@ pub(super) async fn connector_state(
     Path(id): Path<String>,
 ) -> ApiResult<Json<ConnectorState>> {
     let me = whoever(&principal)?;
-    let org = acting_in(&principal)?;
     let row = one(&state, &id).await?;
 
     let (connected, blocked) = match row.auth.as_str() {
@@ -110,15 +109,11 @@ pub(super) async fn connector_state(
             // already holds — so an unconnected one is not a button that
             // would fail, it is a sentence naming the screen that fixes it.
             let held = match &host {
-                Some(conn) => super::git_token(
-                    &state,
-                    org,
-                    conn,
-                    me.id.as_str(),
-                    "reading a connector's state",
-                )
-                .await
-                .is_some(),
+                Some(conn) => {
+                    super::git_token(&state, conn, me.id.as_str(), "reading a connector's state")
+                        .await
+                        .is_some()
+                }
                 None => false,
             };
             let where_to = format!(
@@ -134,7 +129,6 @@ pub(super) async fn connector_state(
             state
                 .vault
                 .holds(Key::of(
-                    org,
                     crate::vault::CONNECTOR,
                     &connectors::credential_key(state.skills.pool(), &id).await,
                     me.id.as_str(),
@@ -279,21 +273,6 @@ async fn finish(state: &AppState, back: Returned) -> Result<String, String> {
     let owner: String = row.get("owner");
     let verifier: String = row.get("verifier");
 
-    // **The one vault call site on this path with no principal to ask.** This
-    // is a redirect from somebody else's authorization server, so it is
-    // unauthenticated by construction and there is no request context here at
-    // all. The installation's organisation is the B1 answer, and it is right
-    // for exactly as long as an installation holds one.
-    //
-    // What it would take to do better: `connector_pending` already records
-    // who started the authorization, in a row written by a request that *did*
-    // have a principal. Adding `org_id` beside `owner` there, and reading it
-    // back here, resolves this properly and is one column and two lines. It
-    // is not this ticket's migration to write.
-    let org = state.installation_org().await.map_err(|e| {
-        format!("this Firetower could not say which organisation to connect this to: {e:#}")
-    })?;
-
     let connector = one(state, &skill_id).await.map_err(|e| e.message.clone())?;
     let (found, client_id) = client_for(state, &skill_id, &connector.url)
         .await
@@ -308,7 +287,7 @@ async fn finish(state: &AppState, back: Returned) -> Result<String, String> {
     let secret = state
         .vault
         .get(
-            crate::vault::Key::of(&org, crate::vault::CONNECTOR_CLIENT, &shared, ""),
+            crate::vault::Key::of(crate::vault::CONNECTOR_CLIENT, &shared, ""),
             "authorizing a connector",
         )
         .await
@@ -330,7 +309,6 @@ async fn finish(state: &AppState, back: Returned) -> Result<String, String> {
         .vault
         .put(
             Key::of(
-                &org,
                 crate::vault::CONNECTOR,
                 &connectors::credential_key(state.skills.pool(), &skill_id).await,
                 &owner,
@@ -362,7 +340,6 @@ pub(super) async fn disconnect(
         .vault
         .forget(
             Key::of(
-                acting_in(&principal)?,
                 crate::vault::CONNECTOR,
                 &connectors::credential_key(state.skills.pool(), &id).await,
                 me.id.as_str(),
@@ -1011,12 +988,7 @@ pub(super) async fn set_client(
         state
             .vault
             .put(
-                crate::vault::Key::of(
-                    acting_in(&principal)?,
-                    crate::vault::CONNECTOR_CLIENT,
-                    &key_for,
-                    "",
-                ),
+                crate::vault::Key::of(crate::vault::CONNECTOR_CLIENT, &key_for, ""),
                 secret,
                 "an OAuth application for a connector",
             )

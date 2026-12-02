@@ -378,9 +378,6 @@ pub(crate) async fn start(
 
             let launched = create_session_as(
                 state.clone(),
-                // A scheduled run has no principal: the installation's
-                // organisation. See `AppState::installation_org`.
-                state.installation_org().await?,
                 schedule.owner_id.clone(),
                 whose(state, &schedule.owner_id).await,
                 spec,
@@ -605,17 +602,8 @@ async fn gate(
             // actually carries it: git asks our helper, and the identity on
             // the wire is the one this gate chose.
             crate::providers::Transport::Web => {
-                // A scheduled launch has no request behind it, so the
-                // organisation is the installation's.
-                let org = state.installation_org().await.map_err(|e| Stopped {
-                    state: "failed",
-                    detail: format!("Firetower could not tell which organisation this schedule belongs to: {e:#}"),
-                    code: ErrorCode::Internal,
-                    and_stop: None,
-                })?;
                 if crate::api::credential_for_repo(
                     state,
-                    &org,
                     &theirs,
                     &schedule.owner_id,
                     &format!("checking authorization for {}", theirs.slug),

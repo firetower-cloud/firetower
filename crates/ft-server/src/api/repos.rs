@@ -4,7 +4,6 @@
 //! only that machine knows what it can see, and an answer from anywhere else
 //! would be a guess about someone else's network.
 
-use super::access::acting_in;
 use super::{credential_for, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::vault::Key;
@@ -73,7 +72,7 @@ pub(super) async fn list_repos(
     // Names only, and from one read of the vault rather than one per
     // repository. Nothing is decrypted: a screen that says how many variables a
     // session will bring has no business opening any of them.
-    let held = state.vault.names_in(acting_in(&principal)?).await?;
+    let held = state.vault.names().await?;
 
     for repo in &mut repos {
         let scope = env_scope(&repo.id);
@@ -183,7 +182,7 @@ pub(super) async fn list_repo_env(
     Ok(Json(
         state
             .vault
-            .names_in(acting_in(&principal)?)
+            .names()
             .await?
             .into_iter()
             .filter(|held| held.scope == scope)
@@ -287,7 +286,7 @@ pub(super) async fn put_repo_env(
                 // The repository's own variables, shared by everybody who
                 // works on it. A personal override would be a second scope
                 // read over this one, not a different value here.
-                Key::shared(acting_in(&principal)?, &scope, &variable.name),
+                Key::shared(&scope, &variable.name),
                 &variable.value,
                 &format!("set for {} on the repository screen", repo.slug),
             )
@@ -319,7 +318,7 @@ pub(super) async fn remove_repo_env(
     state
         .vault
         .forget(
-            Key::shared(acting_in(&principal)?, &env_scope(&id), &name),
+            Key::shared(&env_scope(&id), &name),
             &format!("removed from {} on the repository screen", repo.slug),
         )
         .await?;
@@ -479,8 +478,8 @@ fn slug_from_remote(remote: &str, nested: bool) -> String {
 /// Answered from the host when there is one. A remote on nothing we know keeps
 /// the two-segment reading, which is right for GitHub, right for Gitea, and the
 /// only safe guess for a git server nobody has told us about.
-async fn nested_groups(state: &AppState, org: &crate::org::Org, remote: &str, owner: &str) -> bool {
-    super::connection_for_remote_pub(state, org, remote, owner)
+async fn nested_groups(state: &AppState, remote: &str, owner: &str) -> bool {
+    super::connection_for_remote_pub(state, remote, owner)
         .await
         .is_some_and(|c| c.kind.nested_groups)
 }
@@ -627,11 +626,10 @@ pub(super) async fn probe_repo(
 
     // Which git host this is on, if any — needed twice below, for how to read
     // the path and for whose name to put in a refusal.
-    let org = acting_in(&principal)?;
-    let on = super::connection_for_remote_pub(&state, org, remote, asking)
+    let on = super::connection_for_remote_pub(&state, remote, asking)
         .await
         .map(|c| c.label.clone());
-    let nested = nested_groups(&state, org, remote, asking).await;
+    let nested = nested_groups(&state, remote, asking).await;
 
     let host = match a_host_to_ask(&state, asking).await {
         Some(host) => host,
@@ -642,7 +640,7 @@ pub(super) async fn probe_repo(
         .probe(
             &host.id,
             remote,
-            credential_for(&state, org, remote, asking, &format!("checking {remote}")).await,
+            credential_for(&state, remote, asking, &format!("checking {remote}")).await,
         )
         .await
         .map_err(|e| ApiError::new(ErrorCode::HostUnreachable, format!("{e:#}")))?
@@ -684,8 +682,7 @@ pub(super) async fn create_repo(
     // actually matters.
     let mut trunk = None;
 
-    let org = acting_in(&principal)?;
-    let on = super::connection_for_remote_pub(&state, org, remote, asking).await;
+    let on = super::connection_for_remote_pub(&state, remote, asking).await;
 
     // A filesystem path belongs to the execution host selected at launch.
     // The control plane may be in a container or on another machine entirely.
@@ -699,7 +696,7 @@ pub(super) async fn create_repo(
             .probe(
                 &host.id,
                 remote,
-                credential_for(&state, org, remote, asking, &format!("connecting {remote}")).await,
+                credential_for(&state, remote, asking, &format!("connecting {remote}")).await,
             )
             .await
         {
@@ -805,8 +802,7 @@ pub(super) async fn repo_branches(
         .await?
         .ok_or_else(|| ApiError::not_found("repository"))?;
 
-    let org = acting_in(&principal)?;
-    let on = super::connection_for_repo(&state, org, &repo, asking).await;
+    let on = super::connection_for_repo(&state, &repo, asking).await;
 
     let host = match a_host_to_ask(&state, asking).await {
         Some(host) => host,
@@ -819,7 +815,6 @@ pub(super) async fn repo_branches(
             &repo.remote,
             super::credential_for_repo(
                 &state,
-                org,
                 &repo,
                 asking,
                 &format!("listing branches of {}", repo.slug),

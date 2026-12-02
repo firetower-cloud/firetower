@@ -24,7 +24,6 @@
 //! `desktop/src/ui/voice/useVoice.ts`, because that is the only place left that
 //! can. A session is bounded above by OpenAI's own ceiling regardless.
 
-use super::access::acting_in;
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::vault::Key;
@@ -127,10 +126,7 @@ pub(super) async fn voice_state(
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<VoiceState>> {
     Ok(Json(VoiceState {
-        configured: state
-            .vault
-            .holds(Key::shared(acting_in(&principal)?, SCOPE, NAME))
-            .await?,
+        configured: state.vault.holds(Key::shared(SCOPE, NAME)).await?,
         may_configure: admin_only(&principal),
     }))
 }
@@ -162,11 +158,7 @@ pub(super) async fn set_voice_key(
 
     state
         .vault
-        .put(
-            Key::shared(acting_in(&principal)?, SCOPE, NAME),
-            key,
-            "set on the composer",
-        )
+        .put(Key::shared(SCOPE, NAME), key, "set on the composer")
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -228,18 +220,11 @@ const VOCABULARY: &str =
         (status = 409, body = ApiError, description = "No key held, or OpenAI refused it"),
     ),
 )]
-pub(super) async fn voice_ticket(
-    State(state): State<AppState>,
-    // Added for the organisation. The key is the organisation's own, and this
-    // route already sat behind the authenticated router — so the principal
-    // was there to be asked for, and asking is what makes the two
-    // organisations on one deployment mint from their own keys.
-    Extension(principal): Extension<Principal>,
-) -> ApiResult<Json<VoiceTicket>> {
+pub(super) async fn voice_ticket(State(state): State<AppState>) -> ApiResult<Json<VoiceTicket>> {
     let key = state
         .vault
         .get(
-            Key::shared(acting_in(&principal)?, SCOPE, NAME),
+            Key::shared(SCOPE, NAME),
             // One line in the access log per dictation, saying what for.
             "a live dictation session",
         )

@@ -378,7 +378,7 @@ mod database_tests {
             subject: "admin".into(),
             via: crate::auth::Via::Session,
             user: Some(user),
-            org: Some(accounts.org().await.unwrap()),
+            org: None,
         };
         let host = db.ensure_test_host("localhost", &who).await.unwrap();
         let id = SessionId::new();

@@ -748,7 +748,6 @@ async fn delete_workspace(
 
     crate::api::sessions::destroy_as(
         state.clone(),
-        &state.installation_org().await.map_err(|e| e.to_string())?,
         &me,
         session.id.clone(),
         crate::api::sessions::Removal::the_workspace(),

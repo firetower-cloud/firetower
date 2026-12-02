@@ -4,7 +4,7 @@
 //! route, and that one writes to the access log before it answers — which is
 //! the only thing standing between a stored token and a quiet copy of it.
 
-use super::access::{acting_in, whoever};
+use super::access::whoever;
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::access::Level;
 use crate::accounts::User;
@@ -91,30 +91,21 @@ pub(super) async fn list_secrets(
     // revealing — and the install's own is nobody's to read, so it is here only
     // for an administrator.
     let me = whoever(&principal)?;
-    let org = acting_in(&principal)?;
     let mine = me.id.as_str();
-    // Not scoped, and deliberately: the digest chain is one chain across the
-    // whole installation, so there is no per-organisation subset of it that
-    // verifies. See `Vault::verify`.
     let (intact, broken_at) = match state.vault.verify().await? {
         vault::Verification::Intact { .. } => (true, None),
         vault::Verification::Broken { at } => (false, Some(at)),
     };
 
-    let mut held = state.vault.names_for(org, mine, Level::Viewer).await?;
+    let mut held = state.vault.names_for(mine, Level::Viewer).await?;
     if me.role == "admin" {
-        // The organisation's own: the SSH identity every worker is reached
-        // with, the OAuth client this install registered. An administrator's,
-        // because one of them opens every machine in the fleet.
-        //
-        // `names_in` rather than `names`. This used to read every row in the
-        // store and keep the ones with no owner, which with one organisation
-        // was the same list — and with two would have put the other
-        // organisation's unowned credentials on this screen.
+        // The deployment's own: the SSH identity every worker is reached with,
+        // the OAuth client this install registered. An administrator's, because
+        // one of them opens every machine in the fleet.
         held.extend(
             state
                 .vault
-                .names_in(org)
+                .names()
                 .await?
                 .into_iter()
                 .filter(|h| h.owner.is_empty()),
@@ -137,7 +128,7 @@ pub(super) async fn list_secrets(
             .collect(),
         access: state
             .vault
-            .access(org, 100)
+            .access(100)
             .await?
             .into_iter()
             .filter(|a| a.owner == mine || (a.owner.is_empty() && me.role == "admin"))
@@ -185,20 +176,14 @@ pub struct RevealedSecret {
 /// **Never anybody else's.** A member asking for `git/github` gets their own or
 /// nothing, which is what stops this route being a way to read a colleague's
 /// token by guessing its name.
-async fn whose(
-    vault: &Vault,
-    org: &crate::org::Org,
-    scope: &str,
-    name: &str,
-    me: &User,
-) -> Result<String, ApiError> {
+async fn whose(vault: &Vault, scope: &str, name: &str, me: &User) -> Result<String, ApiError> {
     if let Some(owner) = vault
-        .owner_for(org, scope, name, me.id.as_str(), Level::Writer)
+        .owner_for(scope, name, me.id.as_str(), Level::Writer)
         .await?
     {
         return Ok(owner);
     }
-    if me.role == "admin" && vault.holds(Key::shared(org, scope, name)).await? {
+    if me.role == "admin" && vault.holds(Key::shared(scope, name)).await? {
         return Ok(String::new());
     }
     Err(ApiError::not_found("secret"))
@@ -217,18 +202,17 @@ async fn whose(
 /// this is a replacement or something new.
 async fn which_to_store(
     vault: &Vault,
-    org: &crate::org::Org,
     scope: &str,
     name: &str,
     me: &User,
 ) -> Result<(String, bool), ApiError> {
     if let Some(owner) = vault
-        .owner_for(org, scope, name, me.id.as_str(), Level::Writer)
+        .owner_for(scope, name, me.id.as_str(), Level::Writer)
         .await?
     {
         return Ok((owner, true));
     }
-    if me.role == "admin" && vault.holds(Key::shared(org, scope, name)).await? {
+    if me.role == "admin" && vault.holds(Key::shared(scope, name)).await? {
         return Ok((String::new(), true));
     }
     Ok((me.id.as_str().to_string(), false))
@@ -276,13 +260,12 @@ pub(super) async fn reveal_secret(
     Path((scope, name)): Path<(String, String)>,
 ) -> ApiResult<Json<RevealedSecret>> {
     let me = whoever(&principal)?;
-    let org = acting_in(&principal)?;
-    let owner = whose(&state.vault, org, &scope, &name, me).await?;
+    let owner = whose(&state.vault, &scope, &name, me).await?;
 
     let value = state
         .vault
         .reveal(
-            Key::of(org, &scope, &name, &owner),
+            Key::of(&scope, &name, &owner),
             "shown on the Secrets screen",
         )
         .await?
@@ -322,7 +305,6 @@ pub(super) async fn replace_secret(
     Json(req): Json<ReplaceSecret>,
 ) -> ApiResult<StatusCode> {
     let me = whoever(&principal)?;
-    let org = acting_in(&principal)?;
     let value = req.value.trim();
     if value.is_empty() {
         return Err(ApiError::new(
@@ -331,7 +313,7 @@ pub(super) async fn replace_secret(
         ));
     }
 
-    let (owner, held) = which_to_store(&state.vault, org, &scope, &name, me).await?;
+    let (owner, held) = which_to_store(&state.vault, &scope, &name, me).await?;
     if !held {
         nameable("scope", &scope)?;
         nameable("name", &name)?;
@@ -346,7 +328,7 @@ pub(super) async fn replace_secret(
     };
     state
         .vault
-        .put(Key::of(org, &scope, &name, &owner), value, reason)
+        .put(Key::of(&scope, &name, &owner), value, reason)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -369,12 +351,11 @@ pub(super) async fn remove_secret(
     Path((scope, name)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
     let me = whoever(&principal)?;
-    let org = acting_in(&principal)?;
-    let owner = whose(&state.vault, org, &scope, &name, me).await?;
+    let owner = whose(&state.vault, &scope, &name, me).await?;
     state
         .vault
         .forget(
-            Key::of(org, &scope, &name, &owner),
+            Key::of(&scope, &name, &owner),
             "removed on the Secrets screen",
         )
         .await?;
@@ -395,18 +376,16 @@ mod tests {
     /// and a name mean now goes through `users.slug` and the grant view — the
     /// thing being tested is which row is chosen, and that question does not
     /// exist without somebody to ask it for.
-    ///
-    /// The organisation comes back too, and it is the installation's real
-    /// one rather than a made-up string: these tests write rows whose
-    /// `created_by` and `path` are resolved against real `principals`, so the
-    /// organisation has to be the one those rows are in.
-    async fn set_up() -> (Vault, Accounts, User, crate::org::Org) {
+    async fn set_up() -> (Vault, Accounts, User) {
         let (db, _) = Db::open_for_test_owned().await.unwrap();
         let accounts = Accounts::new(db.pool().clone());
-        let org = accounts.org().await.unwrap();
-        let admin = accounts.user_by_name(&org, "admin").await.unwrap().unwrap();
+        let admin = accounts
+            .user_by_name(&accounts.org().await.unwrap(), "admin")
+            .await
+            .unwrap()
+            .unwrap();
         let vault = Vault::new(db.pool().clone(), RootKey::generate());
-        (vault, accounts, admin, org)
+        (vault, accounts, admin)
     }
 
     /// The bug this file was opened for: adding refused every name.
@@ -416,9 +395,9 @@ mod tests {
     /// work for the one thing it was there to do.
     #[tokio::test]
     async fn a_name_nothing_holds_is_created_as_your_own() {
-        let (vault, _accounts, me, org) = set_up().await;
+        let (vault, _accounts, me) = set_up().await;
 
-        let (owner, held) = which_to_store(&vault, &org, "global", "STRIPE", &me)
+        let (owner, held) = which_to_store(&vault, "global", "STRIPE", &me)
             .await
             .unwrap();
 
@@ -432,17 +411,13 @@ mod tests {
     /// original where it is, read by nobody and rotated by nobody.
     #[tokio::test]
     async fn an_existing_shared_row_is_replaced_where_it_is() {
-        let (vault, _accounts, admin, org) = set_up().await;
+        let (vault, _accounts, admin) = set_up().await;
         vault
-            .put(
-                Key::shared(&org, "repo:r_1", "DATABASE_URL"),
-                "before",
-                "setup",
-            )
+            .put(Key::shared("repo:r_1", "DATABASE_URL"), "before", "setup")
             .await
             .unwrap();
 
-        let (owner, held) = which_to_store(&vault, &org, "repo:r_1", "DATABASE_URL", &admin)
+        let (owner, held) = which_to_store(&vault, "repo:r_1", "DATABASE_URL", &admin)
             .await
             .unwrap();
 
@@ -453,23 +428,17 @@ mod tests {
     /// Theirs wins over the install's, the same order `whose` reads in.
     #[tokio::test]
     async fn your_own_row_is_the_one_you_write_to() {
-        let (vault, _accounts, me, org) = set_up().await;
+        let (vault, _accounts, me) = set_up().await;
         vault
-            .put(Key::shared(&org, GIT, "github"), "the install's", "setup")
+            .put(Key::shared(GIT, "github"), "the install's", "setup")
             .await
             .unwrap();
         vault
-            .put(
-                Key::of(&org, GIT, "github", me.id.as_str()),
-                "hers",
-                "setup",
-            )
+            .put(Key::of(GIT, "github", me.id.as_str()), "hers", "setup")
             .await
             .unwrap();
 
-        let (owner, held) = which_to_store(&vault, &org, GIT, "github", &me)
-            .await
-            .unwrap();
+        let (owner, held) = which_to_store(&vault, GIT, "github", &me).await.unwrap();
 
         assert!(held);
         assert_eq!(owner, me.id.as_str());
@@ -483,32 +452,35 @@ mod tests {
     /// what stops this route being a way to read one by guessing its name.
     #[tokio::test]
     async fn the_installs_own_row_is_not_a_members_to_find() {
-        let (vault, accounts, _admin, org) = set_up().await;
-        let org_id = ft_core::OrgId::from_stored(org.as_str().to_string());
+        let (vault, accounts, _admin) = set_up().await;
+        let org = ft_core::OrgId::from_stored(
+            accounts
+                .user_by_name(&accounts.org().await.unwrap(), "admin")
+                .await
+                .unwrap()
+                .unwrap()
+                .org_id
+                .as_str()
+                .to_string(),
+        );
         let member = accounts
-            .create_user(&org_id, "ana", "ana@example.test", "member")
+            .create_user(&org, "ana", "ana@example.test", "member")
             .await
             .unwrap()
             .0;
 
         vault
-            .put(
-                Key::shared(&org, "global", "STRIPE"),
-                "the install's",
-                "setup",
-            )
+            .put(Key::shared("global", "STRIPE"), "the install's", "setup")
             .await
             .unwrap();
 
         assert!(
-            whose(&vault, &org, "global", "STRIPE", &member)
-                .await
-                .is_err(),
+            whose(&vault, "global", "STRIPE", &member).await.is_err(),
             "a member cannot reach the deployment's own credential"
         );
 
         // And a write under that name becomes theirs rather than landing on it.
-        let (owner, held) = which_to_store(&vault, &org, "global", "STRIPE", &member)
+        let (owner, held) = which_to_store(&vault, "global", "STRIPE", &member)
             .await
             .unwrap();
         assert!(!held);

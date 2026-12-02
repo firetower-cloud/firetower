@@ -25,19 +25,9 @@ use ssh_key::{Algorithm, LineEnding, PrivateKey};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
-use crate::org::Org;
 use crate::vault::{Key, Vault};
 
-/// Where the pair lives in the vault. One row per organisation.
-///
-/// **Why every function here takes an `Org`.** Nothing in this module runs on
-/// a request: a key is made at start-up, read when a host is dialled, and
-/// rotated from a screen that has a principal but hands the work down here.
-/// So there is no principal to read the organisation off, and the vault now
-/// needs one — which means it is a parameter, threaded from whoever did have
-/// the context. Resolving the installation inside these functions would have
-/// been shorter and would have made every one of them silently wrong the day
-/// a request can act in an organisation other than the installation's own.
+/// Where the pair lives in the vault. One row, this installation's.
 const SCOPE: &str = "firetower";
 const NAME: &str = "ssh-identity";
 
@@ -82,8 +72,8 @@ fn describe(key: &PrivateKey) -> Result<PublicIdentity> {
 /// `firetower install` can print the public half with the credentials — the
 /// very next thing anyone does is add a machine, and the key has to exist
 /// before it can be put on one.
-pub async fn ensure(vault: &Vault, org: &Org) -> Result<PublicIdentity> {
-    if let Some(existing) = load(vault, org, "reading Firetower's own ssh key").await? {
+pub async fn ensure(vault: &Vault) -> Result<PublicIdentity> {
+    if let Some(existing) = load(vault, "reading Firetower's own ssh key").await? {
         return describe(&existing);
     }
 
@@ -99,7 +89,7 @@ pub async fn ensure(vault: &Vault, org: &Org) -> Result<PublicIdentity> {
 
     vault
         .put(
-            Key::shared(org, SCOPE, NAME),
+            Key::shared(SCOPE, NAME),
             &openssh,
             "creating Firetower's own ssh key",
         )
@@ -112,8 +102,8 @@ pub async fn ensure(vault: &Vault, org: &Org) -> Result<PublicIdentity> {
 }
 
 /// The public half, or `None` when no pair has been made yet.
-pub async fn public(vault: &Vault, org: &Org) -> Result<Option<PublicIdentity>> {
-    match load(vault, org, "showing Firetower's own ssh key").await? {
+pub async fn public(vault: &Vault) -> Result<Option<PublicIdentity>> {
+    match load(vault, "showing Firetower's own ssh key").await? {
         Some(key) => Ok(Some(describe(&key)?)),
         None => Ok(None),
     }
@@ -123,8 +113,8 @@ pub async fn public(vault: &Vault, org: &Org) -> Result<Option<PublicIdentity>> 
 ///
 /// `Zeroizing` all the way through: this is the one string in the process worth
 /// being careful about, and it exists only long enough to reach a file.
-pub async fn private(vault: &Vault, org: &Org, reason: &str) -> Result<Option<Zeroizing<String>>> {
-    vault.get(Key::shared(org, SCOPE, NAME), reason).await
+pub async fn private(vault: &Vault, reason: &str) -> Result<Option<Zeroizing<String>>> {
+    vault.get(Key::shared(SCOPE, NAME), reason).await
 }
 
 /// Write a held key where ssh can read it, and return that path.
@@ -143,8 +133,8 @@ pub async fn private(vault: &Vault, org: &Org, reason: &str) -> Result<Option<Ze
 /// without a restart, and a few hundred bytes to tmpfs is not worth the
 /// staleness. The write is atomic — a temporary file and a rename — so two
 /// hosts connecting at once cannot read a half-written key.
-pub async fn materialise(vault: &Vault, org: &Org, home: &Path, reason: &str) -> Result<PathBuf> {
-    let key = private(vault, org, reason)
+pub async fn materialise(vault: &Vault, home: &Path, reason: &str) -> Result<PathBuf> {
+    let key = private(vault, reason)
         .await?
         .context("Firetower has no ssh key of its own yet")?;
 
@@ -191,8 +181,8 @@ fn restrict(path: &Path, mode: u32) -> Result<()> {
     Ok(())
 }
 
-async fn load(vault: &Vault, org: &Org, reason: &str) -> Result<Option<PrivateKey>> {
-    let Some(stored) = vault.get(Key::shared(org, SCOPE, NAME), reason).await? else {
+async fn load(vault: &Vault, reason: &str) -> Result<Option<PrivateKey>> {
+    let Some(stored) = vault.get(Key::shared(SCOPE, NAME), reason).await? else {
         return Ok(None);
     };
 
@@ -209,7 +199,7 @@ async fn load(vault: &Vault, org: &Org, reason: &str) -> Result<Option<PrivateKe
 /// updated. The caller names them, which is why this returns nothing but the
 /// new identity — the list is the caller's to build from its own view of the
 /// fleet.
-pub async fn rotate(vault: &Vault, org: &Org) -> Result<PublicIdentity> {
+pub async fn rotate(vault: &Vault) -> Result<PublicIdentity> {
     let mut key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519)
         .context("generating an ssh key")?;
     key.set_comment(COMMENT);
@@ -220,7 +210,7 @@ pub async fn rotate(vault: &Vault, org: &Org) -> Result<PublicIdentity> {
 
     vault
         .put(
-            Key::shared(org, SCOPE, NAME),
+            Key::shared(SCOPE, NAME),
             &openssh,
             "rotating Firetower's own ssh key",
         )
