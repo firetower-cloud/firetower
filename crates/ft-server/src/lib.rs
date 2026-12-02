@@ -16,6 +16,7 @@ pub mod agent_teams;
 pub mod api;
 pub mod artifact;
 pub mod auth;
+pub mod backfill;
 pub mod connectors;
 pub mod db;
 pub mod delegate;
@@ -292,6 +293,9 @@ pub async fn run(config: Config) -> Result<()> {
     // the field names, which are what these become when there is somewhere to
     // send metrics.
     tokio::spawn(db::pool::watch(state.db.pool().clone()));
+    // Filling in `org_id` on the two tables that were too big to do it in a
+    // migration. Deliberately slow and nothing waits on it — see `backfill`.
+    tokio::spawn(backfill::run(state.db.pool().clone()));
     // What finished workspaces were holding. Also the first thing that clears
     // whatever built up before there was anything to clear it.
     tokio::spawn(reclaim::watch(state.clone()));

@@ -2629,9 +2629,25 @@ impl Db {
         // `ON CONFLICT` names the worker's pair, which is the only thing that
         // can collide. A local event has no host, and NULLs are distinct, so it
         // never matches and always writes.
+        // `org_id` is derived here rather than passed in, because the two
+        // callers that reach this have different things to hand and neither
+        // has the organisation: a worker's event arrives with a host, a local
+        // one with only a session.
+        //
+        // The host first, which is one hop and the common case. A local event
+        // has no host at all — `from` is `None` — so it falls through to the
+        // session's owner. If neither resolves the row is written with a null
+        // organisation and the backfill picks it up; that is the whole point
+        // of release 1 tolerating nulls, and an event that failed to write
+        // because its host had been deleted mid-flight would be worse.
         let written: Option<i64> = sqlx::query_scalar(
-            "INSERT INTO events (host_id, seq, session_id, payload, created_at)
-             VALUES ($1, $2, $3, $4, $5)
+            "INSERT INTO events (host_id, seq, session_id, payload, created_at, org_id)
+             VALUES ($1, $2, $3, $4, $5, COALESCE(
+                 (SELECT h.org_id FROM hosts h WHERE h.id = $1),
+                 (SELECT u.org_id FROM sessions s
+                    JOIN users u ON u.id = s.user_id
+                   WHERE s.id = $3)
+             ))
              ON CONFLICT (host_id, seq) DO NOTHING
              RETURNING id",
         )
@@ -2764,9 +2780,14 @@ impl Db {
         line_no: i64,
         line: &str,
     ) -> Result<bool> {
+        // Two hops to the organisation, because `sessions` does not carry one
+        // yet — ticket C1 adds it, and this join loses a level when it does.
         let stored = sqlx::query(
-            "INSERT INTO agent_lines (session_id, line_no, line)
-             VALUES ($1, $2, $3)
+            "INSERT INTO agent_lines (session_id, line_no, line, org_id)
+             VALUES ($1, $2, $3,
+                 (SELECT u.org_id FROM sessions s
+                    JOIN users u ON u.id = s.user_id
+                   WHERE s.id = $1))
              ON CONFLICT (session_id, line_no) DO NOTHING",
         )
         .bind(session_id.as_str())
