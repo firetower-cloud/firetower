@@ -35,11 +35,15 @@
 //! C's remainder or D's, and it is a ticket of its own — around sixty call
 //! sites across eight tables and every screen in the product.
 //!
+//! **And one write.** `db::record_agent_line` is a second, unrelated defect
+//! found the same way — see
+//! [`a_line_can_be_appended_to_a_session_next_door`].
+//!
 //! **What this module is.** Each read below is performed exactly as
 //! `surfaces.rs` would perform it, and the test asserts the leak is *still
-//! there*. When somebody fixes `filed_where`, this fails and says to move the
-//! assertion upstairs. It is deliberately not `#[ignore]`: an ignored test is
-//! a gap nobody sees again.
+//! there*. When somebody fixes it, this fails and says to move the assertion
+//! upstairs. It is deliberately not `#[ignore]`: an ignored test is a gap
+//! nobody sees again.
 
 use super::surfaces::NEXT_DOOR_SKILL;
 use super::*;
@@ -180,5 +184,65 @@ async fn filed_where_matches_a_path_in_either_organisation() {
          into surfaces.rs as a negative one and take it out of \
          STILL_LEAKING.\n\nMore: a read that used to isolate has stopped, \
          which is the defect this suite exists to catch."
+    );
+}
+
+/// A second defect, and it is a **write**.
+///
+/// `db::record_agent_line` runs through a `Scoped` and then does not use it:
+///
+/// ```sql
+/// INSERT INTO agent_lines (session_id, line_no, line, org_id)
+/// VALUES ($1, $2, $3, (SELECT u.org_id FROM sessions s
+///                        JOIN users u ON u.id = s.user_id WHERE s.id = $1))
+/// ```
+///
+/// There is no predicate on the caller's organisation anywhere in it. The
+/// organisation is *derived from the session named*, so a caller handing it
+/// another tenant's session id writes a correctly-filed row into that
+/// tenant's transcript — text an agent's conversation then replays as its
+/// own. The `Scoped` on the line above chooses the connection and nothing
+/// else.
+///
+/// **Not reachable from a request today**, which is why it is recorded here
+/// rather than fixed in a test ticket. Its one production caller is the
+/// fleet's worker stream (`fleet.rs`), where the session id arrives on a host
+/// connection rather than from a URL, and a session id is an unguessable
+/// ULID. That is two accidents away from mattering and it is written down in
+/// neither place.
+///
+/// The fix is the one `set_agent_mode` already uses two hundred lines above
+/// it — `… FROM sessions s WHERE s.id = $1 AND s.org_id = $4` — so the insert
+/// writes no row when the two disagree. It is left to C2's release 2, which
+/// the comment on `record_agent_line` already says owns this statement.
+#[tokio::test]
+async fn a_line_can_be_appended_to_a_session_next_door() {
+    let w = World::built().await;
+
+    let written =
+        w.a.db
+            .record_agent_line(&w.b.session(), 99, "written by the wrong organisation")
+            .await
+            .expect("the insert itself");
+
+    assert!(
+        written,
+        "`db::record_agent_line` now refuses a session in another \
+         organisation. Move this into surfaces.rs as a `w.refused(..)` and \
+         delete this test."
+    );
+
+    // And it landed filed under the organisation next door, which is what
+    // makes it readable there rather than merely orphaned.
+    let filed: Option<String> =
+        sqlx::query_scalar("SELECT org_id FROM agent_lines WHERE session_id = $1 AND line_no = 99")
+            .bind(w.b.session().as_str())
+            .fetch_optional(w.a.db.pool())
+            .await
+            .expect("reading the line back");
+    assert_eq!(
+        filed.as_deref(),
+        Some(w.b.org.as_str()),
+        "the line was written into the organisation next door's transcript"
     );
 }

@@ -845,8 +845,8 @@ mod coverage {
             "every surface registers its rows, even when there are none"
         );
         assert!(
-            COVERED.len() >= 9,
-            "nine surfaces were declared when this suite landed and {} are \
+            COVERED.len() >= 10,
+            "ten surfaces were declared when this suite landed and {} are \
              declared now. Lower is a surface that stopped running — if that \
              is deliberate, say which in the pull request body and move this \
              number",
