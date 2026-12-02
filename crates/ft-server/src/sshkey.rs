@@ -227,7 +227,10 @@ fn key_file(org: &Org) -> Result<String> {
             && id
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
-        "this organisation's id cannot name a file: {id:?}"
+        // Quoted, because the characters this refuses are mostly ones that
+        // are invisible unquoted — a space, a newline, a stray tab.
+        "Firetower cannot write an ssh key for organisation {id:?}: that id is \
+         not usable as a file name"
     );
     Ok(format!("id_ed25519-{id}"))
 }
