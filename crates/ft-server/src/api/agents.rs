@@ -616,10 +616,12 @@ pub(super) async fn sign_agent_in(
     // A second attempt on one that failed starts from pending again, so the
     // outcome of this attempt is what the list shows. One already connected
     // keeps working until the new credential replaces the old.
-    sqlx::query("UPDATE agent_accounts SET state='pending' WHERE id=$1 AND user_id=$2 AND state<>'connected'")
+    let scoped = state.db.scoped().await?;
+    sqlx::query("UPDATE agent_accounts SET state='pending' WHERE id=$1 AND user_id=$2 AND org_id=$3 AND state<>'connected'")
         .bind(&account_id)
         .bind(&owner)
-        .execute(state.db.pool())
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
     let host = choose_host(&state, kind, req.host_id.as_deref()).await?;
 
@@ -643,8 +645,15 @@ pub(super) async fn sign_agent_in(
                     super::accounts::connect(&db, &vault, &owner, &account_id, &credential).await
                 {
                     tracing::warn!("recording the sign-in: {e:?}");
-                    let _ = sqlx::query("UPDATE agent_accounts SET state='sign-in failed' WHERE id=$1 AND state='pending'")
-                        .bind(&account_id).execute(db.pool()).await;
+                    // The organisation is resolved again here rather than
+                    // carried in: this runs after the handler has returned,
+                    // on a task of its own, and a `Scoped` held across a
+                    // device sign-in that may take minutes is a handle to an
+                    // organisation nobody is acting in any more.
+                    if let Ok(scoped) = db.scoped().await {
+                        let _ = sqlx::query("UPDATE agent_accounts SET state='sign-in failed' WHERE id=$1 AND org_id=$2 AND state='pending'")
+                            .bind(&account_id).bind(scoped.org_id()).execute(scoped.pool()).await;
+                    }
                     return;
                 }
                 tracing::info!("{} signed in", kind.label());
@@ -652,12 +661,16 @@ pub(super) async fn sign_agent_in(
             Ok(Err(why)) => tracing::warn!("the {} sign-in did not finish: {why}", kind.label()),
             Err(_) => tracing::warn!("the {} sign-in was abandoned", kind.label()),
         }
-        let _ = sqlx::query(
-            "UPDATE agent_accounts SET state='sign-in failed' WHERE id=$1 AND state='pending'",
-        )
-        .bind(&account_id)
-        .execute(db.pool())
-        .await;
+        if let Ok(scoped) = db.scoped().await {
+            let _ = sqlx::query(
+                "UPDATE agent_accounts SET state='sign-in failed' \
+                  WHERE id=$1 AND org_id=$2 AND state='pending'",
+            )
+            .bind(&account_id)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
+            .await;
+        }
     });
 
     Ok(Json(answer))
@@ -730,8 +743,9 @@ pub(super) async fn forget_agent(
     let kind = agent_from_path(&kind)?;
     let owner = owner(&principal)?;
     state.db.forget_agent(owner, kind).await?;
-    sqlx::query("UPDATE agent_accounts SET enabled=false,is_default=false WHERE user_id=$1 AND credential_key=$2")
-        .bind(owner).bind(agent_key(kind)).execute(state.db.pool()).await?;
+    let scoped = state.db.scoped().await?;
+    sqlx::query("UPDATE agent_accounts SET enabled=false,is_default=false WHERE user_id=$1 AND credential_key=$2 AND org_id=$3")
+        .bind(owner).bind(agent_key(kind)).bind(scoped.org_id()).execute(scoped.pool()).await?;
     state
         .vault
         .forget(

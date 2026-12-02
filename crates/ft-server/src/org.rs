@@ -24,8 +24,17 @@
 //! resolution source until a later ticket takes the organisation from the URL
 //! and checks it against membership; when that lands, [`Org::resolved`] gains
 //! a second caller and nothing else in this module changes.
+//!
+//! **Who asks, and how often.** [`Home`] is what a component holding an
+//! org-bearing table asks. It answers the `installation` row once and keeps
+//! the answer — a control plane belongs to one organisation for the life of
+//! its database — and `Home::fixed` is the arm the URL-named organisation
+//! will arrive through. There is deliberately no second way to work out which
+//! organisation a query is for: half the writers here are the fleet, session
+//! start-up and the sweeps, and a resolution path that only handlers could
+//! reach would leave all of that unfiltered.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
 
@@ -106,6 +115,91 @@ pub async fn of_installation(pool: &Pool) -> Result<Org> {
         .await?
         .ok_or_else(|| anyhow::anyhow!("this Firetower has no organisation yet"))?;
     Ok(Org::resolved(row.0))
+}
+
+/// Which organisation a component is acting in when there is no request in
+/// front of it.
+///
+/// **One way to answer that, not two.** These tables are reached by the
+/// fleet, by session start-up and by the schedule tick as well as by request
+/// handlers, and a resolution path that exists only on the handler side would
+/// leave the others unfiltered — which is the half-fix this whole programme
+/// is about not shipping. So every component that owns an org-bearing table
+/// holds one of these, and asks it.
+///
+/// Today it answers the `installation` row, which is the established pattern
+/// ([`Accounts::org`](crate::accounts::Accounts::org)) and is correct until a
+/// request can act in an organisation other than the installation's own. When
+/// that lands, [`Which::Fixed`] is the arm it arrives through and this is the
+/// one function that changes.
+///
+/// **Cached, and it is not an optimisation.** Ticket C3 puts an organisation
+/// on about a hundred query sites. Looking the `installation` row up at each
+/// of them would double the statement count of every request in the product
+/// to re-read a value that cannot change: a control plane belongs to one
+/// organisation for the life of its database. `db::pool` already caches the
+/// same lookup for the same reason.
+#[derive(Clone, Debug)]
+pub struct Home(Which);
+
+#[derive(Clone, Debug)]
+enum Which {
+    /// Read from the `installation` row on first use and kept.
+    ///
+    /// `None` until it has been looked for *and found* — a failed look is not
+    /// remembered, because the failure is first boot and the answer appears a
+    /// moment later.
+    Installation(Arc<RwLock<Option<Org>>>),
+    /// An organisation somebody already resolved.
+    ///
+    /// The seam a URL-named organisation will arrive through, and what a test
+    /// uses to be two tenants against one database — the same shape
+    /// production will use rather than a test-only one that could drift from
+    /// it. See [`crate::db::Pool::as_org`], which is the same idea for the
+    /// connection limit.
+    Fixed(Org),
+}
+
+impl Default for Home {
+    fn default() -> Self {
+        Self::of_installation()
+    }
+}
+
+impl Home {
+    /// Resolve from the `installation` row, once.
+    pub fn of_installation() -> Self {
+        Self(Which::Installation(Arc::new(RwLock::new(None))))
+    }
+
+    /// Fixed to an organisation that has already been established to belong
+    /// to the caller.
+    ///
+    /// Taking an [`Org`] is the whole of the check: it has no public
+    /// constructor, so there is no way to name an organisation that was not
+    /// resolved for you.
+    pub fn fixed(org: Org) -> Self {
+        Self(Which::Fixed(org))
+    }
+
+    /// The organisation, looked up if it is not known yet.
+    pub async fn org(&self, pool: &Pool) -> Result<Org> {
+        let cell = match &self.0 {
+            Which::Fixed(org) => return Ok(org.clone()),
+            Which::Installation(cell) => cell,
+        };
+        if let Some(known) = cell.read().expect("org.home").clone() {
+            return Ok(known);
+        }
+        let found = of_installation(pool).await?;
+        *cell.write().expect("org.home") = Some(found.clone());
+        Ok(found)
+    }
+
+    /// The pool, scoped to that organisation — what a query actually wants.
+    pub async fn scoped(&self, pool: &Pool) -> Result<Scoped> {
+        Ok(Scoped::new(pool, self.org(pool).await?))
+    }
 }
 
 /// A pool and the organisation every query through it belongs to.

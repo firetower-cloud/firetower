@@ -270,6 +270,16 @@ pub async fn run(config: Config) -> Result<()> {
     };
     // In the background: it fetches a few hundred megabytes, and nothing else
     // start-up does should wait on somebody's connection to npm.
+    // **Deliberately not filtered by organisation**, and the only query in
+    // this crate against an org-bearing table that is not. The process has
+    // just restarted, so every switch that was in flight died with it — in
+    // every organisation on this deployment, not only the one the
+    // `installation` row names. Leaving another tenant's row saying
+    // `switching` would leave their task stuck behind `ensure_not_switching`
+    // with nothing left to finish it.
+    //
+    // Nothing crosses a tenant boundary here: it reads no row out, returns no
+    // row to anybody, and writes one state that was already untrue.
     sqlx::query("UPDATE agent_account_switches SET state='failed',detail='The server restarted during the switch. Check the selected account and retry.' WHERE state='switching'")
         .execute(state.db.pool()).await?;
     // A session asking for a child reaches the fleet's connection loop, which
