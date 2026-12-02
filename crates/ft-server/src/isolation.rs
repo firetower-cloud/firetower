@@ -1,0 +1,446 @@
+//! Two organisations in one database, and the proof that neither can reach
+//! the other.
+//!
+//! **What this is for.** Slices B, C and D produce nothing anybody can click.
+//! Every one of them is a `WHERE org_id = $1` added to a query that did not
+//! have one, and the failure mode of that work is an *absence* — a filter
+//! nobody wrote, which looks exactly like a filter nobody needed. Review
+//! cannot be the control for that, and neither can the type system: there are
+//! around 776 query sites in this crate and not one `sqlx::query!` macro, so
+//! every one of them is a runtime string with `.bind()` on the end. B3 found
+//! fifteen raw queries reaching `secrets` that no type safety flagged. This
+//! suite is the control that would have caught them.
+//!
+//! **Every assertion here is a negative one**, and that is not a style
+//! preference. "Organisation A finds its own skill" passes just as happily on
+//! a build where A also finds B's. The only assertion that distinguishes the
+//! two is "A's lookup of B's thing returns nothing", so that is the only
+//! shape allowed below. [`World`] offers `nothing`, `none_of_theirs`,
+//! `refused`, `denied` and `differs`, and no positive counterpart.
+//!
+//! **A negative assertion passes against an empty table**, which is the other
+//! half of the same problem — and it is the failure this programme hit three
+//! times in one night, once because a different rule was doing the refusing
+//! and once because an audit script counted `org_id` inside comments. So the
+//! fixture audits itself: [`World::built`] plants everything first, then
+//! counts what landed in the organisation next door with unscoped SQL
+//! straight at the pool, and panics if a table it claims to cover is empty.
+//! See [`World::audit`].
+//!
+//! **Adding a table is one edit.** `surfaces.rs` holds one block per surface:
+//! what it plants, how many rows that must leave behind, and what organisation
+//! A is then refused. The macro turns each into a test and registers it in
+//! the fixture and in the audit. There is nowhere else to go.
+//!
+//! **What it cannot prove.** The second organisation goes in with raw
+//! `INSERT INTO organizations`, because there is no supported way to create
+//! one: `create_first_admin` refuses once any user exists, and giving an
+//! installation a second organisation is slice E's job. So these prove the
+//! *queries* isolate. They do not prove that an organisation created through
+//! a supported path isolates, because no such path exists yet. When E lands,
+//! [`World::next_door`] is the one function that changes.
+
+mod not_yet_isolated;
+mod surfaces;
+
+use std::collections::BTreeMap;
+
+use anyhow::Result;
+
+use crate::access::Access;
+use crate::accounts::Accounts;
+use crate::db::Db;
+use crate::org::Org;
+use crate::skills::Skills;
+use crate::vault::crypto::RootKey;
+use crate::vault::Vault;
+use ft_core::{OrgId, SessionId, UserId, WorkspaceId};
+
+/// The organisation the suite plants next door.
+///
+/// A literal rather than a ULID, so a failure message names something a
+/// person can grep for. Nothing depends on its shape: `organizations.id` is
+/// free text and `Org` is a proven id rather than a parsed one.
+pub(crate) const NEXT_DOOR: &str = "org_next_door";
+
+/// The username both organisations use, so that every slug, every personal
+/// path and every `(org_id, username)` lookup collides.
+pub(crate) const ADMIN: &str = "admin";
+
+/// A second account in each organisation, who is **not** its only
+/// administrator.
+///
+/// This exists because of a specific way these tests pass for the wrong
+/// reason. `set_role`, `set_disabled` and `delete_user` all refuse to touch
+/// the last administrator of an organisation — so an attempt by A to demote
+/// B's only admin is refused whether or not the `org_id` filter is there, and
+/// deleting the filter leaves the suite green. Every by-id write below is
+/// aimed at this person instead, who is a member and whose organisation has
+/// an administrator besides them.
+pub(crate) const DEPUTY: &str = "deputy";
+
+/// The machine name both organisations use. `hosts` is unique on
+/// `(org_id, name)`, so this is a collision the schema permits and
+/// [`Db::host_by_name`] has to tell apart.
+pub(crate) const MACHINE: &str = "fire-01";
+
+/// The scope and name both organisations file a shared secret under.
+///
+/// `owner` is empty for both — a secret belonging to the organisation rather
+/// than to anybody in it — so scope, name *and* owner agree and `org_id` is
+/// the only column left telling the two rows apart. That is the sharpest
+/// collision the vault's primary key allows.
+pub(crate) const SECRET_SCOPE: &str = "git";
+pub(crate) const SECRET_NAME: &str = "github";
+
+/// A settings key both organisations hold, with different values.
+pub(crate) const SETTING: &str = "default-agent";
+
+/// One organisation, and the handles that act as it.
+pub(crate) struct Tenant {
+    pub org: Org,
+    /// The same id as [`Tenant::org`], for the calls that take the
+    /// persistence type rather than the entitlement one.
+    pub org_id: OrgId,
+    /// The database, acting as this organisation. For A this is the
+    /// installation's own handle; for B it is [`Db::as_org`], which is the
+    /// one seam this crate has and deliberately the one production will use.
+    pub db: Db,
+    /// What the fixture planted here, by name.
+    ///
+    /// A map rather than fields, so that a new surface in `surfaces.rs` is
+    /// one edit and not two.
+    planted: BTreeMap<&'static str, String>,
+}
+
+impl Tenant {
+    /// What the fixture planted under this name.
+    ///
+    /// Panics rather than returning an `Option`: a missing key is a surface
+    /// asking for something no `plants` block wrote, which is a bug in the
+    /// suite and not a result about the product.
+    #[track_caller]
+    pub fn id(&self, what: &str) -> &str {
+        self.planted.get(what).unwrap_or_else(|| {
+            panic!(
+                "nothing called {what:?} was planted in {}. The `plants` block \
+                 that writes it has to run before the surface that asks for \
+                 it — they run in the order they are declared in surfaces.rs. \
+                 Planted here: {:?}",
+                self.org,
+                self.planted.keys().collect::<Vec<_>>()
+            )
+        })
+    }
+
+    /// Record something the fixture planted.
+    pub fn plant(&mut self, what: &'static str, id: impl Into<String>) {
+        let id = id.into();
+        assert!(
+            !id.is_empty(),
+            "{what} was planted in {} as an empty string",
+            self.org
+        );
+        if let Some(already) = self.planted.insert(what, id) {
+            panic!("{what} was planted twice in {} ({already})", self.org);
+        }
+    }
+
+    pub fn deputy(&self) -> UserId {
+        UserId::from_stored(self.id("deputy").to_string())
+    }
+
+    pub fn session(&self) -> SessionId {
+        SessionId::from_stored(self.id("session").to_string())
+    }
+
+    pub fn workspace(&self) -> WorkspaceId {
+        WorkspaceId::from_stored(self.id("session").to_string())
+    }
+}
+
+/// One database, two organisations, and the vocabulary for asking one about
+/// the other.
+pub(crate) struct World {
+    /// Us.
+    pub a: Tenant,
+    /// Them. Everything below asks `a` about something of `b`'s.
+    pub b: Tenant,
+
+    /// Shared by both, because they are one installation's: one pool, one
+    /// root key, one process. That is the point — the separation has to come
+    /// from the queries and the derivations, not from running two of
+    /// everything.
+    pub accounts: Accounts,
+    pub access: Access,
+    pub skills: Skills,
+    pub vault: std::sync::Arc<Vault>,
+
+    /// Everything a surface found, raised together by [`World::finish`].
+    leaks: std::sync::Mutex<Vec<String>>,
+}
+
+impl World {
+    /// Both organisations, everything planted, and the fixture checked
+    /// against the database before a single assertion runs.
+    pub async fn built() -> Self {
+        let mut world = Self::bare().await;
+        surfaces::plant_everything(&mut world).await;
+        world.audit().await;
+        world
+    }
+
+    /// Organisation A from a first boot, organisation B written in beside it.
+    async fn bare() -> Self {
+        let (db, admin) = Db::open_for_test_owned().await.expect("a test database");
+        let ours = Org::resolved(db.org().await.expect("the installation's organisation"));
+
+        let accounts = Accounts::new(db.pool().clone());
+        let access = Access::new(db.pool().clone());
+        let skills = Skills::new(db.pool().clone());
+        let vault = std::sync::Arc::new(Vault::new(db.pool().clone(), RootKey::generate()));
+
+        let theirs = Self::next_door(&db).await;
+
+        let mut a = Tenant {
+            org_id: OrgId::from_stored(ours.as_str().to_string()),
+            db: db.as_org(ours.clone()),
+            org: ours,
+            planted: BTreeMap::new(),
+        };
+        a.plant("admin", admin);
+
+        let b = Tenant {
+            org_id: OrgId::from_stored(theirs.as_str().to_string()),
+            db: db.as_org(theirs.clone()),
+            org: theirs,
+            planted: BTreeMap::new(),
+        };
+
+        Self {
+            a,
+            b,
+            accounts,
+            access,
+            skills,
+            vault,
+            leaks: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A second organisation, by raw insert.
+    ///
+    /// **There is no supported way to do this, and that is the limitation
+    /// this suite carries.** `create_first_admin` refuses once any user
+    /// exists — deliberately, because "first" is a property of the
+    /// installation and a second unclaimed organisation would be a second way
+    /// in — and nothing else creates one. Making an installation able to hold
+    /// two is slice E.
+    ///
+    /// So what follows proves the *queries* isolate. It does not prove that
+    /// an organisation arriving through a supported path isolates, because
+    /// there is no such path to test. `accounts.rs`, `skills.rs` and `db.rs`
+    /// all reach for the same insert for the same reason; this is the one
+    /// copy the suite uses, and the one line slice E replaces.
+    async fn next_door(db: &Db) -> Org {
+        let org = OrgId::from_stored(NEXT_DOOR.to_string());
+        let mut tx = db.pool().begin().await.expect("a transaction");
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
+            .bind(org.as_str())
+            .bind("Next Door")
+            .execute(tx.tx().as_mut())
+            .await
+            .expect("a second organisation");
+        // The team that is everybody and the directory they share. A first
+        // boot writes these in the same transaction as the organisation, so
+        // an organisation without them is a shape production never has — and
+        // `filed_where` would then be answering about a tenant that cannot
+        // share anything, which is not the tenant being modelled.
+        Access::provision_organization(tx.tx(), &org)
+            .await
+            .expect("the everyone team and the shared directory");
+        tx.commit().await.expect("committing a second organisation");
+        Org::resolved(NEXT_DOOR)
+    }
+
+    // ── the control on the controls ───────────────────────────────────
+
+    /// Count what the fixture claims to have planted next door, and refuse to
+    /// run if any of it is missing.
+    ///
+    /// **Every assertion in this suite is a negative one, and a negative
+    /// assertion passes against an empty table.** So this runs first, reaches
+    /// *straight at the pool* — no `Scoped`, deliberately, because the thing
+    /// under test is the scoping and a scoped count would be marking its own
+    /// homework — and asserts that organisation B actually holds rows in
+    /// every table a surface claims to cover.
+    ///
+    /// It is the difference between "A cannot see B's secret" and "there is
+    /// no secret".
+    async fn audit(&self) {
+        let pool = self.a.db.pool();
+        for (table, least) in surfaces::EVERY_ROW.iter().flat_map(|rows| rows.iter()) {
+            // Interpolated, so: a table name is an identifier and nothing
+            // here comes from outside this file.
+            assert!(
+                table.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{table:?} is not a table name"
+            );
+            let held: i64 =
+                sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE org_id = $1"))
+                    .bind(self.b.org.as_str())
+                    .fetch_one(pool)
+                    .await
+                    .unwrap_or_else(|e| {
+                        panic!("counting {table} in the organisation next door: {e}")
+                    });
+            assert!(
+                held >= *least,
+                "the fixture claims {least} row(s) in {table} for the organisation \
+                 next door and the database holds {held}. Every assertion in this \
+                 suite is a negative one, so an empty table would make it pass \
+                 without proving anything — fix the `plants` block, not this check"
+            );
+        }
+    }
+
+    // ── the vocabulary, and it is deliberately one-sided ──────────────
+    //
+    // There is no `found`, no `sees`, no positive counterpart to any of
+    // these, and that is the point of the module. A test that asserts an
+    // organisation reads its own row passes on a build where it reads
+    // everybody's.
+    //
+    // **Nothing here panics.** Each one records, and [`World::finish`] —
+    // which the macro calls at the end of every surface — raises the lot
+    // together. A suite whose job is coverage must not stop at the first
+    // leak: when a shared predicate is wrong, one run should name every
+    // query it reaches rather than one of them at a time.
+
+    /// Record that organisation A reached something of B's.
+    #[track_caller]
+    fn leaked(&self, told: String) {
+        let at = std::panic::Location::caller();
+        self.leaks
+            .lock()
+            .expect("the suite's own tally")
+            .push(format!("{}:{} — {told}", at.file(), at.line()));
+    }
+
+    /// Raise everything this surface found, or pass.
+    ///
+    /// Called by the `surfaces!` macro after each block, so a surface cannot
+    /// forget it.
+    pub fn finish(&self) {
+        let leaks = self.leaks.lock().expect("the suite's own tally");
+        if leaks.is_empty() {
+            return;
+        }
+        panic!(
+            "{} of this organisation's reads returned something belonging to \
+             the organisation next door:\n\n{}\n",
+            leaks.len(),
+            leaks.join("\n")
+        );
+    }
+
+    /// Organisation A asked for something of B's and got nothing back.
+    #[track_caller]
+    pub fn nothing<T: std::fmt::Debug>(&self, asked: &str, got: Result<Option<T>>) {
+        match got {
+            Ok(None) => {}
+            Ok(Some(leaked)) => self.leaked(format!(
+                "{asked}: the organisation next door's row came back here — {leaked:?}"
+            )),
+            Err(e) => self.leaked(format!(
+                "{asked}: this was meant to answer with nothing, and it failed: {e:#}"
+            )),
+        }
+    }
+
+    /// Organisation A listed what it may see and nothing of B's was in it.
+    ///
+    /// Takes the *whole* list rather than a membership test, so the failure
+    /// message names what leaked instead of saying `false`.
+    #[track_caller]
+    pub fn none_of_theirs<I>(&self, asked: &str, got: Result<I>, theirs: &[&str])
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str> + std::fmt::Debug,
+    {
+        let got = match got {
+            Ok(got) => got,
+            Err(e) => return self.leaked(format!("{asked}: {e:#}")),
+        };
+        let got: Vec<String> = got
+            .into_iter()
+            .map(|one| one.as_ref().to_string())
+            .collect();
+        let leaked: Vec<&&str> = theirs
+            .iter()
+            .filter(|one| got.iter().any(|seen| seen == **one))
+            .collect();
+        if !leaked.is_empty() {
+            self.leaked(format!(
+                "{asked}: the organisation next door's {leaked:?} appeared in this \
+                 organisation's list {got:?}"
+            ));
+        }
+    }
+
+    /// Organisation A tried to change something of B's and was refused.
+    ///
+    /// Refused, not silently ineffective: a write that reports success having
+    /// changed nothing is a different defect, and an interface built on it
+    /// tells somebody their change landed.
+    #[track_caller]
+    pub fn refused<T: std::fmt::Debug>(&self, asked: &str, got: Result<T>) {
+        if let Ok(done) = got {
+            self.leaked(format!(
+                "{asked}: the write against the organisation next door succeeded — {done:?}"
+            ));
+        }
+    }
+
+    /// Organisation A asked whether something of B's exists and was told no.
+    #[track_caller]
+    pub fn denied(&self, asked: &str, got: Result<bool>) {
+        match got {
+            Ok(false) => {}
+            Ok(true) => self.leaked(format!(
+                "{asked}: answered yes about the organisation next door"
+            )),
+            Err(e) => self.leaked(format!("{asked}: {e:#}")),
+        }
+    }
+
+    /// What organisation A holds is not what organisation B holds.
+    ///
+    /// For the things that are not queries at all. A preview hostname *is* the
+    /// credential that reaches a port on a workspace, and the key that signs
+    /// it is derived rather than stored — so the question "can A reach B's"
+    /// is asked of two values rather than of a `WHERE` clause.
+    #[track_caller]
+    pub fn differs<T: PartialEq + std::fmt::Debug>(&self, what: &str, ours: T, theirs: T) {
+        if ours == theirs {
+            self.leaked(format!(
+                "{what}: the two organisations got the same thing — {ours:?}"
+            ));
+        }
+    }
+
+    /// Whether organisation A reached something of B's, without raising it.
+    ///
+    /// **Only for `not_yet_isolated`**, the module that records the surfaces
+    /// this suite found leaking and has not fixed. Nothing in `surfaces.rs`
+    /// calls it: a surface that is covered asserts, and a surface that leaks
+    /// says so by name.
+    pub fn reached(&self) -> bool {
+        !self.leaks.lock().expect("the suite's own tally").is_empty()
+    }
+
+    /// Forget what was recorded, so the next question starts clean.
+    pub fn forget(&self) {
+        self.leaks.lock().expect("the suite's own tally").clear();
+    }
+}

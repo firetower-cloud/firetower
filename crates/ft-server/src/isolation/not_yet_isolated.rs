@@ -1,0 +1,184 @@
+//! What this suite found leaking, written down as an executing test rather
+//! than as a sentence in a pull request.
+//!
+//! **One defect, seven reads.** `crate::access::filed_where` is the single
+//! definition of "may this person see this", pasted into around sixty query
+//! sites. It answers on the **path** alone:
+//!
+//! ```sql
+//! EXISTS (SELECT 1 FROM principals me
+//!          WHERE me.id = $person AND k.path <@ ('u.' || me.slug)::ltree)
+//! ```
+//!
+//! and `principals_by_slug` is unique on `(org_id, slug)` — so a slug is a
+//! tenant's, not the deployment's. Two organisations that each have somebody
+//! called `admin` both file at `u.admin`, and every row under either path
+//! satisfies the other's predicate. Nothing about the organisation is in the
+//! comparison at all.
+//!
+//! So organisation A reads organisation B's machines and B's skills, and
+//! `skills::detail` hands an agent in A the *instructions* written in B.
+//! `skills::undeliverable` — the gate deciding what a launch may hand over —
+//! says B's version is fine to deliver. None of these is a missing
+//! `WHERE org_id`: the filter was never in `filed_where` to remove.
+//!
+//! **Why it is not fixed here.** The repair looks like one line — wrap the
+//! predicate in `{alias}.org_id = (SELECT me.org_id FROM principals me WHERE
+//! me.id = $person)` — and every table it reaches does carry `org_id`. But
+//! three of them (`workspaces`, `secrets`, `agent_accounts`) gained the
+//! column by `ALTER TABLE … ADD COLUMN org_id text`, nullable, with a
+//! backfill still running behind C2. On a live upgrade an equality against a
+//! NULL is false, so every row the backfill had not reached yet would vanish
+//! from its owner's screen: machines, secrets and subscriptions gone until a
+//! background job caught up. That is a product-visible, destructive change
+//! and it needs the backfill finished and the column `NOT NULL` first. It is
+//! C's remainder or D's, and it is a ticket of its own — around sixty call
+//! sites across eight tables and every screen in the product.
+//!
+//! **What this module is.** Each read below is performed exactly as
+//! `surfaces.rs` would perform it, and the test asserts the leak is *still
+//! there*. When somebody fixes `filed_where`, this fails and says to move the
+//! assertion upstairs. It is deliberately not `#[ignore]`: an ignored test is
+//! a gap nobody sees again.
+
+use super::surfaces::NEXT_DOOR_SKILL;
+use super::*;
+use crate::access::Level;
+
+/// Every read this suite found crossing the boundary, by name.
+///
+/// Sorted, because the test compares the whole list: a leak that is fixed
+/// drops out and a read that starts leaking appears, and both have to be
+/// noticed.
+const STILL_LEAKING: &[&str] = &[
+    "db::host_named",
+    "db::hosts_for",
+    "skills::by_name",
+    "skills::detail",
+    "skills::one",
+    "skills::undeliverable",
+    "skills::visible",
+];
+
+/// The seven reads, and the state they are in.
+///
+/// Fails in both directions on purpose. Fewer leaks than the list means
+/// something was fixed and the assertion belongs in `surfaces.rs` as a
+/// negative one. More means a read that used to isolate has stopped.
+#[tokio::test]
+async fn filed_where_matches_a_path_in_either_organisation() {
+    let w = World::built().await;
+    let mut leaking: Vec<&str> = Vec::new();
+
+    // The same recording vocabulary `surfaces.rs` uses, read back after each
+    // question instead of raised at the end — so this reads as an inventory
+    // rather than as an assertion.
+    macro_rules! ask {
+        ($name:literal, $body:expr) => {{
+            w.forget();
+            $body;
+            if w.reached() {
+                leaking.push($name);
+            }
+            w.forget();
+        }};
+    }
+
+    // ── hosts ─────────────────────────────────────────────────────────
+
+    ask!(
+        "db::hosts_for",
+        w.none_of_theirs(
+            "db::hosts_for — the list behind the Machines screen",
+            w.a.db
+                .hosts_for(w.a.id("admin"), Level::Viewer)
+                .await
+                .map(|hosts| hosts
+                    .into_iter()
+                    .map(|h| h.id.as_str().to_string())
+                    .collect::<Vec<_>>()),
+            &[w.b.id("host"), w.b.id("only-host")],
+        )
+    );
+    ask!(
+        "db::host_named",
+        w.nothing(
+            "db::host_named — one machine, as a screen reaches it",
+            w.a.db
+                .host_named(w.a.id("admin"), w.b.id("only-host"))
+                .await,
+        )
+    );
+
+    // ── skills ────────────────────────────────────────────────────────
+
+    ask!(
+        "skills::visible",
+        w.none_of_theirs(
+            "skills::visible — the list behind the Skills screen",
+            w.skills
+                .visible(w.a.id("admin"), Level::Viewer)
+                .await
+                .map(|all| all
+                    .into_iter()
+                    .map(|s| s.id.as_str().to_string())
+                    .collect::<Vec<_>>()),
+            &[w.b.id("skill"), w.b.id("only-skill")],
+        )
+    );
+    ask!(
+        "skills::one",
+        w.nothing(
+            "skills::one — one skill by id",
+            w.skills
+                .one(w.a.id("admin"), w.b.id("only-skill"), Level::Viewer)
+                .await,
+        )
+    );
+    // The sharpest of the seven. This is not a list on a screen — it is the
+    // text an agent is given to follow.
+    ask!(
+        "skills::detail",
+        w.nothing(
+            "skills::detail — the instructions an agent is handed",
+            w.skills.detail(w.a.id("admin"), w.b.id("only-skill")).await,
+        )
+    );
+    ask!(
+        "skills::by_name",
+        w.nothing(
+            "skills::by_name — how an agent names a skill",
+            w.skills.by_name(w.a.id("admin"), NEXT_DOOR_SKILL).await,
+        )
+    );
+    // And the gate in front of it: which approved versions a launch may hand
+    // over. `undeliverable` returns what it refuses, so what it *allows* is
+    // what is left — and nothing of the organisation next door's should be.
+    ask!("skills::undeliverable", {
+        let asked = vec![format!("{}_v1", w.b.id("only-skill"))];
+        let refused = w
+            .skills
+            .undeliverable(w.a.id("admin"), &asked)
+            .await
+            .expect("asking what a launch may deliver");
+        w.none_of_theirs(
+            "skills::undeliverable — what a launch is allowed to hand over",
+            Ok(asked
+                .iter()
+                .filter(|one| !refused.contains(one))
+                .cloned()
+                .collect::<Vec<_>>()),
+            &asked.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    });
+
+    leaking.sort_unstable();
+    assert_eq!(
+        leaking, STILL_LEAKING,
+        "the reads crossing the organisation boundary are not the ones this \
+         module records.\n\nFewer: something was fixed — move that assertion \
+         into surfaces.rs as a negative one and take it out of \
+         STILL_LEAKING.\n\nMore: a read that used to isolate has stopped, \
+         which is the defect this suite exists to catch."
+    );
+}
