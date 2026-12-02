@@ -200,12 +200,30 @@ impl Db {
     /// server without seeing each other's rows, and cleaning up is a `DROP`.
     #[cfg(test)]
     pub async fn open_for_test() -> Result<Self> {
+        Self::open_for_test_sized(2).await
+    }
+
+    /// The same, with room for more than one query at a time.
+    ///
+    /// Two connections is right for the suite: a test that does one thing
+    /// after another needs no more, and a hundred tests each holding ten
+    /// would be the thing that makes `cargo test` slow.
+    ///
+    /// A test about **contention** needs more, and the reason is that the
+    /// limit is real. With two connections, eight concurrent session
+    /// creations are two concurrent session creations and six queued ones —
+    /// so the window a counter row has and a sequence does not never opens,
+    /// and the test passes against an implementation that cannot survive its
+    /// own premise. See
+    /// `claiming_a_number_under_load_hands_out_each_one_once`.
+    #[cfg(test)]
+    pub async fn open_for_test_sized(connections: usize) -> Result<Self> {
         let url = pool::test_url();
 
         let schema = format!("test_{}", ulid::Ulid::new().to_string().to_lowercase());
 
         let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
+            .max_connections(connections as u32)
             // Every connection in this pool works inside the test's own schema.
             .after_connect({
                 let schema = schema.clone();
@@ -238,14 +256,18 @@ impl Db {
         // Before this run adds one of its own.
         sweep_test_schemas(&pool).await;
 
-        // Two connections, and a per-organisation limit that is both of them:
-        // the point of this pool is that a test gets a schema of its own, and
-        // rationing it would only make the suite slower. The limit is still
-        // the same mechanism, so a test that wants to see it bite builds its
-        // own pool — see `pool::tests`.
+        // The per-organisation limit is the whole pool: the point of this
+        // pool is that a test gets a schema of its own, and rationing it
+        // would only make the suite slower. The limit is still the same
+        // mechanism, so a test that wants to see it bite builds its own pool
+        // — see `pool::tests`.
         let pool = Pool::over(
             pool,
-            pool::Settings::of(2, 2, std::time::Duration::from_secs(10)),
+            pool::Settings::of(
+                connections,
+                connections,
+                std::time::Duration::from_secs(10),
+            ),
         );
 
         Self::migrated(pool).await
