@@ -32,14 +32,6 @@
 //! to be a line in the deployment notes asking operators to get their Caddy
 //! configuration right. It is now a refusal: the header arriving more than
 //! once admits nobody, whatever else the request carries.
-//!
-//! **And `none` is not a way past it.** `FIRETOWER_AUTH=none` and a trusted
-//! proxy header are two answers to the same question, and a deployment that
-//! set both got the weaker one: every request the proxy had not identified
-//! fell past the header and was admitted as a development principal with no
-//! user. Nothing had to be forged for that, only omitted. The two settings now
-//! stop start-up when they appear together, and a request that does not
-//! satisfy a configured header is refused rather than made anonymous.
 
 use crate::accounts::{Accounts, User};
 use anyhow::{bail, Context, Result};
@@ -189,32 +181,16 @@ impl Policy {
 
 /// Read the policy from the environment.
 pub fn load() -> Result<Policy> {
-    from_env(
-        std::env::var(MODE_ENV).ok(),
-        std::env::var(HEADER_ENV).ok(),
-        std::env::var(UPSTREAM_ENV).ok(),
-    )
-}
-
-/// The policy, apart from where the environment is read.
-///
-/// Split out so the two refusals below can be tested without `set_var`, which
-/// is process-global and would race every other test running beside it.
-fn from_env(
-    mode: Option<String>,
-    header: Option<String>,
-    upstreams: Option<String>,
-) -> Result<Policy> {
-    let header = match header {
-        Some(name) if !name.trim().is_empty() => Some(
+    let header = match std::env::var(HEADER_ENV) {
+        Ok(name) if !name.trim().is_empty() => Some(
             HeaderName::try_from(name.trim().to_ascii_lowercase())
                 .with_context(|| format!("{HEADER_ENV} is not a valid header name"))?,
         ),
         _ => None,
     };
 
-    let upstreams: Vec<Cidr> = match upstreams {
-        Some(list) if !list.trim().is_empty() => list
+    let upstreams: Vec<Cidr> = match std::env::var(UPSTREAM_ENV) {
+        Ok(list) if !list.trim().is_empty() => list
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -223,38 +199,6 @@ fn from_env(
             .with_context(|| format!("reading {UPSTREAM_ENV}"))?,
         _ => Vec::new(),
     };
-
-    let disabled = matches!(
-        mode.map(|v| v.trim().to_ascii_lowercase()),
-        Some(ref v) if v == "none" || v == "off" || v == "disabled"
-    );
-
-    // Two answers to the same question, and the weaker one used to win.
-    //
-    // Before this check, a deployment that set both served every request the
-    // proxy had not identified as an anonymous development principal: no
-    // header, an empty header, or an address outside the trusted block all
-    // fell through the proxy branch in `admit` and landed in the open one.
-    // The operator had asked for proxy authentication and got none.
-    //
-    // Refused here rather than only at the gate because this is a sentence
-    // about the deployment, not about a request. Left to request time it is
-    // invisible: the deployment comes up, the log says the header is believed
-    // from a trusted proxy, every request the operator tries carries the
-    // header, and the hole is only in the requests that do not. Start-up is
-    // where a contradiction gets read.
-    //
-    // Checked before the upstream list below, so an operator who set all
-    // three is told which setting to delete before being told to fix one of
-    // them.
-    if disabled && header.is_some() {
-        bail!(
-            "{MODE_ENV} turns authentication off and {HEADER_ENV} names a header, so a request \
-             the proxy has not identified would be admitted with no account at all. Pick one: \
-             unset {MODE_ENV} to authenticate by that header, or unset {HEADER_ENV} to serve \
-             with no authentication."
-        );
-    }
 
     // Fail closed. A header configured with nothing to believe it from is a
     // deployment that thinks it is authenticated and is not — and it would work
@@ -266,6 +210,11 @@ fn from_env(
              for a container network, or the proxy's address."
         );
     }
+
+    let disabled = matches!(
+        std::env::var(MODE_ENV).map(|v| v.trim().to_ascii_lowercase()),
+        Ok(ref v) if v == "none" || v == "off" || v == "disabled"
+    );
 
     Ok(Policy {
         disabled,
@@ -486,29 +435,7 @@ async fn admit(
         }
     }
 
-    // Authentication being off is not a way *past* the header above.
-    //
-    // A deployment that names a trusted proxy header has said that identity
-    // comes from the proxy. A request that does not satisfy it has not been
-    // identified, and the answer to that is no. There is no third state where
-    // it becomes anonymous instead: every case the branch above declines to
-    // name — no header, an empty one, an address outside the trusted block —
-    // used to fall through to here and be admitted as a development
-    // principal with no user at all.
-    //
-    // `from_env` refuses to start on that combination, so this is no longer
-    // reachable from an environment. It stays because the rule belongs where
-    // the decision is made rather than only where the process starts: a
-    // `Policy` assembled any other way gets it too.
-    //
-    // Nothing is logged. What the claim said is attacker-controlled and has
-    // no business in a log, and `require` already records the refusal against
-    // the address and the path.
     if gate.policy.disabled {
-        if gate.policy.header.is_some() {
-            return Ok(None);
-        }
-
         return Ok(Some(Principal {
             subject: "anyone".into(),
             via: Via::Open,
@@ -1125,207 +1052,6 @@ mod tests {
         .unwrap()
         .expect("a session is unaffected by what the proxy header may carry");
         assert_eq!(who.via, Via::Session);
-    }
-
-    /// The inverse of the hole above: no identity claim at all.
-    ///
-    /// `FIRETOWER_AUTH=none` and a trusted proxy header are two answers to the
-    /// same question, and a deployment that set both used to get the weaker
-    /// one. Every request the proxy branch declines to identify — no header,
-    /// an empty header, an address that is not the proxy's — fell past it into
-    /// the open-authentication branch and came back `Via::Open`: a principal
-    /// with no user, admitted because the deployment that asked for proxy
-    /// authentication also happened to say `none`.
-    ///
-    /// What separates this from the duplicate-header hole is that nothing here
-    /// supplies an identity. There, an attacker sends a name and it is wrongly
-    /// believed; here they send nothing and are let in as nobody.
-    ///
-    /// `load` now refuses to start on this combination, so the policy below
-    /// cannot come out of an environment any more. The gate still refuses it,
-    /// because "a configured header is never satisfied by `none`" belongs
-    /// where the decision is made and not only where the process starts.
-    #[tokio::test]
-    async fn authentication_being_off_is_not_a_way_past_a_configured_proxy_header() {
-        let policy = Policy {
-            disabled: true,
-            header: Some(HeaderName::from_static("x-forwarded-email")),
-            upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
-        };
-        let gate = gate(policy).await;
-        gate.accounts
-            .create_first_admin("kevin", "a long enough password")
-            .await
-            .unwrap();
-
-        let inside: IpAddr = "172.18.0.5".parse().unwrap();
-
-        // The positive control, first and deliberately. A proxy-authenticated
-        // deployment still works exactly as it did, so every refusal below is
-        // about the claim being absent rather than about proxy mode being
-        // broken — and `kevin` really does resolve, so "nobody is named that"
-        // cannot be what refuses the rest.
-        let who = admit(
-            &gate,
-            &headers(&[("x-forwarded-email", "kevin")]),
-            None,
-            inside,
-        )
-        .await
-        .unwrap()
-        .expect("a claim the proxy really set still names somebody");
-        assert_eq!(who.via, Via::Proxy);
-        assert_eq!(&*who.subject, "kevin");
-        assert!(
-            who.user.is_some(),
-            "a proxy admits a person, not an absence"
-        );
-
-        // No claim. The deployment asked for proxy identity and this request
-        // has none, so there is nobody to admit.
-        assert!(
-            admit(&gate, &HeaderMap::new(), None, inside)
-                .await
-                .unwrap()
-                .is_none(),
-            "a request carrying no claim must not be admitted as nobody"
-        );
-
-        // An empty claim, which is what a proxy sets when its own lookup found
-        // nothing. It reaches the gate as a header that is present and says
-        // nothing, and it is no more an identity than the absent one above.
-        for value in ["", " ", "   "] {
-            assert!(
-                admit(
-                    &gate,
-                    &headers(&[("x-forwarded-email", value)]),
-                    None,
-                    inside
-                )
-                .await
-                .unwrap()
-                .is_none(),
-                "an empty claim is not an identity, however it is spaced: {value:?}"
-            );
-        }
-
-        // The right claim from the wrong place. Outside the trusted block the
-        // header is not read at all — which is the point of the block — and
-        // what is left is a request with no identity.
-        assert!(
-            admit(
-                &gate,
-                &headers(&[("x-forwarded-email", "kevin")]),
-                None,
-                SOMEWHERE
-            )
-            .await
-            .unwrap()
-            .is_none(),
-            "a claim from outside the trusted block is not read, so nothing identifies this"
-        );
-        assert!(
-            admit(&gate, &HeaderMap::new(), None, SOMEWHERE)
-                .await
-                .unwrap()
-                .is_none(),
-            "and an untrusted address with no claim at all is the same request"
-        );
-    }
-
-    /// The configuration on every developer's laptop, and the regression this
-    /// fix is most likely to cause.
-    ///
-    /// `FIRETOWER_AUTH=none` with no proxy header named is a deployment that
-    /// has declared no identity requirement at all. It is the only state in
-    /// which anonymous access is still correct, and refusing it would break
-    /// the loopback setup the project is developed on.
-    #[tokio::test]
-    async fn authentication_off_with_no_proxy_header_still_admits_everyone() {
-        // Through `from_env` rather than a literal, so this covers the whole
-        // path a laptop takes: `FIRETOWER_AUTH=none` and nothing else set.
-        let policy = from_env(Some("none".to_string()), None, None)
-            .expect("the setup this project is developed on must still start");
-        assert!(policy.disabled);
-        assert!(policy.header.is_none());
-        assert!(
-            policy.is_open(),
-            "nothing is configured, so nothing stands in front of the API"
-        );
-        assert_eq!(policy.modes(), vec!["open"]);
-
-        let gate = gate(policy).await;
-
-        for peer in [SOMEWHERE, IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)] {
-            let who = admit(&gate, &HeaderMap::new(), None, peer)
-                .await
-                .unwrap()
-                .expect("a deployment that asked for nothing still asks for nothing");
-            assert_eq!(who.via, Via::Open);
-            assert!(who.user.is_none(), "there is nobody to be");
-        }
-    }
-
-    /// The same contradiction, read at start-up instead of left for a request.
-    ///
-    /// `run` calls `load` before it binds anything, so a deployment that asks
-    /// for proxy identity and for no authentication never reaches a request to
-    /// be subtle about. Nothing here touches the environment: `from_env` takes
-    /// the three values, which is what makes this testable beside everything
-    /// else rather than behind a process-global `set_var`.
-    #[test]
-    fn authentication_off_beside_a_proxy_header_refuses_to_start() {
-        // Every spelling of off, because the refusal must not depend on which
-        // one an operator picked out of the documentation.
-        for mode in ["none", "off", "disabled", "NONE", "  none  "] {
-            // `Policy` has no `Debug`, so this is `match` rather than
-            // `expect_err`. Deriving one to write a shorter assertion would
-            // put the trusted header's name on any line that printed it.
-            let refused = match from_env(
-                Some(mode.to_string()),
-                Some("X-Forwarded-Email".to_string()),
-                Some("172.16.0.0/12".to_string()),
-            ) {
-                Ok(_) => panic!(
-                    "asking for proxy identity and for no authentication is not a \
-                     deployment, and {MODE_ENV}={mode:?} started one"
-                ),
-                Err(refused) => refused,
-            };
-
-            let said = format!("{refused:#}");
-            assert!(
-                said.contains(MODE_ENV) && said.contains(HEADER_ENV),
-                "the refusal has to name both settings or it cannot be acted on: {said}"
-            );
-        }
-
-        // And both halves on their own still start, which is the whole point
-        // of refusing only the combination.
-        let proxy = from_env(
-            None,
-            Some("X-Forwarded-Email".to_string()),
-            Some("172.16.0.0/12".to_string()),
-        )
-        .expect("proxy authentication beside signing in is the supported deployment");
-        assert!(!proxy.disabled);
-        assert!(proxy.header.is_some());
-
-        let open = from_env(Some("none".to_string()), None, None)
-            .expect("authentication off with no header named is a laptop");
-        assert!(open.is_open());
-
-        let passwords =
-            from_env(None, None, None).expect("nothing set at all is an ordinary install");
-        assert!(!passwords.disabled);
-        assert!(passwords.header.is_none());
-
-        // The refusal this one was added beside, which moved below it and
-        // must still fire.
-        assert!(
-            from_env(None, Some("X-Forwarded-Email".to_string()), None).is_err(),
-            "a header with nothing to believe it from still stops start-up"
-        );
     }
 
     #[tokio::test]

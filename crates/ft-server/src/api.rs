@@ -270,6 +270,7 @@ async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
 /// alone cannot say which token opens this repository.
 pub(crate) async fn connection_for_repo(
     state: &AppState,
+    org: &crate::org::Org,
     repo: &ft_core::Repo,
     owner: &str,
 ) -> Option<std::sync::Arc<crate::providers::Connection>> {
@@ -281,7 +282,7 @@ pub(crate) async fn connection_for_repo(
             return Some(conn);
         }
     }
-    connection_for_remote(state, &repo.remote, owner).await
+    connection_for_remote(state, org, &repo.remote, owner).await
 }
 
 /// Which git host a bare remote is on, preferring one this person can use.
@@ -293,14 +294,16 @@ pub(crate) async fn connection_for_repo(
 /// The same, reachable from the submodules that need it by name.
 pub(crate) async fn connection_for_remote_pub(
     state: &AppState,
+    org: &crate::org::Org,
     remote: &str,
     owner: &str,
 ) -> Option<std::sync::Arc<crate::providers::Connection>> {
-    connection_for_remote(state, remote, owner).await
+    connection_for_remote(state, org, remote, owner).await
 }
 
 async fn connection_for_remote(
     state: &AppState,
+    org: &crate::org::Org,
     remote: &str,
     owner: &str,
 ) -> Option<std::sync::Arc<crate::providers::Connection>> {
@@ -312,7 +315,7 @@ async fn connection_for_remote(
     for conn in &candidates {
         if state
             .vault
-            .holds(crate::vault::Key::of(vault::GIT, &conn.id, owner))
+            .holds(crate::vault::Key::of(org, vault::GIT, &conn.id, owner))
             .await
             .unwrap_or(false)
         {
@@ -334,23 +337,25 @@ async fn connection_for_remote(
 /// them is how one person's branch goes up under another's name.
 async fn credential_for(
     state: &AppState,
+    org: &crate::org::Org,
     remote: &str,
     owner: &str,
     why: &str,
 ) -> Option<Credential> {
-    let conn = connection_for_remote(state, remote, owner).await?;
-    credential_on(state, &conn, owner, why).await
+    let conn = connection_for_remote(state, org, remote, owner).await?;
+    credential_on(state, org, &conn, owner, why).await
 }
 
 /// The same, for a repository that knows which host it is on.
 pub(crate) async fn credential_for_repo(
     state: &AppState,
+    org: &crate::org::Org,
     repo: &ft_core::Repo,
     owner: &str,
     why: &str,
 ) -> Option<Credential> {
-    let conn = connection_for_repo(state, repo, owner).await?;
-    credential_on(state, &conn, owner, why).await
+    let conn = connection_for_repo(state, org, repo, owner).await?;
+    credential_on(state, org, &conn, owner, why).await
 }
 
 /// This person's working token for one host, renewed if it was about to lapse.
@@ -370,11 +375,12 @@ pub(crate) async fn credential_for_repo(
 /// one the connect screen already offers.
 pub(crate) async fn git_token(
     state: &AppState,
+    org: &crate::org::Org,
     conn: &crate::providers::Connection,
     owner: &str,
     why: &str,
 ) -> Option<zeroize::Zeroizing<String>> {
-    let key = || crate::vault::Key::of(vault::GIT, &conn.id, owner);
+    let key = || crate::vault::Key::of(org, vault::GIT, &conn.id, owner);
     let held = Grant::parse(&state.vault.get(key(), why).await.ok().flatten()?);
 
     if !held.stale(chrono::Utc::now()) {
@@ -453,6 +459,7 @@ pub(crate) async fn git_token(
 /// connector cost every other plugin in the set.
 pub(crate) async fn with_connectors(
     state: &AppState,
+    org: &crate::org::Org,
     session: &str,
     owner: &str,
     mut bundles: Vec<ft_proto::SkillBundle>,
@@ -477,7 +484,7 @@ pub(crate) async fn with_connectors(
             // has gone stale. An access token has an hour on it and a session
             // may be starting long after the browser closed, so the renewal
             // happens here rather than being hoped for.
-            "oauth" => connector_token(state, &c.skill_id, owner).await,
+            "oauth" => connector_token(state, org, &c.skill_id, owner).await,
             _ => None,
         };
         let Some(token) = token else {
@@ -521,13 +528,14 @@ pub(crate) async fn with_connectors(
 /// connector is unauthorized would make it cost every other plugin in the set.
 pub(crate) async fn connector_token(
     state: &AppState,
+    org: &crate::org::Org,
     skill_id: &str,
     owner: &str,
 ) -> Option<zeroize::Zeroizing<String>> {
     // Resolved to the server's own key rather than this bundle's, so two
     // bundles naming one address share the authorization they both need.
     let shared = crate::connectors::credential_key(state.skills.pool(), skill_id).await;
-    let key = || crate::vault::Key::of(crate::vault::CONNECTOR, &shared, owner);
+    let key = || crate::vault::Key::of(org, crate::vault::CONNECTOR, &shared, owner);
     let held = crate::oauth::Grant::parse(
         &state
             .vault
@@ -617,11 +625,12 @@ async fn connector_client(
 /// This person's token for one host, as git wants it.
 async fn credential_on(
     state: &AppState,
+    org: &crate::org::Org,
     conn: &crate::providers::Connection,
     owner: &str,
     why: &str,
 ) -> Option<Credential> {
-    let secret = git_token(state, conn, owner, why).await?;
+    let secret = git_token(state, org, conn, owner, why).await?;
 
     Some(Credential {
         // All three hosts read the token out of the password and ignore this,

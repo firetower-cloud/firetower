@@ -45,6 +45,29 @@ pub(super) fn whoever(principal: &Principal) -> ApiResult<&User> {
         .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))
 }
 
+/// Which organisation this request is acting in, or a refusal.
+///
+/// The companion to [`whoever`], and the one every vault call site on a
+/// request goes through. Read off the principal rather than resolved from the
+/// installation, for the reason `docs/org-scoping.md` gives: when the
+/// organisation starts coming from the URL and being checked against
+/// membership, every one of these call sites keeps working untouched.
+///
+/// Refuses rather than falling back. There is exactly one moment with no
+/// organisation to act in — first boot, between the migrations running and the
+/// first administrator being created — and reaching a secret then is a bug,
+/// not a case to be generous about. Quietly resolving the installation here
+/// would be the shortcut that makes the filter read back something nobody
+/// checked.
+pub(super) fn acting_in(principal: &Principal) -> ApiResult<&crate::org::Org> {
+    principal.org.as_ref().ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::InvalidRequest,
+            "this Firetower has no organisation yet",
+        )
+    })
+}
+
 /// Whoever is asking, if they administer the organisation.
 pub(super) fn org_admin(principal: &Principal) -> ApiResult<&User> {
     let user = whoever(principal)?;
@@ -370,7 +393,10 @@ pub(super) async fn create_directory(
     // directory exists would leave a directory somebody did not want, named
     // after a workspace that is not in it.
     let moving = match &request.r#move {
-        Some(item) => Some((item, may_share(&state, me, item.kind, &item.id).await?)),
+        Some(item) => Some((
+            item,
+            may_share(&state, acting_in(&principal)?, me, item.kind, &item.id).await?,
+        )),
         None => None,
     };
 
@@ -384,7 +410,14 @@ pub(super) async fn create_directory(
         let to = from.moved_to(ft_core::path::DIRECTORY, &directory.slug);
         state
             .access
-            .transfer(&state.vault, item.kind, &item.id, &to, &me.username)
+            .transfer(
+                &state.vault,
+                acting_in(&principal)?,
+                item.kind,
+                &item.id,
+                &to,
+                &me.username,
+            )
             .await
             .map_err(said)?;
         tracing::info!(by = %me.username, from = %from, to = %to, "filed into a new directory");
@@ -587,7 +620,12 @@ pub(super) async fn list_items(
         .directory(&id)
         .await?
         .ok_or_else(|| ApiError::not_found("directory"))?;
-    Ok(Json(state.access.filed_in(&directory.slug).await?))
+    Ok(Json(
+        state
+            .access
+            .filed_in(acting_in(&principal)?, &directory.slug)
+            .await?,
+    ))
 }
 
 /// Whether this person may decide who else reaches something.
@@ -603,6 +641,10 @@ pub(super) async fn list_items(
 /// in and cannot pull the fleet's out from under everybody.
 pub(super) async fn may_share(
     state: &AppState,
+    // Whose. Only the `Secret` arm of `path_of` below needs it today, but it
+    // is taken here rather than resolved there so that every caller is a site
+    // a reviewer can see the organisation arriving at.
+    org: &crate::org::Org,
     me: &User,
     kind: FiledKind,
     id: &str,
@@ -624,7 +666,7 @@ pub(super) async fn may_share(
 
     let at = state
         .access
-        .path_of(kind, id)
+        .path_of(org, kind, id)
         .await?
         .ok_or_else(|| ApiError::not_found(kind.singular()))?;
 
@@ -741,7 +783,7 @@ pub(super) async fn access_of(
     let me = whoever(&principal)?;
     let at = state
         .access
-        .path_of(asked.kind, &asked.id)
+        .path_of(acting_in(&principal)?, asked.kind, &asked.id)
         .await?
         .ok_or_else(|| ApiError::not_found(asked.kind.singular()))?;
 
@@ -793,7 +835,11 @@ pub(super) async fn access_of(
         }
     }
 
-    for e in state.access.exceptions_on(asked.kind, &asked.id).await? {
+    for e in state
+        .access
+        .exceptions_on(acting_in(&principal)?, asked.kind, &asked.id)
+        .await?
+    {
         let name = state
             .access
             .principal_name(&e.subject_id)
@@ -814,7 +860,9 @@ pub(super) async fn access_of(
         who,
         // The same question the writes ask, asked once for the screen — so a
         // control is absent rather than offered and refused.
-        may_share: may_share(&state, me, asked.kind, &asked.id).await.is_ok(),
+        may_share: may_share(&state, acting_in(&principal)?, me, asked.kind, &asked.id)
+            .await
+            .is_ok(),
     }))
 }
 
@@ -835,10 +883,18 @@ pub(super) async fn set_exception(
     Json(request): Json<NewException>,
 ) -> ApiResult<StatusCode> {
     let me = whoever(&principal)?;
-    may_share(&state, me, request.item.kind, &request.item.id).await?;
+    may_share(
+        &state,
+        acting_in(&principal)?,
+        me,
+        request.item.kind,
+        &request.item.id,
+    )
+    .await?;
     state
         .access
         .set_exception(
+            acting_in(&principal)?,
             request.item.kind,
             &request.item.id,
             &request.subject_id,
@@ -861,10 +917,22 @@ pub(super) async fn drop_exception(
     Json(request): Json<DropException>,
 ) -> ApiResult<StatusCode> {
     let me = whoever(&principal)?;
-    may_share(&state, me, request.item.kind, &request.item.id).await?;
+    may_share(
+        &state,
+        acting_in(&principal)?,
+        me,
+        request.item.kind,
+        &request.item.id,
+    )
+    .await?;
     state
         .access
-        .remove_exception(request.item.kind, &request.item.id, &request.subject_id)
+        .remove_exception(
+            acting_in(&principal)?,
+            request.item.kind,
+            &request.item.id,
+            &request.subject_id,
+        )
         .await
         .map_err(said)?;
     tracing::info!(by = %me.username, subject = %request.subject_id, "taken back out");
@@ -924,13 +992,23 @@ pub(super) async fn file_items(
     // does not leave the first six filed and the rest not.
     let mut checked = Vec::with_capacity(request.items.len());
     for item in &request.items {
-        checked.push((item, may_share(&state, me, item.kind, &item.id).await?));
+        checked.push((
+            item,
+            may_share(&state, acting_in(&principal)?, me, item.kind, &item.id).await?,
+        ));
     }
     for (item, from) in checked {
         let to = from.moved_to(ft_core::path::DIRECTORY, &target.slug);
         state
             .access
-            .transfer(&state.vault, item.kind, &item.id, &to, &me.username)
+            .transfer(
+                &state.vault,
+                acting_in(&principal)?,
+                item.kind,
+                &item.id,
+                &to,
+                &me.username,
+            )
             .await
             .map_err(said)?;
         tracing::info!(by = %me.username, kind = %item.kind.singular(), from = %from, to = %to, "filed");
@@ -964,7 +1042,7 @@ pub(super) async fn unfile_items(
         .ok_or_else(|| ApiError::not_found("directory"))?;
 
     for item in &request.items {
-        let from = may_share(&state, me, item.kind, &item.id).await?;
+        let from = may_share(&state, acting_in(&principal)?, me, item.kind, &item.id).await?;
         // The directory in the path has to be the one in the request. Otherwise
         // a screen showing a stale list would quietly take something out of
         // wherever it had since been moved to, which nobody asked for.
@@ -981,7 +1059,14 @@ pub(super) async fn unfile_items(
         let to = from.moved_to(ft_core::path::PERSONAL, &mine);
         state
             .access
-            .transfer(&state.vault, item.kind, &item.id, &to, &me.username)
+            .transfer(
+                &state.vault,
+                acting_in(&principal)?,
+                item.kind,
+                &item.id,
+                &to,
+                &me.username,
+            )
             .await
             .map_err(said)?;
         tracing::info!(by = %me.username, from = %from, to = %to, "taken back");

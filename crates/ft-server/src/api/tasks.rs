@@ -39,8 +39,9 @@ pub(super) async fn credential_for(
     why: &str,
 ) -> Result<zeroize::Zeroizing<String>, ApiError> {
     let me = owner(principal)?;
-    let holder = whose(state, tracker, me).await?;
-    credential_held_by(state, tracker, &holder, why).await
+    let org = super::access::acting_in(principal)?;
+    let holder = whose(state, org, tracker, me).await?;
+    credential_held_by(state, org, tracker, &holder, why).await
 }
 
 /// The same, for a caller that has already worked out whose key answers.
@@ -53,6 +54,7 @@ pub(super) async fn credential_for(
 /// everything else is read straight.
 pub(super) async fn credential_held_by(
     state: &AppState,
+    org: &crate::org::Org,
     tracker: &Resolved,
     holder: &str,
     why: &str,
@@ -65,14 +67,17 @@ pub(super) async fn credential_held_by(
     };
 
     if let Some(conn) = tracker.connection.as_deref() {
-        return super::git_token(state, conn, holder, why)
+        return super::git_token(state, org, conn, holder, why)
             .await
             .ok_or_else(missing);
     }
 
     state
         .vault
-        .get(Key::of(tracker.vault_scope(), &tracker.id, holder), why)
+        .get(
+            Key::of(org, tracker.vault_scope(), &tracker.id, holder),
+            why,
+        )
         .await?
         .ok_or_else(missing)
 }
@@ -90,12 +95,14 @@ pub(super) async fn credential_held_by(
 /// through to whatever the directories they work in hold.
 pub(super) async fn whose(
     state: &AppState,
+    org: &crate::org::Org,
     tracker: &Resolved,
     me: &str,
 ) -> Result<String, ApiError> {
     Ok(state
         .vault
         .owner_for(
+            org,
             tracker.vault_scope(),
             &tracker.id,
             me,

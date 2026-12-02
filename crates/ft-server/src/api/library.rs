@@ -27,9 +27,14 @@ pub(super) async fn list_library(
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Item>>> {
     let me = whoever(&principal)?;
-    let got = crate::library::items(state.skills.pool(), me.id.as_str(), &me.slug)
-        .await
-        .map_err(|e| ApiError::new(ErrorCode::ActionFailed, format!("{e:#}")))?;
+    let got = crate::library::items(
+        state.skills.pool(),
+        super::access::acting_in(&principal)?,
+        me.id.as_str(),
+        &me.slug,
+    )
+    .await
+    .map_err(|e| ApiError::new(ErrorCode::ActionFailed, format!("{e:#}")))?;
     Ok(Json(got))
 }
 
@@ -120,7 +125,14 @@ pub(super) async fn connector_tools(
         return Err(ApiError::not_found("connector"));
     };
 
-    let Some(token) = super::connector_token(&state, &id, me.id.as_str()).await else {
+    let Some(token) = super::connector_token(
+        &state,
+        super::access::acting_in(&principal)?,
+        &id,
+        me.id.as_str(),
+    )
+    .await
+    else {
         return Ok(Json(Tools {
             names: Vec::new(),
             fetched_at: None,

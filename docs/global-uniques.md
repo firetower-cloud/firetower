@@ -10,9 +10,9 @@ customer's failed insert, is the expensive way to make it.
 
 This is the list that `skills_by_path` came off
 (`migrations/server/20261201121000_skills_path_per_org.sql`). It is also the
-input to planning the wider org-scoping work: §2 is the schedulable set, §2a
-is what has since been done, §3 is blocked behind a column or a product
-decision, and §4 needs nothing done to it ever.
+input to planning the wider org-scoping work: §2 is the schedulable set, §3 is
+blocked behind a column or a product decision, and §4 needs nothing done to it
+ever.
 
 Worker migrations (`migrations/worker/`, SQLite) are out of scope. A worker
 holds one session's state on one machine and has no concept of an organisation
@@ -63,54 +63,20 @@ because they are five more tables' worth of review for a risk that is identical
 in every one of them — and because a list is what makes them schedulable as one
 later change rather than six separate surprises.
 
-## 2a. Done: widened by ticket C3
-
-`migrations/server/20261203120000_agents_and_workspaces_org.sql` gave nine
-tables an `org_id` and widened the two uniqueness claims among them that meant
-"one per organisation" without saying so.
-
-| Table | Index | Was | Is |
-| --- | --- | --- | --- |
-| `workspaces` | `workspaces_path_unique` | `(path)` | `(org_id, path)` |
-| `agent_accounts` | `agent_accounts_path_unique` | `(path)` | `(org_id, path)` |
-
-Both are a *path*, and a path is built from slugs that `principals_by_slug`
-and `directories_by_slug` make unique **per organisation** — so `u.kevin.ledger`
-is a path two organisations can each legitimately want, and the narrow index
-refused the second of them with a constraint violation on an ordinary act.
-
-Nothing else in those nine tables was widened, and the migration lists each
-one with its reason: every remaining key is a ULID, a sequence, or leads with
-a foreign key to an org-scoped parent, which is the rule in §1.
-
 ## 3. Global, and the table has no organisation at all
 
 These cannot be widened without first adding `org_id`, which is a data
 migration and a backfill, not an index swap. They belong to the wider
 org-scoping programme, not to a free index widening.
 
-Two rows have left this table. `workspaces_path_unique` and
-`agent_accounts_path_unique` got their column in
-`migrations/server/20261203120000_agents_and_workspaces_org.sql` (ticket C3)
-and are both `(org_id, path)` now — see §2a.
-
-**And one judgement in the row that left was wrong, which is worth keeping.**
-This list said `workspaces` would have to be backfilled from
-`created_by → principals.org_id`, and that because `created_by` is nullable
-for rows predating it, the backfill "needs a second answer for those rather
-than a single `update … from`". `created_by` was never the only route:
-`workspaces.host_id` has been `not null references hosts(id)` since the table
-was split out of `sessions`, and `hosts.org_id` has been `not null` since the
-schema began. One join, no fallback, nothing left behind. The lesson is the
-one this document is for: **look for the route that cannot be null**, rather
-than the one that names a person.
-
 | Table | Claim | Columns | Judgement |
 | --- | --- | --- | --- |
+| `workspaces` | `workspaces_path_unique` | `(path)` | **Needs a column first.** Placed, and the busiest table in the product. `created_by → principals.org_id` is the obvious backfill source, but it is nullable for rows predating that column, so the backfill needs a second answer for those rather than a single `update … from`. |
+| `agent_accounts` | `agent_accounts_path_unique` | `(path)` | **Needs a column first.** Placed. Reachable through `user_id → users.org_id`. |
 | `secrets` | `secrets_path_unique` | `(path)` where `path is not null` | **Needs a column first.** Placed when filed, attached when not — the partial index is that distinction. See the row below for the harder half. |
 | `secrets` | primary key | `(scope, name, owner)` | **Needs a column first, and a decision.** `owner` is a user id for a personal secret, so those are scoped by a principal. `owner = ''` is an installation-level secret and has no organisation anywhere in the key. Deciding whether a shared secret belongs to the installation or to one organisation is a product question, not an index one, and it has to be answered before this is widened. |
 | `sessions` | `number` (inline `unique`, `nextval('session_number_seq')`) | `(number)` | **Decide, probably leave.** One global counter across organisations, so org B's first session might be `#4817`. Nothing breaks; it leaks an order-of-magnitude of another organisation's volume and reads oddly. A per-org sequence is a real change — the number appears in URLs and in what people call a session to each other — so this is a product decision rather than a defect. |
-| `settings` | `key text primary key` | `(key)` | **Answered, and it stays.** `20261201130000_settings_per_org.sql` (ticket B4) split the question instead of widening the index: `org_settings` is `(org_id, key)` and holds what belongs to an organisation, and `settings` keeps its narrow key because what is left in it — the telemetry salt, the courier, whether telemetry is on at all — belongs to the deployment. Three of the four keys in use were the installation's, so widening would have made N copies of values that must agree. |
+| `settings` | `key text primary key` | `(key)` | **Widen when settings become per-org.** Installation-wide key/value today. Which settings are the installation's and which are an organisation's is the same product question as shared secrets, and the answer decides whether this becomes `(org_id, key)` or stays. |
 
 ## 4. Global on purpose — leave alone
 
@@ -164,5 +130,4 @@ archaeology session.
 | --- | --- |
 | `docs/paths-and-ownership.md` §2 | what a Placed table gets, including the org-scoped unique |
 | `migrations/server/20261201121000_skills_path_per_org.sql` | the first widening, with the reasoning |
-| `migrations/server/20261203120000_agents_and_workspaces_org.sql` | C3: nine columns, two widenings, and the keys left alone |
 | `migrations/server/20260929120000_people_teams_and_paths.sql` | where most of §3 was created |

@@ -81,6 +81,7 @@ pub(super) async fn connection(state: &AppState, id: &str) -> Result<Arc<Connect
 /// its own rather than refusing to commit.
 pub(super) async fn identity_for(
     state: &AppState,
+    org: &crate::org::Org,
     conn: &Connection,
     owner: &str,
 ) -> Option<ft_proto::Author> {
@@ -88,7 +89,7 @@ pub(super) async fn identity_for(
         return Some(set);
     }
 
-    let token = super::git_token(state, conn, owner, "reading who commits belong to").await?;
+    let token = super::git_token(state, org, conn, owner, "reading who commits belong to").await?;
 
     let account = match oauth::whoami(conn, &token).await {
         Ok(account) => account,
@@ -144,15 +145,17 @@ pub(super) async fn get_identity(
     // is — a value you typed reads differently from one we guessed.
     let stored = state.db.git_identity(owner, &conn.id).await?.is_some();
 
-    let author = identity_for(&state, &conn, owner).await.ok_or_else(|| {
-        ApiError::new(
-            ErrorCode::ProviderNotConnected,
-            format!(
-                "authorize {} first, or set a name and address yourself",
-                conn.label
-            ),
-        )
-    })?;
+    let author = identity_for(&state, super::access::acting_in(&principal)?, &conn, owner)
+        .await
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::ProviderNotConnected,
+                format!(
+                    "authorize {} first, or set a name and address yourself",
+                    conn.label
+                ),
+            )
+        })?;
 
     let source = if stored {
         state
@@ -279,7 +282,12 @@ async fn status_of(
         // renders a screen.
         connected: state
             .vault
-            .holds(Key::of(vault::GIT, &conn.id, owner))
+            .holds(Key::of(
+                super::access::acting_in(principal)?,
+                vault::GIT,
+                &conn.id,
+                owner,
+            ))
             .await?,
         configured: conn.configured(),
         pending: pending
@@ -892,7 +900,12 @@ pub(super) async fn delete_provider(
         .retain(|key, _| !key.starts_with(&format!("{}:", conn.id)));
     if let Err(e) = state
         .vault
-        .forget_all(vault::GIT, &conn.id, "the git host was removed")
+        .forget_all(
+            super::access::acting_in(&principal)?,
+            vault::GIT,
+            &conn.id,
+            "the git host was removed",
+        )
         .await
     {
         tracing::warn!("could not forget the tokens for {}: {e:#}", conn.label);
@@ -987,6 +1000,10 @@ pub(super) async fn authorize_provider(
     let waiting_on = format!("{}:{owner}", conn.id);
     let pending = state.pending.clone();
     let vault = state.vault.clone();
+    // Captured before the task is spawned. A device-code authorization is
+    // finished in a browser minutes later, long after the principal that
+    // started it has gone.
+    let org = super::access::acting_in(&principal)?.clone();
     let device_code = started.device_code.clone();
     let mut interval = std::time::Duration::from_secs(started.interval.max(1));
     let waiting_key = waiting_on.clone();
@@ -1009,7 +1026,7 @@ pub(super) async fn authorize_provider(
                     // `oauth::grant`, and `api::git_token` for what spends them.
                     match vault
                         .put(
-                            Key::of(vault::GIT, &conn.id, &owner),
+                            Key::of(&org, vault::GIT, &conn.id, &owner),
                             &grant.to_stored(),
                             &format!("{} authorized in a browser", conn.label),
                         )
@@ -1103,7 +1120,12 @@ pub(super) async fn set_provider_token(
     state
         .vault
         .put(
-            Key::of(vault::GIT, &conn.id, owner),
+            Key::of(
+                super::access::acting_in(&principal)?,
+                vault::GIT,
+                &conn.id,
+                owner,
+            ),
             token,
             &format!("{} connected with a token", conn.label),
         )
@@ -1150,7 +1172,12 @@ pub(super) async fn disconnect_provider(
     state
         .vault
         .forget(
-            Key::of(vault::GIT, &conn.id, owner),
+            Key::of(
+                super::access::acting_in(&principal)?,
+                vault::GIT,
+                &conn.id,
+                owner,
+            ),
             "signed out of the git host",
         )
         .await?;
@@ -1178,6 +1205,7 @@ pub(super) async fn list_provider_repos(
     // clone, not what somebody else can.
     let token = super::git_token(
         &state,
+        super::access::acting_in(&principal)?,
         &conn,
         owner(&principal)?,
         "listing repositories to pick from",

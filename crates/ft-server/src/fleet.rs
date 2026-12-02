@@ -724,11 +724,8 @@ fn summarise(said: &str) -> Option<String> {
 /// Quiet about failing. A session that finished is finished whether or not
 /// anybody could think of a name for it, and the sheet works with an empty box.
 async fn describe(fleet: &Fleet, db: &Db, host_id: &HostId, session_id: &SessionId) {
-    let Ok(scoped) = db.scoped().await else {
-        return;
-    };
-    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_account_switches WHERE session_id=$1 AND org_id=$2 AND state='switching')")
-        .bind(session_id.as_str()).bind(scoped.org_id()).fetch_one(scoped.pool()).await.unwrap_or(true) { return; }
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_account_switches WHERE session_id=$1 AND state='switching')")
+        .bind(session_id.as_str()).fetch_one(db.pool()).await.unwrap_or(true) { return; }
 
     // Nothing to describe without a checkout, and nothing to open either.
     let session = match db.session(session_id).await {
@@ -748,7 +745,8 @@ async fn describe(fleet: &Fleet, db: &Db, host_id: &HostId, session_id: &Session
     let env = match &fleet.vault {
         Some(vault) => crate::api::agents::agent_credential(
             db,
-            vault,
+            vault.vault(),
+            vault.org(),
             session.agent,
             session.owner.as_str(),
             &session.id,
@@ -1455,7 +1453,7 @@ pub struct Fleet {
     /// description written when a session hands back: that run authenticates
     /// with the session owner's own credential, and there is nowhere else to
     /// get it.
-    vault: Option<Arc<crate::vault::Vault>>,
+    vault: Option<crate::vault::OrgVault>,
     /// One per host we are keeping connected, whether or not it is answering.
     ///
     /// A host is in here from the moment it is added until it is removed, which
@@ -1865,8 +1863,8 @@ impl Fleet {
     /// Separate from `new` because the vault is opened after the fleet exists —
     /// and a fleet without one still works, minus the credential it would have
     /// sent with a describing run.
-    pub fn holding(mut self, vault: Arc<crate::vault::Vault>) -> Self {
-        self.vault = Some(vault);
+    pub fn holding(mut self, vault: Arc<crate::vault::Vault>, org: crate::org::Org) -> Self {
+        self.vault = Some(crate::vault::OrgVault::new(vault, org));
         self
     }
 
@@ -1981,7 +1979,7 @@ impl Fleet {
     pub fn transport_for(
         host: &ft_core::Host,
         home: &std::path::Path,
-        vault: Option<&Arc<crate::vault::Vault>>,
+        vault: Option<&crate::vault::OrgVault>,
     ) -> Result<Arc<dyn Transport>> {
         match &host.compute {
             ft_core::Compute::Server { .. } => Ok(Arc::new(
@@ -2001,7 +1999,7 @@ impl Fleet {
     pub fn ssh_transport_for(
         host: &ft_core::Host,
         home: &std::path::Path,
-        vault: Option<&Arc<crate::vault::Vault>>,
+        vault: Option<&crate::vault::OrgVault>,
     ) -> Result<Option<crate::transport::SshTransport>> {
         let ft_core::Compute::Server { port, key, .. } = &host.compute else {
             return Ok(None);
@@ -3032,7 +3030,7 @@ impl Fleet {
                                 // credentials, which has none to replace.
                                 None => tracing::debug!("a credential rotated with no vault to keep it in"),
                                 Some(vault) => {
-                                    if let Err(e) = crate::api::accounts::rotated(&db, vault, &session_id, &bundle).await {
+                                    if let Err(e) = crate::api::accounts::rotated(&db, vault.vault(), vault.org(), &session_id, &bundle).await {
                                         tracing::warn!(session = %session_id, "keeping a rotated credential: {e:#}");
                                     }
                                 }

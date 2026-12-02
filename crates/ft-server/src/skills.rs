@@ -2097,9 +2097,6 @@ pub fn slug_of(name: &str) -> String {
 #[derive(Clone)]
 pub struct Skills {
     pool: crate::db::Pool,
-    /// Which organisation the one read here that leaves `skills` belongs to —
-    /// see [`crate::org::Home`].
-    home: crate::org::Home,
 }
 
 /// Columns every list of skills reads.
@@ -2129,10 +2126,7 @@ const FROM: &str = "FROM skills k \
 
 impl Skills {
     pub fn new(pool: crate::db::Pool) -> Self {
-        Self {
-            pool,
-            home: crate::org::Home::default(),
-        }
+        Self { pool }
     }
 
     /// Every skill this person may see, with their own defaults folded in.
@@ -3445,14 +3439,12 @@ impl Skills {
     /// a database.
     /// The machine each of these sessions runs on, for telling its worker.
     pub async fn hosts_of(&self, sessions: &[String]) -> Result<Vec<(String, String)>> {
-        let scoped = self.home.scoped(&self.pool).await?;
         Ok(sqlx::query(
             "SELECT s.id, w.host_id FROM sessions s JOIN workspaces w ON w.id = s.workspace_id \
-              WHERE s.id = ANY($1) AND w.org_id = $2",
+              WHERE s.id = ANY($1)",
         )
         .bind(sessions)
-        .bind(scoped.org_id())
-        .fetch_all(scoped.pool())
+        .fetch_all(&self.pool)
         .await?
         .into_iter()
         .map(|r| (r.get("id"), r.get("host_id")))
@@ -7294,13 +7286,18 @@ mod tests {
             .await
             .unwrap();
         let at = access
-            .path_of(FiledKind::Skill, id.as_str())
+            .path_of(
+                &crate::org::Org::resolved(org.as_str()),
+                FiledKind::Skill,
+                id.as_str(),
+            )
             .await
             .unwrap()
             .unwrap();
         access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 FiledKind::Skill,
                 id.as_str(),
                 &at.moved_to(ft_core::path::DIRECTORY, &team.slug),
@@ -7574,13 +7571,18 @@ mod tests {
             .await
             .unwrap();
         let at = access
-            .path_of(FiledKind::Skill, team.as_str())
+            .path_of(
+                &crate::org::Org::resolved(org.as_str()),
+                FiledKind::Skill,
+                team.as_str(),
+            )
             .await
             .unwrap()
             .unwrap();
         access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 FiledKind::Skill,
                 team.as_str(),
                 &at.moved_to(ft_core::path::DIRECTORY, "shared"),

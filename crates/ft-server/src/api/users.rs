@@ -237,7 +237,12 @@ pub(super) async fn user_reach(
     let me = admin(&principal)?;
     let id = UserId::from_stored(id);
     one_of_ours(&state, me, &id).await?;
-    Ok(Json(state.access.reach(id.as_str()).await?))
+    Ok(Json(
+        state
+            .access
+            .reach(crate::api::access::acting_in(&principal)?, id.as_str())
+            .await?,
+    ))
 }
 
 /// Who takes over a directory they were the last administrator of.
@@ -302,7 +307,10 @@ pub(super) async fn offboard_user(
     }
     let user = one_of_ours(&state, me, &id).await?;
 
-    let reach = state.access.reach(id.as_str()).await?;
+    let reach = state
+        .access
+        .reach(crate::api::access::acting_in(&principal)?, id.as_str())
+        .await?;
     let remove = match request.then.as_str() {
         "remove" => true,
         "disable" => false,
@@ -400,7 +408,11 @@ pub(super) async fn delete_user(
     // this person. What is theirs now has to be decided row by row, through
     // `offboard`, and this stays as the short path for somebody who holds
     // nothing.
-    let theirs = state.access.reach(id.as_str()).await?.owns;
+    let theirs = state
+        .access
+        .reach(crate::api::access::acting_in(&principal)?, id.as_str())
+        .await?
+        .owns;
     if !theirs.is_empty() {
         return Err(ApiError::new(
             ErrorCode::InvalidRequest,

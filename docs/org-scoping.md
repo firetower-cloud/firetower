@@ -120,53 +120,6 @@ migrations running and the first administrator being created, there is
 genuinely no organisation to act in. It is not optional in the sense of
 "sometimes we did not bother".
 
-## Where the organisation comes from when there is no request
-
-Half of what reaches these tables is not a request handler. A worker
-reconnecting replays events; a workspace sweep runs on a timer; a session
-start-up writes checkouts; the fleet asks whether an account switch is in
-flight. None of them has a `Principal`, and a resolution path that existed
-only on the handler side would leave all of that unfiltered — which is the
-half-fix this whole programme is about not shipping.
-
-So every component that owns an org-bearing table holds a `crate::org::Home`
-and asks it:
-
-```rust
-let scoped = self.scoped().await?;     // on Db, Access, Projects, Skills
-sqlx::query("… WHERE org_id = $1 …")
-    .bind(scoped.org_id())
-    .fetch_all(scoped.pool())
-```
-
-`Home` answers the `installation` row — the same source `Accounts::org` uses,
-and the established one — and remembers the answer, because a control plane
-belongs to one organisation for the life of its database. **There is no second
-way.** If you find yourself resolving an organisation some other way in a
-handler, a sweep or a worker callback, that is the thing this is here to stop.
-
-`Db::as_org(org)` is the seam for when there is a second answer: it returns
-the same database read and written as an organisation somebody has already
-resolved. It takes an `Org`, which has no public constructor, so it grants
-nothing. Today its callers are the cross-tenant tests — deliberately, so that
-"two organisations" in a test is the mechanism production will use rather than
-a test-only shape that could drift from it. `db::pool::Pool::as_org` is the
-same idea for the connection limit, and landed with B1.
-
-## Sweeps that are the deployment's, not a tenant's
-
-There is exactly one query in the crate that touches an org-bearing table and
-does not filter: the start-up sweep in `lib.rs` that fails every
-`agent_account_switches` row left saying `switching`. The process has just
-restarted, so every switch that was in flight died with it, in every
-organisation — and leaving another tenant's row behind would wedge their task
-behind `ensure_not_switching` with nothing left to finish it. Nothing crosses
-a boundary: it reads no row out, returns none to anybody, and writes one state
-that was already untrue.
-
-The comment above it says so. That is the whole bar — *filter, or write down
-why not* — and one unexplained exception is one too many.
-
 ## One code path
 
 There is no single-tenant fast path, and there will not be one. Every

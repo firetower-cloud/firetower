@@ -227,12 +227,12 @@ fn check_description(description: Option<&str>) -> Result<Option<String>> {
 /// A function rather than a `const` because the predicate needs the person,
 /// and `$1` is the person's id in every caller — the convention the whole
 /// module already binds by.
-fn columns(person: usize, org: usize) -> String {
+fn columns(person: usize) -> String {
     format!(
         "p.id, p.path::text AS path, p.name, p.description, \
          p.created_at, p.updated_at, \
          (SELECT count(*) FROM workspaces w \
-           WHERE w.project_id = p.id AND w.org_id = ${org} AND {visible}) AS workspaces",
+           WHERE w.project_id = p.id AND {visible}) AS workspaces",
         visible = filed_where("w", person, Level::Viewer),
     )
 }
@@ -240,26 +240,11 @@ fn columns(person: usize, org: usize) -> String {
 #[derive(Clone)]
 pub struct Projects {
     pool: crate::db::Pool,
-    /// Which organisation the `workspaces` reads below belong to.
-    ///
-    /// `projects` is this module's own table and already carries `org_id`;
-    /// what C3 adds here is that every query reaching *across* into
-    /// `workspaces` says which organisation's it means. See
-    /// [`crate::org::Home`].
-    home: crate::org::Home,
 }
 
 impl Projects {
     pub fn new(pool: crate::db::Pool) -> Self {
-        Self {
-            pool,
-            home: crate::org::Home::default(),
-        }
-    }
-
-    /// The pool, scoped to this installation's organisation.
-    async fn scoped(&self) -> Result<crate::org::Scoped> {
-        self.home.scoped(&self.pool).await
+        Self { pool }
     }
 
     /// Every project this person may see.
@@ -267,18 +252,16 @@ impl Projects {
     /// `Viewer`, through the one predicate. Somebody holding no grant on a
     /// project's directory does not get a redacted row here; they get no row.
     pub async fn visible(&self, person: &str) -> Result<Vec<Project>> {
-        let scoped = self.scoped().await?;
         let sql = format!(
             "SELECT {columns}, {writable} AS may_write \
                FROM projects p WHERE {visible} ORDER BY lower(p.name)",
-            columns = columns(1, 2),
+            columns = columns(1),
             visible = filed_where("p", 1, Level::Viewer),
             writable = filed_where("p", 1, Level::Writer),
         );
         let rows = sqlx::query(&sql)
             .bind(person)
-            .bind(scoped.org_id())
-            .fetch_all(scoped.pool())
+            .fetch_all(&self.pool)
             .await
             .context("reading the projects somebody can see")?;
         rows.into_iter().map(read).collect()
@@ -298,19 +281,17 @@ impl Projects {
     }
 
     async fn fetch(&self, person: &str, id: &str, at_least: Level) -> Result<Option<Project>> {
-        let scoped = self.scoped().await?;
         let sql = format!(
             "SELECT {columns}, {writable} AS may_write \
                FROM projects p WHERE p.id = $2 AND {visible}",
-            columns = columns(1, 3),
+            columns = columns(1),
             visible = filed_where("p", 1, at_least),
             writable = filed_where("p", 1, Level::Writer),
         );
         sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .bind(scoped.org_id())
-            .fetch_optional(scoped.pool())
+            .fetch_optional(&self.pool)
             .await
             .context("reading a project")?
             .map(read)
@@ -505,8 +486,7 @@ impl Projects {
             return Ok(false);
         };
 
-        let scoped = self.scoped().await?;
-        let mut tx = scoped.pool().begin().await?;
+        let mut tx = self.pool.begin().await?;
         // The lock a transfer of this project also takes, and everything
         // below reads the project through this same transaction — so the path
         // D3 is decided against is one no transfer can be halfway through
@@ -537,16 +517,9 @@ impl Projects {
             )));
         }
 
-        // **Both sides of the join, not only the workspace.** A path's first
-        // two labels name a permission root, and roots are built from slugs
-        // that are unique per organisation rather than across the
-        // installation — so `subpath(p.path, 0, 2) = subpath(w.path, 0, 2)`
-        // can be true of two rows in different organisations. Saying it of
-        // each row is what makes the comparison mean what it reads as.
         let sql = format!(
             "UPDATE workspaces w SET project_id = p.id FROM projects p \
               WHERE w.id = $2 AND p.id = $3 \
-                AND w.org_id = $4 AND p.org_id = $4 \
                 AND subpath(p.path, 0, 2) = subpath(w.path, 0, 2) \
                 AND {writable} AND {visible}",
             writable = filed_where("w", 1, Level::Writer),
@@ -556,7 +529,6 @@ impl Projects {
             .bind(person)
             .bind(workspace)
             .bind(project)
-            .bind(scoped.org_id())
             .execute(&mut *tx)
             .await
             .context("putting a workspace in a project")?;
@@ -572,17 +544,14 @@ impl Projects {
     /// and somebody who can work in a workspace can always get it out of a
     /// group they cannot read.
     pub async fn release(&self, person: &str, workspace: &str) -> Result<bool> {
-        let scoped = self.scoped().await?;
         let sql = format!(
-            "UPDATE workspaces w SET project_id = NULL \
-              WHERE w.id = $2 AND w.org_id = $3 AND {writable}",
+            "UPDATE workspaces w SET project_id = NULL WHERE w.id = $2 AND {writable}",
             writable = filed_where("w", 1, Level::Writer),
         );
         let done = sqlx::query(&sql)
             .bind(person)
             .bind(workspace)
-            .bind(scoped.org_id())
-            .execute(scoped.pool())
+            .execute(&self.pool)
             .await
             .context("taking a workspace out of its project")?;
         Ok(done.rows_affected() == 1)
@@ -593,17 +562,15 @@ impl Projects {
     /// `Writer`, because the only caller is about to change something about
     /// it. `None` is "no such workspace, as far as you are concerned".
     async fn workspace_root(&self, person: &str, workspace: &str) -> Result<Option<String>> {
-        let scoped = self.scoped().await?;
         let sql = format!(
             "SELECT subpath(w.path, 0, 2)::text FROM workspaces w \
-              WHERE w.id = $2 AND w.org_id = $3 AND {writable}",
+              WHERE w.id = $2 AND {writable}",
             writable = filed_where("w", 1, Level::Writer),
         );
         sqlx::query_scalar::<_, String>(&sql)
             .bind(person)
             .bind(workspace)
-            .bind(scoped.org_id())
-            .fetch_optional(scoped.pool())
+            .fetch_optional(&self.pool)
             .await
             .context("reading where a workspace is filed")
     }
@@ -1479,9 +1446,8 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO workspaces (id, created_by, host_id, org_id, name, path, project_id) \
-             SELECT 'w_held', $1, h.id, h.org_id, 'ledger rounding', $2::ltree, $3 \
-               FROM hosts h WHERE h.id = 'h_p'",
+            "INSERT INTO workspaces (id, created_by, host_id, name, path, project_id) \
+             VALUES ('w_held', $1, 'h_p', 'ledger rounding', $2::ltree, $3)",
         )
         .bind(me.as_str())
         .bind(format!("u.{my_slug}.ledger_rounding"))
@@ -1927,6 +1893,7 @@ mod tests {
         access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 crate::access::FiledKind::Workspace,
                 &w,
                 &to,
@@ -1974,6 +1941,7 @@ mod tests {
         access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 crate::access::FiledKind::Workspace,
                 &w,
                 &to,
@@ -2087,6 +2055,7 @@ mod tests {
         access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 crate::access::FiledKind::Project,
                 id.as_str(),
                 &to,
@@ -2159,6 +2128,7 @@ mod tests {
         access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 crate::access::FiledKind::Project,
                 id.as_str(),
                 &there,
@@ -2172,6 +2142,7 @@ mod tests {
         access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 crate::access::FiledKind::Project,
                 id.as_str(),
                 &home,
@@ -2232,6 +2203,7 @@ mod tests {
         let refused = access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 crate::access::FiledKind::Project,
                 id.as_str(),
                 &to,
@@ -2293,6 +2265,7 @@ mod tests {
         let refused = access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 crate::access::FiledKind::Project,
                 id.as_str(),
                 &to,
@@ -2333,6 +2306,7 @@ mod tests {
         access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 crate::access::FiledKind::Project,
                 id.as_str(),
                 &to,
@@ -2372,6 +2346,7 @@ mod tests {
         access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 crate::access::FiledKind::Project,
                 id.as_str(),
                 &to,
@@ -2390,6 +2365,7 @@ mod tests {
         access
             .transfer(
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 crate::access::FiledKind::Project,
                 id.as_str(),
                 &ft_core::ResourcePath::personal(&my_slug, "acme"),
@@ -2443,6 +2419,7 @@ mod tests {
             .transfer_in(
                 tx.tx(),
                 &vault,
+                &crate::org::Org::resolved(org.as_str()),
                 crate::access::FiledKind::Project,
                 id.as_str(),
                 &ft_core::ResourcePath::in_directory("backend", "acme"),
