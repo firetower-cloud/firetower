@@ -20,6 +20,20 @@ use ft_core::UserId;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+/// Which organisation this request is acting in.
+///
+/// Read off the principal rather than off the signed-in administrator's own
+/// row. `auth::admit` resolves it once per request, and the day a request can
+/// act in an organisation other than the one its account lives in, this is
+/// the line that already says which — every write below keeps working without
+/// being touched.
+fn acting_in(principal: &Principal) -> ApiResult<&crate::org::Org> {
+    principal
+        .org
+        .as_ref()
+        .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))
+}
+
 /// The signed-in administrator, or a refusal.
 fn admin(principal: &Principal) -> ApiResult<&User> {
     let user = principal
@@ -150,7 +164,11 @@ pub(super) async fn change_user(
     Json(request): Json<UserChange>,
 ) -> ApiResult<Json<User>> {
     let me = admin(&principal)?;
+    let org = acting_in(&principal)?;
     let id = UserId::from_stored(id);
+    // Checked here and again inside each write. Not belt and braces for its
+    // own sake: this read answers "may I see them", and a write that trusted
+    // it would be trusting a check that happened earlier, somewhere else.
     let mut user = one_of_ours(&state, me, &id).await?;
     if let Some(disabled) = request.disabled {
         if disabled && id == me.id {
@@ -161,21 +179,21 @@ pub(super) async fn change_user(
         }
         user = state
             .accounts
-            .set_disabled(&id, disabled)
+            .set_disabled(org, &id, disabled)
             .await
             .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
     }
     if let Some(email) = request.email.as_deref() {
         user = state
             .accounts
-            .set_email(&id, email)
+            .set_email(org, &id, email)
             .await
             .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
     }
     if let Some(role) = request.role {
         user = state
             .accounts
-            .set_role(&id, &role)
+            .set_role(org, &id, &role)
             .await
             .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
     }
@@ -202,11 +220,12 @@ pub(super) async fn reset_user_password(
     Path(id): Path<String>,
 ) -> ApiResult<Json<TemporaryPassword>> {
     let me = admin(&principal)?;
+    let org = acting_in(&principal)?;
     let id = UserId::from_stored(id);
     let user = one_of_ours(&state, me, &id).await?;
     let password = state
         .accounts
-        .reset_password(&id)
+        .reset_password(org, &id)
         .await
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
     tracing::info!(by = %me.username, user = %user.username, "password reset");
@@ -293,6 +312,7 @@ pub(super) async fn offboard_user(
     Json(request): Json<Offboarding>,
 ) -> ApiResult<axum::http::StatusCode> {
     let me = admin(&principal)?;
+    let org = acting_in(&principal)?;
     let id = UserId::from_stored(id);
     if id == me.id {
         return Err(ApiError::new(
@@ -356,10 +376,15 @@ pub(super) async fn offboard_user(
 
     let mut tx = state.db.pool().begin().await?;
     if remove {
-        state.accounts.delete_user_in(tx.tx(), &id).await?;
+        state.accounts.delete_user_in(tx.tx(), org, &id).await?;
     } else {
-        sqlx::query("UPDATE users SET disabled = true WHERE id = $1")
+        // `Accounts::set_disabled` is the same write with the last-administrator
+        // check in front of it, which this path has already made its own
+        // decision about. The organisation filter is not optional for that
+        // reason — it is the same guard every other write by id carries.
+        sqlx::query("UPDATE users SET disabled = true WHERE id = $1 AND org_id = $2")
             .bind(id.as_str())
+            .bind(org.as_str())
             .execute(&mut *tx)
             .await?;
     }
@@ -385,6 +410,7 @@ pub(super) async fn delete_user(
     Path(id): Path<String>,
 ) -> ApiResult<axum::http::StatusCode> {
     let me = admin(&principal)?;
+    let org = acting_in(&principal)?;
     let id = UserId::from_stored(id);
     if id == me.id {
         return Err(ApiError::new(
@@ -415,7 +441,7 @@ pub(super) async fn delete_user(
 
     state
         .accounts
-        .delete_user(&id)
+        .delete_user(org, &id)
         .await
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
     tracing::info!(by = %me.username, user = %user.username, "user removed");

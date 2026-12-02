@@ -155,17 +155,34 @@ same idea for the connection limit, and landed with B1.
 
 ## Sweeps that are the deployment's, not a tenant's
 
-There is exactly one query in the crate that touches an org-bearing table and
-does not filter: the start-up sweep in `lib.rs` that fails every
-`agent_account_switches` row left saying `switching`. The process has just
-restarted, so every switch that was in flight died with it, in every
-organisation — and leaving another tenant's row behind would wedge their task
-behind `ensure_not_switching` with nothing left to finish it. Nothing crosses
-a boundary: it reads no row out, returns none to anybody, and writes one state
-that was already untrue.
+There is one query in the crate that touches an org-bearing table, does not
+filter, and is not a lookup by a globally-unique key: the start-up sweep in
+`lib.rs` that fails every `agent_account_switches` row left saying
+`switching`. The process has just restarted, so every switch that was in
+flight died with it, in every organisation — and leaving another tenant's row
+behind would wedge their task behind `ensure_not_switching` with nothing left
+to finish it. Nothing crosses a boundary: it reads no row out, returns none to
+anybody, and writes one state that was already untrue.
 
 The comment above it says so. That is the whole bar — *filter, or write down
 why not* — and one unexplained exception is one too many.
+
+**That sentence used to read "exactly one query", unqualified, and it was not
+true.** `accounts::user_by_id` reads `users` by a ULID and has never
+filtered; neither has the check inside `create_first_admin`, nor
+`accounts::deployment_claimed` beside it. Every one of them is deliberate and
+every one now carries its reason, which is the bar being asked for — what was
+wrong was a *count*, which invited the next reader to treat anything else they
+found as a defect, or to assume somebody had already been through it. Fixed
+in B2. The lesson is the one `vault::names` taught: a written reason has to be
+checked against the code, and that includes the reasons in this document.
+
+`accounts::sweep_sessions` is a second sweep of the same deployment-wide
+shape, and deliberately so — an expired session is refused everywhere, and
+scoping the delete would leave another organisation's dead rows with nothing
+left to remove them. It is not an exception to the rule above, because
+`user_sessions` carries no `org_id`: a session belongs to a user and the user
+carries the organisation. Its reason is written on it either way.
 
 ## One code path
 

@@ -194,7 +194,7 @@ pub(super) async fn change_password(
 
     let token = state
         .accounts
-        .set_password(&user.id, &request.new)
+        .set_password(&org, &user.id, &request.new)
         .await
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
 
@@ -227,12 +227,18 @@ pub(super) async fn change_email(
     Extension(principal): Extension<Principal>,
     Json(request): Json<NewEmail>,
 ) -> ApiResult<Json<User>> {
+    // Off the request, like `change_password` above: the organisation a
+    // request is acting in is decided once, in `auth::admit`.
+    let org = principal
+        .org
+        .clone()
+        .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))?;
     let user = principal
         .user
         .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))?;
     let user = state
         .accounts
-        .set_email(&user.id, &request.email)
+        .set_email(&org, &user.id, &request.email)
         .await
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
     tracing::info!(user = %user.username, "own email changed");
