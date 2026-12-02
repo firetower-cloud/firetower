@@ -217,8 +217,12 @@ pub struct SshTransport {
     /// Two things live under it: the file ssh records host keys in, and — when
     /// there is no `/dev/shm` — the key it authenticates with.
     pub home: std::path::PathBuf,
-    /// Where a held key is read from, when the key is one.
-    pub vault: Option<Arc<crate::vault::Vault>>,
+    /// Where a held key is read from, when the key is one — and whose.
+    ///
+    /// The organisation travels with the vault rather than beside it: this is
+    /// off any request, so there is no principal to read it off when the key
+    /// is actually wanted. See [`crate::vault::OrgVault`].
+    pub vault: Option<crate::vault::OrgVault>,
 }
 
 impl SshTransport {
@@ -253,7 +257,8 @@ impl SshTransport {
                 )?;
 
                 let path = crate::sshkey::materialise(
-                    vault,
+                    vault.vault(),
+                    vault.org(),
                     &self.home,
                     &format!("connecting to {}", self.destination),
                 )

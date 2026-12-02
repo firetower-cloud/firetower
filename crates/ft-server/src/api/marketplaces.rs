@@ -12,7 +12,7 @@ use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::access::whoever;
+use super::access::{acting_in, whoever};
 use super::{ApiError, ApiResult, AppState, ErrorCode};
 use crate::auth::Principal;
 use crate::marketplace::{self, Listed, Market};
@@ -108,7 +108,15 @@ pub(super) async fn add_marketplace(
     .await
     .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
 
-    read_now(&state, &id, &body.url, &git_ref, me.id.as_str()).await?;
+    read_now(
+        &state,
+        acting_in(&principal)?,
+        &id,
+        &body.url,
+        &git_ref,
+        me.id.as_str(),
+    )
+    .await?;
     mine(&state, me.org_id.as_str(), &id)
         .await
         .map(|m| (StatusCode::CREATED, Json(m)))
@@ -130,7 +138,15 @@ pub(super) async fn refresh_marketplace(
         .await
         .map_err(|e| ApiError::new(ErrorCode::ActionFailed, e.to_string()))?
         .ok_or_else(|| ApiError::not_found("marketplace"))?;
-    read_now(&state, &id, &url, &git_ref, me.id.as_str()).await?;
+    read_now(
+        &state,
+        acting_in(&principal)?,
+        &id,
+        &url,
+        &git_ref,
+        me.id.as_str(),
+    )
+    .await?;
     mine(&state, me.org_id.as_str(), &id).await.map(Json)
 }
 
@@ -187,7 +203,16 @@ pub(super) async fn list_entries(
         if m.fetched_at.is_some() {
             continue;
         }
-        if let Err(e) = read_now(&state, &m.id, &m.url, &m.git_ref, me.id.as_str()).await {
+        if let Err(e) = read_now(
+            &state,
+            acting_in(&principal)?,
+            &m.id,
+            &m.url,
+            &m.git_ref,
+            me.id.as_str(),
+        )
+        .await
+        {
             // Recorded on the row, where the screen already shows it. A
             // source that cannot be reached must not take the others' rows
             // down with it.
@@ -238,7 +263,7 @@ pub(super) async fn install_entry(
             .map_err(|e| ApiError::new(ErrorCode::ActionFailed, format!("{e:#}")))?
             .ok_or_else(|| ApiError::not_found("plugin"))?;
 
-    let token = reading_as(&state, me.id.as_str(), &market_url).await;
+    let token = reading_as(&state, acting_in(&principal)?, me.id.as_str(), &market_url).await;
     let files = marketplace::files_of(&source, &market_url, &commit, token.as_deref())
         .await
         .map_err(|e| ApiError::new(ErrorCode::ActionFailed, format!("{e:#}")))?;
@@ -356,11 +381,16 @@ pub(super) async fn install_entry(
 ///
 /// `None` is not an error — a public repository is readable without one, and
 /// somebody who has not connected a git host can still browse ours.
-async fn reading_as(state: &AppState, owner: &str, url: &str) -> Option<String> {
+async fn reading_as(
+    state: &AppState,
+    org: &crate::org::Org,
+    owner: &str,
+    url: &str,
+) -> Option<String> {
     let host = reqwest::Url::parse(url).ok()?.host_str()?.to_string();
     let conns = state.connections.all().await;
     if let Some(conn) = conns.iter().find(|c| c.git_host == host) {
-        if let Some(t) = super::git_token(state, conn, owner, "reading a marketplace").await {
+        if let Some(t) = super::git_token(state, org, conn, owner, "reading a marketplace").await {
             return Some(t.to_string());
         }
     }
@@ -385,13 +415,14 @@ async fn reading_as(state: &AppState, owner: &str, url: &str) -> Option<String> 
 /// Read a repository now, and record the failure rather than throwing it away.
 async fn read_now(
     state: &AppState,
+    org: &crate::org::Org,
     id: &str,
     url: &str,
     git_ref: &str,
     owner: &str,
 ) -> Result<(), ApiError> {
     let pool = state.skills.pool();
-    let token = reading_as(state, owner, url).await;
+    let token = reading_as(state, org, owner, url).await;
     match marketplace::fetch(url, git_ref, token.as_deref()).await {
         Ok(got) => marketplace::save(pool, id, &got)
             .await
@@ -443,7 +474,7 @@ pub(super) async fn preview_entry(
             .map_err(|e| ApiError::new(ErrorCode::ActionFailed, format!("{e:#}")))?
             .ok_or_else(|| ApiError::not_found("plugin"))?;
 
-    let token = reading_as(&state, me.id.as_str(), &market_url).await;
+    let token = reading_as(&state, acting_in(&principal)?, me.id.as_str(), &market_url).await;
     let files = marketplace::files_of(&source, &market_url, &commit, token.as_deref())
         .await
         .map_err(|e| ApiError::new(ErrorCode::ActionFailed, format!("{e:#}")))?;

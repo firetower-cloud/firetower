@@ -211,7 +211,7 @@ mod tests {
             subject: "admin".into(),
             via: crate::auth::Via::Session,
             user: Some(user),
-            org: None,
+            org: Some(accounts.org().await.unwrap()),
         };
         let vault = Arc::new(crate::vault::Vault::new(
             db.pool().clone(),
@@ -584,7 +584,7 @@ mod tests {
     /// directory, and absent to everybody else.
     #[tokio::test]
     async fn may_share_answers_for_a_project_the_way_it_does_for_everything() {
-        use crate::api::access::may_share;
+        use crate::api::access::{acting_in, may_share};
         let (state, me) = fixture().await;
         let bo = colleague(&state, "bo").await;
         let (_, Json(mine)) = create_project(
@@ -596,9 +596,15 @@ mod tests {
         .unwrap();
 
         let my_user = me.user.as_ref().unwrap();
-        let path = may_share(&state, my_user, crate::access::FiledKind::Project, &mine.id)
-            .await
-            .unwrap();
+        let path = may_share(
+            &state,
+            acting_in(&me).unwrap(),
+            my_user,
+            crate::access::FiledKind::Project,
+            &mine.id,
+        )
+        .await
+        .unwrap();
         assert_eq!(path.to_string(), "u/admin/acme");
 
         // Somebody else's own space is absent, not refused — and being an
@@ -606,6 +612,7 @@ mod tests {
         // a personal root.
         let refusal = may_share(
             &state,
+            acting_in(&bo).unwrap(),
             bo.user.as_ref().unwrap(),
             crate::access::FiledKind::Project,
             &mine.id,

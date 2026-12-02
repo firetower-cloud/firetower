@@ -91,9 +91,15 @@ async fn as_seen_by(
             .map(|theirs| version::is_newer(&version::current(), &theirs))
             .unwrap_or(true);
         h.may_upgrade = behind
-            && may_share(state, me, FiledKind::Machine, &h.host_id)
-                .await
-                .is_ok();
+            && may_share(
+                state,
+                super::access::acting_in(principal)?,
+                me,
+                FiledKind::Machine,
+                &h.host_id,
+            )
+            .await
+            .is_ok();
     }
 
     Ok(status)
@@ -431,7 +437,14 @@ pub(super) async fn create_run(
     }
     if let Some(me) = principal.user.as_ref() {
         for host_id in &req.host_ids {
-            may_share(&state, me, FiledKind::Machine, host_id).await?;
+            may_share(
+                &state,
+                super::access::acting_in(&principal)?,
+                me,
+                FiledKind::Machine,
+                host_id,
+            )
+            .await?;
         }
     }
 
