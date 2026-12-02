@@ -245,6 +245,10 @@ impl Vault {
                 scope: key.scope,
                 name: key.name,
                 owner: key.owner,
+                // No organisation in the identity yet: B3 adds it, and it
+                // must stay absent until `sealed_with` exists to record
+                // which shape sealed each row.
+                org: None,
                 version,
             },
             value.as_bytes(),
@@ -327,6 +331,10 @@ impl Vault {
                 scope: key.scope,
                 name: key.name,
                 owner: key.owner,
+                // No organisation in the identity yet: B3 adds it, and it
+                // must stay absent until `sealed_with` exists to record
+                // which shape sealed each row.
+                org: None,
                 version,
             },
             &Sealed {
@@ -340,6 +348,7 @@ impl Vault {
                 scope: key.scope,
                 name: key.name,
                 owner: to,
+                org: None,
                 version: version + 1,
             },
             &plain,
@@ -415,6 +424,7 @@ impl Vault {
             scope: key.scope,
             name: key.name,
             owner: key.owner,
+            org: None,
             version: row.get("version"),
         };
 
