@@ -4199,7 +4199,7 @@ mod tests {
     /// A path is unique within an organisation, not across the installation.
     ///
     /// `skills_by_path` was `unique (path)` until
-    /// `20261201120000_skills_path_per_org.sql` widened it to `(org_id, path)`.
+    /// `20261201121000_skills_path_per_org.sql` widened it to `(org_id, path)`.
     /// The two are indistinguishable while there is one organisation, which is
     /// what this test exists to stop being true again: a built-in lands on a
     /// fixed path, so the second organisation to boot writes the same one the

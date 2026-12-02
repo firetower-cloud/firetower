@@ -1351,6 +1351,7 @@ mod tests {
             subject: "ana".into(),
             via: crate::auth::Via::Session,
             user: Some(ana),
+            org: Some(crate::org::Org::resolved(me.org_id.as_str())),
         };
         let error = project_artifacts(
             State(state.clone()),

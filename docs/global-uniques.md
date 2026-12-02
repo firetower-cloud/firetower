@@ -9,7 +9,7 @@ somebody has to have already made — and finding them a table at a time, under 
 customer's failed insert, is the expensive way to make it.
 
 This is the list that `skills_by_path` came off
-(`migrations/server/20261201120000_skills_path_per_org.sql`). It is also the
+(`migrations/server/20261201121000_skills_path_per_org.sql`). It is also the
 input to planning the wider org-scoping work: §2 is the schedulable set, §3 is
 blocked behind a column or a product decision, and §4 needs nothing done to it
 ever.
@@ -129,5 +129,5 @@ archaeology session.
 | | |
 | --- | --- |
 | `docs/paths-and-ownership.md` §2 | what a Placed table gets, including the org-scoped unique |
-| `migrations/server/20261201120000_skills_path_per_org.sql` | the first widening, with the reasoning |
+| `migrations/server/20261201121000_skills_path_per_org.sql` | the first widening, with the reasoning |
 | `migrations/server/20260929120000_people_teams_and_paths.sql` | where most of §3 was created |

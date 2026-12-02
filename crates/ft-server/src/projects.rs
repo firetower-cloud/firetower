@@ -2407,7 +2407,7 @@ mod tests {
         let mut tx = db.pool().begin().await.unwrap();
         access
             .transfer_in(
-                &mut tx,
+                tx.tx(),
                 &vault,
                 crate::access::FiledKind::Project,
                 id.as_str(),
