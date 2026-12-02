@@ -27,14 +27,31 @@
 //! domain the hostname is publicly resolvable, and then the name *is* the
 //! credential — which is worth saying out loud in the documentation rather than
 //! leaving somebody to work out.
+//!
+//! **Whose signature.** One organisation's. The key is derived for an
+//! organisation rather than for the process ([`Names::from_vault`]), so a
+//! hostname signed for one tenant resolves to nothing for another and a leaked
+//! key costs one customer's previews rather than every customer's. Preview
+//! hostnames, artifact hostnames and poster paths all come off that one key,
+//! so all three are scoped together — there is no half of this that stayed
+//! shared.
 
 pub mod pool;
 pub mod proxy;
 
+use crate::org::Org;
 use ft_core::{ArtifactId, SessionId};
 
-/// What the signing key is scoped to. Changing this invalidates every hostname
-/// in flight, which is the only revocation this design has.
+/// What the signing key is scoped to, beside the organisation deriving it.
+/// Changing this invalidates every hostname in flight, which is the only
+/// revocation this design has.
+///
+/// **The version is the name's shape, and that has not changed.** What changed
+/// is the key: [`crate::vault::Vault::derive`] now mixes the organisation into
+/// what it asks the root key for, so this string is half of the answer rather
+/// than all of it and two organisations no longer share a signer. That moves
+/// every key this installation derives, so every hostname already in flight
+/// stops verifying — see the note on [`Names::from_vault`].
 const PURPOSE: &str = "preview-hostname-v1";
 
 /// How much of the digest goes in the name.
@@ -75,7 +92,12 @@ pub enum Addressed {
     Artifact(ArtifactId),
 }
 
-/// Signs and checks preview hostnames.
+/// Signs and checks one organisation's preview hostnames.
+///
+/// **One organisation's**, since B6. The key is derived for an organisation,
+/// so a hostname this signs is reachable only where that organisation's key is
+/// — and a name minted for somebody else resolves to nothing here, exactly as
+/// a name from another installation always has.
 #[derive(Clone)]
 pub struct Names {
     key: [u8; 32],
@@ -91,10 +113,35 @@ impl Names {
         }
     }
 
-    /// From the vault's root key and the environment.
-    pub fn from_vault(vault: &crate::vault::Vault) -> Self {
+    /// From the vault's root key and the environment, as one organisation.
+    ///
+    /// **This is a key per organisation, and it used to be a key per
+    /// process.** The hostname is the credential — it is what reaches a port
+    /// on somebody's workspace — so one signer for the whole deployment meant
+    /// one leaked key exposed every customer's previews and artifacts rather
+    /// than one customer's. The organisation goes into the derivation rather
+    /// than into the name, so nothing a caller does afterwards can make two
+    /// organisations agree.
+    ///
+    /// **Every hostname in flight stops verifying when this ships.** Changing
+    /// the derivation is the only revocation this design has, and it is being
+    /// used deliberately: an open preview tab gets one failure and a reload
+    /// fixes it, because the interface mints the address again from the
+    /// session. There is no grace period, because a grace period would mean
+    /// keeping the un-scoped key alive — and that key is the whole of what is
+    /// being removed.
+    pub fn from_vault(vault: &crate::vault::Vault, org: &Org) -> Self {
         let domain = std::env::var(DOMAIN_ENV).unwrap_or_else(|_| DEFAULT_DOMAIN.to_string());
-        Self::new(vault.derive(PURPOSE), domain)
+        Self::for_org(vault, org, domain)
+    }
+
+    /// The same, with the domain named rather than read from the environment.
+    ///
+    /// [`from_vault`](Self::from_vault) is this plus one environment lookup,
+    /// which is the half a test cannot hold still while the rest of the suite
+    /// runs beside it.
+    pub fn for_org(vault: &crate::vault::Vault, org: &Org, domain: impl Into<String>) -> Self {
+        Self::new(vault.derive(org, PURPOSE), domain)
     }
 
     pub fn domain(&self) -> &str {
@@ -526,6 +573,130 @@ mod tests {
 
     fn artifact() -> ArtifactId {
         ArtifactId::from_stored("ar_01m1c0f9a3hgm99t4vfam429m3")
+    }
+
+    // ── two organisations, one installation ──────────────────────────────
+    //
+    // The arrangement that matters, and the one the fault was invisible in:
+    // **one root key**, so nothing here is proved by two keys simply being
+    // different. If the derivation stopped mixing the organisation in, both
+    // of these would be the same signer again and every negative below would
+    // go red — which is the check that was run against this code, by doing
+    // exactly that.
+    //
+    // A real `Vault` rather than two byte arrays, because the thing under
+    // test is `Names::for_org` reaching `Vault::derive` with an organisation,
+    // and a test that built the keys itself would pass whatever `for_org`
+    // did. The domain is named rather than read from `FIRETOWER_PREVIEW_DOMAIN`
+    // so the suite can run beside itself.
+
+    /// `Org::resolved` is crate-visible exactly so tests can stand in for the
+    /// resolution paths — see `crate::org`. No `organizations` row is needed:
+    /// a signature touches no table at all.
+    fn acme() -> Org {
+        crate::org::Org::resolved("org_acme")
+    }
+
+    fn globex() -> Org {
+        crate::org::Org::resolved("org_globex")
+    }
+
+    /// One vault, and the two organisations' signers derived from it.
+    async fn two_organisations() -> (crate::db::Db, Names, Names) {
+        let db = crate::db::Db::open_for_test().await.unwrap();
+        let vault =
+            crate::vault::Vault::new(db.pool().clone(), crate::vault::crypto::RootKey::generate());
+        let ours = Names::for_org(&vault, &acme(), "localhost");
+        let theirs = Names::for_org(&vault, &globex(), "localhost");
+        // The database is handed back only so its schema outlives the test.
+        (db, ours, theirs)
+    }
+
+    /// **The assertion this ticket exists for.**
+    ///
+    /// Written from the other organisation's side on purpose. "Acme's name
+    /// verifies for Acme" passed happily while it also verified for Globex,
+    /// which is the whole defect; the refusal is what has to be asserted.
+    #[tokio::test]
+    async fn a_preview_hostname_does_not_verify_for_another_organisation() {
+        let (_db, ours, theirs) = two_organisations().await;
+        let host = ours.host(&preview());
+
+        assert_eq!(
+            theirs.resolve(&host),
+            None,
+            "one organisation's preview hostname must mean nothing to another"
+        );
+        // And the name is a real one, so the refusal above is the signature
+        // and not a hostname neither of them would have accepted.
+        assert_eq!(ours.resolve(&host), Some(Addressed::Preview(preview())));
+    }
+
+    /// The other half of the signing path, which shares the key.
+    #[tokio::test]
+    async fn an_artifact_hostname_does_not_verify_for_another_organisation() {
+        let (_db, ours, theirs) = two_organisations().await;
+        let host = ours.artifact_host(&artifact());
+
+        assert_eq!(
+            theirs.resolve(&host),
+            None,
+            "one organisation's artifact hostname must mean nothing to another"
+        );
+        assert_eq!(ours.resolve(&host), Some(Addressed::Artifact(artifact())));
+    }
+
+    /// And the poster path, which is the same key reached by a different
+    /// parser. It is outside the authentication gate, so a signature that
+    /// crossed organisations here would be another tenant's picture served to
+    /// anybody who could construct the path.
+    #[tokio::test]
+    async fn a_poster_path_does_not_verify_for_another_organisation() {
+        let (_db, ours, theirs) = two_organisations().await;
+        let path = ours.poster_path(&artifact());
+
+        assert_eq!(
+            theirs.poster_of(&path),
+            None,
+            "one organisation's poster path must mean nothing to another"
+        );
+        assert_eq!(ours.poster_of(&path), Some(artifact()));
+    }
+
+    /// Every address the module hands out, from both sides, in one place —
+    /// so a shape added later that forgets to go through `sign` is caught by
+    /// a test that already names it rather than by nobody.
+    #[tokio::test]
+    async fn no_address_this_module_mints_crosses_organisations() {
+        let (_db, ours, theirs) = two_organisations().await;
+
+        let addresses = [
+            ours.host(&preview()),
+            ours.url("https", Some(8443), &preview()),
+            ours.artifact_host(&artifact()),
+            ours.artifact_url("https", Some(8443), &artifact()),
+        ];
+
+        for address in addresses {
+            // As the browser would send it: no scheme, no trailing slash.
+            let authority = address
+                .trim_start_matches("https://")
+                .trim_end_matches('/')
+                .to_string();
+            assert_eq!(
+                theirs.resolve(&authority),
+                None,
+                "{authority} verified for an organisation it was not signed for"
+            );
+            assert!(
+                ours.resolve(&authority).is_some(),
+                "{authority} should verify for the organisation that signed it"
+            );
+        }
+
+        let path = ours.poster_path(&artifact());
+        assert_eq!(theirs.poster_of(&path), None, "{path}");
+        assert!(ours.poster_of(&path).is_some(), "{path}");
     }
 
     #[test]

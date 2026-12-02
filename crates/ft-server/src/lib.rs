@@ -107,6 +107,15 @@ pub struct AppState {
     ///
     /// Derived from the vault's root key, so a name survives a restart and an
     /// open preview does not need reopening.
+    ///
+    /// **One organisation's key, and it is the installation's.** The
+    /// derivation takes an `Org` (see [`preview::Names::from_vault`]), and
+    /// start-up hands it the one [`installation_org`](AppState::installation_org)
+    /// answers — the same `org::Home` every component here resolves through,
+    /// not a second path. It is the right answer for exactly as long as an
+    /// installation holds one organisation; when a request can act in another,
+    /// this field is one of the sites that has to learn whose preview it is
+    /// signing, and the key it would need already exists per organisation.
     pub names: preview::Names,
     /// Public UI address used to connect annotations from directly opened previews.
     pub public_url: Arc<str>,
@@ -277,7 +286,11 @@ pub async fn run(config: Config) -> Result<()> {
     }
 
     // Before `vault` is moved into the state below.
-    let names = preview::Names::from_vault(&vault);
+    //
+    // `org` is the one resolved above, through `Db`'s own `org::Home` — so
+    // the key that signs a preview hostname and the scoped reads that resolve
+    // the session behind it agree about whose Firetower this is.
+    let names = preview::Names::from_vault(&vault, &org);
     let db_pool = db.pool().clone();
 
     // Read once at start-up rather than per request. The migration guarantees
