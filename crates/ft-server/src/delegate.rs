@@ -1162,8 +1162,6 @@ async fn spawn(state: &AppState, request: &AgentRequest) -> Result<String> {
     let owner = lead.owner.as_str().to_string();
     let child = create_session_as(
         state.clone(),
-        // An agent tool, so no principal: the installation's organisation.
-        state.installation_org().await?,
         owner.clone(),
         owner,
         req,
@@ -1995,15 +1993,9 @@ async fn remove(state: &AppState, lead: &Session, child: &Session) -> Result<Str
         true => crate::api::sessions::Removal::default(),
         false => crate::api::sessions::Removal::the_workspace(),
     };
-    crate::api::sessions::destroy_as(
-        state.clone(),
-        &state.installation_org().await?,
-        &me,
-        child.id.clone(),
-        how,
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    crate::api::sessions::destroy_as(state.clone(), &me, child.id.clone(), how)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.message))?;
 
     let mut said = match shares {
         true => format!(
@@ -2092,11 +2084,8 @@ async fn reroute(
         );
     }
 
-    // An agent tool, so no principal: the organisation is the
-    // installation's. See `AppState::installation_org`.
     let moved_to = crate::api::accounts::switch_for(
         state,
-        &state.installation_org().await?,
         owner,
         child.id.clone(),
         crate::api::accounts::SwitchAccount {
@@ -2223,10 +2212,10 @@ async fn file_profile(
     let Some(name) = text(input, "directory") else {
         return Ok("your own space".into());
     };
-    let org = state.installation_org().await?;
+    let org = state.db.org().await?;
     let target = state
         .access
-        .directory_by_slug(org.as_str(), &name)
+        .directory_by_slug(&org, &name)
         .await?
         .with_context(|| format!("there is no directory called \"{name}\" you can file it in"))?;
     let may = matches!(
@@ -2241,14 +2230,13 @@ async fn file_profile(
     }
     let from = state
         .access
-        .path_of(&org, crate::access::FiledKind::Role, role_id)
+        .path_of(crate::access::FiledKind::Role, role_id)
         .await?
         .context("the profile that was just made could not be found to file it")?;
     state
         .access
         .transfer(
             &state.vault,
-            &org,
             crate::access::FiledKind::Role,
             role_id,
             &from.moved_to(ft_core::path::DIRECTORY, &target.slug),
@@ -2316,18 +2304,18 @@ async fn refile(
     };
     let owner = session.owner.as_str();
     let (slug, whose) = owner_of(state, session).await?;
-    let org = state.installation_org().await?;
     let from = state
         .access
-        .path_of(&org, crate::access::FiledKind::Role, role_id)
+        .path_of(crate::access::FiledKind::Role, role_id)
         .await?
         .context("the profile could not be found to file it")?;
 
     let (root_kind, root, said) = match text(input, "directory") {
         Some(name) => {
+            let org = state.db.org().await?;
             let target = state
                 .access
-                .directory_by_slug(org.as_str(), &name)
+                .directory_by_slug(&org, &name)
                 .await?
                 .with_context(|| format!("there is no directory called \"{name}\""))?;
             let may = matches!(
@@ -2360,7 +2348,6 @@ async fn refile(
         .access
         .transfer(
             &state.vault,
-            &org,
             crate::access::FiledKind::Role,
             role_id,
             &from.moved_to(root_kind, &root),
@@ -3630,7 +3617,7 @@ async fn list_compute(state: &AppState, request: &AgentRequest) -> Result<String
     // that lets them spend it, connected, and holding a credential that can
     // travel to whatever machine the child gets. Listing anything else offers a
     // choice the spawn then refuses.
-    let accounts = crate::api::accounts::spendable(state, &state.installation_org().await?, owner)
+    let accounts = crate::api::accounts::spendable(state, owner)
         .await
         .map_err(|e| anyhow::anyhow!("{}", e.message))?;
     out.push_str("\nSubscriptions you can spend, by engine\n");
@@ -3858,10 +3845,10 @@ async fn file_skill(
     let Some(name) = text(input, "directory") else {
         return Ok("your own space".into());
     };
-    let org = state.installation_org().await?;
+    let org = state.db.org().await?;
     let target = state
         .access
-        .directory_by_slug(org.as_str(), &name)
+        .directory_by_slug(&org, &name)
         .await?
         .with_context(|| format!("there is no directory called \"{name}\" you can file it in"))?;
     let may = matches!(
@@ -3876,14 +3863,13 @@ async fn file_skill(
     }
     let from = state
         .access
-        .path_of(&org, crate::access::FiledKind::Skill, skill_id)
+        .path_of(crate::access::FiledKind::Skill, skill_id)
         .await?
         .context("the skill that was just made could not be found to file it")?;
     state
         .access
         .transfer(
             &state.vault,
-            &org,
             crate::access::FiledKind::Skill,
             skill_id,
             &from.moved_to(ft_core::path::DIRECTORY, &target.slug),
@@ -4966,11 +4952,7 @@ mod tests {
             .id;
         let at = state
             .access
-            .path_of(
-                &crate::org::Org::resolved(org.as_str()),
-                FiledKind::Skill,
-                id.as_str(),
-            )
+            .path_of(FiledKind::Skill, id.as_str())
             .await
             .unwrap()
             .unwrap();
@@ -4978,7 +4960,6 @@ mod tests {
             .access
             .transfer(
                 &state.vault,
-                &crate::org::Org::resolved(org.as_str()),
                 FiledKind::Skill,
                 id.as_str(),
                 &at.moved_to(ft_core::path::DIRECTORY, &team.slug),
@@ -5714,11 +5695,7 @@ mod tests {
             .id;
         let at = state
             .access
-            .path_of(
-                &crate::org::Org::resolved(org.as_str()),
-                FiledKind::Skill,
-                id.as_str(),
-            )
+            .path_of(FiledKind::Skill, id.as_str())
             .await
             .unwrap()
             .unwrap();
@@ -5726,7 +5703,6 @@ mod tests {
             .access
             .transfer(
                 &state.vault,
-                &crate::org::Org::resolved(org.as_str()),
                 FiledKind::Skill,
                 id.as_str(),
                 &at.moved_to(ft_core::path::DIRECTORY, &team.slug),

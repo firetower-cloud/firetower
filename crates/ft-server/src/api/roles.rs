@@ -5,7 +5,7 @@
 //! other kind. Filing one into a directory is not here: a role is
 //! `FiledKind::Role`, so the sharing endpoints that already exist do it.
 
-use super::access::{acting_in, whoever};
+use super::access::whoever;
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::access::Level;
 use crate::auth::Principal;
@@ -41,7 +41,6 @@ fn wrote(e: anyhow::Error) -> ApiError {
 /// launch, which is what an agent-authored profile gets.
 async fn check_account(
     state: &AppState,
-    org: &crate::org::Org,
     owner: &str,
     new: &crate::roles::NewRole,
 ) -> ApiResult<()> {
@@ -53,7 +52,7 @@ async fn check_account(
         .as_deref()
         .and_then(ft_core::Agent::from_name)
         .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "pick an agent first"))?;
-    super::accounts::validate(state, org, owner, account, agent).await?;
+    super::accounts::validate(state, owner, account, agent).await?;
     Ok(())
 }
 
@@ -165,7 +164,7 @@ pub(super) async fn create_role(
 ) -> ApiResult<(StatusCode, Json<Role>)> {
     let me = whoever(&principal)?;
     crate::roles::check(&new).map_err(refused)?;
-    check_account(&state, acting_in(&principal)?, me.id.as_str(), &new).await?;
+    check_account(&state, me.id.as_str(), &new).await?;
     check_skills(&state, me.id.as_str(), &new).await?;
 
     let id = state
@@ -193,11 +192,7 @@ pub(super) async fn create_role(
         }
         let from = state
             .access
-            .path_of(
-                acting_in(&principal)?,
-                crate::access::FiledKind::Role,
-                id.as_str(),
-            )
+            .path_of(crate::access::FiledKind::Role, id.as_str())
             .await?
             .ok_or_else(|| ApiError::not_found("role"))?;
         let whose = principal
@@ -209,7 +204,6 @@ pub(super) async fn create_role(
             .access
             .transfer(
                 &state.vault,
-                acting_in(&principal)?,
                 crate::access::FiledKind::Role,
                 id.as_str(),
                 &from.moved_to(ft_core::path::DIRECTORY, &target.slug),
@@ -240,7 +234,7 @@ pub(super) async fn update_role(
 ) -> ApiResult<Json<Role>> {
     let me = whoever(&principal)?;
     crate::roles::check(&new).map_err(refused)?;
-    check_account(&state, acting_in(&principal)?, me.id.as_str(), &new).await?;
+    check_account(&state, me.id.as_str(), &new).await?;
     check_skills(&state, me.id.as_str(), &new).await?;
 
     // Absent rather than refused when they may not change it, for the reason
@@ -639,11 +633,7 @@ pub(super) async fn export_role(
 /// `usable` and `check_account` already set on the write path. A plan that
 /// resolved a subscription the apply would then refuse has offered a choice
 /// that was never there.
-async fn visible_to(
-    state: &AppState,
-    org: &crate::org::Org,
-    me: &crate::accounts::User,
-) -> ApiResult<import::Here> {
+async fn visible_to(state: &AppState, me: &crate::accounts::User) -> ApiResult<import::Here> {
     let who = me.id.as_str();
     Ok(import::Here {
         profiles: state.roles.visible(who, Level::Viewer).await?,
@@ -663,7 +653,7 @@ async fn visible_to(
             .into_iter()
             .map(named)
             .collect(),
-        accounts: super::accounts::spendable(state, org, who)
+        accounts: super::accounts::spendable(state, who)
             .await?
             .into_iter()
             .map(|a| import::Subscription {
@@ -726,7 +716,7 @@ pub(super) async fn plan_role_import(
     Json(dropped): Json<import::ProfileDrop>,
 ) -> ApiResult<Json<import::ImportPlan>> {
     let me = whoever(&principal)?;
-    let here = visible_to(&state, acting_in(&principal)?, me).await?;
+    let here = visible_to(&state, me).await?;
     import::plan(&dropped, &here).map(Json).map_err(refused)
 }
 
@@ -795,7 +785,7 @@ pub(super) async fn apply_role_import(
     Json(accepted): Json<import::AcceptedDrop>,
 ) -> ApiResult<Json<import::ImportDone>> {
     let me = whoever(&principal)?;
-    let here = visible_to(&state, acting_in(&principal)?, me).await?;
+    let here = visible_to(&state, me).await?;
     let decided = import::decide(&accepted.drop, &here).map_err(refused)?;
 
     if !decided.plan.appliable {
@@ -833,7 +823,7 @@ pub(super) async fn apply_role_import(
     // apply, and an import that skipped them would be a way to pin a skill or
     // spend a subscription the Profiles screen refuses.
     for write in &decided.writes {
-        check_account(&state, acting_in(&principal)?, me.id.as_str(), &write.asked).await?;
+        check_account(&state, me.id.as_str(), &write.asked).await?;
         check_skills(&state, me.id.as_str(), &write.asked).await?;
     }
 
@@ -1077,7 +1067,7 @@ mod tests {
             subject: "admin".into(),
             via: crate::auth::Via::Session,
             user: Some(user),
-            org: Some(accounts.org().await.unwrap()),
+            org: None,
         };
         let vault = Arc::new(crate::vault::Vault::new(
             db.pool().clone(),
@@ -1267,11 +1257,7 @@ mod tests {
         let id = made(&state, &admin, &new).await;
         let from = state
             .access
-            .path_of(
-                acting_in(&admin).unwrap(),
-                crate::access::FiledKind::Role,
-                &id,
-            )
+            .path_of(crate::access::FiledKind::Role, &id)
             .await
             .unwrap()
             .unwrap();
@@ -1279,7 +1265,6 @@ mod tests {
             .access
             .transfer(
                 &state.vault,
-                acting_in(&admin).unwrap(),
                 crate::access::FiledKind::Role,
                 &id,
                 &from.moved_to(ft_core::path::DIRECTORY, &shelf.slug),
@@ -2351,11 +2336,7 @@ mod tests {
             .unwrap();
         let from = state
             .access
-            .path_of(
-                acting_in(&admin).unwrap(),
-                crate::access::FiledKind::Role,
-                &id,
-            )
+            .path_of(crate::access::FiledKind::Role, &id)
             .await
             .unwrap()
             .unwrap();
@@ -2363,7 +2344,6 @@ mod tests {
             .access
             .transfer(
                 &state.vault,
-                acting_in(&admin).unwrap(),
                 crate::access::FiledKind::Role,
                 &id,
                 &from.moved_to(ft_core::path::DIRECTORY, &shelf.slug),
@@ -2516,11 +2496,7 @@ mod tests {
         let id = made(&state, &ana, &asked_for("Designer")).await;
         let from = state
             .access
-            .path_of(
-                acting_in(&admin).unwrap(),
-                crate::access::FiledKind::Role,
-                &id,
-            )
+            .path_of(crate::access::FiledKind::Role, &id)
             .await
             .unwrap()
             .unwrap();
@@ -2528,7 +2504,6 @@ mod tests {
             .access
             .transfer(
                 &state.vault,
-                acting_in(&admin).unwrap(),
                 crate::access::FiledKind::Role,
                 &id,
                 &from.moved_to(ft_core::path::DIRECTORY, &shelf.slug),

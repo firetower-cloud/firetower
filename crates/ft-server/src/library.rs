@@ -91,12 +91,7 @@ fn said(front: &serde_json::Value, key: &str) -> String {
 }
 
 /// Everything this person can reach, as components.
-pub async fn items(
-    pool: &crate::db::Pool,
-    org: &crate::org::Org,
-    person: &str,
-    person_slug: &str,
-) -> Result<Vec<Item>> {
+pub async fn items(pool: &crate::db::Pool, person: &str, person_slug: &str) -> Result<Vec<Item>> {
     // Bundles first, with the facts that belong to the bundle rather than to
     // anything inside it.
     let bundles = sqlx::query(&format!(
@@ -137,15 +132,13 @@ pub async fn items(
     // The connectors this person already holds a credential for. One query
     // rather than one per row: a library of forty servers was forty round
     // trips to answer a question the vault can answer once.
-    let held: Vec<String> =
-        sqlx::query("SELECT name FROM secrets WHERE org_id = $1 AND scope = $2 AND owner = $3")
-            .bind(org.as_str())
-            .bind(crate::vault::CONNECTOR)
-            .bind(person)
-            .fetch_all(pool)
-            .await
-            .map(|rows| rows.into_iter().map(|r| r.get("name")).collect())
-            .unwrap_or_default();
+    let held: Vec<String> = sqlx::query("SELECT name FROM secrets WHERE scope = $1 AND owner = $2")
+        .bind(crate::vault::CONNECTOR)
+        .bind(person)
+        .fetch_all(pool)
+        .await
+        .map(|rows| rows.into_iter().map(|r| r.get("name")).collect())
+        .unwrap_or_default();
 
     // Which bundle's id a credential for each connector is stored under. Two
     // bundles naming one address share it, so the second one must not read as

@@ -98,15 +98,14 @@ pub(super) async fn list_trackers(
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<TrackerStatus>>> {
     let owner = owner(&principal)?;
-    let org = super::access::acting_in(&principal)?;
 
     let mut out = Vec::new();
     for t in trackers::all(&state).await {
         // Whose key answers here — theirs, or one filed where they work. The
         // same resolution the reads do, so the screen cannot say "not
         // connected" about a key a session would happily have used.
-        let holder = super::tasks::whose(&state, org, &t, owner).await?;
-        let key = Key::of(org, t.vault_scope(), &t.id, &holder);
+        let holder = super::tasks::whose(&state, &t, owner).await?;
+        let key = Key::of(t.vault_scope(), &t.id, &holder);
         let held = state.vault.holds(key).await?;
         // Only for the kind that can be shared: `path` and `secret` describe
         // the same thing, so a git token's whereabouts is nobody's business but
@@ -115,7 +114,6 @@ pub(super) async fn list_trackers(
             state
                 .access
                 .path_of(
-                    org,
                     crate::access::FiledKind::Secret,
                     &format!("{}/{}/{}", t.vault_scope(), t.id, holder),
                 )
@@ -220,12 +218,7 @@ pub(super) async fn set_tracker_key(
     state
         .vault
         .put(
-            Key::of(
-                super::access::acting_in(&principal)?,
-                tracker.vault_scope(),
-                &tracker.id,
-                owner,
-            ),
+            Key::of(tracker.vault_scope(), &tracker.id, owner),
             key,
             &format!("{} connected with a key", tracker.label),
         )
@@ -263,12 +256,7 @@ pub(super) async fn disconnect_tracker(
     state
         .vault
         .forget(
-            Key::of(
-                super::access::acting_in(&principal)?,
-                tracker.vault_scope(),
-                &tracker.id,
-                owner(&principal)?,
-            ),
+            Key::of(tracker.vault_scope(), &tracker.id, owner(&principal)?),
             "disconnected the tracker",
         )
         .await?;
