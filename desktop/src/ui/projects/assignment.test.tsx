@@ -247,9 +247,17 @@ describe("which projects a workspace may actually join", () => {
     ]);
   });
 
-  /** C2 — every project is personal in v1, so a directory has none of them. */
-  it("offers a workspace filed in a directory nothing at all", () => {
+  /**
+   * D3 — the same root, which is what this has always asked. Neither of
+   * these two is filed in `d/backend`, so neither is offered; a project that
+   * *was* filed there would be.
+   */
+  it("offers a workspace filed in a directory only what is filed there too", () => {
     expect(joinableBy([mine, anas], "d/backend/ledger_rounding")).toEqual([]);
+    const backends = { ...mine, id: "p_backend", path: "d/backend/q4" };
+    expect(
+      joinableBy([mine, anas, backends], "d/backend/ledger_rounding").map((p) => p.id),
+    ).toEqual(["p_backend"]);
   });
 
   it("is not fooled by a path with more labels than a root", () => {
@@ -273,7 +281,7 @@ describe("which projects a workspace may actually join", () => {
       1,
     );
     expect(html).toContain('data-testid="project-picker-yours-only"');
-    expect(html).toContain(COPY.picker.yoursOnly);
+    expect(html).toContain(COPY.picker.samePlaceOnly);
     expect(html).not.toContain(COPY.picker.none);
     expect(html).not.toContain('data-testid="project-picker-p_acme"');
   });
@@ -287,7 +295,7 @@ describe("which projects a workspace may actually join", () => {
   it("says the same thing about a workspace in somebody else's space", () => {
     const html = panel(joinableBy([mine], "u/sam/ledger_rounding"), null, "project-picker", 1);
     expect(html).toContain('data-testid="project-picker-yours-only"');
-    expect(html).toContain(COPY.picker.yoursOnly);
+    expect(html).toContain(COPY.picker.samePlaceOnly);
   });
 
   it("still says there are none to somebody who has none", () => {
@@ -347,9 +355,13 @@ describe("the words, as the prototype wrote them", () => {
     expect(COPY.chip.set("Acme")).toBe("In Acme");
     expect(COPY.chip.title).toBe("Which project this workspace belongs with");
 
-    expect(COPY.picker.scope).toBe("Your projects");
+    /* Both forms. A workspace in a directory is offered that directory's
+       projects and the heading says so, which is the boundary named rather
+       than an error after the fact. */
+    expect(COPY.picker.scope()).toBe("Your projects");
+    expect(COPY.picker.scope("Design")).toBe("Projects in Design");
     expect(COPY.picker.none).toBe("None yet.");
-    expect(COPY.picker.yoursOnly).toBe("Only your own workspaces can be in a project.");
+    expect(COPY.picker.samePlaceOnly).toBe("A workspace can only join a project filed in the same place.");
     expect(COPY.picker.find).toBe("Find a project");
     expect(COPY.picker.new).toBe("New project…");
 
@@ -362,6 +374,23 @@ describe("the words, as the prototype wrote them", () => {
 
     expect(COPY.filing.leaving("Acme", "Backend")).toBe(
       "It leaves Acme too. That project is yours, and this will be Backend’s.",
+    );
+
+    /* Filing a project hands its workspaces over with it, and the dialog
+       says how many. Three branches so that "1 workspaces" never reaches
+       anybody — the argument `remove.body` already makes. */
+    expect(COPY.filing.carries(3, "Backend")).toBe(
+      "Its 3 workspaces go too, and become Backend’s.",
+    );
+    expect(COPY.filing.carries(1, "Backend")).toBe(
+      "The workspace in it goes too, and becomes Backend’s.",
+    );
+    expect(COPY.filing.carriesBack(3)).toBe("Its 3 workspaces come too, and become yours.");
+    expect(COPY.filing.carriesBack(1)).toBe(
+      "The workspace in it comes too, and becomes yours.",
+    );
+    expect(COPY.form.duplicateIn("Backend", "Acme")).toBe(
+      "Backend already has a project called Acme.",
     );
   });
 

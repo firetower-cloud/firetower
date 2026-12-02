@@ -57,6 +57,7 @@ import { shareSkills, skillCollisions } from "~/api/generated/skills/skills";
 import type { Collision, FiledKind, Level, Reaches, Resolve, Skill } from "~/api/generated/model";
 import { useDirectories, why } from "~/data";
 import { destinations, pathSlug, rootOf, where } from "~/filing";
+import { overlay } from "~/ui/overlay";
 import { PickPeople, Face, type Pickable } from "~/ui/PickPeople";
 import { useConfirm } from "~/ui/Confirm";
 import { COPY } from "~/ui/projects/copy";
@@ -92,6 +93,7 @@ type Somewhere = {
   agentAccounts: number;
   secrets: number;
   skills: number;
+  projects: number;
 };
 
 /** Somewhere it could go. There is no row for a personal root, hence `mine`. */
@@ -112,6 +114,7 @@ const KINDS: Record<FiledKind, string> = {
   artifact: "artifact",
   role: "profile",
   agentTeam: "agent team",
+  project: "project",
   // Here for completeness and never drawn: this sheet is how something is
   // filed into a directory, and a repository cannot be. The server refuses it
   // by name, and nothing opens the sheet for one.
@@ -143,6 +146,7 @@ export function WhoCanAccess({
   look,
   label,
   leaving,
+  holds,
 }: {
   kind: FiledKind;
   id: string;
@@ -150,6 +154,8 @@ export function WhoCanAccess({
   path?: string | null;
   /** The project it is in, by name. See `Sharing`. */
   leaving?: string | null;
+  /** How many workspaces are in it, for a project. See `Sharing`. */
+  holds?: number | null;
   look: "toolbar" | "chip";
   /* **A glyph among glyphs, a word among words.** The dense toolbars put this
      beside other icon buttons where a label would be noise; the skill header
@@ -168,7 +174,7 @@ export function WhoCanAccess({
   if (look === "chip" && !path) return null;
 
   const sheet = open && (
-    <Sharing kind={kind} id={id} leaving={leaving} onClose={() => setOpen(false)} />
+    <Sharing kind={kind} id={id} leaving={leaving} holds={holds} onClose={() => setOpen(false)} />
   );
 
   if (look === "chip") {
@@ -215,10 +221,40 @@ export function WhoCanAccess({
   );
 }
 
+/**
+ * What goes with it, when what is moving is a project.
+ *
+ * **Filing a project hands its workspaces over with it.** A project grants
+ * nothing; what filing one does is move the workspaces in it to the same
+ * root, so a grant on the directory reaches them by their own paths. That is
+ * what somebody is agreeing to, and it belongs in the sentence that describes
+ * the move rather than in a box beside it — this is the last thing read
+ * before it happens, which is the argument `leaving` already makes.
+ *
+ * Nothing at zero, and nothing for a kind that holds no workspaces: an empty
+ * project moving is a project moving and nothing else.
+ *
+ * `to` is the destination by name, or nothing for your own space.
+ *
+ * Lifted out of `handingOver` so it can be asked directly. The dialog it goes
+ * in is three steps and a confirmation behind a click, and a sentence only
+ * reachable that way is one nothing checks.
+ */
+export function carriedBy(holds: number | null | undefined, to?: string) {
+  if (!holds || holds <= 0) return null;
+  return (
+    <span data-testid={to ? "directory-move-project-holds" : "directory-move-back-project-holds"}>
+      {" "}
+      {to ? COPY.filing.carries(holds, to) : COPY.filing.carriesBack(holds)}
+    </span>
+  );
+}
+
 export function Sharing({
   kind,
   id,
   leaving,
+  holds,
   onClose,
 }: {
   kind: FiledKind;
@@ -232,6 +268,21 @@ export function Sharing({
    * in a project, so the caller that knows is the one that says.
    */
   leaving?: string | null;
+  /**
+   * How many workspaces are in this project, when it is a project.
+   *
+   * **Filing a project hands its workspaces over with it**, and the dialog
+   * has to say so before it happens. A project grants nothing; what filing
+   * one does is move the workspaces in it to the same root, so a grant on the
+   * directory reaches them by their own paths. That is the consequence
+   * somebody is agreeing to, and the count is what makes it concrete.
+   *
+   * Passed in rather than looked up, like `leaving` beside it: this sheet
+   * files nine kinds of thing and one of them holds workspaces, so the caller
+   * that knows is the one that says. Absent and zero are the same answer
+   * here — nothing extra happens — so nothing is drawn for either.
+   */
+  holds?: number | null;
   onClose: () => void;
 }) {
   const cache = useQueryClient();
@@ -367,6 +418,8 @@ export function Sharing({
    * moves.
    */
   const handingOver = (p: Place) => {
+    const carrying = (where_?: string) => carriedBy(holds, where_);
+
     const now = here ? (
       <>
         it belongs to <b className="text-bone">{here.name}</b>
@@ -383,6 +436,7 @@ export function Sharing({
             It becomes yours alone. Anyone who had it only through{" "}
             <b className="text-bone">{here?.name}</b> — {counted(fromDirectory)} — will not.
             Nothing else in {here?.name} changes.
+            {carrying()}
           </>
         ),
         action: "Take it back",
@@ -398,6 +452,7 @@ export function Sharing({
             Right now {now}. Afterwards it belongs to{" "}
             <b className="text-bone">{newName.trim()}</b>, which you administer — so you keep it
             and decide who else sees it.
+            {carrying(newName.trim())}
             {leaving && (
               <span data-testid="directory-move-project">
                 {" "}
@@ -429,6 +484,7 @@ export function Sharing({
               to move it back or decide who else sees it.
             </>
           )}
+          {to?.name && carrying(to.name)}
           {/* **Not drawn as a warning.** The project is lost as a consequence
               of the move, and this is the last thing read before it happens,
               so it belongs in the sentence rather than in a box beside it. */}
@@ -509,7 +565,11 @@ export function Sharing({
     step === "places" ? "Where it lives" : step === "new" ? "A new directory" : "Who can access it";
   const subtitle = step === "new" ? `This ${one} will go in it` : (data?.path ?? "");
 
-  return (
+  /* **Mounted on the body, not where it was opened from.** This sheet opens
+     from a chip that can be anywhere — a table row, a page header, a drawer —
+     and any ancestor with a `z-index` traps it however high its own is. See
+     `~/ui/overlay`, and the project page's `.ptop` for the one that did. */
+  return overlay(
     <div
       className="fixed inset-0 z-[60] grid place-items-start justify-center bg-scrim pt-[12vh] backdrop-blur-[2px]"
       onMouseDown={onClose}
@@ -647,7 +707,7 @@ export function Sharing({
           </Footer>
         )}
       </div>
-    </div>
+    </div>,
   );
 }
 
@@ -847,7 +907,8 @@ export function ShareMany({ skills, onClose, onDone }: { skills: Skill[]; onClos
   const subtitle =
     step === "new" ? `${n === 1 ? "This skill" : `These ${n} skills`} will go in it` : skills.map((s) => s.name).join(", ");
 
-  return (
+  /* The same sheet and the same reason: see `Sharing` above. */
+  return overlay(
     <div
       className="fixed inset-0 z-[60] grid place-items-start justify-center bg-scrim pt-[12vh] backdrop-blur-[2px]"
       onMouseDown={onClose}
@@ -1022,7 +1083,7 @@ export function ShareMany({ skills, onClose, onDone }: { skills: Skill[]; onClos
           </Footer>
         )}
       </div>
-    </div>
+    </div>,
   );
 }
 
@@ -1373,7 +1434,7 @@ function Places({
   mine?: boolean;
 }) {
   const holds = (d: Somewhere) => {
-    const n = d.workspaces + d.hosts + d.agentAccounts + d.secrets + d.skills;
+    const n = d.workspaces + d.hosts + d.agentAccounts + d.secrets + d.skills + d.projects;
     return n === 0 ? "empty" : `${n} thing${n === 1 ? "" : "s"}`;
   };
 

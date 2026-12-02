@@ -17,6 +17,16 @@ export interface Directory {
   id: DirectoryId;
   level?: null | Level;
   name: string;
+  /**
+     * **Counted so a directory holding one cannot be deleted.** Directory
+     * slugs are reusable, and §5 of the ADR says that exemption "rests
+     * entirely on `delete_directory` requiring emptiness" — nothing can be
+     * pointing at `d/backend` at the moment it dies. A project is Placed and
+     * can be filed in one now, so leaving it out of this count would free
+     * the slug with `d.backend.acme` still on it, and the next `Backend`
+     * would inherit somebody else's project along with whatever is in it.
+     */
+  projects: number;
   secrets: number;
   skills: number;
   /**

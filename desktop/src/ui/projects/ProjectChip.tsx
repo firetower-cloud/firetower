@@ -104,6 +104,7 @@ export function ProjectPanel({
   onNew,
   as = "home-project",
   owned,
+  scope,
 }: {
   /** The ones this may actually be filed into — already scoped by the caller. */
   projects: Project[];
@@ -141,6 +142,17 @@ export function ProjectPanel({
    * space, so the list it is handed is never scoped.
    */
   owned?: number;
+  /**
+   * Which directory's projects these are, by name — or nothing for your own
+   * space, which is the default and what the composer's shelf always is.
+   *
+   * **The scope named rather than refused afterwards.** A workspace may only
+   * join a project filed under its own root, so one filed in Backend is
+   * offered Backend's projects and not yours. The heading is what says so,
+   * instead of an error after the fact: the client asks rather than guessing,
+   * which is §8's "deciding in the client what the server decides".
+   */
+  scope?: string | null;
 }) {
   /* Ordered by what has happened *inside* each project, which is A4. The
      query is the one the rail and the dashboard already hold, so this costs a
@@ -185,12 +197,12 @@ export function ProjectPanel({
               </>
             )}
             <Head>
-              <span data-testid={`${as}-scope`}>{COPY.picker.scope}</span>
+              <span data-testid={`${as}-scope`}>{COPY.picker.scope(scope)}</span>
             </Head>
             {ordered.length === 0 &&
               (!shelf && owned !== undefined && owned > 0 ? (
                 <p className="px-3 py-2 text-ui text-mute" data-testid="project-picker-yours-only">
-                  {COPY.picker.yoursOnly}
+                  {COPY.picker.samePlaceOnly}
                 </p>
               ) : (
                 <p

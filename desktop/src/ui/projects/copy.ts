@@ -47,15 +47,15 @@ export const COPY = {
      * rather than across the organisation, so "that name is taken" would
      * describe a rule nobody can see the edge of.
      *
-     * **One sentence, because v1 has one root a project can be in.** A project
-     * is born in its creator's own space and there is nothing that moves one,
-     * so every project a person can reach is theirs. The prototype draws a
-     * second form naming a directory — `Backend already has a project called
-     * Acme.` — and it is not here: it cannot be reached, and a string that
-     * ships without a way to see it is one nobody can check. It comes back
-     * with the thing that makes it true.
+     * **Two sentences, because there are two roots a project can be in.** The
+     * directory form was removed while every project was personal — a string
+     * that ships without a way to see it is one nobody can check — and it
+     * comes back with the thing that makes it reachable: a project can be
+     * made in a directory, and filed into one afterwards.
      */
     duplicate: (name: string) => `You already have a project called ${name}.`,
+    duplicateIn: (directory: string, name: string) =>
+      `${directory} already has a project called ${name}.`,
   },
 
   menu: {
@@ -97,11 +97,14 @@ export const COPY = {
      *
      * A workspace may only join a project filed under its own root, and this
      * is what says which that is — the client asks instead of guessing and
-     * then being told no. Every project is personal in v1, so it is always
-     * this sentence; it stays a heading so the day a project can be filed in
-     * a directory it has somewhere true to say so.
+     * then being told no. A workspace filed in Backend is offered Backend's
+     * projects and not yours, and the heading is what says so.
+     *
+     * The directory form was unreachable while every project was personal.
+     * It is the prototype's own string, restored rather than rewritten.
      */
-    scope: "Your projects",
+    scope: (directory?: string | null) =>
+      directory ? `Projects in ${directory}` : "Your projects",
     /** Nothing to offer because there is nothing: no projects exist yet. */
     none: "None yet.",
     /**
@@ -114,21 +117,23 @@ export const COPY = {
      * this says which rule did the scoping instead of apologising for an
      * absence.
      *
-     * **It states the rule rather than one route to it.** Both ways a
-     * workspace stops being yours land here: filed into a directory, where it
-     * becomes the directory's, and somebody else's personal space shared with
-     * you. Naming the directory would have been true of one and false of the
-     * other, and would have needed a third sentence for the second.
+     * **It states the rule rather than one route to it.** Every way a
+     * workspace reaches this line is the same rule: it is filed somewhere the
+     * offered projects are not. Naming one route — a directory, somebody
+     * else's space — would be true of that one and false of the next.
      *
-     * True in v1 because C2 makes it true — every project is personal. When
-     * that is lifted this is the sentence to revisit, which is the right one
-     * to have to.
+     * **It said `Only your own workspaces can be in a project.` and that
+     * stopped being true.** A workspace filed in `d/backend` can be in a
+     * project filed there, so the sentence told somebody looking at exactly
+     * that case the opposite. The rule is, and always was, a shared
+     * permission root — D3, unchanged — so the line says that, and the key
+     * says it too: `yoursOnly` named a rule this is not.
      */
-    yoursOnly: "Only your own workspaces can be in a project.",
+    samePlaceOnly: "A workspace can only join a project filed in the same place.",
     /**
      * The same rule, said by the server, when the client offered it anyway.
      *
-     * **The third string the server owns.** `yoursOnly` above is what the
+     * **The third string the server owns.** `samePlaceOnly` above is what the
      * picker draws instead of a choice it knows will be refused; this is what
      * arrives on the 400 when one is made regardless — a list read a moment
      * ago, or the workspace moved in another window. It is not constructed
@@ -180,6 +185,28 @@ export const COPY = {
   /** One project's page: what it holds, and the way to put more in it. */
   one: {
     workspaces: "Workspaces",
+    /**
+     * The pages this project's workspaces published.
+     *
+     * **Not *Recent artifacts*, which is Home's.** There they are the last
+     * three of everything; here they are the three most recent of what this
+     * project made, so the word that changes is *which ones* rather than how
+     * recent — it is the owner's own phrase and not a paraphrase of it.
+     *
+     * It is also what keeps the two sections apart on one screen: the rail of
+     * a workspace in this project says `overview.artifacts`, which is the
+     * same relation from the other side. Neither can be read as the other.
+     *
+     * There is no empty-state string to go with it. A project with nothing
+     * published has no section, for the reason Home's was removed: a section
+     * with nothing in it is not a thing to narrate.
+     *
+     * *View all* and *View less* are not here. They are `ViewAll`'s, in
+     * `~/ui/Home` — one control with one pair of words, drawn by Home's
+     * chips, Home's artifacts and this section alike, which is the only way
+     * three buttons that look the same stay the same.
+     */
+    artifacts: "Artifacts of this project",
     /* `Open {project}` is not here. §07 gives it to `workbench-project`,
        which is §06's element and is not built; it was being drawn on the list
        row's name button instead, which is a different thing on a different
@@ -188,6 +215,24 @@ export const COPY = {
        header it belongs to. */
   },
 
+
+  /**
+   * The workbench's right rail, in a workspace that belongs to a project.
+   *
+   * **Its own word, because it is the other side of the same relation.** The
+   * project page says `one.artifacts` over everything the project made; a
+   * workspace in it says this over everything the project made *except its
+   * own*, which the sub-heading directly above already lists. Saying
+   * `Artifacts` twice in one panel would be the same heading over two
+   * different lists.
+   *
+   * No empty form. A workspace in no project, and a project with nothing else
+   * published, draw no sub-heading at all — the rule the rest of this feature
+   * follows.
+   */
+  overview: {
+    artifacts: "Artifacts of the project",
+  },
 
   /**
    * Filing a workspace into a directory takes it out of its project.
@@ -200,6 +245,49 @@ export const COPY = {
   filing: {
     leaving: (project: string, directory: string) =>
       `It leaves ${project} too. That project is yours, and this will be ${directory}’s.`,
+
+    /**
+     * Filing a **project** hands its workspaces over with it.
+     *
+     * This is the consequence that has to be said out loud. A project grants
+     * nothing; what filing one does is move the workspaces in it to the same
+     * root, so a grant on the directory reaches them. Somebody filing a
+     * project is filing everything in it, and this is the last thing they
+     * read before it happens.
+     *
+     * Counted, and the count is what *they* can see: the read model asks
+     * `filed_where` on the workspaces, so a number here is a number of things
+     * this person could open.
+     *
+     * Three branches rather than one with a number in it, for the reason
+     * `remove.body` gives: "1 workspaces" is what makes somebody distrust the
+     * rest of a dialog at the moment they most need to believe it. Nothing is
+     * said at zero — an empty project moving is only the project moving.
+     */
+    carries: (n: number, directory: string) =>
+      n === 1
+        ? `The workspace in it goes too, and becomes ${directory}’s.`
+        : `Its ${n} workspaces go too, and become ${directory}’s.`,
+    /** The same move read backwards: taking a project back into your own space. */
+    carriesBack: (n: number) =>
+      n === 1
+        ? "The workspace in it comes too, and becomes yours."
+        : `Its ${n} workspaces come too, and become yours.`,
+
+    /**
+     * Something of that name is already filed where a workspace would land.
+     *
+     * **The server's, like `picker.refused`.** `Access::transfer_in` builds
+     * it and the sheet renders whatever came back; it is here so it can be
+     * read and reviewed with the rest, and `copy.test.ts` holds the two
+     * halves to the same words.
+     *
+     * Two names, because a display name and its label are not the same
+     * thing. Renaming is not offered as the way out: renaming a workspace
+     * does not move it.
+     */
+    inTheWay: (theirs: string, mine: string) =>
+      `There is already a workspace called ${theirs} where this would go, so the project stays where it is. Take ${mine} out of the project and file the project again.`,
   },
 
   /**

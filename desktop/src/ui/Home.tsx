@@ -79,6 +79,16 @@ const rank = (beat: Beat) => {
 export const ROWS = 2;
 
 /**
+ * How many posters a `.three` grid shows before the rest is behind *View all*.
+ *
+ * One row of the grid, which is what `.three` is for. A parameter rather than
+ * a `slice(0, 3)` in each section, because the number is the same number on
+ * Home and on a project page and the grid it has to agree with is one rule in
+ * one stylesheet.
+ */
+export const TILES = 3;
+
+/**
  * Worst first, for the home's one section. A comparator rather than a sort in
  * place, so the order is a thing a test can hold.
  *
@@ -125,6 +135,40 @@ export function opener(roll: () => number = Math.random): string {
   return OPENERS[Math.min(Math.max(at, 0), OPENERS.length - 1)];
 }
 
+/**
+ * The control in a section's `.hd`: *View all*, and *View less* once it is.
+ *
+ * **One definition for the three sections that draw it** — Home's chips,
+ * Home's artifacts and the project page's artifacts. Two buttons that look
+ * alike are the words that drift apart, which is the argument that exported
+ * `Recent` and `Poster` before it, and here it is two words and an icon that
+ * have to stay one thing.
+ *
+ * `open` describes what the section is *showing*, not what the press does, so
+ * a control that only ever goes somewhere leaves it alone: Home's artifacts
+ * *View all* navigates to the library and can never read *View less*.
+ *
+ * `hidden` rather than a caller-side `&&`, because `.sect .all[hidden]` is
+ * what takes it off the row and the section's baseline alignment depends on
+ * the `.hd` keeping its shape.
+ */
+export function ViewAll({
+  open = false,
+  hidden,
+  onClick,
+}: {
+  open?: boolean;
+  hidden?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button hidden={hidden} onClick={onClick} className="all">
+      {open ? "View less" : "View all"}
+      <Icon of={open ? ChevronUp : ChevronRight} size={14} />
+    </button>
+  );
+}
+
 export function Home({ backend, onSwitch }: { backend: Backend; onSwitch: (serverId: string) => void }) {
   /* Once, when the home mounts. See `opener`. */
   const [line] = useState(opener);
@@ -153,7 +197,7 @@ export function Home({ backend, onSwitch }: { backend: Backend; onSwitch: (serve
     };
   }, [sessions]);
 
-  const recent = (artifacts.data ?? []).slice(0, 3) as Artifact[];
+  const recent = (artifacts.data ?? []).slice(0, TILES) as Artifact[];
 
   /* One line, only while it is true. */
   const elsewhere = fleet.find(
@@ -206,10 +250,7 @@ export function Home({ backend, onSwitch }: { backend: Backend; onSwitch: (serve
         <section className="sect">
           <div className="hd">
             <h2>Recent artifacts</h2>
-            <button onClick={() => navigate("/artifacts")} className="all">
-              View all
-              <Icon of={ChevronRight} size={14} />
-            </button>
+            <ViewAll onClick={() => navigate("/artifacts")} />
           </div>
           <div className="three">
             {recent.map((a) => (
@@ -239,8 +280,14 @@ export function Home({ backend, onSwitch }: { backend: Backend; onSwitch: (serve
   );
 }
 
-/** One artifact, as a poster. Never a live frame — see `ArtifactShot`. */
-function Poster({ artifact }: { artifact: Artifact }) {
+/**
+ * One artifact, as a poster. Never a live frame — see `ArtifactShot`.
+ *
+ * Exported for the project page, which draws the same tile under its own
+ * heading: a second artifact tile that looked almost like this one is the copy
+ * that drifts. The same reason `Recent` is exported, and it was right there.
+ */
+export function Poster({ artifact }: { artifact: Artifact }) {
   return (
     <button onClick={() => navigate(`/artifacts/${artifact.id}`)} className="art" title={artifact.title}>
       <ArtifactShot artifact={artifact} framed={false} className="shot" />
@@ -326,10 +373,7 @@ export function Recent({
     <section className="sect">
       <div className="hd">
         <h2>{heading}</h2>
-        <button hidden={!spills} onClick={onAll} className="all">
-          {open ? "View less" : "View all"}
-          <Icon of={open ? ChevronUp : ChevronRight} size={14} />
-        </button>
+        <ViewAll hidden={!spills} open={open} onClick={onAll} />
       </div>
       {/* No `data-rows` while expanded, which is what takes the clip off. */}
       <div ref={row} className="chips" data-rows={open ? undefined : ROWS}>

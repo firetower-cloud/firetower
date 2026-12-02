@@ -42,6 +42,7 @@ const backend: Directory = {
   workspaces: 0,
   hosts: 0,
   agentAccounts: 0,
+  projects: 0,
   secrets: 0,
   skills: 0,
 };
@@ -76,11 +77,12 @@ function draw(
   );
 }
 
-function form(project: Project | null, siblings: Project[]) {
+function form(project: Project | null, siblings: Project[], directories: Directory[] = [backend]) {
   return renderToStaticMarkup(
     <ProjectForm
       project={project}
       siblings={siblings}
+      directories={directories}
       me={ME.user}
       onSave={async () => {}}
       onClose={() => {}}
@@ -143,13 +145,28 @@ describe("what a row says", () => {
    * space, the directory root for a directory — never the whole path, which
    * is a name with separators in it and not the permission.
    */
-  it("says where it is without claiming it can be moved", () => {
+  it("says where it is", () => {
     const mine = draw([project()]);
     expect(mine).toContain('data-testid="projects-row-p_acme-where"');
     expect(mine).toContain(">yours<");
 
     const theirs = draw([project({ path: "d/backend/acme" })]);
     expect(theirs).toContain(">d/backend<");
+  });
+
+  /**
+   * **And it is the control, not a label.** The chip opens the same sharing
+   * sheet the rest of the app opens: a project is Placed, so it files the way
+   * everything else files. It was a `span` while nothing could move one.
+   *
+   * A `button` is what makes that true in the markup, and `title` is the
+   * word every other location chip in the product carries.
+   */
+  it("is the control that moves it, not a label", () => {
+    const html = draw([project()]);
+    const chip = html.slice(html.indexOf('projects-row-p_acme-where'));
+    expect(chip.slice(0, 200)).toContain("<button");
+    expect(chip.slice(0, 200)).toContain("Who can access it");
   });
 
   /**
@@ -275,7 +292,35 @@ describe("the form", () => {
     const mine = form(project({ id: "p_new", name: "Acme" }), [project()]);
     expect(mine).toContain('data-testid="project-form-duplicate"');
     expect(mine).toContain("You already have a project called Acme.");
+  });
 
+  /**
+   * **The other root, and the other sentence.** A project filed in a
+   * directory is the directory's, so the refusal names it rather than saying
+   * "you" — which would be false to everybody but one person, and is what
+   * the server says too.
+   *
+   * This branch existed in `COPY` and had no call site: the form drew the
+   * personal sentence over a project in `Backend`, so the client and the
+   * server said different things about the same collision.
+   */
+  it("names the directory when the project is in one", () => {
+    const there = project({ id: "p_new", name: "Acme", path: "d/backend/acme" });
+    const taken = project({ id: "p_old", name: "Acme", path: "d/backend/acme_other" });
+    const html = form(there, [taken]);
+    expect(html).toContain('data-testid="project-form-duplicate"');
+    expect(html).toContain("Backend already has a project called Acme.");
+    expect(html).not.toContain("You already have a project called Acme.");
+  });
+
+  /**
+   * The slug is worse than the name and better than nothing. The directory
+   * list may not have arrived; the path always has.
+   */
+  it("falls back to the slug when the directory is not known", () => {
+    const there = project({ id: "p_new", name: "Acme", path: "d/backend/acme" });
+    const taken = project({ id: "p_old", name: "Acme", path: "d/backend/acme_other" });
+    expect(form(there, [taken], [])).toContain("backend already has a project called Acme.");
   });
 
   /** Editing a project does not collide with itself. */

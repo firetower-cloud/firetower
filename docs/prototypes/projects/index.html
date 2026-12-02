@@ -10893,7 +10893,7 @@ function projectPicker(s) {
        rather than one route to it. Telling somebody who owns three projects
        that they have none is the thing this avoids. */
     h += PROJECTS.length && !isMine(w.path)
-      ? '<p class="popnone" data-testid="project-picker-yours-only">Only your own workspaces can be in a project.</p>'
+      ? '<p class="popnone" data-testid="project-picker-yours-only">A workspace can only join a project filed in the same place.</p>'
       : '<p class="popnone" data-testid="project-picker-none">None yet.</p>';
   }
   offered.forEach(function (p) {
@@ -11529,6 +11529,10 @@ const CHANGED = [
    "Same. The blank keeps Add workspaces."],
   ["nw-project-choose, nw-project-chosen, nw-project-clear", "Choose a project", "— removed —",
    "The new-workspace form is gone. Nothing renders NewWorkspace.tsx."],
+  ["project-artifacts · section heading", "Artifacts", "Artifacts of this project",
+   "The owner’s own words. The section is capped at three the way Home’s is, so the heading says which artifacts rather than how recent."],
+  ["overview-project-artifacts · sub-heading", "— new —", "Artifacts of the project",
+   "A workspace in a project lists the project’s other artifacts under its own, in the Artifacts & links panel."],
 ];
 const babox = document.getElementById("changed");
 if (babox) {
@@ -11577,6 +11581,8 @@ const STRINGS = [
   ["Projects page", "projects-empty · title", "No projects yet"],
   ["Projects page", "projects-empty · body", "Make one, then put workspaces in it."],
   ["Project page", "section heading", "Workspaces"],
+  ["Project page", "project-artifacts &middot; section heading", "Artifacts of this project"],
+  ["Project page", "project-artifacts &middot; all / less", "View all  /  View less"],
   ["Composer", "*-input · placeholder", "Start something new…"],
   ["Composer", "*-send · title", "Start it   ⏎"],
   ["Create sheet", "title", "New project  /  Edit project"],
@@ -11601,12 +11607,17 @@ const STRINGS = [
   ["Project picker", "project-picker-scope · yours", "Your projects"],
   ["Project picker", "project-picker-scope · directory", "Projects in {Directory}"],
   ["Project picker", "project-picker-none", "None yet."],
-  ["Project picker", "project-picker-yours-only", "Only your own workspaces can be in a project."],
+  ["Project picker", "project-picker-yours-only", "A workspace can only join a project filed in the same place."],
   ["Project picker", "assign · refused (server)", "{project} is in {there} and this workspace is in {here}. A project can only hold workspaces filed in the same place."],
   ["Project picker", "project-picker-find · placeholder", "Find a project"],
   ["Project picker", "project-picker-new", "New project…"],
   ["Filing · in", "directory-move-project", "It leaves {project} too. That project is yours, and this will be {Directory}’s."],
   ["Filing · out", "directory-move-back-project", "It leaves {project} too. That project is {Directory}’s, and this will be yours."],
+  ["Filing · in", "directory-move-project-holds · many", "Its {n} workspaces go too, and become {Directory}’s."],
+  ["Filing · in", "directory-move-project-holds · one", "The workspace in it goes too, and becomes {Directory}’s."],
+  ["Filing · out", "directory-move-back-project-holds · many", "Its {n} workspaces come too, and become yours."],
+  ["Filing · out", "directory-move-back-project-holds · one", "The workspace in it comes too, and becomes yours."],
+  ["Filing · in", "file-project · refused (server)", "There is already a workspace called {workspace} where this would go, so the project stays where it is. Take {mine} out of the project and file the project again."],
   ["Home composer", "home-project-chip · unset", "Project"],
   ["Home composer", "home-project-chip · set", "In {project}"],
   ["Home composer", "home-project-chip · title", "Which project this workspace belongs with"],
@@ -11617,6 +11628,7 @@ const STRINGS = [
   ["Home composer", "home-project-find · placeholder", "Find a project"],
   ["Home composer", "home-project-new", "New project…"],
   ["Workbench", "workbench-project · title", "Open {project}"],
+  ["Workbench", "overview-project-artifacts · sub-heading", "Artifacts of the project"],
 ];
 const box = document.getElementById("strings");
 if (box) {

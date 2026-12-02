@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.43.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.42.0...desktop-v0.43.0) (2026-12-01)
+
+
+### Features
+
+* a project can be filed in a directory, and its workspaces go with it ([f081c27](https://github.com/firetower-cloud/firetower/commit/f081c2732d8ff4dbdf6ce663c275d8637e2c9f7a))
+* a project shows the artifacts its workspaces made ([7361e35](https://github.com/firetower-cloud/firetower/commit/7361e35bd998c44e6072836a6c8c9a1df63eb365))
+* a project's artifacts, where they are useful ([be39436](https://github.com/firetower-cloud/firetower/commit/be39436c169ef66e2a491a1ad08148e39ad29aa5))
+* **desktop:** the project's location chip opens the sharing sheet ([8710c0b](https://github.com/firetower-cloud/firetower/commit/8710c0b87c9cfb751458153da5cad6d4b15aef32))
+* **projects:** a project shows the artifacts its workspaces made ([4c0987b](https://github.com/firetower-cloud/firetower/commit/4c0987b78f8fb4a6dfd1a31bafe63cecbd68d9c5))
+* **projects:** a project's artifacts, where they are useful ([ce83b42](https://github.com/firetower-cloud/firetower/commit/ce83b42378db3913f3afa38e97082fd890fd6273))
+* **server:** a project can be made in a directory ([30c4638](https://github.com/firetower-cloud/firetower/commit/30c4638b202870438b5d1f05c9d622916fe79f37))
+
+
+### Bug Fixes
+
+* **desktop:** a directory holding a project does not read as empty ([e366c70](https://github.com/firetower-cloud/firetower/commit/e366c702189402c580e83f8f00a11b74eee60d59))
+* **desktop:** a project filed in a directory is not an empty one ([7d042e6](https://github.com/firetower-cloud/firetower/commit/7d042e604c056f76ef39b55203c2b98746d158f2))
+* **desktop:** the duplicate-name sentence names the directory it is in ([6ee1461](https://github.com/firetower-cloud/firetower/commit/6ee1461b2cfae572fdcc14ecf8f9d052a88bb3d2))
+* **desktop:** the picker says the rule it now enforces ([056f2c1](https://github.com/firetower-cloud/firetower/commit/056f2c1ed8a2a8f715457d40a678a4792825a8e0))
+* **desktop:** the sharing sheet mounts on the body, not where it opened ([fba1058](https://github.com/firetower-cloud/firetower/commit/fba10589559c76c7945b4001dc42916166109262))
+
 ## [0.42.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.41.2...desktop-v0.42.0) (2026-12-01)
 
 

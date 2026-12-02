@@ -57,10 +57,10 @@ export function duplicateIn(
  * failure `~/filing`'s `mayMove` exists because of, and §8 of
  * `docs/paths-and-ownership.md` is a list of.
  *
- * In v1 every project is personal (C2), so a workspace filed in a directory
- * gets an empty list and the picker says so in its own words. That is the
- * limitation declared rather than discovered at the moment somebody presses
- * the button.
+ * A workspace filed in Backend is offered Backend's projects and not yours,
+ * and the picker's heading names which scope it is showing rather than
+ * refusing after the fact. Where that root holds no projects the list is
+ * empty and the panel says which kind of empty it is.
  *
  * `AddWorkspaces` on the project's own page scopes the other direction of the
  * same rule; this is the half a workspace asks.

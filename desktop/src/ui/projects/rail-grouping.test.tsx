@@ -248,6 +248,50 @@ describe("once there is a project", () => {
   });
 
   /**
+   * **A project filed in a directory holds what it holds.**
+   *
+   * Its workspaces are the directory's, so they arrive in the shared band
+   * rather than in your own — and the group read only your own. A project
+   * holding three drew as `0` with no chevron, which is the empty-group
+   * treatment applied to a project that is not empty: the one thing that
+   * state is supposed to mean.
+   *
+   * The rows are drawn under the project and not again under `Shared with
+   * you`, which is the same subtraction the ungrouped seam makes for yours.
+   */
+  it("holds the workspaces of a project filed in a directory", async () => {
+    const html = await draw({
+      store: inProjectBanding(),
+      sessions: [
+        session({
+          id: "s_there",
+          workspaceId: "w_there",
+          name: "Theirs in it",
+          path: "d/backend/ledger_rounding",
+          projectId: "p_backend",
+        }),
+        session({
+          id: "s_also",
+          workspaceId: "w_also",
+          name: "Theirs loose",
+          path: "d/backend/spare",
+        }),
+      ],
+      projects: [project({ id: "p_backend", path: "d/backend/acme", workspaces: 1 })],
+    });
+    // The chevron is the proof it is not being treated as empty.
+    expect(html).toContain('data-testid="rail-group-p_backend-fold"');
+    expect(html).toContain('data-testid="rail-group-p_backend-rows"');
+    expect(html).toContain("Theirs in it");
+    // And the one that is in no project is still under the shared band.
+    expect(html).toContain("Shared with you");
+    expect(html).toContain("Theirs loose");
+    /* Drawn once, not once per band. By the row's own id rather than its
+       name, which a row prints twice — once as text and once as a title. */
+    expect(html.split('data-testid="ws-row-w_there"').length - 1).toBe(1);
+  });
+
+  /**
    * **A5 — you make one first and fill it after**, so an empty project still
    * appears. But it is a plain button that opens it, not a disclosure: a
    * chevron promises rows underneath, and unfolding one to reveal a single

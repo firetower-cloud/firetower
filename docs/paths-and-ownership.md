@@ -49,6 +49,23 @@ concept sitting beside the path disagreeing with it.
 it changing hands. It is a fact, not a permission. Nothing reads it to decide
 anything.
 
+### A container is not a second source of authority
+
+A **project** groups workspaces, and it is Placed: it has a path, `filed_where`
+decides who may see one, and **no access check is ever written against it**.
+Nothing reaches a workspace through its project.
+
+Filing a project moves the workspaces in it to the same root, in the same
+transaction — `Access::transfer`. The directory grants them by *their own*
+paths, so the path is still the only answer to "who may reach this."
+
+The tempting version is a fifth clause in `filed_where` reaching a workspace
+through its project. It is additive, so it composes with `max` and looks safe.
+It is not: it gives a workspace two answers to the one question. Its path says
+`yours` and the chip says `yours`, while somebody reached it through the
+project. That is the failure this whole model exists to prevent, and a
+container is where it will be proposed again.
+
 ---
 
 ## 2. The three kinds of thing
@@ -244,7 +261,10 @@ one gets `ana_2`, because the retired row still holds the name. Directory slugs
 directory can only be deleted while empty, so nothing can be pointing at
 `d/backend` at the moment it dies. **That exemption rests entirely on
 `delete_directory` requiring emptiness.** A force-delete or a cascade added
-later would break it silently.
+later would break it silently — and so would a new Placed kind left out of the
+count `holds_anything` sums. A project is in it for exactly that reason: a
+`projects` row left at `d.backend.acme` after the directory died would be
+handed to the next `Backend` somebody made.
 
 For anything still filed at a departed person's root: Anything of theirs still filed there would become the new person's, so
 `Accounts::delete_user` sweeps the root. Three outcomes, and a new Placed kind
@@ -300,6 +320,8 @@ alter table workspaces     add column path ltree not null;
 alter table hosts          add column path ltree not null, created_by …;
 alter table agent_accounts add column path ltree not null;
 alter table secrets        add column path ltree,          created_by …;
+
+projects (id, org_id, name, description, path, extra_perms, created_by)
 ```
 
 **A principal is never deleted.** Removing somebody deletes their `users` row —

@@ -17,9 +17,9 @@
  * lands above without this being rearranged for it.
  */
 import { useState } from "react";
-import { Layers, Pencil, Trash2, UserPlus, X } from "lucide-react";
+import { Layers, Pencil, Trash2, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Icon, IconButton } from "~/components/ui";
+import { IconButton } from "~/components/ui";
 import {
   getListProjectsQueryKey,
   useDeleteProject,
@@ -29,16 +29,17 @@ import {
 } from "~/api/generated/projects/projects";
 import { getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
 import { useMe } from "~/api/generated/auth/auth";
-import type { Project } from "~/api/generated/model";
+import type { Artifact, Project } from "~/api/generated/model";
 import { group, type Workspace } from "~/api/workspaces";
-import { useSessions, trouble, why } from "~/data";
+import { useProjectArtifacts } from "~/api/generated/artifacts/artifacts";
+import { useSessions, trouble, useDirectories, why } from "~/data";
 import { assign } from "~/ui/projects/assign";
-import { where } from "~/filing";
-import { Recent } from "~/ui/Home";
+import { Poster, Recent, TILES, ViewAll } from "~/ui/Home";
 import { navigate } from "~/shims/next-navigation";
 import { RowMenu } from "~/ui/RowMenu";
 import { useConfirm } from "~/ui/Confirm";
 import { StartComposer } from "~/ui/StartComposer";
+import { WhoCanAccess } from "~/ui/Sharing";
 import { Blank, Settling, Trouble } from "~/ui/config/bits";
 import { COPY } from "~/ui/projects/copy";
 import { ProjectForm } from "~/ui/projects/ProjectForm";
@@ -47,13 +48,23 @@ export function ProjectPage({ id }: { id: string }) {
   const cache = useQueryClient();
   const confirm = useConfirm();
   const [showAll, setShowAll] = useState(false);
+  /* The artifacts section's own, and not `showAll`'s. Two sections with one
+     flag between them is one press opening both. */
+  const [everyArtifact, setEveryArtifact] = useState(false);
   const me = useMe().data?.user;
   const project = useOneProject(id);
   /* Every project this person can see, so the edit form can say a name is
      taken while they are typing it. One project is not enough to check
      against: the collision is with the *others*. */
   const siblings = useListProjects().data ?? [];
+  /* To name the directory this project is in, for the duplicate-name
+     sentence the edit form draws. */
+  const directories = useDirectories().data;
   const sessions = useSessions();
+  /* What this project's workspaces published. The server filters it by each
+     artifact's own path, so this is what *this* person could open — being let
+     into a project grants nothing over the pages made in it. */
+  const artifacts = useProjectArtifacts(id).data ?? [];
   const change = useChangeProject();
   const remove = useDeleteProject();
   const [editing, setEditing] = useState(false);
@@ -130,15 +141,22 @@ export function ProjectPage({ id }: { id: string }) {
             {it.description && <p className="sub">{it.description}</p>}
           </div>
           <div className="acts">
-            {/* Where it is, in mono, as a fact. A project is not something
-                the sharing sheet moves — see `ProjectsPage`. */}
-            <span
-              title="Who can access it"
-              data-testid="project-where"
-              className="flex shrink-0 items-center gap-1 px-1.5 py-0.5 font-mono text-micro text-mute"
-            >
-              <Icon of={UserPlus} size={12} />
-              {where(it.path, me)}
+            {/* **Where it is, and the control that changes it.** The same
+                chip the rest of the app wears, opening the same sheet: a
+                project is Placed, so it files the way everything else files.
+
+                Filing it hands its workspaces over with it — the directory
+                grants them by their own paths, because a project grants
+                nothing — and the sheet says so with a count before it
+                happens. See `Sharing`'s `holds`. */}
+            <span data-testid="project-where">
+              <WhoCanAccess
+                look="chip"
+                kind="project"
+                id={it.id}
+                path={it.path}
+                holds={it.workspaces}
+              />
             </span>
             {it.mayWrite && (
               <RowMenu
@@ -195,12 +213,21 @@ export function ProjectPage({ id }: { id: string }) {
             heading={COPY.one.workspaces}
           />
         )}
+
+        {artifacts.length > 0 && (
+          <ProjectArtifacts
+            list={artifacts}
+            open={everyArtifact}
+            onAll={() => setEveryArtifact((held) => !held)}
+          />
+        )}
       </div>
 
       {editing && (
         <ProjectForm
           project={it}
           siblings={siblings}
+          directories={directories}
           me={me}
           onSave={async (draft) => {
             await change.mutateAsync({ id, data: draft });
@@ -214,3 +241,57 @@ export function ProjectPage({ id }: { id: string }) {
   );
 }
 
+/**
+ * **What the work produced, in Home's own tile.** Same `Poster`, same
+ * `.three` grid, same `ViewAll` — the argument `Recent` makes one section up.
+ * Organisational only: the artifact is still filed exactly where it was and
+ * still on the Artifacts page, and a project it was published from is a fact
+ * about where the work happened rather than a label that follows it. Move a
+ * workspace to another project later and its past artifacts stay here.
+ *
+ * **Capped at `TILES`, the way Home is.** Drawing every artifact made a
+ * project with forty of them into a very long page under a heading that
+ * promised one shelf.
+ *
+ * **Past the cap it opens in place, and that is the one decision here.**
+ * Home's *View all* navigates to `/artifacts`; there is no project-filtered
+ * route to navigate to and none is being invented for this. So it does what
+ * `Recent` does one section above — the same `open`/`onAll` pair, held by the
+ * page, with the same two words on the same control. A reader has already met
+ * the gesture on this screen.
+ *
+ * `open` is the parent's rather than this component's, for `Recent`'s reason:
+ * a section whose state a test cannot set is a section a test can only read
+ * in one of its two states.
+ *
+ * **No empty state**, and no heading either. Home's line explaining why the
+ * section was empty was removed for the reason that applies unchanged here: a
+ * section with nothing in it is not a thing to narrate. The caller draws
+ * nothing rather than this drawing a blank.
+ */
+export function ProjectArtifacts({
+  list,
+  open,
+  onAll,
+}: {
+  list: Artifact[];
+  /** Expanded: every artifact, and the control reads *View less*. */
+  open: boolean;
+  onAll: () => void;
+}) {
+  return (
+    <section className="sect" data-testid="project-artifacts">
+      <div className="hd">
+        <h2>{COPY.one.artifacts}</h2>
+        {/* Nothing is behind the cap at three or fewer, so there is nothing
+            to offer — the same `hidden` `Recent` uses when its chips fit. */}
+        <ViewAll hidden={list.length <= TILES} open={open} onClick={onAll} />
+      </div>
+      <div className="three">
+        {(open ? list : list.slice(0, TILES)).map((a) => (
+          <Poster key={a.id} artifact={a} />
+        ))}
+      </div>
+    </section>
+  );
+}
