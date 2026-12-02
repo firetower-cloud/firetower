@@ -125,10 +125,12 @@ impl Names {
     ///
     /// **Every hostname in flight stops verifying when this ships.** Changing
     /// the derivation is the only revocation this design has, and it is being
-    /// used deliberately: an open preview tab gets one failure and a reload
-    /// fixes it, because the interface mints the address again from the
+    /// used deliberately. The repair is cheap because the interface *asks*
+    /// for an address rather than storing one — `usePreviewAddress` is a
+    /// query — so reopening the preview mints a new name. A browser tab
+    /// pointed straight at the old hostname has to be opened again from the
     /// session. There is no grace period, because a grace period would mean
-    /// keeping the un-scoped key alive — and that key is the whole of what is
+    /// keeping the un-scoped key alive, and that key is the whole of what is
     /// being removed.
     pub fn from_vault(vault: &crate::vault::Vault, org: &Org) -> Self {
         let domain = std::env::var(DOMAIN_ENV).unwrap_or_else(|_| DEFAULT_DOMAIN.to_string());
