@@ -284,7 +284,7 @@ impl Db {
             return Ok(existing);
         }
         let id = HostId::new();
-        let org = self.org().await?;
+        let scoped = self.scoped().await?;
         let path = format!(
             "u.{}.{}",
             self.slug_of(added_by).await?,
@@ -295,14 +295,14 @@ impl Db {
              VALUES ($1, $2, $3, $4, $5, $6, $7::ltree, $8)",
         )
         .bind(id.as_str())
-        .bind(&org)
+        .bind(scoped.org_id())
         .bind(name)
         .bind(serde_json::to_value(&compute)?)
         .bind("Unreachable")
         .bind(chrono::Utc::now())
         .bind(&path)
         .bind(added_by)
-        .execute(&self.pool)
+        .execute(scoped.pool())
         .await
         .map_err(|e| anyhow::anyhow!("adding {name}: {e}"))?;
 
@@ -1091,12 +1091,32 @@ impl Db {
             .collect())
     }
 
+    /// One machine by the name it is called, in this organisation.
+    ///
+    /// **This used to be `WHERE h.name = $1` alone**, against a table whose
+    /// uniqueness claim is `unique (org_id, name)` — so two organisations may
+    /// each legitimately have a `build-server`, and whichever row Postgres
+    /// returned first was the answer for both. That is the shape of the
+    /// cross-tenant authentication hole B1 closed, and it was load bearing
+    /// rather than cosmetic: [`Db::ensure_host`] returns the existing row
+    /// when one is found, so adding `build-server` in the second organisation
+    /// handed back the *first* organisation's machine, and every workspace
+    /// created on it afterwards was filed on somebody else's hardware. The
+    /// name check in `api::hosts::create_host` had the same answer from the
+    /// other direction: "there is already a host called build-server", about
+    /// a host the person could not see.
+    ///
+    /// Found by ticket C3 and reported rather than fixed, so it was unowned;
+    /// it is fixed here because the fix is one bound parameter and the
+    /// failure is a tenant boundary.
     pub async fn host_by_name(&self, name: &str) -> Result<Option<Host>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&format!(
-            "SELECT {HOST_COLUMNS} FROM hosts h WHERE h.name = $1"
+            "SELECT {HOST_COLUMNS} FROM hosts h WHERE h.name = $1 AND h.org_id = $2"
         ))
         .bind(name)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?;
         row.map(host_from_row).transpose()
     }
@@ -6967,13 +6987,16 @@ mod tests {
 
         // A row from a version that offered something this one does not is
         // skipped, not fatal: the session still opens with the rest in force.
-        sqlx::query("INSERT INTO session_controls (session_id, kind, value) VALUES ($1, $2, $3)")
-            .bind(id.as_str())
-            .bind("telepathy")
-            .bind("on")
-            .execute(db.pool())
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO session_controls (session_id, kind, value, org_id) \
+             SELECT s.id, $2, $3, s.org_id FROM sessions s WHERE s.id = $1",
+        )
+        .bind(id.as_str())
+        .bind("telepathy")
+        .bind("on")
+        .execute(db.pool())
+        .await
+        .unwrap();
         assert_eq!(db.chosen_controls(&id).await.unwrap().len(), 2);
     }
 

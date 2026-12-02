@@ -2551,17 +2551,24 @@ impl Skills {
         let sql = format!(
             "SELECT v.id, v.version, v.notes, v.tokens, v.files, v.bytes, v.created_at, \
                     u.name AS author, \
-                    (SELECT count(*) FROM skill_pins p WHERE p.version_id = v.id) AS pinned_by \
+                    (SELECT count(*) FROM skill_pins p \
+                      WHERE p.version_id = v.id AND p.org_id = $3) AS pinned_by \
                FROM skill_versions v \
                JOIN skills k ON k.id = v.skill_id \
                LEFT JOIN principals u ON u.id = v.created_by \
               WHERE k.id = $2 AND {visible} ORDER BY v.version DESC",
             visible = filed_where("k", 1, Level::Viewer),
         );
+        // `pinned_by` counts the sessions reading this version, and it is a
+        // number somebody is shown. Without the organisation it would be a
+        // count of another tenant's conversations as well — a small number
+        // that is still theirs.
+        let scoped = self.scoped().await?;
         Ok(sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading a skill's versions")?
             .into_iter()
@@ -3019,7 +3026,12 @@ impl Skills {
             }
         }
 
-        let mut tx = self.pool.begin().await?;
+        // `skill_pins` is the one table this touches that carries `org_id`,
+        // and the moves below filter on it. The rest — `skills`,
+        // `skill_versions`, `skill_files`, `skill_defaults` — is a separate
+        // scoping job and is reached here by ids the caller was already shown.
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
 
         let target: String = if as_version {
             let next: i32 = sqlx::query_scalar(
@@ -3079,22 +3091,26 @@ impl Skills {
         // already had both keeps the one it had.
         let moved: Vec<String> = sqlx::query_scalar(
             "UPDATE skill_pins p SET skill_id = $2, version_id = $3 \
-              WHERE p.skill_id = $1 \
+              WHERE p.skill_id = $1 AND p.org_id = $4 \
                 AND NOT EXISTS (SELECT 1 FROM skill_pins o \
-                                 WHERE o.session_id = p.session_id AND o.skill_id = $2) \
+                                 WHERE o.session_id = p.session_id \
+                                   AND o.org_id = $4 AND o.skill_id = $2) \
              RETURNING p.session_id",
         )
         .bind(from)
         .bind(into)
         .bind(&target)
+        .bind(scoped.org_id())
         .fetch_all(&mut *tx)
         .await
         .context("moving sessions to the other copy")?;
-        let mut touched: Vec<String> =
-            sqlx::query_scalar("SELECT session_id FROM skill_pins WHERE skill_id = $1")
-                .bind(from)
-                .fetch_all(&mut *tx)
-                .await?;
+        let mut touched: Vec<String> = sqlx::query_scalar(
+            "SELECT session_id FROM skill_pins WHERE skill_id = $1 AND org_id = $2",
+        )
+        .bind(from)
+        .bind(scoped.org_id())
+        .fetch_all(&mut *tx)
+        .await?;
         touched.extend(moved);
 
         sqlx::query(
@@ -3424,11 +3440,23 @@ impl Skills {
 
     // ── what a session is running ───────────────────────────────────────
 
+    /// The pool, scoped to the organisation these queries belong to.
+    ///
+    /// The same seam [`crate::db::Db::scoped`] is, and for the same reason —
+    /// see `docs/org-scoping.md`. `skill_pins` carries `org_id` since
+    /// `20261204120000`, so every read and write of a session's attachments
+    /// goes through here.
+    async fn scoped(&self) -> Result<crate::org::Scoped> {
+        self.home.scoped(&self.pool).await
+    }
+
     /// The skills a session is reading, in the version it pinned.
     pub async fn of_session(&self, session: &str) -> Result<Vec<String>> {
-        sqlx::query_scalar("SELECT skill_id FROM skill_pins WHERE session_id = $1")
+        let scoped = self.scoped().await?;
+        sqlx::query_scalar("SELECT skill_id FROM skill_pins WHERE session_id = $1 AND org_id = $2")
             .bind(session)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading a session's skills")
     }
@@ -3445,10 +3473,10 @@ impl Skills {
     /// a database.
     /// The machine each of these sessions runs on, for telling its worker.
     pub async fn hosts_of(&self, sessions: &[String]) -> Result<Vec<(String, String)>> {
-        let scoped = self.home.scoped(&self.pool).await?;
+        let scoped = self.scoped().await?;
         Ok(sqlx::query(
             "SELECT s.id, w.host_id FROM sessions s JOIN workspaces w ON w.id = s.workspace_id \
-              WHERE s.id = ANY($1) AND w.org_id = $2",
+              WHERE s.id = ANY($1) AND s.org_id = $2 AND w.org_id = $2",
         )
         .bind(sessions)
         .bind(scoped.org_id())
@@ -3472,6 +3500,7 @@ impl Skills {
     /// a session asked for — and it is being settled on the branch that owns
     /// this function's resolution order rather than here.
     pub async fn bundles_for_session(&self, session: &str) -> Result<Vec<ft_proto::SkillBundle>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             // **The components this person switched off are left out here**,
             // rather than at pin time, because a pin is over a version and a
@@ -3484,7 +3513,7 @@ impl Skills {
                JOIN skill_files f ON f.version_id = p.version_id \
                JOIN blobs b ON b.hash = f.hash \
                JOIN sessions s ON s.id = p.session_id \
-              WHERE p.session_id = $1 \
+              WHERE p.session_id = $1 AND p.org_id = $2 AND s.org_id = $2 \
                 AND NOT EXISTS ( \
                       SELECT 1 FROM component_off o \
                        WHERE o.skill_id = p.skill_id AND o.person_id = s.user_id \
@@ -3495,7 +3524,8 @@ impl Skills {
               ORDER BY k.name, p.skill_id, f.path",
         )
         .bind(session)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await
         .context("reading a session's skill bundles")?;
 
@@ -3592,6 +3622,7 @@ impl Skills {
     /// — the caller has bundles in hand and no ids, and matching on the name
     /// is what `deliverable` already guarantees is unique within one session.
     pub async fn connectors_for_session(&self, session: &str) -> Result<Vec<SessionConnector>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             // A server switched off is a server the agent is not handed, the
             // same way a muted skill is one it never reads.
@@ -3600,14 +3631,15 @@ impl Skills {
                JOIN skills k ON k.id = p.skill_id \
                JOIN connectors c ON c.skill_id = k.id \
                JOIN sessions s ON s.id = p.session_id \
-              WHERE p.session_id = $1 \
+              WHERE p.session_id = $1 AND p.org_id = $2 AND s.org_id = $2 \
                 AND NOT EXISTS (SELECT 1 FROM component_off o \
                                  WHERE o.skill_id = k.id AND o.person_id = s.user_id \
                                    AND o.path = '.mcp.json') \
               ORDER BY k.name",
         )
         .bind(session)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await
         .context("reading a session's connectors")?;
         Ok(rows
@@ -3732,20 +3764,27 @@ impl Skills {
         if versions.is_empty() {
             return Ok(());
         }
+        // The pin's organisation is the session's, read out of the row the
+        // join reaches rather than bound — and the `WHERE` refuses a session
+        // outside this scope, so a profile cannot attach a skill to another
+        // tenant's conversation.
         let insert = format!(
-            "INSERT INTO skill_pins (session_id, skill_id, version_id, added_by) \
-             SELECT $1, k.id, v.id, $3 FROM skill_versions v \
+            "INSERT INTO skill_pins (session_id, skill_id, version_id, added_by, org_id) \
+             SELECT s.id, k.id, v.id, $3, s.org_id FROM skill_versions v \
                JOIN skills k ON k.id = v.skill_id \
+               JOIN sessions s ON s.id = $1 AND s.org_id = $4 \
               WHERE v.id = $2 AND {visible} \
              ON CONFLICT (session_id, skill_id) DO NOTHING",
             visible = filed_where("k", 3, Level::Viewer),
         );
-        let mut tx = self.pool.begin().await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
         for version in versions {
             sqlx::query(&insert)
                 .bind(session)
                 .bind(version)
                 .bind(person)
+                .bind(scoped.org_id())
                 .execute(&mut *tx)
                 .await?;
         }
@@ -3821,15 +3860,23 @@ impl Skills {
             }
         }
         let skills = &self.deliverable(person, &asked).await?;
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM skill_pins WHERE session_id = $1 AND NOT (skill_id = ANY($2))")
-            .bind(session)
-            .bind(skills)
-            .execute(&mut *tx)
-            .await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
+        sqlx::query(
+            "DELETE FROM skill_pins \
+              WHERE session_id = $1 AND org_id = $3 AND NOT (skill_id = ANY($2))",
+        )
+        .bind(session)
+        .bind(skills)
+        .bind(scoped.org_id())
+        .execute(&mut *tx)
+        .await?;
+        // The organisation comes out of the session, for `pin_versions`'
+        // reason.
         let insert = format!(
-            "INSERT INTO skill_pins (session_id, skill_id, version_id, added_by) \
-             SELECT $1, k.id, k.current_version_id, $3 FROM skills k \
+            "INSERT INTO skill_pins (session_id, skill_id, version_id, added_by, org_id) \
+             SELECT s.id, k.id, k.current_version_id, $3, s.org_id FROM skills k \
+               JOIN sessions s ON s.id = $1 AND s.org_id = $4 \
               WHERE k.id = $2 AND k.current_version_id IS NOT NULL AND {visible} \
              ON CONFLICT (session_id, skill_id) DO NOTHING",
             visible = filed_where("k", 3, Level::Viewer),
@@ -3839,6 +3886,7 @@ impl Skills {
                 .bind(session)
                 .bind(skill)
                 .bind(person)
+                .bind(scoped.org_id())
                 .execute(&mut *tx)
                 .await?;
         }
@@ -8108,8 +8156,9 @@ mod tests {
         // no bundle with two files at one path.
         for id in [&mine, &theirs] {
             sqlx::query(
-                "INSERT INTO skill_pins (session_id, skill_id, version_id, added_by) \
-                 SELECT $1, k.id, k.current_version_id, $2 FROM skills k WHERE k.id = $3",
+                "INSERT INTO skill_pins (session_id, skill_id, version_id, added_by, org_id) \
+                 SELECT s.id, k.id, k.current_version_id, $2, s.org_id \
+                   FROM skills k JOIN sessions s ON s.id = $1 WHERE k.id = $3",
             )
             .bind(session.as_str())
             .bind(&admin)
