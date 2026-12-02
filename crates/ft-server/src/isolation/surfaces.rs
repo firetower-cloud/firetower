@@ -22,8 +22,7 @@
 
 use super::*;
 use crate::access::Level;
-use ft_core::{Agent, AgentMode, WorkspaceSize};
-use ft_core::{ArtifactId, HostId};
+use ft_core::{Agent, AgentMode, ArtifactId, HostId, WorkspaceSize};
 
 /// Declare a surface: what it plants, what that must leave behind, and what
 /// organisation A is refused.
@@ -51,8 +50,14 @@ macro_rules! surfaces {
                 /// in this one where a collision is the point.
                 pub(super) async fn plants($plant_world: &mut World) $plants
 
-                /// What the planting above must leave behind, counted
-                /// unscoped before any assertion runs. See [`World::audit`].
+                /// How many rows the organisation next door must hold in
+                /// each of these tables.
+                ///
+                /// Counted once, unscoped, after **every** surface has
+                /// planted and before any assertion runs — so a count here
+                /// is of the whole fixture rather than of this block alone,
+                /// and a table two surfaces both write is checked twice at
+                /// whichever floor each of them claims. See [`World::audit`].
                 pub(super) const ROWS: &[(&str, i64)] = &[$(($table, $least)),*];
 
                 /// Organisation A, reaching for organisation B's.
