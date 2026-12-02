@@ -269,7 +269,8 @@ impl World {
     /// run if any of it is missing.
     ///
     /// **Every assertion in this suite is a negative one, and a negative
-    /// assertion passes against an empty table.** So this runs first, reaches
+    /// assertion passes against an empty table.** So this runs once every
+    /// surface has planted and before any of them asks anything, reaches
     /// *straight at the pool* — no `Scoped`, deliberately, because the thing
     /// under test is the scoping and a scoped count would be marking its own
     /// homework — and asserts that organisation B actually holds rows in
