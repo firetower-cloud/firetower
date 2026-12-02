@@ -43,6 +43,12 @@ pub mod trackers;
 pub mod transport;
 pub mod updates;
 pub mod vault;
+
+/// Two organisations in one database, and the proof that neither reaches the
+/// other. Tests only — see the module for why it is a module rather than a
+/// file in `tests/`.
+#[cfg(test)]
+mod isolation;
 mod web;
 
 pub use api::ApiDoc;
