@@ -218,7 +218,7 @@ pub(super) async fn selected(
         "SELECT {ACCOUNT_COLUMNS} FROM sessions s
            JOIN workspaces w ON w.id = s.workspace_id
            JOIN agent_accounts a ON a.id = s.agent_account_id
-          WHERE s.id=$2 AND w.org_id=$3 AND a.org_id=$3 AND {visible}",
+          WHERE s.id=$2 AND s.org_id=$3 AND w.org_id=$3 AND a.org_id=$3 AND {visible}",
         visible = filed_where("w", 1, Level::Viewer)
     ))
     .bind(owner)
@@ -331,11 +331,13 @@ pub(super) async fn pin(
     kind: Agent,
 ) -> Result<(), ApiError> {
     validate(state, owner, id, kind).await?;
-    sqlx::query("UPDATE sessions SET agent_account_id=$1 WHERE id=$2 AND user_id=$3")
+    let scoped = state.db.scoped().await?;
+    sqlx::query("UPDATE sessions SET agent_account_id=$1 WHERE id=$2 AND user_id=$3 AND org_id=$4")
         .bind(id)
         .bind(session.as_str())
         .bind(owner)
-        .execute(state.db.pool())
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
     Ok(())
 }
@@ -542,7 +544,7 @@ pub(crate) async fn note_limits(
             "INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) \
              SELECT a.id,a.org_id,$2,'allowed',$3,$4 FROM sessions s \
                JOIN agent_accounts a ON a.id = s.agent_account_id \
-              WHERE s.id=$1 AND a.org_id=$5 \
+              WHERE s.id=$1 AND s.org_id=$5 AND a.org_id=$5 \
              ON CONFLICT(account_id,scope) DO UPDATE SET \
                 status=excluded.status, resets_at=excluded.resets_at, \
                 used_percent=excluded.used_percent, observed_at=now()",
@@ -589,7 +591,7 @@ pub(crate) async fn rotated(
                          a.user_id) \
            FROM agent_accounts a \
            JOIN sessions s ON s.agent_account_id = a.id \
-          WHERE s.id = $1 AND a.org_id = $2",
+          WHERE s.id = $1 AND s.org_id = $2 AND a.org_id = $2",
     )
     .bind(session_id)
     .bind(scoped.org_id())
@@ -905,10 +907,12 @@ async fn claim(
     to: &str,
     after_line: i64,
 ) -> Result<i64, ApiError> {
-    // Two hops to the organisation, because `sessions` does not carry one yet
-    // — ticket C1 adds it, and this join loses a level when it does.
+    // One hop to the organisation now that `sessions` carries one. It took
+    // two — `sessions JOIN users` — because the column did not exist; the row
+    // written is the same either way, and `s.org_id` is where `u.org_id` was
+    // copied from by the backfill in `20261204120000`.
     let scoped = db.scoped().await?;
-    sqlx::query_scalar("INSERT INTO agent_account_switches(session_id,org_id,from_account_id,to_account_id,after_line) SELECT s.id,u.org_id,$2,$3,$4 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND u.org_id=$5 AND s.status<>'Ended' AND s.agent_account_id IS NOT DISTINCT FROM $2 RETURNING id")
+    sqlx::query_scalar("INSERT INTO agent_account_switches(session_id,org_id,from_account_id,to_account_id,after_line) SELECT s.id,s.org_id,$2,$3,$4 FROM sessions s WHERE s.id=$1 AND s.org_id=$5 AND s.status<>'Ended' AND s.agent_account_id IS NOT DISTINCT FROM $2 RETURNING id")
         .bind(id.as_str()).bind(from).bind(to).bind(after_line).bind(scoped.org_id()).fetch_optional(scoped.pool()).await
         .map_err(|e| if e.as_database_error().is_some_and(|e| e.is_unique_violation()) { invalid("an account switch is already in progress") } else {e.into()})?
         .ok_or_else(|| invalid("the task changed while selecting an account; refresh and try again"))
@@ -930,7 +934,7 @@ pub(crate) async fn record_limits(
     let successful = (claude == Some("result") && value["subtype"] == "success")
         || (codex == Some("turn/completed") && value["params"]["turn"]["status"] == "completed");
     if successful {
-        sqlx::query("UPDATE agent_account_limits SET status='allowed',observed_at=now() WHERE scope='account' AND org_id=$2 AND account_id=(SELECT agent_account_id FROM sessions WHERE id=$1)")
+        sqlx::query("UPDATE agent_account_limits SET status='allowed',observed_at=now() WHERE scope='account' AND org_id=$2 AND account_id=(SELECT agent_account_id FROM sessions WHERE id=$1 AND org_id=$2)")
             .bind(id.as_str()).bind(scoped.org_id()).execute(scoped.pool()).await?;
     }
     if !matches!(claude, Some("rate_limit_event" | "error"))
@@ -953,7 +957,7 @@ pub(crate) async fn record_limits(
             used_percent,
         } = event
         {
-            sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) SELECT a.id,a.org_id,$2,$3,$4,$5 FROM sessions s JOIN agent_accounts a ON a.id=s.agent_account_id WHERE s.id=$1 AND a.org_id=$6 ON CONFLICT(account_id,scope) DO UPDATE SET status=excluded.status,resets_at=excluded.resets_at,used_percent=excluded.used_percent,observed_at=now()")
+            sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) SELECT a.id,a.org_id,$2,$3,$4,$5 FROM sessions s JOIN agent_accounts a ON a.id=s.agent_account_id WHERE s.id=$1 AND s.org_id=$6 AND a.org_id=$6 ON CONFLICT(account_id,scope) DO UPDATE SET status=excluded.status,resets_at=excluded.resets_at,used_percent=excluded.used_percent,observed_at=now()")
                 .bind(id.as_str()).bind(window).bind(status).bind(resets_at).bind(used_percent.map(f64::from)).bind(scoped.org_id()).execute(scoped.pool()).await?;
         }
     }
@@ -1021,7 +1025,9 @@ pub(super) async fn set_fallback(
         }
     }
     let scoped = state.db.scoped().await?;
-    sqlx::query("INSERT INTO agent_fallbacks(session_id,org_id,enabled,account_ids) SELECT s.id,u.org_id,$2,$3 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND u.org_id=$4 ON CONFLICT(session_id) DO UPDATE SET enabled=excluded.enabled,account_ids=excluded.account_ids,updated_at=now()")
+    // One hop, for `claim`'s reason: `sessions` carries the organisation now,
+    // so the join through `users` that this used to need is gone.
+    sqlx::query("INSERT INTO agent_fallbacks(session_id,org_id,enabled,account_ids) SELECT s.id,s.org_id,$2,$3 FROM sessions s WHERE s.id=$1 AND s.org_id=$4 ON CONFLICT(session_id) DO UPDATE SET enabled=excluded.enabled,account_ids=excluded.account_ids,updated_at=now()")
         .bind(id).bind(req.enabled).bind(serde_json::json!(req.account_ids)).bind(scoped.org_id()).execute(scoped.pool()).await?;
     Ok(Json(req))
 }
@@ -1053,7 +1059,7 @@ async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
     // change that belongs with the rest of the background work, not hidden
     // inside a tick.
     let scoped = state.db.scoped().await?;
-    let rows: Vec<(String,String,serde_json::Value)> = sqlx::query_as("SELECT s.id,s.user_id,f.account_ids FROM agent_fallbacks f JOIN sessions s ON s.id=f.session_id WHERE f.org_id=$1 AND f.enabled AND s.status IN ('HandedBack','Failed') AND EXISTS(SELECT 1 FROM agent_account_limits l WHERE l.account_id=s.agent_account_id AND l.org_id=$1 AND l.status IN ('blocked','rejected') AND (l.resets_at IS NULL OR l.resets_at > extract(epoch from now()))) AND NOT EXISTS(SELECT 1 FROM agent_account_switches x WHERE x.session_id=s.id AND x.org_id=$1 AND (x.state='switching' OR x.next_session_id IS NOT NULL))")
+    let rows: Vec<(String,String,serde_json::Value)> = sqlx::query_as("SELECT s.id,s.user_id,f.account_ids FROM agent_fallbacks f JOIN sessions s ON s.id=f.session_id WHERE f.org_id=$1 AND s.org_id=$1 AND f.enabled AND s.status IN ('HandedBack','Failed') AND EXISTS(SELECT 1 FROM agent_account_limits l WHERE l.account_id=s.agent_account_id AND l.org_id=$1 AND l.status IN ('blocked','rejected') AND (l.resets_at IS NULL OR l.resets_at > extract(epoch from now()))) AND NOT EXISTS(SELECT 1 FROM agent_account_switches x WHERE x.session_id=s.id AND x.org_id=$1 AND (x.state='switching' OR x.next_session_id IS NOT NULL))")
         .bind(scoped.org_id()).fetch_all(scoped.pool()).await?;
     for (session, owner, ids) in rows {
         let id = SessionId::from_stored(session.clone());
@@ -1088,7 +1094,7 @@ async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
                             && current.as_ref().is_none_or(|c| &c.id != *a)
                     })
                     .collect();
-                sqlx::query("INSERT INTO agent_fallbacks(session_id,org_id,enabled,account_ids) SELECT s.id,u.org_id,$2,$3 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND u.org_id=$4 ON CONFLICT(session_id) DO NOTHING")
+                sqlx::query("INSERT INTO agent_fallbacks(session_id,org_id,enabled,account_ids) SELECT s.id,s.org_id,$2,$3 FROM sessions s WHERE s.id=$1 AND s.org_id=$4 ON CONFLICT(session_id) DO NOTHING")
                     .bind(next.session_id).bind(!remainder.is_empty()).bind(serde_json::json!(remainder)).bind(scoped.org_id()).execute(scoped.pool()).await?;
                 sqlx::query(
                     "UPDATE agent_fallbacks SET enabled=false WHERE session_id=$1 AND org_id=$2",

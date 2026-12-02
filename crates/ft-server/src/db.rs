@@ -200,12 +200,30 @@ impl Db {
     /// server without seeing each other's rows, and cleaning up is a `DROP`.
     #[cfg(test)]
     pub async fn open_for_test() -> Result<Self> {
+        Self::open_for_test_sized(2).await
+    }
+
+    /// The same, with room for more than one query at a time.
+    ///
+    /// Two connections is right for the suite: a test that does one thing
+    /// after another needs no more, and a hundred tests each holding ten
+    /// would be the thing that makes `cargo test` slow.
+    ///
+    /// A test about **contention** needs more, and the reason is that the
+    /// limit is real. With two connections, eight concurrent session
+    /// creations are two concurrent session creations and six queued ones —
+    /// so the window a counter row has and a sequence does not never opens,
+    /// and the test passes against an implementation that cannot survive its
+    /// own premise. See
+    /// `claiming_a_number_under_load_hands_out_each_one_once`.
+    #[cfg(test)]
+    pub async fn open_for_test_sized(connections: usize) -> Result<Self> {
         let url = pool::test_url();
 
         let schema = format!("test_{}", ulid::Ulid::new().to_string().to_lowercase());
 
         let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
+            .max_connections(connections as u32)
             // Every connection in this pool works inside the test's own schema.
             .after_connect({
                 let schema = schema.clone();
@@ -238,14 +256,14 @@ impl Db {
         // Before this run adds one of its own.
         sweep_test_schemas(&pool).await;
 
-        // Two connections, and a per-organisation limit that is both of them:
-        // the point of this pool is that a test gets a schema of its own, and
-        // rationing it would only make the suite slower. The limit is still
-        // the same mechanism, so a test that wants to see it bite builds its
-        // own pool — see `pool::tests`.
+        // The per-organisation limit is the whole pool: the point of this
+        // pool is that a test gets a schema of its own, and rationing it
+        // would only make the suite slower. The limit is still the same
+        // mechanism, so a test that wants to see it bite builds its own pool
+        // — see `pool::tests`.
         let pool = Pool::over(
             pool,
-            pool::Settings::of(2, 2, std::time::Duration::from_secs(10)),
+            pool::Settings::of(connections, connections, std::time::Duration::from_secs(10)),
         );
 
         Self::migrated(pool).await
@@ -284,7 +302,7 @@ impl Db {
             return Ok(existing);
         }
         let id = HostId::new();
-        let org = self.org().await?;
+        let scoped = self.scoped().await?;
         let path = format!(
             "u.{}.{}",
             self.slug_of(added_by).await?,
@@ -295,14 +313,14 @@ impl Db {
              VALUES ($1, $2, $3, $4, $5, $6, $7::ltree, $8)",
         )
         .bind(id.as_str())
-        .bind(&org)
+        .bind(scoped.org_id())
         .bind(name)
         .bind(serde_json::to_value(&compute)?)
         .bind("Unreachable")
         .bind(chrono::Utc::now())
         .bind(&path)
         .bind(added_by)
-        .execute(&self.pool)
+        .execute(scoped.pool())
         .await
         .map_err(|e| anyhow::anyhow!("adding {name}: {e}"))?;
 
@@ -393,7 +411,7 @@ impl Db {
         let wrote = sqlx::query(
             "UPDATE workspaces
                 SET name = $1, updated_at = $2, name_set_at = $2, name_set_by = $3
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $4)
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $4 AND org_id = $6)
                 AND org_id = $6
                 AND ($5 OR name_set_by IS NULL)",
         )
@@ -437,7 +455,7 @@ impl Db {
         let scoped = self.scoped().await?;
         let row: Option<Option<String>> = sqlx::query_scalar(
             "SELECT name_set_by FROM workspaces \
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $1) \
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $1 AND org_id = $2) \
                 AND org_id = $2",
         )
         .bind(id.as_str())
@@ -464,7 +482,7 @@ impl Db {
         let scoped = self.scoped().await?;
         sqlx::query(
             "UPDATE workspaces SET name_set_at = $1, name_set_by = $2
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3 AND org_id = $4)
                 AND org_id = $4",
         )
         .bind(chrono::Utc::now())
@@ -534,24 +552,28 @@ impl Db {
         let now = chrono::Utc::now();
         // The transaction is opened on the scoped pool so that every statement
         // in it is rationed against this organisation's share, the same as a
-        // single query would be. `sessions` and `owed_teardowns` do not carry
-        // `org_id` — C1 and a later ticket — so only the workspace statement
-        // can filter today; it is the one that reaches a tenant's row.
+        // single query would be. All three filter now: `sessions` and
+        // `owed_teardowns` gained `org_id` with this ticket, and the comment
+        // here used to say they had not.
         let scoped = self.scoped().await?;
         let mut tx = scoped.pool().begin().await?;
-        sqlx::query("UPDATE sessions SET status = 'Ended', updated_at = $1 WHERE id = $2")
-            .bind(now)
-            .bind(id.as_str())
-            .execute(&mut *tx)
-            .await
-            .context("forgetting a session")?;
+        sqlx::query(
+            "UPDATE sessions SET status = 'Ended', updated_at = $1
+              WHERE id = $2 AND org_id = $3",
+        )
+        .bind(now)
+        .bind(id.as_str())
+        .bind(scoped.org_id())
+        .execute(&mut *tx)
+        .await
+        .context("forgetting a session")?;
 
         // `forgotten_at` is a fact about the directory on the host, not about
         // the conversation — it is what keeps a later replay from putting the
         // workspace back.
         sqlx::query(
             "UPDATE workspaces SET forgotten_at = $1, updated_at = $1
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2)
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2 AND org_id = $3)
                 AND org_id = $3",
         )
         .bind(now)
@@ -566,10 +588,10 @@ impl Db {
         // comes back. In the same transaction as the forgetting, because a
         // removal recorded without its debt is the leak this prevents.
         sqlx::query(
-            "INSERT INTO owed_teardowns (host_id, session_id, forgotten_at)
-             SELECT w.host_id, s.id, $1
+            "INSERT INTO owed_teardowns (host_id, session_id, org_id, forgotten_at)
+             SELECT w.host_id, s.id, w.org_id, $1
                FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
-              WHERE s.id = $2 AND w.org_id = $3
+              WHERE s.id = $2 AND s.org_id = $3 AND w.org_id = $3
              ON CONFLICT DO NOTHING",
         )
         .bind(now)
@@ -594,12 +616,14 @@ impl Db {
         // the workspace is about to stop existing: its data is reclaimed once
         // the work in it has ended, and a debt that lives on the row being
         // deleted is one that gets forgotten exactly when it matters.
+        let scoped = self.scoped().await?;
         let rows = sqlx::query_scalar::<_, String>(
             "SELECT session_id FROM owed_teardowns
-              WHERE host_id = $1 ORDER BY forgotten_at",
+              WHERE host_id = $1 AND org_id = $2 ORDER BY forgotten_at",
         )
         .bind(host.as_str())
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await
         .context("listing sessions still owed a teardown")?;
 
@@ -743,7 +767,7 @@ impl Db {
                    JOIN hosts h ON h.id = w.host_id
                    LEFT JOIN agent_accounts a
                           ON a.id = s.agent_account_id AND a.org_id = $15
-                  WHERE s.id = $1 AND w.org_id = $15
+                  WHERE s.id = $1 AND s.org_id = $15 AND w.org_id = $15
                  ON CONFLICT DO NOTHING",
             )
             .bind(session_id.as_str())
@@ -797,7 +821,7 @@ impl Db {
                FROM sessions s
                JOIN workspaces w ON w.id = s.workspace_id
                JOIN hosts h ON h.id = w.host_id
-              WHERE s.id = $1 AND w.org_id = $5
+              WHERE s.id = $1 AND s.org_id = $5 AND w.org_id = $5
              ON CONFLICT (org_id, task_key) DO UPDATE
                 SET url      = COALESCE(EXCLUDED.url, consumption_tasks.url),
                     title    = COALESCE(EXCLUDED.title, consumption_tasks.title),
@@ -838,7 +862,8 @@ impl Db {
               WHERE w.org_id = $2
                 AND NOT EXISTS (
                       SELECT 1 FROM sessions s
-                       WHERE s.workspace_id = w.id AND s.status <> 'Ended')
+                       WHERE s.workspace_id = w.id AND s.org_id = $2
+                         AND s.status <> 'Ended')
               ORDER BY w.updated_at
               LIMIT $1",
         )
@@ -943,7 +968,8 @@ impl Db {
                 AND w.org_id = $2
                 AND NOT EXISTS (
                       SELECT 1 FROM sessions s
-                       WHERE s.workspace_id = w.id AND s.status <> 'Ended')",
+                       WHERE s.workspace_id = w.id AND s.org_id = $2
+                         AND s.status <> 'Ended')",
         )
         .bind(workspace_id.as_str())
         .bind(scoped.org_id())
@@ -961,14 +987,24 @@ impl Db {
     /// saying out loud. Reported by the sweep so the reclaim is visible in a
     /// log file rather than only in a disk graph.
     pub async fn workspace_weight(&self, workspace_id: &WorkspaceId) -> Result<i64> {
+        let scoped = self.scoped().await?;
+        // Filtered on `sessions`, not on `agent_lines`. `agent_lines.org_id`
+        // is C2 release 1's column and is still being backfilled in the
+        // background, so a row of it may legitimately be null — filtering on
+        // it would under-report a workspace's weight for as long as that
+        // takes. The session is this workspace's and carries the organisation
+        // now, which is the same answer without the race. C2 release 2 is
+        // where `agent_lines` becomes filterable, and this is a place to look
+        // again then.
         sqlx::query_scalar::<_, Option<i64>>(
             "SELECT sum(pg_column_size(al.line))::bigint
                FROM agent_lines al
                JOIN sessions s ON s.id = al.session_id
-              WHERE s.workspace_id = $1",
+              WHERE s.workspace_id = $1 AND s.org_id = $2",
         )
         .bind(workspace_id.as_str())
-        .fetch_one(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_one(scoped.pool())
         .await
         .map(|bytes| bytes.unwrap_or(0))
         .context("weighing a workspace")
@@ -985,13 +1021,21 @@ impl Db {
     /// debt, and that machine would keep a live agent and its directory for
     /// good.
     pub async fn owe_teardown(&self, host: &HostId, session_id: &SessionId) -> Result<()> {
+        let scoped = self.scoped().await?;
+        // The organisation is read out of the host rather than bound, and the
+        // `WHERE` refuses a host outside this scope outright — the same shape
+        // `insert_session` uses for the workspace it writes, and for the same
+        // reason: a debt filed under the wrong organisation would be
+        // collected by the wrong fleet.
         sqlx::query(
-            "INSERT INTO owed_teardowns (host_id, session_id)
-             VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            "INSERT INTO owed_teardowns (host_id, session_id, org_id)
+             SELECT h.id, $2, h.org_id FROM hosts h WHERE h.id = $1 AND h.org_id = $3
+             ON CONFLICT DO NOTHING",
         )
         .bind(host.as_str())
         .bind(session_id.as_str())
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await
         .context("recording a teardown still owed")?;
         Ok(())
@@ -1002,7 +1046,7 @@ impl Db {
         let scoped = self.scoped().await?;
         sqlx::query(
             "UPDATE workspaces SET cleaned_at = $1
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2)
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2 AND org_id = $3)
                 AND org_id = $3",
         )
         .bind(chrono::Utc::now())
@@ -1015,9 +1059,10 @@ impl Db {
         // Told, so stop asking — asking twice would kill a session somebody
         // started since. Keyed on the session rather than reached through the
         // workspace, which by now may already have been purged.
-        sqlx::query("DELETE FROM owed_teardowns WHERE session_id = $1")
+        sqlx::query("DELETE FROM owed_teardowns WHERE session_id = $1 AND org_id = $2")
             .bind(id.as_str())
-            .execute(&self.pool)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
             .await
             .context("clearing a teardown that has been told")?;
         Ok(())
@@ -1030,7 +1075,8 @@ impl Db {
         let rows = sqlx::query(
             "SELECT s.title FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE w.host_id = $1 AND w.org_id = $4 AND s.status NOT IN ($2, $3)",
+                  WHERE w.host_id = $1 AND s.org_id = $4 AND w.org_id = $4
+                    AND s.status NOT IN ($2, $3)",
         )
         .bind(id.as_str())
         .bind(format!("{:?}", SessionStatus::Ended))
@@ -1048,7 +1094,8 @@ impl Db {
         let rows = sqlx::query(
             "SELECT s.id FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE w.host_id = $1 AND w.org_id = $4 AND s.status NOT IN ($2, $3)",
+                  WHERE w.host_id = $1 AND s.org_id = $4 AND w.org_id = $4
+                    AND s.status NOT IN ($2, $3)",
         )
         .bind(id.as_str())
         .bind(format!("{:?}", SessionStatus::Ended))
@@ -1062,12 +1109,32 @@ impl Db {
             .collect())
     }
 
+    /// One machine by the name it is called, in this organisation.
+    ///
+    /// **This used to be `WHERE h.name = $1` alone**, against a table whose
+    /// uniqueness claim is `unique (org_id, name)` — so two organisations may
+    /// each legitimately have a `build-server`, and whichever row Postgres
+    /// returned first was the answer for both. That is the shape of the
+    /// cross-tenant authentication hole B1 closed, and it was load bearing
+    /// rather than cosmetic: [`Db::ensure_host`] returns the existing row
+    /// when one is found, so adding `build-server` in the second organisation
+    /// handed back the *first* organisation's machine, and every workspace
+    /// created on it afterwards was filed on somebody else's hardware. The
+    /// name check in `api::hosts::create_host` had the same answer from the
+    /// other direction: "there is already a host called build-server", about
+    /// a host the person could not see.
+    ///
+    /// Found by ticket C3 and reported rather than fixed, so it was unowned;
+    /// it is fixed here because the fix is one bound parameter and the
+    /// failure is a tenant boundary.
     pub async fn host_by_name(&self, name: &str) -> Result<Option<Host>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&format!(
-            "SELECT {HOST_COLUMNS} FROM hosts h WHERE h.name = $1"
+            "SELECT {HOST_COLUMNS} FROM hosts h WHERE h.name = $1 AND h.org_id = $2"
         ))
         .bind(name)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?;
         row.map(host_from_row).transpose()
     }
@@ -1566,7 +1633,8 @@ impl Db {
         let rows = sqlx::query(
             "SELECT s.title FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE w.repo = $1 AND w.org_id = $4 AND s.status NOT IN ($2, $3)",
+                  WHERE w.repo = $1 AND s.org_id = $4 AND w.org_id = $4
+                    AND s.status NOT IN ($2, $3)",
         )
         .bind(slug)
         .bind(format!("{:?}", SessionStatus::Ended))
@@ -1700,7 +1768,7 @@ impl Db {
         let scoped = self.scoped().await?;
         sqlx::query(
             "UPDATE workspaces SET share = $1, updated_at = $2
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3 AND org_id = $4)
                 AND org_id = $4",
         )
         .bind(serde_json::to_string(&share)?.trim_matches('"').to_string())
@@ -1713,12 +1781,16 @@ impl Db {
     }
 
     pub async fn sessions_in_workspace_of(&self, session_id: &SessionId) -> Result<Vec<SessionId>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             "SELECT id FROM sessions
-              WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)",
+              WHERE org_id = $2
+                AND workspace_id = (SELECT workspace_id FROM sessions
+                                     WHERE id = $1 AND org_id = $2)",
         )
         .bind(session_id.as_str())
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
 
         Ok(rows
@@ -1750,24 +1822,6 @@ impl Db {
         let scoped = self.scoped().await?;
         let mut tx = scoped.pool().begin().await?;
 
-        // The place first. It takes the session's id, so the worker's directory
-        // and tmux names — built from the session id, and already on somebody's
-        // machine — go on meaning the same thing.
-        //
-        // One workspace, one session, for now. Nothing here stops a second
-        // session naming the same `workspace_id`; the rest of the control plane
-        // is what is not ready for it yet.
-        // The number is claimed here so the workspace can fall back to it, and
-        // the session below reads it back with `currval` rather than claiming a
-        // second one.
-        let number: i64 = sqlx::query_scalar("SELECT nextval('session_number_seq')")
-            .fetch_one(&mut *tx)
-            .await?;
-
-        let called = name
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("Agent {number}"));
-
         // Where it goes if nobody says otherwise: the creator's own space, which
         // is exactly what a workspace has always been — theirs and nobody
         // else's. Moving it into a directory is a deliberate act afterwards,
@@ -1778,11 +1832,36 @@ impl Db {
         // sites from being rewritten to pass the same default. The failure is
         // the safe one: a move that does not happen leaves the workspace
         // private rather than shared.
+        //
+        // Read **before** the number is claimed, which is the one thing about
+        // the order here that matters: claiming takes a row lock held until
+        // this transaction commits, so everything that can be done without the
+        // number is done while nobody else in this organisation is waiting.
         let slug: String = sqlx::query_scalar("SELECT slug FROM principals WHERE id = $1")
             .bind(owner)
             .fetch_optional(&mut *tx)
             .await?
             .with_context(|| format!("{owner} has no path of their own to file this under"))?;
+
+        // The place first. It takes the session's id, so the worker's directory
+        // and tmux names — built from the session id, and already on somebody's
+        // machine — go on meaning the same thing.
+        //
+        // One workspace, one session, for now. Nothing here stops a second
+        // session naming the same `workspace_id`; the rest of the control plane
+        // is what is not ready for it yet.
+        //
+        // The number is claimed here so the workspace can fall back to it, and
+        // the session below is given the same one rather than claiming a
+        // second. Inside the transaction on purpose: a launch that fails after
+        // this point puts the number back, and "gapless" is the whole reason
+        // the counter replaced a sequence — `nextval` is explicitly exempt
+        // from rollback and would have left the hole behind.
+        let number = claim_session_number(scoped.org_id(), &mut *tx).await?;
+
+        let called = name
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Agent {number}"));
         // The id's own tail keeps two workspaces of the same name apart, which
         // `workspaces_path_unique` would otherwise refuse — and two agents on
         // the same branch is the ordinary case, not a corner one.
@@ -1827,11 +1906,18 @@ impl Db {
             anyhow::bail!("no such machine here to start work on");
         }
 
+        // `org_id` is read back out of the workspace that was just written
+        // rather than bound, for that insert's own reason: the workspace took
+        // its organisation from its host, under a `WHERE` that refused any
+        // host outside this scope, so the row is the proof. Binding
+        // `scoped.org_id()` here would say the same thing one hop further
+        // from the fact.
         sqlx::query(
             "INSERT INTO sessions
-               (id, user_id, workspace_id, title, prompt, agent, status,
+               (id, user_id, workspace_id, org_id, title, prompt, agent, status,
                 steps, created_at, updated_at, number)
-             VALUES ($1, $2, $3, $4, $5, $6, 'Starting', $7, $8, $8, $9)",
+             SELECT $1, $2, w.id, w.org_id, $4, $5, $6, 'Starting', $7, $8, $8, $9
+               FROM workspaces w WHERE w.id = $3",
         )
         .bind(id.as_str())
         // Whoever started it. Everything about who may see it, whose token
@@ -1887,14 +1973,23 @@ impl Db {
         reason: Option<&str>,
         req: Option<&str>,
     ) -> Result<()> {
+        let scoped = self.scoped().await?;
+        // The parent is filtered too, not only the child. A lineage is the
+        // one write here that names a *second* session, and a child pointed
+        // at a parent next door would put somebody else's agent in this
+        // organisation's tree — and, through `children_in_flight`, let it
+        // hold their lead mid-turn.
         sqlx::query(
-            "UPDATE sessions SET parent_id = $1, spawn_reason = $2, spawn_req = $3 WHERE id = $4",
+            "UPDATE sessions SET parent_id = $1, spawn_reason = $2, spawn_req = $3
+              WHERE id = $4 AND org_id = $5
+                AND EXISTS (SELECT 1 FROM sessions p WHERE p.id = $1 AND p.org_id = $5)",
         )
         .bind(parent.as_str())
         .bind(reason)
         .bind(req)
         .bind(child.as_str())
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
         Ok(())
     }
@@ -1905,10 +2000,12 @@ impl Db {
     /// the lineage is: it is one more thing a session may or may not have, not
     /// worth another argument on every `insert_session` caller.
     pub async fn set_profile(&self, session: &SessionId, profile: &str) -> Result<()> {
-        sqlx::query("UPDATE sessions SET profile_id = $1 WHERE id = $2")
+        let scoped = self.scoped().await?;
+        sqlx::query("UPDATE sessions SET profile_id = $1 WHERE id = $2 AND org_id = $3")
             .bind(profile)
             .bind(session.as_str())
-            .execute(&self.pool)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
             .await?;
         Ok(())
     }
@@ -1926,12 +2023,17 @@ impl Db {
         team: &str,
         position: &str,
     ) -> Result<()> {
-        sqlx::query("UPDATE sessions SET team_id = $1, position_id = $2 WHERE id = $3")
-            .bind(team)
-            .bind(position)
-            .bind(session.as_str())
-            .execute(&self.pool)
-            .await?;
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "UPDATE sessions SET team_id = $1, position_id = $2
+              WHERE id = $3 AND org_id = $4",
+        )
+        .bind(team)
+        .bind(position)
+        .bind(session.as_str())
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await?;
         Ok(())
     }
 
@@ -1942,10 +2044,12 @@ impl Db {
     /// What is stored is always what was last sent to the worker, which is
     /// what the agent is working from.
     pub async fn set_persona(&self, session: &SessionId, persona: &str) -> Result<()> {
-        sqlx::query("UPDATE sessions SET persona = $1 WHERE id = $2")
+        let scoped = self.scoped().await?;
+        sqlx::query("UPDATE sessions SET persona = $1 WHERE id = $2 AND org_id = $3")
             .bind(persona)
             .bind(session.as_str())
-            .execute(&self.pool)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
             .await?;
         Ok(())
     }
@@ -1956,10 +2060,12 @@ impl Db {
     /// of text, every list of sessions would carry one per row, and the one
     /// place that wants it is the screen somebody opened to read it.
     pub async fn persona(&self, session: &SessionId) -> Result<Option<String>> {
+        let scoped = self.scoped().await?;
         let text: Option<Option<String>> =
-            sqlx::query_scalar("SELECT persona FROM sessions WHERE id = $1")
+            sqlx::query_scalar("SELECT persona FROM sessions WHERE id = $1 AND org_id = $2")
                 .bind(session.as_str())
-                .fetch_optional(&self.pool)
+                .bind(scoped.org_id())
+                .fetch_optional(scoped.pool())
                 .await?;
         Ok(text.flatten().filter(|t| !t.trim().is_empty()))
     }
@@ -1969,22 +2075,27 @@ impl Db {
     /// What decides whether a lead that has ended its turn is resting or
     /// waiting: with any of these above zero, nothing is for the person yet.
     pub async fn children_in_flight(&self, parent: &SessionId) -> Result<usize> {
+        let scoped = self.scoped().await?;
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM sessions
-              WHERE parent_id = $1 AND status IN ('Starting', 'Working')",
+              WHERE parent_id = $1 AND org_id = $2
+                AND status IN ('Starting', 'Working')",
         )
         .bind(parent.as_str())
-        .fetch_one(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_one(scoped.pool())
         .await?;
         Ok(count.max(0) as usize)
     }
 
     /// The session that asked for this one, if one did.
     pub async fn parent_of(&self, session_id: &SessionId) -> Result<Option<SessionId>> {
+        let scoped = self.scoped().await?;
         let stored: Option<Option<String>> =
-            sqlx::query_scalar("SELECT parent_id FROM sessions WHERE id = $1")
+            sqlx::query_scalar("SELECT parent_id FROM sessions WHERE id = $1 AND org_id = $2")
                 .bind(session_id.as_str())
-                .fetch_optional(&self.pool)
+                .bind(scoped.org_id())
+                .fetch_optional(scoped.pool())
                 .await?;
         Ok(stored.flatten().map(SessionId::from_stored))
     }
@@ -2002,7 +2113,8 @@ impl Db {
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE s.parent_id = $1 AND s.spawn_req = $2 AND w.org_id = $3",
+                  WHERE s.parent_id = $1 AND s.spawn_req = $2
+                    AND s.org_id = $3 AND w.org_id = $3",
                 columns = session_columns(None)
             )
             .as_str(),
@@ -2028,7 +2140,7 @@ impl Db {
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE s.parent_id = $1 AND w.org_id = $2
+                  WHERE s.parent_id = $1 AND s.org_id = $2 AND w.org_id = $2
                   ORDER BY s.created_at",
                 columns = session_columns(None)
             )
@@ -2054,14 +2166,30 @@ impl Db {
         from: Option<&SessionId>,
         body: &str,
     ) -> Result<()> {
+        let scoped = self.scoped().await?;
+        // The organisation is read out of the lead this is for, and the
+        // `WHERE` refuses a lead outside this scope — so a result cannot be
+        // queued into another organisation's conversation, which is what an
+        // id in a log or a screenshot would otherwise be enough to do.
+        //
+        // `from_session` is deliberately *not* also checked, and the reason
+        // was verified rather than assumed. It is nullable; it is never
+        // resolved back to a session — `take_deliveries` returns it and its
+        // only caller hands it to `delegate::joined`, which discards it
+        // (`.map(|(_, body)| body)`); and a child and its lead are in one
+        // organisation by construction, because `set_lineage` is the only
+        // production writer of `parent_id` and it now checks both ends.
         sqlx::query(
-            "INSERT INTO deliveries (id, to_session, from_session, body) VALUES ($1, $2, $3, $4)",
+            "INSERT INTO deliveries (id, to_session, from_session, body, org_id)
+             SELECT $1, s.id, $3, $4, s.org_id
+               FROM sessions s WHERE s.id = $2 AND s.org_id = $5",
         )
         .bind(ft_core::DeliveryId::new().as_str())
         .bind(to.as_str())
         .bind(from.map(SessionId::as_str))
         .bind(body)
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
         Ok(())
     }
@@ -2075,13 +2203,15 @@ impl Db {
         &self,
         to: &SessionId,
     ) -> Result<Vec<(Option<SessionId>, String)>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             "UPDATE deliveries SET delivered_at = now()
-              WHERE to_session = $1 AND delivered_at IS NULL
+              WHERE to_session = $1 AND org_id = $2 AND delivered_at IS NULL
               RETURNING from_session, body, created_at",
         )
         .bind(to.as_str())
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
         let mut taken: Vec<(chrono::DateTime<chrono::Utc>, Option<SessionId>, String)> = rows
             .into_iter()
@@ -2184,12 +2314,27 @@ impl Db {
             steps,
         } = run;
         let now = chrono::Utc::now();
-        sqlx::query(
+        let scoped = self.scoped().await?;
+
+        // A transaction for two statements, where there used to be one and no
+        // transaction at all. The number is claimed from a row now rather than
+        // from a sequence, and a row put back by a rollback is the difference
+        // between "the counter is gapless" and "the counter is gapless unless
+        // an insert fails" — see [`claim_session_number`].
+        let mut tx = scoped.pool().begin().await?;
+        let number = claim_session_number(scoped.org_id(), &mut *tx).await?;
+
+        // The organisation comes out of the workspace this is joining, and the
+        // `WHERE` is what makes that safe: a workspace in another
+        // organisation matches nothing, no row is written, and the caller is
+        // told below. Binding the organisation into the column instead would
+        // have filed somebody else's workspace under this one.
+        let placed = sqlx::query(
             "INSERT INTO sessions
-               (id, user_id, workspace_id, title, prompt, agent, status,
+               (id, user_id, workspace_id, org_id, title, prompt, agent, status,
                 steps, created_at, updated_at, number)
-             VALUES ($1, $2, $3, $4, $5, $6, 'Starting', $7, $8, $8,
-                     nextval('session_number_seq'))",
+             SELECT $1, $2, w.id, w.org_id, $4, $5, $6, 'Starting', $7, $8, $8, $9
+               FROM workspaces w WHERE w.id = $3 AND w.org_id = $10",
         )
         .bind(id.as_str())
         .bind(owner)
@@ -2199,8 +2344,26 @@ impl Db {
         .bind(agent)
         .bind(serde_json::to_value(steps)?)
         .bind(now)
-        .execute(&self.pool)
+        .bind(number)
+        .bind(scoped.org_id())
+        .execute(&mut *tx)
         .await?;
+        if placed.rows_affected() == 0 {
+            // Says nothing about whose workspace it is, for the reason
+            // `insert_session` gives: a refusal that confirms the row exists
+            // is the disclosure `Db::session_of` refuses to make.
+            //
+            // Worded to match `insert_session`'s "no such machine here to
+            // start work on", which is the same act — a row refused on the
+            // way in for being outside this scope — rather than
+            // `rename_session`'s "no longer here", which is about a row that
+            // was found and has since gone. "No longer" would claim this
+            // workspace once existed here, which is a thing this statement
+            // cannot know and should not imply.
+            anyhow::bail!("no such workspace here to start work in");
+        }
+
+        tx.commit().await?;
         Ok(())
     }
 
@@ -2227,7 +2390,7 @@ impl Db {
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE w.org_id = $4 AND {visible}
+                  WHERE s.org_id = $4 AND w.org_id = $4 AND {visible}
                     AND ($1::text IS NULL OR s.id < $1)
                   ORDER BY s.id DESC
                   LIMIT $2",
@@ -2271,7 +2434,7 @@ impl Db {
         let rows = sqlx::query(&format!(
             "SELECT s.id FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE w.org_id = $5 AND {visible}
+                  WHERE s.org_id = $5 AND w.org_id = $5 AND {visible}
                     AND s.workspace_id = $2 AND s.id <> $3 AND s.status <> $4",
             visible = filed_where("w", 1, Level::Writer)
         ))
@@ -2297,7 +2460,8 @@ impl Db {
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE s.user_id = $2 AND w.org_id = $3 AND s.status != $1
+                  WHERE s.user_id = $2 AND s.org_id = $3 AND w.org_id = $3
+                    AND s.status != $1
                   ORDER BY s.id DESC",
                 columns = session_columns(None)
             )
@@ -2383,7 +2547,8 @@ impl Db {
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE s.id = $1 AND w.org_id = $3 AND {visible}",
+                  WHERE s.id = $1 AND s.org_id = $3 AND w.org_id = $3
+                    AND {visible}",
                 columns = session_columns(Some(2)),
                 visible = filed_where("w", 2, at_least)
             )
@@ -2410,7 +2575,7 @@ impl Db {
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE s.id = $1 AND w.org_id = $2",
+                  WHERE s.id = $1 AND s.org_id = $2 AND w.org_id = $2",
                 columns = session_columns(None)
             )
             .as_str(),
@@ -2445,7 +2610,7 @@ impl Db {
                     r.path, r.trouble, r.pull_request, r.pull_state
                FROM workspace_repos r
                JOIN sessions s ON s.workspace_id = r.workspace_id
-              WHERE s.id = ANY($1) AND r.org_id = $2
+              WHERE s.id = ANY($1) AND s.org_id = $2 AND r.org_id = $2
               ORDER BY s.id, r.position",
         )
         .bind(&ids)
@@ -2485,7 +2650,7 @@ impl Db {
         let mut tx = scoped.pool().begin().await?;
         sqlx::query(
             "DELETE FROM workspace_repos
-             WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)
+             WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1 AND org_id = $2)
                AND org_id = $2",
         )
         .bind(id.as_str())
@@ -2504,7 +2669,7 @@ impl Db {
                     trouble, pull_request)
                  SELECT w.id, w.org_id, $2, $3, $4, $5, $6, $7, $8, $9
                    FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE s.id = $1 AND w.org_id = $10",
+                  WHERE s.id = $1 AND s.org_id = $10 AND w.org_id = $10",
             )
             .bind(id.as_str())
             .bind(position as i32)
@@ -2539,7 +2704,7 @@ impl Db {
         // to a running session did instead of working.
         let next: i32 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(position) + 1, 0) FROM workspace_repos
-              WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)
+              WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1 AND org_id = $2)
                 AND org_id = $2",
         )
         .bind(id.as_str())
@@ -2553,7 +2718,7 @@ impl Db {
                 trouble, pull_request)
              SELECT w.id, w.org_id, $2, $3, $4, $5, $6, $7, $8, $9
                FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
-              WHERE s.id = $1 AND w.org_id = $10",
+              WHERE s.id = $1 AND s.org_id = $10 AND w.org_id = $10",
         )
         .bind(id.as_str())
         .bind(next)
@@ -2584,7 +2749,7 @@ impl Db {
         // must keep naming its *first* one when a second is added beside it.
         sqlx::query(
             "UPDATE workspaces SET repo = $1, branch = $2, base = $3, updated_at = now()
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $4)
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $4 AND org_id = $5)
                 AND org_id = $5
                 AND repo IS NULL",
         )
@@ -2627,7 +2792,7 @@ impl Db {
         for (path, branch) in moved {
             sqlx::query(
                 "UPDATE workspace_repos SET branch = $1
-                  WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $2)
+                  WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $2 AND org_id = $4)
                     AND org_id = $4
                     AND path = $3",
             )
@@ -2642,7 +2807,7 @@ impl Db {
             // repository that moved is written above and stops there.
             let first = sqlx::query_scalar::<_, i32>(
                 "SELECT position FROM workspace_repos
-                  WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)
+                  WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1 AND org_id = $3)
                     AND org_id = $3
                     AND path = $2",
             )
@@ -2656,7 +2821,7 @@ impl Db {
             if first {
                 sqlx::query(
                     "UPDATE workspaces SET branch = $1, updated_at = $2
-                      WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)
+                      WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3 AND org_id = $4)
                         AND org_id = $4",
                 )
                 .bind(branch)
@@ -2687,7 +2852,7 @@ impl Db {
             // would mark the new one merged the moment it was created, and it
             // would stay that way until the poller next ran.
             "UPDATE workspace_repos SET pull_request = $1, pull_state = NULL
-              WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $2)
+              WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $2 AND org_id = $4)
                 AND org_id = $4
                 AND path = $3",
         )
@@ -2875,7 +3040,7 @@ impl Db {
             if let Some(slug) = repo {
                 sqlx::query(
                     "UPDATE workspace_repos SET branch = $1
-                      WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $2)
+                      WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $2 AND org_id = $4)
                         AND org_id = $4
                         AND slug = $3",
                 )
@@ -2897,7 +3062,7 @@ impl Db {
                 // worker actually created never reached the database.
                 Some(slug) => sqlx::query_scalar::<_, i32>(
                     "SELECT position FROM workspace_repos
-                      WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)
+                      WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1 AND org_id = $3)
                         AND org_id = $3
                         AND slug = $2",
                 )
@@ -2913,7 +3078,7 @@ impl Db {
             if first {
                 sqlx::query(
                     "UPDATE workspaces SET branch = $1, updated_at = $2
-                      WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)
+                      WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3 AND org_id = $4)
                         AND org_id = $4",
                 )
                 .bind(branch)
@@ -2941,6 +3106,7 @@ impl Db {
             sqlx::query(
                 "UPDATE sessions SET status = $1, note = $2, updated_at = $3
                   WHERE id = $4
+                    AND org_id = $5
                     AND status <> 'Ended'
                     AND workspace_id IN (SELECT id FROM workspaces
                                           WHERE forgotten_at IS NULL AND org_id = $5)",
@@ -2981,8 +3147,12 @@ impl Db {
         line_no: i64,
         line: &str,
     ) -> Result<bool> {
-        // Two hops to the organisation, because `sessions` does not carry one
-        // yet — ticket C1 adds it, and this join loses a level when it does.
+        // Two hops to the organisation, which `sessions` carrying one has
+        // made one more than it needs — `s.org_id` would answer the same
+        // thing. Left alone deliberately: `agent_lines` is C2's table, its
+        // `org_id` is still being filled in by the background backfill, and
+        // the simplification belongs with C2 release 2 along with the one in
+        // `crate::backfill`. It is correct as written, just doing more work.
         let scoped = self.scoped().await?;
         let stored = sqlx::query(
             "INSERT INTO agent_lines (session_id, line_no, line, org_id)
@@ -3009,12 +3179,17 @@ impl Db {
         session_id: &SessionId,
         plan: &[ft_core::turn::PlanStep],
     ) -> Result<()> {
-        sqlx::query("UPDATE sessions SET plan = $1, updated_at = now() WHERE id = $2")
-            .bind(serde_json::to_value(plan)?)
-            .bind(session_id.as_str())
-            .execute(&self.pool)
-            .await
-            .context("storing a session's plan")?;
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "UPDATE sessions SET plan = $1, updated_at = now()
+              WHERE id = $2 AND org_id = $3",
+        )
+        .bind(serde_json::to_value(plan)?)
+        .bind(session_id.as_str())
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await
+        .context("storing a session's plan")?;
         Ok(())
     }
 
@@ -3026,7 +3201,7 @@ impl Db {
         let scoped = self.scoped().await?;
         sqlx::query(
             "UPDATE workspaces SET pull_request = $1, updated_at = now()
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2)
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2 AND org_id = $3)
                 AND org_id = $3",
         )
         .bind(url)
@@ -3048,14 +3223,16 @@ impl Db {
         title: &str,
         body: &str,
     ) -> Result<()> {
+        let scoped = self.scoped().await?;
         sqlx::query(
             "UPDATE sessions SET proposed_title = $1, proposed_body = $2, updated_at = now()
-              WHERE id = $3",
+              WHERE id = $3 AND org_id = $4",
         )
         .bind(title)
         .bind(body)
         .bind(session_id.as_str())
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
         Ok(())
     }
@@ -3067,10 +3244,12 @@ impl Db {
     /// Without it, a reconnect re-announces every waiting session and somebody
     /// with four of them gets four notifications for things they already knew.
     pub async fn session_status(&self, session_id: &SessionId) -> Result<Option<SessionStatus>> {
+        let scoped = self.scoped().await?;
         let stored: Option<String> =
-            sqlx::query_scalar("SELECT status FROM sessions WHERE id = $1")
+            sqlx::query_scalar("SELECT status FROM sessions WHERE id = $1 AND org_id = $2")
                 .bind(session_id.as_str())
-                .fetch_optional(&self.pool)
+                .bind(scoped.org_id())
+                .fetch_optional(scoped.pool())
                 .await?;
         Ok(stored.and_then(|s| serde_json::from_str(&format!("\"{s}\"")).ok()))
     }
@@ -3082,10 +3261,12 @@ impl Db {
     /// handshake before a prompt can be sent, the prompt has to be to hand
     /// when the handshake finishes.
     pub async fn session_agent(&self, session_id: &SessionId) -> Result<Option<(Agent, String)>> {
+        let scoped = self.scoped().await?;
         let row: Option<(String, String)> =
-            sqlx::query_as("SELECT agent, prompt FROM sessions WHERE id = $1")
+            sqlx::query_as("SELECT agent, prompt FROM sessions WHERE id = $1 AND org_id = $2")
                 .bind(session_id.as_str())
-                .fetch_optional(&self.pool)
+                .bind(scoped.org_id())
+                .fetch_optional(scoped.pool())
                 .await?;
 
         Ok(row.and_then(|(agent, prompt)| {
@@ -3114,14 +3295,21 @@ impl Db {
         kind: ft_core::controls::ControlKind,
         value: &str,
     ) -> Result<()> {
+        let scoped = self.scoped().await?;
+        // The organisation is read out of the session this is a choice about,
+        // and the `WHERE` refuses a session outside this scope — the same
+        // shape every other write keyed by a session takes here.
         sqlx::query(
-            "INSERT INTO session_controls (session_id, kind, value) VALUES ($1, $2, $3) \
+            "INSERT INTO session_controls (session_id, kind, value, org_id) \
+             SELECT s.id, $2, $3, s.org_id FROM sessions s \
+              WHERE s.id = $1 AND s.org_id = $4 \
              ON CONFLICT (session_id, kind) DO UPDATE SET value = $3, chosen_at = now()",
         )
         .bind(session_id.as_str())
         .bind(control_kind(kind))
         .bind(value)
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
         Ok(())
     }
@@ -3200,11 +3388,14 @@ impl Db {
         &self,
         session_id: &SessionId,
     ) -> Result<Vec<(ft_core::controls::ControlKind, String)>> {
-        let rows: Vec<(String, String)> =
-            sqlx::query_as("SELECT kind, value FROM session_controls WHERE session_id = $1")
-                .bind(session_id.as_str())
-                .fetch_all(&self.pool)
-                .await?;
+        let scoped = self.scoped().await?;
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT kind, value FROM session_controls WHERE session_id = $1 AND org_id = $2",
+        )
+        .bind(session_id.as_str())
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
+        .await?;
 
         Ok(rows
             .into_iter()
@@ -3286,7 +3477,7 @@ impl Db {
                  FROM events e JOIN sessions s ON s.id = e.session_id
                               JOIN workspaces w ON w.id = s.workspace_id
                  WHERE e.id > $1 AND ($2::text IS NULL OR e.session_id = $2)
-                   AND w.org_id = $4
+                   AND s.org_id = $4 AND w.org_id = $4
                    AND {visible}
                  ORDER BY e.id",
             visible = filed_where("w", 3, Level::Viewer)
@@ -3616,6 +3807,28 @@ impl Db {
                     -- or Working, and nothing else. A run parked at a question
                     -- is not in flight and does not block tomorrow; a run
                     -- still launching is.
+                    -- **Unfiltered, and here is why.** This is the
+                    -- deployment's clock. It has to fire every
+                    -- organisation's schedules, so narrowing it to one would
+                    -- stop the others running at all — which is a different
+                    -- shape from a tenant's read and is why it is an
+                    -- exception rather than an oversight.
+                    --
+                    -- To be exact about what is and is not available here,
+                    -- because a written reason that is wrong is worse than
+                    -- none: `schedule_runs` and `schedule_triggers` carry no
+                    -- `org_id` at all. `schedules` **does** carry one — but
+                    -- nothing in this crate filters on it, the schedules
+                    -- surface is unscoped end to end, and scoping it is a
+                    -- ticket of its own rather than something to do halfway
+                    -- from inside the clock.
+                    --
+                    -- What C1 is answerable for is the `sessions` read, and
+                    -- nothing crosses a boundary through it: the session is
+                    -- reached only through a run that already names it, and
+                    -- only to collapse a status into a boolean about a
+                    -- schedule the caller already holds. No session row
+                    -- leaves this query.
                     EXISTS (SELECT 1 FROM schedule_runs r
                              LEFT JOIN sessions x ON x.id = r.session_id
                              WHERE r.schedule_id = s.id
@@ -3802,6 +4015,15 @@ impl Db {
             "UPDATE schedule_runs r SET workspace_kept = false
               WHERE r.workspace_kept
                 AND r.session_id IS NOT NULL
+                -- Unfiltered for `schedules_due`'s reason: this is the
+                -- deployment's sweep, and `schedule_runs` carries no
+                -- `org_id` to filter it by. What is asked of `sessions` is
+                -- only whether the row still exists, and the answer is a
+                -- count of rows updated. `session_id` here is a copy rather
+                -- than a foreign key — the scheduler writes it before the
+                -- session exists — and it is a ULID, so it names at most one
+                -- session in the installation whichever organisation that
+                -- session is in.
                 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id)",
         )
         .execute(&self.pool)
@@ -4066,6 +4288,12 @@ impl Db {
               WHERE r.id = $1
                 AND r.teardown_at IS NULL
                 AND r.workspace_kept
+                -- Unfiltered for `schedules_due`'s reason: the sweep is the
+                -- deployment's and `schedule_runs` carries no `org_id` to
+                -- filter it by. Both sessions here are reached through the
+                -- run's own id, and nothing about either row is returned —
+                -- the answer is one boolean about whether this sweep owns
+                -- the teardown.
                 AND NOT EXISTS (
                       SELECT 1
                         FROM sessions mine
@@ -4141,12 +4369,20 @@ impl Db {
     /// the reason given, never against a session, so the vault's log is what
     /// answers "was anything read" and this answers "did anything start".
     pub async fn session_exists(&self, id: &SessionId) -> Result<bool> {
-        Ok(
-            sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1)")
-                .bind(id.as_str())
-                .fetch_one(&self.pool)
-                .await?,
+        let scoped = self.scoped().await?;
+        // Filtered, even though a ULID cannot collide across organisations.
+        // "Does this exist" is exactly the question that must answer *no*
+        // about a session next door: it is what the launch failure path asks
+        // to decide whether anything started, and a true for somebody else's
+        // row would confirm their session exists to a caller holding only an
+        // id.
+        Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1 AND org_id = $2)",
         )
+        .bind(id.as_str())
+        .bind(scoped.org_id())
+        .fetch_one(scoped.pool())
+        .await?)
     }
 
     /// Whether a subscription can be spent: it is theirs, it is on, and it is
@@ -4462,6 +4698,70 @@ pub struct WorkspacePlace {
     pub share: ft_core::Share,
     /// Removed here while its host was away. Nothing new starts in one.
     pub forgotten: bool,
+}
+
+/// Take the next session number for this organisation.
+///
+/// **One statement, and that is the whole of the correctness argument.**
+/// What this replaced was `nextval('session_number_seq')`, and a Postgres
+/// sequence cannot produce a duplicate however many callers ask at once. A
+/// counter row can, and the window is narrow enough that a test creating
+/// sessions one after another will never open it. So the shape here is load
+/// bearing in a way the shape of the old call was not:
+///
+/// * `INSERT … ON CONFLICT DO UPDATE SET last_number = session_numbers.last_number + 1
+///   … RETURNING last_number` is **one** statement. The read, the increment
+///   and the write are the same statement, so there is no instant at which
+///   two callers can both be holding the same `last_number`. A second caller
+///   arriving mid-flight blocks on the row lock, and when it proceeds it
+///   re-reads the committed row — Postgres' `EvalPlanQual` for `DO UPDATE` —
+///   so it increments the *new* value, not the one it first saw.
+/// * `SELECT … FOR UPDATE` followed by an `UPDATE` would also be correct, and
+///   holds the lock from the `SELECT` rather than from the write.
+/// * Reading, incrementing in Rust and writing back is **wrong**, and would
+///   pass every sequential test in this file. The signature helps a little:
+///   `E: Executor` is consumed by the one call, so the two-statement version
+///   cannot be written here without changing it first.
+///
+/// That is reasoning, so it was checked. Replacing the `SET` below with
+/// `SET last_number = (SELECT … WHERE org_id = $1) + 1` — a form that looks
+/// equivalent, is still one statement, and reads the counter from the
+/// snapshot rather than from the locked row — makes
+/// `the_claim_alone_is_atomic` fail with `[1, 2, 2, 2, 2, 2, 2, 2]`: seven of
+/// eight callers handed the same number.
+///
+/// **The upsert is not tidiness either.** An organisation created after
+/// `20261204120000` ran has no counter row — the migration seeded the ones
+/// that existed then — and its first session has to work. "Create the
+/// counter" and "increment the counter" are different statements, and doing
+/// them as two is another window: both callers find no row, both insert, one
+/// fails on the primary key. `ON CONFLICT` makes the two cases one statement
+/// with one outcome.
+///
+/// Takes an executor rather than a [`Scoped`](crate::org::Scoped) so that the
+/// claim can happen **inside** the caller's transaction, which is where it
+/// belongs: a launch that fails after claiming must put the number back, and
+/// `nextval` is explicitly exempt from rollback in a way a row is not. The
+/// cost is that the row lock is held until that transaction commits, so two
+/// sessions starting at once in one organisation serialise over the two
+/// inserts between here and the commit. That is milliseconds, and it is the
+/// price of a number that does not skip.
+async fn claim_session_number<'e, E>(org_id: &str, executor: E) -> Result<i64>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    sqlx::query_scalar(
+        "INSERT INTO session_numbers (org_id, last_number, updated_at)
+              VALUES ($1, 1, now())
+         ON CONFLICT (org_id) DO UPDATE
+                 SET last_number = session_numbers.last_number + 1,
+                     updated_at = now()
+           RETURNING last_number",
+    )
+    .bind(org_id)
+    .fetch_one(executor)
+    .await
+    .context("taking the next session number")
 }
 
 const SESSION_FIELDS: &str = "\
@@ -5108,9 +5408,15 @@ mod tests {
         .execute(db.pool())
         .await
         .unwrap();
+        // `number` and `org_id` are spelled out because the column no longer
+        // has a default to fall back on: `20261204120000` dropped it with the
+        // sequence, so that claiming a number through the per-organisation
+        // counter is the only way to get one.
         sqlx::query(
-            "INSERT INTO sessions (id, user_id, workspace_id, title, prompt, agent, status)
-             VALUES ('s_w', $1, 'w_w', 'Usage tracking', 'do it', 'claude', 'Working')",
+            "INSERT INTO sessions
+               (id, user_id, workspace_id, org_id, title, prompt, agent, status, number)
+             SELECT 's_w', $1, w.id, w.org_id, 'Usage tracking', 'do it', 'claude', 'Working', 1
+               FROM workspaces w WHERE w.id = 'w_w'",
         )
         .bind(who)
         .execute(db.pool())
@@ -6734,13 +7040,16 @@ mod tests {
 
         // A row from a version that offered something this one does not is
         // skipped, not fatal: the session still opens with the rest in force.
-        sqlx::query("INSERT INTO session_controls (session_id, kind, value) VALUES ($1, $2, $3)")
-            .bind(id.as_str())
-            .bind("telepathy")
-            .bind("on")
-            .execute(db.pool())
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO session_controls (session_id, kind, value, org_id) \
+             SELECT s.id, $2, $3, s.org_id FROM sessions s WHERE s.id = $1",
+        )
+        .bind(id.as_str())
+        .bind("telepathy")
+        .bind("on")
+        .execute(db.pool())
+        .await
+        .unwrap();
         assert_eq!(db.chosen_controls(&id).await.unwrap().len(), 2);
     }
 
@@ -7631,10 +7940,11 @@ mod tests {
         let joined = SessionId::new();
         sqlx::query(
             "INSERT INTO sessions
-               (id, user_id, workspace_id, title, prompt, agent, status,
+               (id, user_id, workspace_id, org_id, title, prompt, agent, status,
                 steps, created_at, updated_at, number)
-             VALUES ($1, $2, $3, 'The one that joined', '', 'Shell', 'Starting',
-                     '[]'::jsonb, now(), now(), nextval('session_number_seq'))",
+             SELECT $1, $2, w.id, w.org_id, 'The one that joined', '', 'Shell', 'Starting',
+                    '[]'::jsonb, now(), now(), 9001
+               FROM workspaces w WHERE w.id = $3",
         )
         .bind(joined.as_str())
         .bind(&owner)
@@ -9351,6 +9661,462 @@ mod tests {
 /// row's path is under the asker's own prefix and gets `true` for the other
 /// organisation's workspace. The organisation is the only thing that tells
 /// them apart.
+/// **Does this migration keep the numbers that are already there?**
+///
+/// The one question a migration that replaces a sequence has to answer, and
+/// the one an empty database cannot be asked. Every other test in this file
+/// starts from `Db::open_for_test`, which runs every migration and then
+/// inserts — so the rows it sees were numbered by the counter this ticket
+/// added, and a migration that silently renumbered an installation's history
+/// would pass all of them.
+///
+/// So this one applies the real migrations in order, stops **before** the
+/// one this ticket ships, seeds sessions the way an existing installation
+/// holds them, and then applies that file as it ships — `m.sql`, straight out
+/// of `migrations/server/`, not a hand-written equivalent that could drift
+/// from it.
+#[cfg(test)]
+mod numbers_across_the_migration {
+    use super::*;
+    use sqlx::Executor;
+
+    /// The migration this ticket ships.
+    ///
+    /// Named once, and asserted to exist below: a file renamed without this
+    /// being changed would otherwise leave the test applying everything and
+    /// seeding nothing, which passes.
+    const THIS_ONE: i64 = 20261204120000;
+
+    /// A schema with every migration *before* this ticket's applied to it.
+    ///
+    /// Returns a plain `PgPool`. Not a [`Db`] — a `Db` is the thing that runs
+    /// all the migrations, which is precisely what must not happen yet.
+    async fn as_it_was() -> sqlx::PgPool {
+        let schema = format!("test_{}", ulid::Ulid::new().to_string().to_lowercase());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .after_connect(move |conn, _| {
+                let schema = schema.clone();
+                Box::pin(async move {
+                    conn.execute(format!("CREATE SCHEMA IF NOT EXISTS {schema}").as_str())
+                        .await?;
+                    conn.execute(format!("SET search_path TO {schema}, public").as_str())
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&pool::test_url())
+            .await
+            .expect("these tests need Postgres. Start it with `just db`, or set DATABASE_URL");
+
+        let mut applied = 0;
+        for m in sqlx::migrate!("../../migrations/server").iter() {
+            if m.version >= THIS_ONE {
+                break;
+            }
+            sqlx::raw_sql(&m.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("applying {}: {e}", m.version));
+            applied += 1;
+        }
+        assert!(
+            applied > 0,
+            "nothing ran before {THIS_ONE} — the version in this test does not match any file"
+        );
+        pool
+    }
+
+    /// The migration under test, as it ships.
+    async fn and_then_this_ticket(pool: &sqlx::PgPool) {
+        let this = sqlx::migrate!("../../migrations/server")
+            .iter()
+            .find(|m| m.version == THIS_ONE)
+            .unwrap_or_else(|| {
+                panic!("no migration {THIS_ONE} — it was renamed and this test was not")
+            })
+            .clone();
+        sqlx::raw_sql(&this.sql)
+            .execute(pool)
+            .await
+            .expect("the migration this ticket ships");
+    }
+
+    /// An organisation with a person, a machine and a workspace in it, ready
+    /// for sessions.
+    ///
+    /// Written out rather than reached through `Db`, because `Db` is on the
+    /// other side of the migration.
+    async fn an_organisation(pool: &sqlx::PgPool, org: &str, slug: &str) {
+        for sql in [
+            "INSERT INTO organizations (id, name) VALUES ($1, $1)",
+            "INSERT INTO principals (id, org_id, kind, slug, name) \
+             VALUES ($1 || '_p', $1, 'user', $2, $2)",
+            "INSERT INTO users (id, org_id, username, password_hash) \
+             VALUES ($1 || '_p', $1, $2, 'x')",
+            "INSERT INTO hosts (id, org_id, name, state, compute, path, created_by) \
+             VALUES ($1 || '_h', $1, 'fire-01', 'Online', '{}'::jsonb, \
+                     ('u.' || $2)::ltree, $1 || '_p')",
+            "INSERT INTO workspaces (id, org_id, host_id, created_by, name, path) \
+             VALUES ($1 || '_w', $1, $1 || '_h', $1 || '_p', 'Ledger', \
+                     ('u.' || $2 || '.ledger')::ltree)",
+        ] {
+            sqlx::query(sql)
+                .bind(org)
+                .bind(slug)
+                .execute(pool)
+                .await
+                .unwrap_or_else(|e| panic!("seeding {org}: {e}"));
+        }
+    }
+
+    /// A session numbered the way the old global sequence numbered them:
+    /// every organisation drawing from one counter, so the numbers interleave.
+    async fn a_session(pool: &sqlx::PgPool, org: &str, id: &str) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO sessions \
+               (id, user_id, workspace_id, title, prompt, agent, status) \
+             VALUES ($2, $1 || '_p', $1 || '_w', $2, 'do it', 'ClaudeCode', 'Ended') \
+             RETURNING number",
+        )
+        .bind(org)
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or_else(|e| panic!("seeding a session in {org}: {e}"))
+    }
+
+    async fn numbers(pool: &sqlx::PgPool) -> Vec<(String, i64)> {
+        sqlx::query_as("SELECT id, number FROM sessions ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    /// **The headline.** Nothing is renumbered, and each organisation's
+    /// counter picks up from where that organisation had got to.
+    #[tokio::test]
+    async fn every_session_keeps_the_number_it_had() {
+        let pool = as_it_was().await;
+        an_organisation(&pool, "org_one", "kevin").await;
+        an_organisation(&pool, "org_two", "ana").await;
+
+        // Interleaved on purpose, which is the state this ticket exists to
+        // end: one sequence, so the second organisation's sessions are
+        // numbered around the first's.
+        a_session(&pool, "org_one", "s_one_a").await;
+        a_session(&pool, "org_two", "s_two_a").await;
+        a_session(&pool, "org_one", "s_one_b").await;
+        a_session(&pool, "org_two", "s_two_b").await;
+        let highest_two = a_session(&pool, "org_two", "s_two_c").await;
+        let highest_one = a_session(&pool, "org_one", "s_one_c").await;
+
+        // The gaps are real, and this is the evidence they were there: an
+        // organisation's own sessions are not consecutive.
+        let before = numbers(&pool).await;
+        assert_eq!(
+            before,
+            vec![
+                ("s_one_a".to_string(), 1),
+                ("s_one_b".to_string(), 3),
+                ("s_one_c".to_string(), 6),
+                ("s_two_a".to_string(), 2),
+                ("s_two_b".to_string(), 4),
+                ("s_two_c".to_string(), 5),
+            ],
+            "the old global sequence interleaves two organisations"
+        );
+
+        and_then_this_ticket(&pool).await;
+
+        assert_eq!(
+            numbers(&pool).await,
+            before,
+            "every session keeps the number it had — the gaps that exist are \
+             history, and renumbering them would change what a person has \
+             already called a session to a colleague"
+        );
+
+        // And each counter starts at that organisation's maximum, so the next
+        // number continues rather than repeating one already issued.
+        let counters: Vec<(String, i64)> =
+            sqlx::query_as("SELECT org_id, last_number FROM session_numbers ORDER BY org_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            counters,
+            vec![
+                ("org_one".to_string(), highest_one),
+                ("org_two".to_string(), highest_two),
+            ],
+            "each organisation's counter starts at its own maximum"
+        );
+
+        // The sessions themselves carry their organisation now, taken through
+        // `user_id`.
+        let filed: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, org_id FROM sessions ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            filed,
+            vec![
+                ("s_one_a".to_string(), "org_one".to_string()),
+                ("s_one_b".to_string(), "org_one".to_string()),
+                ("s_one_c".to_string(), "org_one".to_string()),
+                ("s_two_a".to_string(), "org_two".to_string()),
+                ("s_two_b".to_string(), "org_two".to_string()),
+                ("s_two_c".to_string(), "org_two".to_string()),
+            ]
+        );
+    }
+
+    /// An organisation that has never started a session seeds at zero, so its
+    /// first session is `#1` rather than `#0` or a null.
+    #[tokio::test]
+    async fn an_organisation_with_no_sessions_still_gets_a_counter() {
+        let pool = as_it_was().await;
+        an_organisation(&pool, "org_one", "kevin").await;
+        an_organisation(&pool, "org_quiet", "nobody").await;
+        a_session(&pool, "org_one", "s_one_a").await;
+
+        and_then_this_ticket(&pool).await;
+
+        let quiet: i64 = sqlx::query_scalar(
+            "SELECT last_number FROM session_numbers WHERE org_id = 'org_quiet'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("an organisation with no sessions still gets a row");
+        assert_eq!(quiet, 0, "none issued, so the first one issued will be #1");
+    }
+
+    /// The old claim was `unique (number)` across the whole installation.
+    /// After this it is `unique (org_id, number)`, which is what lets two
+    /// organisations each have a `#1` — and still refuses a repeat inside one.
+    #[tokio::test]
+    async fn the_number_is_unique_within_an_organisation_and_not_across_them() {
+        let pool = as_it_was().await;
+        an_organisation(&pool, "org_one", "kevin").await;
+        an_organisation(&pool, "org_two", "ana").await;
+        and_then_this_ticket(&pool).await;
+
+        let numbered = |org: &str, id: &str, n: i64| {
+            let pool = pool.clone();
+            let (org, id) = (org.to_string(), id.to_string());
+            async move {
+                sqlx::query(
+                    "INSERT INTO sessions \
+                       (id, user_id, workspace_id, org_id, title, prompt, agent, status, number) \
+                     VALUES ($2, $1 || '_p', $1 || '_w', $1, $2, 'do it', 'ClaudeCode', 'Ended', $3)",
+                )
+                .bind(org)
+                .bind(id)
+                .bind(n)
+                .execute(&pool)
+                .await
+            }
+        };
+
+        numbered("org_one", "s_one", 1).await.expect("the first #1");
+        numbered("org_two", "s_two", 1)
+            .await
+            .expect("and the organisation next door may also have a #1");
+
+        let refused = numbered("org_one", "s_again", 1)
+            .await
+            .expect_err("but not twice within one organisation");
+        let refused = refused
+            .as_database_error()
+            .expect("the database refused it, rather than the pool");
+        assert!(refused.is_unique_violation());
+        assert_eq!(refused.constraint(), Some("sessions_number_per_org"));
+    }
+}
+
+/// **A sequence could not hand the same number out twice. A row can.**
+///
+/// `nextval('session_number_seq')` was atomic and never blocked, whatever
+/// arrived at once. Replacing it with a counter row replaces that guarantee
+/// with one the statement has to earn, and the window is narrow enough that a
+/// test creating sessions one after another will never open it — which is
+/// exactly why the test below creates them at once instead.
+#[cfg(test)]
+mod numbers_under_load {
+    use super::*;
+
+    /// How many at once.
+    ///
+    /// Enough that a read-then-write in Rust loses the race on essentially
+    /// every run — eight tasks each yielding at the read is eight chances for
+    /// two of them to hold the same value — and small enough that the pool
+    /// and the suite do not notice.
+    const AT_ONCE: usize = 8;
+
+    async fn a_place_to_start_from(db: &Db) -> (String, HostId) {
+        let accounts = crate::accounts::Accounts::new(db.pool().clone());
+        let user = accounts
+            .create_first_admin("admin", "first-password")
+            .await
+            .unwrap();
+        let owner = user.id.as_str().to_string();
+        let host = db.ensure_test_host("fire-01", &owner).await.unwrap();
+        (owner, host.id)
+    }
+
+    /// **The one that bites.** Eight sessions started in one organisation at
+    /// the same moment take eight different numbers.
+    ///
+    /// A real runtime with real threads, and a pool with room for all of
+    /// them — see [`Db::open_for_test_sized`]. With the suite's usual two
+    /// connections this would be two at a time and six queued, and an
+    /// implementation that reads the counter, adds one in Rust and writes it
+    /// back would pass.
+    ///
+    /// Asserted as the exact run `1..=8` rather than as a count of distinct
+    /// values, because that is the stronger claim and the one a person
+    /// cares about: not merely that nothing collided, but that the
+    /// organisation's numbering is gapless from its own point of view.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn claiming_a_number_under_load_hands_out_each_one_once() {
+        let db = Db::open_for_test_sized(AT_ONCE + 2).await.unwrap();
+        let (owner, host) = a_place_to_start_from(&db).await;
+
+        let mut starting = Vec::with_capacity(AT_ONCE);
+        for n in 0..AT_ONCE {
+            let db = db.clone();
+            let owner = owner.clone();
+            let host = host.clone();
+            starting.push(tokio::spawn(async move {
+                let id = SessionId::new();
+                db.insert_session(
+                    &id,
+                    &host,
+                    &owner,
+                    None,
+                    &format!("task {n}"),
+                    "do it",
+                    None,
+                    None,
+                    "ClaudeCode",
+                    WorkspaceSize::Medium,
+                    ft_core::Share::Equal,
+                    &[],
+                    None,
+                )
+                .await
+                .expect("a session started while seven others were starting");
+            }));
+        }
+        for one in starting {
+            one.await.expect("a session start panicked");
+        }
+
+        let handed_out: Vec<i64> =
+            sqlx::query_scalar("SELECT number FROM sessions ORDER BY number")
+                .fetch_all(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            handed_out,
+            (1..=AT_ONCE as i64).collect::<Vec<_>>(),
+            "eight sessions started at once take #1 to #8 — a repeat here is \
+             two agents answering to one number, and a gap is the counter \
+             having been read twice before it was written once"
+        );
+    }
+
+    /// The same statement, hammered directly, with nothing else in the
+    /// transaction to widen the window.
+    ///
+    /// [`Db::insert_session`] holds its counter row from the claim to the
+    /// commit, which makes the race *easier* to win and the test above a
+    /// weaker probe than it looks. This one claims and commits immediately,
+    /// which is the narrowest the window gets — and the shape a future caller
+    /// that claims outside a transaction would have.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_claim_alone_is_atomic() {
+        let db = Db::open_for_test_sized(AT_ONCE + 2).await.unwrap();
+        a_place_to_start_from(&db).await;
+        let scoped = db.scoped().await.unwrap();
+
+        let mut claiming = Vec::with_capacity(AT_ONCE);
+        for _ in 0..AT_ONCE {
+            let scoped = scoped.clone();
+            claiming.push(tokio::spawn(async move {
+                claim_session_number(scoped.org_id(), scoped.pool())
+                    .await
+                    .expect("claiming a number")
+            }));
+        }
+        let mut taken = Vec::with_capacity(AT_ONCE);
+        for one in claiming {
+            taken.push(one.await.expect("a claim panicked"));
+        }
+        taken.sort_unstable();
+        assert_eq!(
+            taken,
+            (1..=AT_ONCE as i64).collect::<Vec<_>>(),
+            "each caller is handed a number nobody else was handed"
+        );
+    }
+
+    /// And the case the counter row does not exist for yet: an organisation
+    /// created after the migration ran.
+    ///
+    /// "Create the counter" and "increment the counter" are different
+    /// statements, and doing them as two is a window of its own — both
+    /// callers find no row, both insert, one fails on the primary key. So
+    /// several at once, from nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_organisation_with_no_counter_row_yet_starts_at_one() {
+        let db = Db::open_for_test_sized(AT_ONCE + 2).await.unwrap();
+        a_place_to_start_from(&db).await;
+
+        // An organisation the migration never saw, so `session_numbers` holds
+        // nothing for it.
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ('org_later', 'Later')")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let later = db.as_org(crate::org::Org::resolved("org_later"));
+        let scoped = later.scoped().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM session_numbers WHERE org_id = 'org_later'"
+            )
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+            0,
+            "the premise: no counter row for this organisation"
+        );
+
+        let mut claiming = Vec::with_capacity(AT_ONCE);
+        for _ in 0..AT_ONCE {
+            let scoped = scoped.clone();
+            claiming.push(tokio::spawn(async move {
+                claim_session_number(scoped.org_id(), scoped.pool())
+                    .await
+                    .expect("the first session in a new organisation")
+            }));
+        }
+        let mut taken = Vec::with_capacity(AT_ONCE);
+        for one in claiming {
+            taken.push(one.await.expect("a claim panicked"));
+        }
+        taken.sort_unstable();
+        assert_eq!(
+            taken,
+            (1..=AT_ONCE as i64).collect::<Vec<_>>(),
+            "the first number in a new organisation is #1, even when several \
+             callers ask for it at once"
+        );
+    }
+}
+
 #[cfg(test)]
 mod two_organisations {
     use super::*;
@@ -9409,6 +10175,40 @@ mod two_organisations {
             ft_core::Share::Equal,
             &[],
             Some("Ledger rounding"),
+        )
+        .await
+        .unwrap();
+        id
+    }
+
+    /// The same, with the work named — so that two of them in one
+    /// organisation do not land on one path.
+    ///
+    /// They would: `insert_session` builds the path from the name and eight
+    /// characters of the session id, and those eight are the **head** of the
+    /// ULID, which is its millisecond timestamp. Two workspaces of one name
+    /// started in one organisation inside the same 256 ms therefore collide
+    /// on `workspaces_path_unique`. That is a real defect and it is reported
+    /// rather than fixed here — it predates this ticket, and changing how a
+    /// workspace path is built is a product-visible decision. Named
+    /// differently is enough for a test about numbering.
+    async fn a_workspace_called(db: &Db, owner: &str, machine: &str, called: &str) -> SessionId {
+        let host = db.ensure_test_host(machine, owner).await.unwrap();
+        let id = SessionId::new();
+        db.insert_session(
+            &id,
+            &host.id,
+            owner,
+            Some("acme/web"),
+            called,
+            "do it",
+            Some("ledger"),
+            Some("main"),
+            "ClaudeCode",
+            WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &[],
+            Some(called),
         )
         .await
         .unwrap();
@@ -9550,6 +10350,271 @@ mod two_organisations {
             refused.constraint(),
             Some("workspaces_path_unique"),
             "it has to be the path index that refuses"
+        );
+    }
+
+    /// **Each organisation counts from one.**
+    ///
+    /// The product half of this ticket. Under the old global sequence the
+    /// second organisation's first session would have been `#2` here and
+    /// `#4817` on a busy installation — a gap that is both a disclosure and
+    /// a thing a customer reports as a bug.
+    #[tokio::test]
+    async fn each_organisation_numbers_its_sessions_from_one() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = a_workspace(&db, &mine, "our-machine").await;
+        let next = a_workspace(&theirs, &them, "their-machine").await;
+        let ours_again =
+            a_workspace_called(&db, &mine, "our-second-machine", "Second piece of work").await;
+
+        let number = |db: &Db, id: &SessionId| {
+            let (db, id) = (db.clone(), id.clone());
+            async move { db.session(&id).await.unwrap().unwrap().number }
+        };
+
+        assert_eq!(number(&db, &ours).await, 1, "the first session here is #1");
+        assert_eq!(
+            number(&theirs, &next).await,
+            1,
+            "and the first session next door is also #1, rather than #2"
+        );
+        assert_eq!(
+            number(&db, &ours_again).await,
+            2,
+            "this organisation's second session is #2 — the one next door did \
+             not take a number out of the middle of it"
+        );
+    }
+
+    /// **Org A cannot read org B's session by id — the empty result.**
+    ///
+    /// The id is the whole of the request here: a ULID that cannot collide,
+    /// so nothing but the organisation filter is telling these apart. Every
+    /// one of these reads was unfiltered before this ticket and every one
+    /// answered about the session next door.
+    ///
+    /// Asserted as *absent* rather than refused, for `session_of`'s reason: a
+    /// 403 and a 404 differ only in confirming the session exists, which is
+    /// itself the thing the asker was not meant to learn.
+    #[tokio::test]
+    async fn one_organisation_cannot_read_another_s_session_by_id() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = a_workspace(&db, &mine, "our-machine").await;
+        let next = a_workspace(&theirs, &them, "their-machine").await;
+
+        // Each organisation finds its own. First, so that an empty answer
+        // below cannot be "the read is broken for everybody".
+        assert!(db.session(&ours).await.unwrap().is_some());
+        assert!(db.session_exists(&ours).await.unwrap());
+        assert!(db.session_status(&ours).await.unwrap().is_some());
+        assert!(db.session_agent(&ours).await.unwrap().is_some());
+
+        assert!(
+            db.session(&next).await.unwrap().is_none(),
+            "the organisation next door's session must not resolve here"
+        );
+        assert!(
+            !db.session_exists(&next).await.unwrap(),
+            "and 'does it exist' must answer no — it is what a failed launch \
+             asks, so a yes confirms somebody else's session to a caller \
+             holding only an id"
+        );
+        assert!(
+            db.session_status(&next).await.unwrap().is_none(),
+            "nor what it is doing"
+        );
+        assert!(
+            db.session_agent(&next).await.unwrap().is_none(),
+            "nor which agent it runs, nor the prompt it was given"
+        );
+        assert!(
+            db.persona(&next).await.unwrap().is_none(),
+            "nor the system prompt it was launched with"
+        );
+        assert!(
+            db.parent_of(&next).await.unwrap().is_none(),
+            "nor what asked for it"
+        );
+        assert!(
+            db.sessions_in_workspace_of(&next).await.unwrap().is_empty(),
+            "nor what else is running in its workspace"
+        );
+
+        // And it holds in the other direction, which is the half that fails
+        // when a filter is bound to the wrong handle rather than missing.
+        assert!(theirs.session(&ours).await.unwrap().is_none());
+        assert!(!theirs.session_exists(&ours).await.unwrap());
+    }
+
+    /// A write keyed by another organisation's session id changes nothing.
+    ///
+    /// An id is unguessable, so this is not exploitable today — it is the
+    /// defence `docs/org-scoping.md` asks for anyway, because an id that
+    /// leaks in a log or a support ticket should not by itself be enough to
+    /// drive somebody else's agent.
+    #[tokio::test]
+    async fn a_write_aimed_at_another_organisation_s_session_lands_nowhere() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = a_workspace(&db, &mine, "our-machine").await;
+        let next = a_workspace(&theirs, &them, "their-machine").await;
+
+        db.set_persona(&next, "you are somebody else's agent")
+            .await
+            .unwrap();
+        assert!(
+            theirs.persona(&next).await.unwrap().is_none(),
+            "a persona written from the wrong organisation does not land"
+        );
+
+        db.record_proposal(&next, "Taken over", "by the wrong tenant")
+            .await
+            .unwrap();
+        let next_door_still = theirs.session(&next).await.unwrap().unwrap();
+        assert!(next_door_still.proposed_title.is_none(), "nor a proposal");
+
+        // And the same write against our own session does land, so the
+        // assertions above are about the organisation and not about the
+        // method being broken.
+        db.set_persona(&ours, "you are our agent").await.unwrap();
+        assert_eq!(
+            db.persona(&ours).await.unwrap().as_deref(),
+            Some("you are our agent")
+        );
+    }
+
+    /// The tables keyed by a session, which had no route to an organisation
+    /// at all before this ticket.
+    #[tokio::test]
+    async fn a_session_s_controls_and_deliveries_stay_in_their_organisation() {
+        use ft_core::controls::ControlKind;
+
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = a_workspace(&db, &mine, "our-machine").await;
+        let next = a_workspace(&theirs, &them, "their-machine").await;
+
+        db.remember_control(&ours, ControlKind::Model, "gpt-5.6-sol")
+            .await
+            .unwrap();
+        theirs
+            .remember_control(&next, ControlKind::Model, "claude-opus-5")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            db.chosen_controls(&ours).await.unwrap(),
+            vec![(ControlKind::Model, "gpt-5.6-sol".to_string())],
+            "each organisation reads its own choice"
+        );
+        assert!(
+            db.chosen_controls(&next).await.unwrap().is_empty(),
+            "and nothing of the one next door's"
+        );
+
+        // A choice written from the wrong organisation is not written at all,
+        // rather than written and then filtered out of the read.
+        db.remember_control(&next, ControlKind::Model, "something-else")
+            .await
+            .unwrap();
+        assert_eq!(
+            theirs.chosen_controls(&next).await.unwrap(),
+            vec![(ControlKind::Model, "claude-opus-5".to_string())],
+            "the session next door still has the choice it had"
+        );
+
+        // Deliveries, which are how a child hands a result back to its lead.
+        db.queue_delivery(&ours, None, "ours").await.unwrap();
+        theirs.queue_delivery(&next, None, "theirs").await.unwrap();
+        db.queue_delivery(&next, None, "aimed next door")
+            .await
+            .unwrap();
+
+        assert!(
+            db.take_deliveries(&next).await.unwrap().is_empty(),
+            "a result waiting for a lead next door is not ours to take"
+        );
+        assert_eq!(
+            theirs.take_deliveries(&next).await.unwrap().len(),
+            1,
+            "and the only thing waiting for it is what its own organisation \
+             queued — the delivery aimed at it from outside was never written"
+        );
+        assert_eq!(db.take_deliveries(&ours).await.unwrap().len(), 1);
+    }
+
+    /// **`Db::host_by_name` was `WHERE h.name = $1` against `unique (org_id,
+    /// name)`.**
+    ///
+    /// Not strictly C1, and fixed here because it was unowned — found by C3
+    /// and reported rather than fixed. It is the same shape as the
+    /// cross-tenant authentication hole B1 closed, and it is load bearing:
+    /// [`Db::ensure_host`] returns the row this finds, so the second
+    /// organisation to add a `build-server` was handed the **first
+    /// organisation's machine**, and every workspace started on it
+    /// afterwards was filed on hardware belonging to somebody else.
+    #[tokio::test]
+    async fn a_machine_of_the_same_name_next_door_does_not_resolve_here() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = db.ensure_test_host("build-server", &mine).await.unwrap();
+
+        assert!(
+            theirs.host_by_name("build-server").await.unwrap().is_none(),
+            "a machine of that name in the organisation next door must not \
+             resolve here — this is the empty result the fix is about"
+        );
+
+        // And `ensure_host`, which is what the hole was reachable through:
+        // the second organisation gets a machine of its own rather than a
+        // handle on the first organisation's.
+        let next = theirs
+            .ensure_test_host("build-server", &them)
+            .await
+            .unwrap();
+        assert_ne!(
+            next.id, ours.id,
+            "adding `build-server` next door makes a second machine, rather \
+             than handing back ours"
+        );
+
+        // Each still finds its own, by the name, which is the half that
+        // would break if the filter were bound to the wrong organisation.
+        assert_eq!(
+            db.host_by_name("build-server").await.unwrap().unwrap().id,
+            ours.id
+        );
+        assert_eq!(
+            theirs
+                .host_by_name("build-server")
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            next.id
+        );
+
+        // And a workspace started next door lands on *their* machine, which
+        // is the consequence the hole actually had.
+        let started = a_workspace(&theirs, &them, "build-server").await;
+        let place = theirs
+            .workspace_for(
+                &them,
+                &WorkspaceId::from_stored(started.as_str().to_string()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            place.host_id, next.id,
+            "work started next door runs on the machine next door"
         );
     }
 
@@ -10661,11 +11726,11 @@ impl Db {
                              -- whose workspace may stamp its provenance.
                              (SELECT w.project_id FROM sessions s
                                 JOIN workspaces w ON w.id = s.workspace_id
-                               WHERE s.id = $6 AND w.org_id = $2),
+                               WHERE s.id = $6 AND s.org_id = $2 AND w.org_id = $2),
                              (SELECT pr.name FROM sessions s
                                 JOIN workspaces w ON w.id = s.workspace_id
                                 JOIN projects pr ON pr.id = w.project_id
-                               WHERE s.id = $6 AND w.org_id = $2),
+                               WHERE s.id = $6 AND s.org_id = $2 AND w.org_id = $2),
                              $3,
                              (SELECT ('u.' || slug || '.' || $5)::ltree
                                 FROM principals WHERE id = $3),

@@ -153,6 +153,54 @@ nothing. Today its callers are the cross-tenant tests — deliberately, so that
 a test-only shape that could drift from it. `db::pool::Pool::as_org` is the
 same idea for the connection limit, and landed with B1.
 
+## A number that is a tenant's, not the deployment's
+
+`sessions.number` came from `nextval('session_number_seq')` — one counter for
+the whole installation. With two organisations, the second one's sessions are
+`#1`, `#7`, `#23`: gaps that leak the order of magnitude of somebody else's
+activity and that read as broken. Ticket C1 replaced it with one counter row
+per organisation, seeded at that organisation's current maximum so nothing
+that already exists is renumbered.
+
+**The trade is worth stating, because it is the one thing a sequence was
+better at.** A Postgres sequence is atomic and never blocks: `nextval` could
+not produce a duplicate however many sessions were created at once, and it is
+explicitly exempt from rollback. A counter row is neither of those for free.
+So:
+
+- the claim is `INSERT … ON CONFLICT (org_id) DO UPDATE SET last_number =
+  session_numbers.last_number + 1 … RETURNING last_number` — **one** statement,
+  so there is no instant at which two callers hold the same value, and the
+  `ON CONFLICT` arm is also what creates the row for an organisation made
+  after the migration ran;
+- it happens **inside** the caller's transaction, so a launch that fails puts
+  the number back — which is what `nextval` would not have done;
+- and the cost of both is that the row lock is held to the commit, so two
+  sessions starting at once in one organisation serialise over two inserts.
+
+`SELECT … FOR UPDATE` then `UPDATE` would also be correct. Reading,
+incrementing in Rust and writing back is **wrong**, and would pass every
+sequential test in the crate — which is why
+`db::numbers_under_load` starts eight at once on a multi-threaded runtime and
+asserts the exact run `1..=8`. A test that creates sessions one after another
+proves nothing here.
+
+## The clock, which is also the deployment's
+
+Three queries in `db.rs` touch `sessions` and do not filter: `schedules_due`,
+`forget_purged_workspaces` and `claim_teardown`. All three are the scheduler,
+all three carry the reason above them, and the reason is the same one: the
+clock fires every organisation's schedules, so narrowing it to one would stop
+the others running.
+
+Be exact about what is available there, because **a written reason that is
+wrong is worse than none** — B3 found `vault::names()` claiming it was "never
+reachable from a request" when two handlers called it. `schedule_runs` and
+`schedule_triggers` carry no `org_id`. `schedules` **does**, and nothing in
+the crate filters on it: that surface is unscoped end to end and is a ticket
+of its own. What those three ask of `sessions` is a status or an existence
+collapsed into a boolean, and no session row leaves any of them.
+
 ## Sweeps that are the deployment's, not a tenant's
 
 There is one query in the crate that touches an org-bearing table, does not

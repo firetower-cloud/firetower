@@ -51,7 +51,7 @@ already under it, so each is independently safe and independently revertible.
 
 | Table | Index | Columns today | Judgement |
 | --- | --- | --- | --- |
-| `hosts` | `hosts_path_unique` | `(path)` | **Widen.** Placed, and `hosts.org_id` exists. Two organisations filing a machine at `d.shared.ci_01` is the ordinary case, not a collision. |
+| `hosts` | `hosts_path_unique` | ~~`(path)`~~ → `(org_id, path)` | **Done** — `20261204120000_sessions_org.sql` (ticket C1). Widened alongside scoping `Db::host_by_name`, because the two are one fix: the lookup was `WHERE h.name = $1` against `unique (org_id, name)`, and the test for that could not be written while this index refused the second organisation a `build-server` at `u.admin.build-server`. |
 | `roles` | `roles_by_path` | `(path)` | **Widen.** Placed, `roles.org_id` exists. A profile can arrive by import (`crates/ft-server/src/roles/import.rs`), so two organisations importing the same one and landing on the same path is a thing that happens rather than a thing to imagine. |
 | `roles` | `roles_author_key` | `(subpath(path, 0, nlevel(path) - 1), author_key)` where `author_key is not null` | **Widen.** Not a path equality, but the leading expression is a path prefix, so it collides exactly where `roles_by_path` does. Becomes `(org_id, subpath(…), author_key)`. |
 | `agent_teams` | `agent_teams_by_path` | `(path)` | **Widen.** Placed, `agent_teams.org_id` exists. `agent_teams_slug` beside it is already `(org_id, slug)` — the same mismatch skills had. |
@@ -83,6 +83,31 @@ Nothing else in those nine tables was widened, and the migration lists each
 one with its reason: every remaining key is a ULID, a sequence, or leads with
 a foreign key to an org-scoped parent, which is the rule in §1.
 
+## 2b. Done: widened by ticket C1
+
+`migrations/server/20261204120000_sessions_org.sql` gave `sessions` an
+`org_id`, along with the five tables keyed by a session that had no other
+route to one — `session_controls`, `skill_pins`, `preview_annotations`,
+`deliveries` and `owed_teardowns`. Two claims moved.
+
+| Table | Index | Was | Is |
+| --- | --- | --- | --- |
+| `sessions` | `sessions_number_key` → `sessions_number_per_org` | `(number)` | `(org_id, number)` |
+| `hosts` | `hosts_path_unique` | `(path)` | `(org_id, path)` |
+
+`sessions.number` had to move: the global sequence it came from is gone, two
+organisations counting separately both have a `#1`, and the old constraint
+refused the second one. §3 had it as "decide, probably leave"; the decision
+and its reasons are in that row.
+
+`hosts_path_unique` is §2's first row, and it was widened here rather than by
+the ticket that owns `hosts` because the ticket that owns `Db::host_by_name`
+could not test its own fix without it. Both halves are in the migration's §5.
+
+Everything else in those six tables is already org-scoped by construction —
+a ULID, or a leading foreign key to an org-scoped parent — and the migration
+lists each with its reason rather than widening it to refuse nothing.
+
 ## 3. Global, and the table has no organisation at all
 
 These cannot be widened without first adding `org_id`, which is a data
@@ -109,7 +134,7 @@ than the one that names a person.
 | --- | --- | --- | --- |
 | `secrets` | `secrets_path_unique` | `(path)` where `path is not null` | **Needs a column first.** Placed when filed, attached when not — the partial index is that distinction. See the row below for the harder half. |
 | `secrets` | primary key | `(scope, name, owner)` | **Needs a column first, and a decision.** `owner` is a user id for a personal secret, so those are scoped by a principal. `owner = ''` is an installation-level secret and has no organisation anywhere in the key. Deciding whether a shared secret belongs to the installation or to one organisation is a product question, not an index one, and it has to be answered before this is widened. |
-| `sessions` | `number` (inline `unique`, `nextval('session_number_seq')`) | `(number)` | **Decide, probably leave.** One global counter across organisations, so org B's first session might be `#4817`. Nothing breaks; it leaks an order-of-magnitude of another organisation's volume and reads oddly. A per-org sequence is a real change — the number appears in URLs and in what people call a session to each other — so this is a product decision rather than a defect. |
+| `sessions` | `number` | ~~`(number)`~~ → `(org_id, number)` | **Decided, and it went the other way** — `20261204120000_sessions_org.sql` (ticket C1). The sequence is gone and each organisation has a counter row seeded at its own maximum, so existing numbers are unchanged and each organisation is gapless from its own point of view. The judgement here was "probably leave, nothing breaks"; what moved it was that the number is in the rail, in the name a bare agent falls back to (`Agent 4817`), and in what people call a session to each other — so a counter that visibly skips is both a disclosure of the volume next door and a thing a customer reports as a bug. The replacement is a row, not a sequence, so it is `UPDATE … SET n = n + 1 … RETURNING n` in one statement: see `Db::claim_session_number` for why that shape and not the two-statement one. |
 | `settings` | `key text primary key` | `(key)` | **Answered, and it stays.** `20261201130000_settings_per_org.sql` (ticket B4) split the question instead of widening the index: `org_settings` is `(org_id, key)` and holds what belongs to an organisation, and `settings` keeps its narrow key because what is left in it — the telemetry salt, the courier, whether telemetry is on at all — belongs to the deployment. Three of the four keys in use were the installation's, so widening would have made N copies of values that must agree. |
 
 ## 4. Global on purpose — leave alone
@@ -145,7 +170,35 @@ reading this list for multi-org planning does not have to find it separately.
 
 ---
 
-## 6. Keeping this honest
+## 6. A claim that is made and then defeated
+
+`workspaces_path_unique` is correct — C3 widened it to `(org_id, path)` — and
+`Db::insert_session` cannot reliably satisfy it.
+
+The path it builds is `u.<slug>.<name>_<tail>`, and the comment above it says
+the tail is there because "two agents on the same branch is the ordinary case,
+not a corner one". But the tail is `&id.as_str()[2..10]`, which on a session id
+of `s_<ULID>` is the ULID's **first eight characters** — and the first ten
+characters of a ULID are its millisecond timestamp, not its randomness. Eight
+of them are the top 40 bits of that timestamp, so the slice changes once every
+256 ms and is otherwise identical for every session started in that window.
+
+So two workspaces of one name, started in one organisation within a quarter of
+a second, collide on the index and the second insert is refused. It is a real
+failure on an ordinary act — the thing a uniqueness claim is supposed to
+prevent is two *different* things sharing a name, not one person starting two
+agents quickly.
+
+Found by ticket C1 while writing a test that started two sessions in a row, and
+reported rather than fixed: it predates that ticket, and how a workspace path is
+built is visible to people — it is what a directory is called and what
+`filed_where` matches on — so changing it is a product decision rather than a
+repair. The fix is likely one character: the ULID's tail is its randomness, so
+`[len - 8..]` would do what the comment already claims.
+
+---
+
+## 7. Keeping this honest
 
 The sweep behind this list is three greps over `migrations/server/`:
 
