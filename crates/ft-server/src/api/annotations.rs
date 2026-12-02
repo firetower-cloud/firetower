@@ -143,12 +143,13 @@ pub(super) async fn list_annotations(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<PreviewAnnotation>>> {
     owned(&state, &principal, &id).await?;
+    let scoped = state.db.scoped().await?;
     // A process crash can leave an in-flight marker behind. Make it reviewable,
     // never retryable, once an ordinary delivery would have completed.
-    sqlx::query("UPDATE preview_annotations SET delivery='uncertain' WHERE session_id=$1 AND user_id=$2 AND delivery='sending' AND delivery_started_at < now() - interval '2 minutes'")
-        .bind(&id).bind(owner(&principal)?).execute(state.db.pool()).await.map_err(anyhow::Error::from)?;
-    let rows = sqlx::query("SELECT * FROM preview_annotations WHERE session_id=$1 AND user_id=$2 AND delivery <> 'sent' ORDER BY created_at")
-        .bind(id).bind(owner(&principal)?).fetch_all(state.db.pool()).await.map_err(anyhow::Error::from)?;
+    sqlx::query("UPDATE preview_annotations SET delivery='uncertain' WHERE session_id=$1 AND user_id=$2 AND org_id=$3 AND delivery='sending' AND delivery_started_at < now() - interval '2 minutes'")
+        .bind(&id).bind(owner(&principal)?).bind(scoped.org_id()).execute(scoped.pool()).await.map_err(anyhow::Error::from)?;
+    let rows = sqlx::query("SELECT * FROM preview_annotations WHERE session_id=$1 AND user_id=$2 AND org_id=$3 AND delivery <> 'sent' ORDER BY created_at")
+        .bind(id).bind(owner(&principal)?).bind(scoped.org_id()).fetch_all(scoped.pool()).await.map_err(anyhow::Error::from)?;
     Ok(Json(
         rows.into_iter().map(decode).collect::<ApiResult<_>>()?,
     ))
@@ -166,28 +167,36 @@ pub(super) async fn keep_annotation(
     owned(&state, &principal, &id).await?;
     validate(&note)?;
     let who = owner(&principal)?;
-    let mut tx = state.db.pool().begin().await.map_err(anyhow::Error::from)?;
-    // Serialize creation/count checks and sends within a session.
-    sqlx::query("SELECT id FROM sessions WHERE id=$1 FOR UPDATE")
+    let scoped = state.db.scoped().await?;
+    let mut tx = scoped.pool().begin().await.map_err(anyhow::Error::from)?;
+    // Serialize creation/count checks and sends within a session. The
+    // organisation is on the lock as well as on the writes below: this row is
+    // what everything after it is serialised against, and a lock taken on
+    // another tenant's session would be a lock on the wrong row.
+    sqlx::query("SELECT id FROM sessions WHERE id=$1 AND org_id=$2 FOR UPDATE")
         .bind(&id)
+        .bind(scoped.org_id())
         .execute(&mut *tx)
         .await
         .map_err(anyhow::Error::from)?;
     let row = if note.revision == 0 {
         // A lost Keep response is safe to retry with the same client-generated id.
-        if let Some(existing) = sqlx::query("SELECT * FROM preview_annotations WHERE id=$1 AND session_id=$2 AND user_id=$3 AND port=$4 AND snapshot=$5 AND note=$6 AND revision=1 AND delivery='draft'")
-            .bind(&note.id).bind(&id).bind(who).bind(i32::from(note.port)).bind(serde_json::to_value(&note.snapshot).unwrap()).bind(note.note.trim()).fetch_optional(&mut *tx).await.map_err(anyhow::Error::from)? {
+        if let Some(existing) = sqlx::query("SELECT * FROM preview_annotations WHERE id=$1 AND session_id=$2 AND user_id=$3 AND org_id=$7 AND port=$4 AND snapshot=$5 AND note=$6 AND revision=1 AND delivery='draft'")
+            .bind(&note.id).bind(&id).bind(who).bind(i32::from(note.port)).bind(serde_json::to_value(&note.snapshot).unwrap()).bind(note.note.trim()).bind(scoped.org_id()).fetch_optional(&mut *tx).await.map_err(anyhow::Error::from)? {
             tx.commit().await.map_err(anyhow::Error::from)?;
             return Ok(Json(decode(existing)?));
         }
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM preview_annotations WHERE session_id=$1 AND delivery <> 'sent'")
-            .bind(&id).fetch_one(&mut *tx).await.map_err(anyhow::Error::from)?;
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM preview_annotations WHERE session_id=$1 AND org_id=$2 AND delivery <> 'sent'")
+            .bind(&id).bind(scoped.org_id()).fetch_one(&mut *tx).await.map_err(anyhow::Error::from)?;
         if count >= 100 { return Err(invalid("Send or remove some notes before keeping more (maximum 100).")); }
-        sqlx::query("INSERT INTO preview_annotations(id,session_id,user_id,port,snapshot,note) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING *")
-            .bind(&note.id).bind(&id).bind(who).bind(i32::from(note.port)).bind(serde_json::to_value(&note.snapshot).unwrap()).bind(note.note.trim()).fetch_optional(&mut *tx).await.map_err(anyhow::Error::from)?
+        // The organisation comes out of the session the note is on, and the
+        // `WHERE` refuses a session outside this scope — so a note cannot be
+        // filed against another tenant's conversation.
+        sqlx::query("INSERT INTO preview_annotations(id,session_id,user_id,port,snapshot,note,org_id) SELECT $1,s.id,$3,$4,$5,$6,s.org_id FROM sessions s WHERE s.id=$2 AND s.org_id=$7 ON CONFLICT DO NOTHING RETURNING *")
+            .bind(&note.id).bind(&id).bind(who).bind(i32::from(note.port)).bind(serde_json::to_value(&note.snapshot).unwrap()).bind(note.note.trim()).bind(scoped.org_id()).fetch_optional(&mut *tx).await.map_err(anyhow::Error::from)?
     } else {
-        sqlx::query("UPDATE preview_annotations SET note=$1, revision=revision+1 WHERE id=$2 AND session_id=$3 AND user_id=$4 AND revision=$5 AND delivery='draft' RETURNING *")
-            .bind(note.note.trim()).bind(&note.id).bind(&id).bind(who).bind(note.revision).fetch_optional(&mut *tx).await.map_err(anyhow::Error::from)?
+        sqlx::query("UPDATE preview_annotations SET note=$1, revision=revision+1 WHERE id=$2 AND session_id=$3 AND user_id=$4 AND org_id=$6 AND revision=$5 AND delivery='draft' RETURNING *")
+            .bind(note.note.trim()).bind(&note.id).bind(&id).bind(who).bind(note.revision).bind(scoped.org_id()).fetch_optional(&mut *tx).await.map_err(anyhow::Error::from)?
     }.ok_or_else(conflict)?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(Json(decode(row)?))
@@ -203,10 +212,11 @@ pub(super) async fn drop_annotations(
     Json(selection): Json<AnnotationSelection>,
 ) -> ApiResult<Json<bool>> {
     owned(&state, &principal, &id).await?;
-    let mut tx = state.db.pool().begin().await.map_err(anyhow::Error::from)?;
+    let scoped = state.db.scoped().await?;
+    let mut tx = scoped.pool().begin().await.map_err(anyhow::Error::from)?;
     for note in selection.notes.iter().take(100) {
-        let result = sqlx::query("DELETE FROM preview_annotations WHERE id=$1 AND session_id=$2 AND user_id=$3 AND revision=$4 AND delivery IN ('draft','uncertain')")
-            .bind(&note.id).bind(&id).bind(owner(&principal)?).bind(note.revision).execute(&mut *tx).await.map_err(anyhow::Error::from)?;
+        let result = sqlx::query("DELETE FROM preview_annotations WHERE id=$1 AND session_id=$2 AND user_id=$3 AND org_id=$5 AND revision=$4 AND delivery IN ('draft','uncertain')")
+            .bind(&note.id).bind(&id).bind(owner(&principal)?).bind(note.revision).bind(scoped.org_id()).execute(&mut *tx).await.map_err(anyhow::Error::from)?;
         if result.rows_affected() != 1 {
             return Err(conflict());
         }
@@ -234,17 +244,19 @@ pub(super) async fn send_annotations(
     if selection.notes.is_empty() || selection.notes.len() > 100 {
         return Err(invalid("Choose between 1 and 100 notes."));
     }
-    let mut tx = state.db.pool().begin().await.map_err(anyhow::Error::from)?;
-    sqlx::query("SELECT id FROM sessions WHERE id=$1 FOR UPDATE")
+    let scoped = state.db.scoped().await?;
+    let mut tx = scoped.pool().begin().await.map_err(anyhow::Error::from)?;
+    sqlx::query("SELECT id FROM sessions WHERE id=$1 AND org_id=$2 FOR UPDATE")
         .bind(&id)
+        .bind(scoped.org_id())
         .execute(&mut *tx)
         .await
         .map_err(anyhow::Error::from)?;
     let mut notes = Vec::new();
     let mut sent = 0;
     for version in &selection.notes {
-        let row = sqlx::query("SELECT * FROM preview_annotations WHERE id=$1 AND session_id=$2 AND user_id=$3 AND revision=$4 FOR UPDATE")
-            .bind(&version.id).bind(&id).bind(owner(&principal)?).bind(version.revision).fetch_optional(&mut *tx).await.map_err(anyhow::Error::from)?.ok_or_else(conflict)?;
+        let row = sqlx::query("SELECT * FROM preview_annotations WHERE id=$1 AND session_id=$2 AND user_id=$3 AND org_id=$5 AND revision=$4 FOR UPDATE")
+            .bind(&version.id).bind(&id).bind(owner(&principal)?).bind(version.revision).bind(scoped.org_id()).fetch_optional(&mut *tx).await.map_err(anyhow::Error::from)?.ok_or_else(conflict)?;
         let note = decode(row)?;
         if note.delivery == "sent" {
             sent += 1;
@@ -263,8 +275,9 @@ pub(super) async fn send_annotations(
     if ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len() {
         return Err(invalid("Duplicate note ids."));
     }
-    sqlx::query("UPDATE preview_annotations SET delivery='sending', delivery_started_at=now() WHERE id = ANY($1)")
+    sqlx::query("UPDATE preview_annotations SET delivery='sending', delivery_started_at=now() WHERE id = ANY($1) AND org_id=$2")
         .bind(&ids)
+        .bind(scoped.org_id())
         .execute(&mut *tx)
         .await
         .map_err(anyhow::Error::from)?;
@@ -281,10 +294,11 @@ pub(super) async fn send_annotations(
     )
     .await;
     let delivery = if result.is_ok() { "sent" } else { "uncertain" };
-    sqlx::query("UPDATE preview_annotations SET delivery=$1 WHERE id = ANY($2)")
+    sqlx::query("UPDATE preview_annotations SET delivery=$1 WHERE id = ANY($2) AND org_id=$3")
         .bind(delivery)
         .bind(ids)
-        .execute(state.db.pool())
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await
         .map_err(anyhow::Error::from)?;
     result
