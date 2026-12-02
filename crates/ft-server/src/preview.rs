@@ -591,8 +591,8 @@ mod tests {
     // so the suite can run beside itself.
 
     /// `Org::resolved` is crate-visible exactly so tests can stand in for the
-    /// resolution paths — see `crate::org`. No `organizations` row is needed:
-    /// a signature touches no table at all.
+    /// resolution paths — see `crate::org`. Neither of these needs a row
+    /// anywhere: a signature reads no table.
     fn acme() -> Org {
         crate::org::Org::resolved("org_acme")
     }
@@ -602,13 +602,16 @@ mod tests {
     }
 
     /// One vault, and the two organisations' signers derived from it.
+    ///
+    /// The database is here because a `Vault` holds a pool, not because a
+    /// signature wants one — and it comes back out so its schema outlives the
+    /// test that borrowed it.
     async fn two_organisations() -> (crate::db::Db, Names, Names) {
         let db = crate::db::Db::open_for_test().await.unwrap();
         let vault =
             crate::vault::Vault::new(db.pool().clone(), crate::vault::crypto::RootKey::generate());
         let ours = Names::for_org(&vault, &acme(), "localhost");
         let theirs = Names::for_org(&vault, &globex(), "localhost");
-        // The database is handed back only so its schema outlives the test.
         (db, ours, theirs)
     }
 
