@@ -1162,6 +1162,8 @@ async fn spawn(state: &AppState, request: &AgentRequest) -> Result<String> {
     let owner = lead.owner.as_str().to_string();
     let child = create_session_as(
         state.clone(),
+        // An agent tool, so no principal: the installation's organisation.
+        state.installation_org().await?,
         owner.clone(),
         owner,
         req,
@@ -2084,8 +2086,11 @@ async fn reroute(
         );
     }
 
+    // An agent tool, so no principal: the organisation is the
+    // installation's. See `AppState::installation_org`.
     let moved_to = crate::api::accounts::switch_for(
         state,
+        &state.installation_org().await?,
         owner,
         child.id.clone(),
         crate::api::accounts::SwitchAccount {
@@ -2212,10 +2217,10 @@ async fn file_profile(
     let Some(name) = text(input, "directory") else {
         return Ok("your own space".into());
     };
-    let org = state.db.org().await?;
+    let org = state.installation_org().await?;
     let target = state
         .access
-        .directory_by_slug(&org, &name)
+        .directory_by_slug(org.as_str(), &name)
         .await?
         .with_context(|| format!("there is no directory called \"{name}\" you can file it in"))?;
     let may = matches!(
@@ -2304,6 +2309,7 @@ async fn refile(
     };
     let owner = session.owner.as_str();
     let (slug, whose) = owner_of(state, session).await?;
+    let org = state.installation_org().await?;
     let from = state
         .access
         .path_of(crate::access::FiledKind::Role, role_id)
@@ -2312,10 +2318,9 @@ async fn refile(
 
     let (root_kind, root, said) = match text(input, "directory") {
         Some(name) => {
-            let org = state.db.org().await?;
             let target = state
                 .access
-                .directory_by_slug(&org, &name)
+                .directory_by_slug(org.as_str(), &name)
                 .await?
                 .with_context(|| format!("there is no directory called \"{name}\""))?;
             let may = matches!(
@@ -3845,10 +3850,10 @@ async fn file_skill(
     let Some(name) = text(input, "directory") else {
         return Ok("your own space".into());
     };
-    let org = state.db.org().await?;
+    let org = state.installation_org().await?;
     let target = state
         .access
-        .directory_by_slug(&org, &name)
+        .directory_by_slug(org.as_str(), &name)
         .await?
         .with_context(|| format!("there is no directory called \"{name}\" you can file it in"))?;
     let may = matches!(

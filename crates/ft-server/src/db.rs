@@ -6196,10 +6196,12 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO secret_access (scope, name, owner, action, reason, at, digest)
-             VALUES ('GIT', 'github.com', $1, 'read', 'cloning', now(), '\\x00')",
+            "INSERT INTO secret_access
+                 (scope, name, owner, action, reason, at, digest, org_id)
+             VALUES ('GIT', 'github.com', $1, 'read', 'cloning', now(), '\\x00', $2)",
         )
         .bind(&owner)
+        .bind(db.org().await.unwrap())
         .execute(db.pool())
         .await
         .unwrap();

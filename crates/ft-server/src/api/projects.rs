@@ -211,7 +211,7 @@ mod tests {
             subject: "admin".into(),
             via: crate::auth::Via::Session,
             user: Some(user),
-            org: None,
+            org: Some(accounts.org().await.unwrap()),
         };
         let vault = Arc::new(crate::vault::Vault::new(
             db.pool().clone(),

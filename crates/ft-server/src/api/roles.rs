@@ -5,7 +5,7 @@
 //! other kind. Filing one into a directory is not here: a role is
 //! `FiledKind::Role`, so the sharing endpoints that already exist do it.
 
-use super::access::whoever;
+use super::access::{acting_in, whoever};
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::access::Level;
 use crate::auth::Principal;
@@ -41,6 +41,7 @@ fn wrote(e: anyhow::Error) -> ApiError {
 /// launch, which is what an agent-authored profile gets.
 async fn check_account(
     state: &AppState,
+    org: &crate::org::Org,
     owner: &str,
     new: &crate::roles::NewRole,
 ) -> ApiResult<()> {
@@ -52,7 +53,7 @@ async fn check_account(
         .as_deref()
         .and_then(ft_core::Agent::from_name)
         .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "pick an agent first"))?;
-    super::accounts::validate(state, owner, account, agent).await?;
+    super::accounts::validate(state, org, owner, account, agent).await?;
     Ok(())
 }
 
@@ -164,7 +165,7 @@ pub(super) async fn create_role(
 ) -> ApiResult<(StatusCode, Json<Role>)> {
     let me = whoever(&principal)?;
     crate::roles::check(&new).map_err(refused)?;
-    check_account(&state, me.id.as_str(), &new).await?;
+    check_account(&state, acting_in(&principal)?, me.id.as_str(), &new).await?;
     check_skills(&state, me.id.as_str(), &new).await?;
 
     let id = state
@@ -234,7 +235,7 @@ pub(super) async fn update_role(
 ) -> ApiResult<Json<Role>> {
     let me = whoever(&principal)?;
     crate::roles::check(&new).map_err(refused)?;
-    check_account(&state, me.id.as_str(), &new).await?;
+    check_account(&state, acting_in(&principal)?, me.id.as_str(), &new).await?;
     check_skills(&state, me.id.as_str(), &new).await?;
 
     // Absent rather than refused when they may not change it, for the reason
@@ -823,7 +824,7 @@ pub(super) async fn apply_role_import(
     // apply, and an import that skipped them would be a way to pin a skill or
     // spend a subscription the Profiles screen refuses.
     for write in &decided.writes {
-        check_account(&state, me.id.as_str(), &write.asked).await?;
+        check_account(&state, acting_in(&principal)?, me.id.as_str(), &write.asked).await?;
         check_skills(&state, me.id.as_str(), &write.asked).await?;
     }
 
@@ -1067,7 +1068,7 @@ mod tests {
             subject: "admin".into(),
             via: crate::auth::Via::Session,
             user: Some(user),
-            org: None,
+            org: Some(accounts.org().await.unwrap()),
         };
         let vault = Arc::new(crate::vault::Vault::new(
             db.pool().clone(),

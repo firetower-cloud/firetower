@@ -3,7 +3,7 @@
 //! Adding one connects to it there and then, so a wrong address is a message
 //! on the form rather than a host that quietly never works.
 
-use super::access::whoever;
+use super::access::{acting_in, whoever};
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::{fleet, AppState};
@@ -96,8 +96,12 @@ pub(super) async fn create_host(
     }
 
     // Connect now, so a bad address is a message rather than a silence.
-    let transport = fleet::Fleet::transport_for(&host, &state.home, Some(&state.vault))
-        .map_err(|e| ApiError::new(ErrorCode::Internal, format!("{e:#}")))?;
+    let transport = fleet::Fleet::transport_for(
+        &host,
+        &state.home,
+        Some(&state.vault_in(acting_in(&principal)?)),
+    )
+    .map_err(|e| ApiError::new(ErrorCode::Internal, format!("{e:#}")))?;
 
     // A host that didn't answer is kept, not discarded. Most reasons a first
     // connection fails are fixable on the machine — no worker installed, the
@@ -585,18 +589,22 @@ pub(super) async fn install_worker(
         .await?
         .ok_or_else(|| ApiError::not_found("host"))?;
 
-    let ssh = fleet::Fleet::ssh_transport_for(&host, &state.home, Some(&state.vault))
-        .map_err(|e| ApiError::new(ErrorCode::Internal, format!("{e:#}")))?
-        .ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::InvalidRequest,
-                // `ssh_transport_for` answers `None` for a machine that is
-                // not reached over ssh, and the only kind left is the retired
-                // one: the control plane's own container, which runs no
-                // worker to install.
-                "that machine was removed from the fleet, so there is no worker to install on it",
-            )
-        })?;
+    let ssh = fleet::Fleet::ssh_transport_for(
+        &host,
+        &state.home,
+        Some(&state.vault_in(acting_in(&principal)?)),
+    )
+    .map_err(|e| ApiError::new(ErrorCode::Internal, format!("{e:#}")))?
+    .ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::InvalidRequest,
+            // `ssh_transport_for` answers `None` for a machine that is
+            // not reached over ssh, and the only kind left is the retired
+            // one: the control plane's own container, which runs no
+            // worker to install.
+            "that machine was removed from the fleet, so there is no worker to install on it",
+        )
+    })?;
 
     let version = crate::install::install(&ssh)
         .await
@@ -791,11 +799,14 @@ mod tests {
 )]
 pub(super) async fn ssh_key(
     State(state): State<AppState>,
+    // The key is the organisation's own, so this needs to know whose. The
+    // route already sat behind the authenticated router.
+    Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<crate::sshkey::PublicIdentity>> {
     // `ensure` rather than `public`: start-up makes the pair, and an
     // installation upgraded while running has not been through start-up since.
     // Asking for it is a reasonable moment to make it.
-    let identity = crate::sshkey::ensure(&state.vault)
+    let identity = crate::sshkey::ensure(&state.vault, acting_in(&principal)?)
         .await
         .map_err(|e| ApiError::new(ErrorCode::Internal, format!("{e:#}")))?;
 
@@ -833,6 +844,9 @@ pub struct Reached {
 )]
 pub(super) async fn probe_host(
     State(state): State<AppState>,
+    // A probe dials the machine with the organisation's own ssh key, so it
+    // has to know whose. Behind the authenticated router already.
+    Extension(principal): Extension<Principal>,
     Json(req): Json<NewHost>,
 ) -> ApiResult<Json<Reached>> {
     if req.compute == ft_core::Compute::Local {
@@ -870,8 +884,12 @@ pub(super) async fn probe_host(
         reconnecting: false,
     };
 
-    let transport = fleet::Fleet::transport_for(&pretend, &state.home, Some(&state.vault))
-        .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
+    let transport = fleet::Fleet::transport_for(
+        &pretend,
+        &state.home,
+        Some(&state.vault_in(acting_in(&principal)?)),
+    )
+    .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
 
     let diagnosis = fleet::Fleet::probe_host(transport, &compute).await;
 

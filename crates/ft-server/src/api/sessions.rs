@@ -4,6 +4,7 @@
 //! own: it is what sees every host, so it is what picks. Everything after that
 //! is asking the worker that holds the workspace.
 
+use super::access::acting_in;
 use super::agents::{agent_credential, agent_env, agent_home};
 use super::{credential_for, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
@@ -397,7 +398,15 @@ pub(super) async fn create_session(
         .map(|u| u.username.clone())
         .unwrap_or_else(|| owner.clone());
 
-    let session = create_session_as(state, owner, whose, req, Launch::default()).await?;
+    let session = create_session_as(
+        state,
+        acting_in(&principal)?.clone(),
+        owner,
+        whose,
+        req,
+        Launch::default(),
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(session)))
 }
 
@@ -558,6 +567,10 @@ pub(super) async fn born_in(
 /// check below is made against them.
 pub(crate) async fn create_session_as(
     state: AppState,
+    // Which organisation the session is started in. Owned rather than
+    // borrowed because this outlives the request that called it — a schedule
+    // and an agent tool reach it with no request at all.
+    org: crate::org::Org,
     owner: String,
     whose: String,
     mut req: NewSession,
@@ -574,8 +587,16 @@ pub(crate) async fn create_session_as(
     // from making one: the host, the repositories, the branch and the directory
     // are all decided, and everything below about choosing them does not apply.
     if let Some(workspace_id) = req.workspace_id.clone() {
-        return start_another_agent(state, owner, workspace_id, req, lineage, inherit_settings)
-            .await;
+        return start_another_agent(
+            state,
+            org,
+            owner,
+            workspace_id,
+            req,
+            lineage,
+            inherit_settings,
+        )
+        .await;
     }
 
     let standing = standing_for(&state, &owner, &mut req).await?;
@@ -1020,6 +1041,7 @@ pub(crate) async fn create_session_as(
                             &repo.remote,
                             credential_for(
                                 &state,
+                                &org,
                                 &repo.remote,
                                 &owner,
                                 &format!("reading {}", repo.slug),
@@ -1085,7 +1107,7 @@ pub(crate) async fn create_session_as(
         ft_core::workspace_name(&branch, id.as_str())
     };
     if let Some(account) = &req.account_id {
-        super::accounts::validate(&state, &owner, account, req.agent).await?;
+        super::accounts::validate(&state, &org, &owner, account, req.agent).await?;
     }
     let agent_name = format!("{:?}", req.agent);
 
@@ -1356,7 +1378,9 @@ pub(crate) async fn create_session_as(
     let loaded = match state.skills.bundles_for_session(id.as_str()).await {
         // Every plugin's connector gets this person's own credential, written
         // into a `.mcp.json` that is made here and stored nowhere.
-        Ok(bundles) => Ok(crate::api::with_connectors(&state, id.as_str(), &owner, bundles).await),
+        Ok(bundles) => {
+            Ok(crate::api::with_connectors(&state, &org, id.as_str(), &owner, bundles).await)
+        }
         Err(e) => Err(e),
     };
     let skills = match &approved_versions {
@@ -1422,7 +1446,7 @@ pub(crate) async fn create_session_as(
     // vault's log naming the session it was for.
     let mut per_repo_env: Vec<Vec<ft_core::dotenv::Variable>> = Vec::new();
     for (repo, _) in &repos {
-        per_repo_env.push(repo_env(&state, repo, &id).await?);
+        per_repo_env.push(repo_env(&state, &org, repo, &id).await?);
     }
 
     // The repositories first, the agent's own token last. A repository that
@@ -1457,20 +1481,20 @@ pub(crate) async fn create_session_as(
         }
     }
     if let Some(account) = &req.account_id {
-        super::accounts::pin(&state, &owner, &id, account, req.agent).await?;
+        super::accounts::pin(&state, &org, &owner, &id, account, req.agent).await?;
     }
     env.retain(|(name, _)| {
         Some(name.as_str()) != req.agent.api_key_var()
             && Some(name.as_str()) != req.agent.token_setup().map(|(_, var)| var)
     });
-    for (name, value) in agent_env(&state, req.agent, &id, &owner).await? {
+    for (name, value) in agent_env(&state, &org, req.agent, &id, &owner).await? {
         env.retain(|(existing, _)| *existing != name);
         env.push((name, value));
     }
 
     // The same credential, for the agents that read one out of a file rather
     // than out of the environment.
-    let agent_home = agent_home(&state, req.agent, &id, &owner).await?;
+    let agent_home = agent_home(&state, &org, req.agent, &id, &owner).await?;
     // The identity the agent's *own* commits carry.
     //
     // `Action::Commit` covers what Firetower commits for you and reaches the
@@ -1486,7 +1510,7 @@ pub(crate) async fn create_session_as(
         .first()
         .map(|(r, _)| (r.remote.clone(), r.slug.clone()))
     {
-        if let Some(author) = author_for(&state, &remote, &owner).await {
+        if let Some(author) = author_for(&state, &org, &remote, &owner).await {
             for (name, value) in [
                 ("GIT_AUTHOR_NAME", &author.name),
                 ("GIT_AUTHOR_EMAIL", &author.email),
@@ -1510,7 +1534,14 @@ pub(crate) async fn create_session_as(
         // convenience that whoever configured the repository may outrank.
         add_absent(
             &mut env,
-            gh_env(&state, &remote, &owner, &format!("starting {id} on {slug}")).await,
+            gh_env(
+                &state,
+                &org,
+                &remote,
+                &owner,
+                &format!("starting {id} on {slug}"),
+            )
+            .await,
         );
     }
 
@@ -1542,6 +1573,7 @@ pub(crate) async fn create_session_as(
             // it in memory for this session and writes it nowhere.
             credential: credential_for(
                 &state,
+                &org,
                 &repo.remote,
                 &owner,
                 &format!("starting {id} on {}", repo.slug),
@@ -1629,7 +1661,7 @@ pub(super) async fn relaunch_session(
         .ok_or_else(|| ApiError::not_found("session"))?;
 
     super::accounts::ensure_not_switching(&state.db, &id).await?;
-    relaunch(&state, &session, &owner).await?;
+    relaunch(&state, acting_in(&principal)?, &session, &owner).await?;
 
     Ok(Json(Done {
         detail: format!("{} is starting again", session.agent.label()),
@@ -1952,6 +1984,7 @@ fn carry_naming(env: &mut Vec<(String, String)>, name_yourself: bool) {
 /// state the restarted process was holding, because there isn't any.
 pub(crate) async fn relaunch(
     state: &AppState,
+    org: &crate::org::Org,
     session: &Session,
     owner: &str,
 ) -> Result<(), ApiError> {
@@ -2042,11 +2075,11 @@ pub(crate) async fn relaunch(
     if !persona.is_empty() {
         let _ = state.db.set_persona(&session.id, &persona).await;
     }
-    for (name, value) in agent_env(state, session.agent, &session.id, owner).await? {
+    for (name, value) in agent_env(state, org, session.agent, &session.id, owner).await? {
         env.retain(|(existing, _)| *existing != name);
         env.push((name, value));
     }
-    let agent_home = agent_home(state, session.agent, &session.id, owner).await?;
+    let agent_home = agent_home(state, org, session.agent, &session.id, owner).await?;
     // What it was already reading. A restart is the same conversation, so it
     // comes back with the versions it pinned rather than with whatever is
     // current now.
@@ -2058,7 +2091,7 @@ pub(crate) async fn relaunch(
     // A relaunch mints a fresh token rather than reusing whatever the last
     // launch wrote: an access token has an hour on it and a session that is
     // being started again has very likely outlived one.
-    let skills = crate::api::with_connectors(state, session.id.as_str(), owner, skills).await;
+    let skills = crate::api::with_connectors(state, org, session.id.as_str(), owner, skills).await;
 
     state
         .fleet
@@ -2163,6 +2196,7 @@ fn skills_source<'a>(
 
 async fn start_another_agent(
     state: AppState,
+    org: crate::org::Org,
     owner: String,
     workspace_id: ft_core::WorkspaceId,
     mut req: NewSession,
@@ -2262,7 +2296,7 @@ async fn start_another_agent(
     // not run setup, and drawing those as skipped would say something happened.
     let steps = vec![ft_core::Step::Launch];
     if let Some(account) = &req.account_id {
-        super::accounts::validate(&state, &owner, account, req.agent).await?;
+        super::accounts::validate(&state, &org, &owner, account, req.agent).await?;
     }
     let agent_name = format!("{:?}", req.agent);
 
@@ -2332,17 +2366,17 @@ async fn start_another_agent(
     .await;
     carry_naming(&mut env, lineage.is_none());
     if let Some(account) = &req.account_id {
-        super::accounts::pin(&state, &owner, &id, account, req.agent).await?;
+        super::accounts::pin(&state, &org, &owner, &id, account, req.agent).await?;
     }
     env.retain(|(name, _)| {
         Some(name.as_str()) != req.agent.api_key_var()
             && Some(name.as_str()) != req.agent.token_setup().map(|(_, var)| var)
     });
-    for (name, value) in agent_env(&state, req.agent, &id, &owner).await? {
+    for (name, value) in agent_env(&state, &org, req.agent, &id, &owner).await? {
         env.retain(|(existing, _)| *existing != name);
         env.push((name, value));
     }
-    let agent_home = agent_home(&state, req.agent, &id, &owner).await?;
+    let agent_home = agent_home(&state, &org, req.agent, &id, &owner).await?;
 
     // What this second agent reads — see `SkillsSource`. A profile resolves
     // against this workspace's repository, which is the only one its checkouts
@@ -2392,7 +2426,7 @@ async fn start_another_agent(
         .bundles_for_session(id.as_str())
         .await
         .unwrap_or_default();
-    let skills = crate::api::with_connectors(&state, id.as_str(), &owner, skills).await;
+    let skills = crate::api::with_connectors(&state, &org, id.as_str(), &owner, skills).await;
 
     state
         .fleet
@@ -3095,6 +3129,7 @@ pub(super) struct FilePath {
 /// than one that starts without it.
 async fn repo_env(
     state: &AppState,
+    org: &crate::org::Org,
     repo: &ft_core::Repo,
     session: &SessionId,
 ) -> Result<Vec<ft_core::dotenv::Variable>, ApiError> {
@@ -3102,15 +3137,23 @@ async fn repo_env(
     let reason = format!("starting {session} on {}", repo.slug);
 
     let mut out = Vec::new();
+    // `names_in` rather than `names`. The scope is `env:<repository id>` and a
+    // repository id is unique everywhere, so this could not in practice have
+    // picked up another organisation's row — but it was reading the whole
+    // store to find that out, and the convention is that a request filters.
     for name in state
         .vault
-        .names()
+        .names_in(org)
         .await?
         .into_iter()
         .filter(|held| held.scope == scope && held.owner.is_empty())
         .map(|held| held.name)
     {
-        if let Some(value) = state.vault.get(Key::shared(&scope, &name), &reason).await? {
+        if let Some(value) = state
+            .vault
+            .get(Key::shared(org, &scope, &name), &reason)
+            .await?
+        {
             // Out of its zeroizing wrapper here, as the agent's own token
             // already is: from this point it is going into a frame, over a
             // pipe, and into a tmux environment.
@@ -3256,6 +3299,7 @@ async fn act(
             Some(repo) => {
                 credential_for(
                     state,
+                    super::access::acting_in(principal)?,
                     &repo.remote,
                     session.owner.as_str(),
                     &format!("{action:?} on {id}"),
@@ -3566,6 +3610,7 @@ pub(super) async fn push_session(
             Some(repo) => {
                 credential_for(
                     &state,
+                    acting_in(&principal)?,
                     &repo.remote,
                     session.owner.as_str(),
                     &format!("pushing {} for {id}", c.branch),
@@ -3654,6 +3699,7 @@ pub(super) async fn commit_session(
 ) -> ApiResult<Json<Done>> {
     let id = SessionId::from_stored(id);
     let (session, _) = speaking_context(&state, &principal, &id).await?;
+    let org = acting_in(&principal)?;
 
     let message = req
         .message
@@ -3721,7 +3767,7 @@ pub(super) async fn commit_session(
                 // identity that host expects. `Held` carries the slug, and
                 // the remote is what `for_remote` matches on.
                 author: match state.db.repo_for(&c.slug, &owner).await? {
-                    Some(repo) => author_for(&state, &repo.remote, &owner).await,
+                    Some(repo) => author_for(&state, org, &repo.remote, &owner).await,
                     None => None,
                 },
             },
@@ -3773,9 +3819,14 @@ pub(super) async fn commit_session(
 /// work address whose GitHub account is under a different one entirely, and a
 /// commit authored with the wrong address is at best confusing and at worst
 /// refused by the host at push time.
-async fn author_for(state: &AppState, remote: &str, owner: &str) -> Option<ft_proto::Author> {
-    let conn = super::connection_for_remote_pub(state, remote, owner).await?;
-    super::providers::identity_for(state, &conn, owner).await
+async fn author_for(
+    state: &AppState,
+    org: &crate::org::Org,
+    remote: &str,
+    owner: &str,
+) -> Option<ft_proto::Author> {
+    let conn = super::connection_for_remote_pub(state, org, remote, owner).await?;
+    super::providers::identity_for(state, org, &conn, owner).await
 }
 
 /// What the `gh` command line needs to reach GitHub from inside a workspace.
@@ -3807,11 +3858,12 @@ async fn author_for(state: &AppState, remote: &str, owner: &str) -> Option<ft_pr
 /// and those hosts' own tools read their own variables.
 pub(super) async fn gh_env(
     state: &AppState,
+    org: &crate::org::Org,
     remote: &str,
     owner: &str,
     why: &str,
 ) -> Vec<(String, String)> {
-    let Some(conn) = super::connection_for_remote_pub(state, remote, owner).await else {
+    let Some(conn) = super::connection_for_remote_pub(state, org, remote, owner).await else {
         return Vec::new();
     };
     // The kind gate, and deliberately the only one — ahead of the token rather
@@ -3823,7 +3875,7 @@ pub(super) async fn gh_env(
     }
     // Through `git_token` rather than the vault directly, so a token close to
     // lapsing is renewed here exactly as it is for a push.
-    let Some(token) = super::git_token(state, &conn, owner, why).await else {
+    let Some(token) = super::git_token(state, org, &conn, owner, why).await else {
         return Vec::new();
     };
 
@@ -3968,7 +4020,12 @@ const PULL_STATE_MAX_AGE: chrono::Duration = chrono::Duration::seconds(5);
 /// cannot be reached leaves the last answer standing rather than failing the
 /// request — the panel is drawn either way, and being unable to check is not
 /// something to put in front of somebody who is trying to work.
-pub(crate) async fn refresh_pull_state(state: &AppState, session: &Session, owner: &str) {
+pub(crate) async fn refresh_pull_state(
+    state: &AppState,
+    org: &crate::org::Org,
+    session: &Session,
+    owner: &str,
+) {
     let Some(workspace) = session.workspace_id.clone() else {
         return;
     };
@@ -3984,10 +4041,11 @@ pub(crate) async fn refresh_pull_state(state: &AppState, session: &Session, owne
         // Which host, out of the link. A merge request's address is on the
         // GitLab that issued it, so the hostname is the whole of the answer —
         // and a host that has since been removed means there is nothing to ask.
-        let Some(conn) = super::connection_for_remote_pub(state, &url, owner).await else {
+        let Some(conn) = super::connection_for_remote_pub(state, org, &url, owner).await else {
             continue;
         };
-        let Some(token) = super::git_token(state, &conn, owner, "checking a pull request").await
+        let Some(token) =
+            super::git_token(state, org, &conn, owner, "checking a pull request").await
         else {
             continue;
         };
@@ -4064,7 +4122,12 @@ pub(crate) async fn propose(
 
     let answer = state
         .fleet
-        .run_action(&host, id, describing(state, &session).await, None)
+        .run_action(
+            &host,
+            id,
+            describing(state, &state.installation_org().await?, &session).await,
+            None,
+        )
         .await
         .map_err(|e| ApiError::new(ErrorCode::HostUnreachable, format!("{e:#}")))?
         .map_err(|why| ApiError::new(ErrorCode::ActionFailed, why))?;
@@ -4097,13 +4160,18 @@ pub(crate) async fn propose(
 /// far more than no description, so nothing in here is allowed to fail the
 /// request that carries it — including the credential, which is missing for an
 /// account whose host has the agent signed in on it already.
-async fn describing(state: &AppState, session: &Session) -> ft_proto::Action {
+async fn describing(
+    state: &AppState,
+    org: &crate::org::Org,
+    session: &Session,
+) -> ft_proto::Action {
     ft_proto::Action::Describe {
         asked_for: Some(session.prompt.trim().to_string()).filter(|p| !p.is_empty()),
-        task: tracked(state, session).await.map(Box::new),
+        task: tracked(state, org, session).await.map(Box::new),
         env: agent_credential(
             &state.db,
             &state.vault,
+            org,
             session.agent,
             session.owner.as_str(),
             &session.id,
@@ -4123,7 +4191,11 @@ async fn describing(state: &AppState, session: &Session) -> ft_proto::Action {
 /// the tracker's, so they are asked for and then done without: a rate limit, a
 /// revoked token or a deleted issue leaves the number, which is the part the
 /// branch was actually cut for.
-async fn tracked(state: &AppState, session: &Session) -> Option<ft_proto::Tracked> {
+async fn tracked(
+    state: &AppState,
+    org: &crate::org::Org,
+    session: &Session,
+) -> Option<ft_proto::Tracked> {
     let url = session.task_url.as_deref()?;
     let mut out = ft_proto::Tracked {
         key: session.task_key.clone().unwrap_or_else(|| url.to_string()),
@@ -4132,7 +4204,7 @@ async fn tracked(state: &AppState, session: &Session) -> Option<ft_proto::Tracke
         body: None,
     };
 
-    match read_task(state, session, url).await {
+    match read_task(state, org, session, url).await {
         Ok(task) => {
             out.title = Some(task.title);
             out.body = task.body;
@@ -4161,18 +4233,24 @@ async fn tracked(state: &AppState, session: &Session) -> Option<ft_proto::Tracke
 /// repository: a workspace cut from a Linear ticket lives in a git repository
 /// all the same, and asking that repository's host about a `linear.app` URL
 /// gets a shrug.
-async fn read_task(state: &AppState, session: &Session, url: &str) -> anyhow::Result<tasks::Task> {
+async fn read_task(
+    state: &AppState,
+    org: &crate::org::Org,
+    session: &Session,
+    url: &str,
+) -> anyhow::Result<tasks::Task> {
     let tracker = crate::trackers::for_url(state, url)
         .await
         .ok_or_else(|| anyhow::anyhow!("nothing tracks {url}"))?;
     // Whose key, resolved rather than assumed: a team that shares one Linear
     // workspace key files it into a directory, and a session started by anybody
     // there has to find it. See `tasks::whose`.
-    let holder = super::tasks::whose(state, &tracker, session.owner.as_str())
+    let holder = super::tasks::whose(state, org, &tracker, session.owner.as_str())
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let credential = super::tasks::credential_held_by(
         state,
+        org,
         &tracker,
         &holder,
         "reading the issue a session was started from",
@@ -4243,7 +4321,7 @@ pub(super) async fn add_repo(
     let taken: Vec<String> = session.checkouts.iter().map(|c| c.path.clone()).collect();
     let path = ft_core::session::checkout_dir(&repo.slug, &taken);
 
-    let vars = repo_env(&state, &repo, &id).await?;
+    let vars = repo_env(&state, acting_in(&principal)?, &repo, &id).await?;
     let spec = ft_proto::RepoSpec {
         remote: repo.remote.clone(),
         slug: repo.slug.clone(),
@@ -4264,6 +4342,7 @@ pub(super) async fn add_repo(
             }),
         credential: credential_for(
             &state,
+            acting_in(&principal)?,
             &repo.remote,
             session.owner.as_str(),
             &format!("adding {} to {id}", repo.slug),
@@ -4355,7 +4434,7 @@ pub(super) async fn session_work(
     // that was just fetched rather than the one from the refresh before it.
     // Throttled inside, and it asks about nothing once every request is
     // settled — which is the state a workspace spends most of its life in.
-    refresh_pull_state(&state, &session, owner(&principal)?).await;
+    refresh_pull_state(&state, acting_in(&principal)?, &session, owner(&principal)?).await;
     // Read back, because the refresh writes to the database and the copy
     // loaded above still holds what was true before it.
     let session = state
@@ -4652,6 +4731,7 @@ pub(super) async fn open_pull_request(
 ) -> ApiResult<Json<PullRequest>> {
     let id = SessionId::from_stored(id);
     let (session, _) = speaking_context(&state, &principal, &id).await?;
+    let org = acting_in(&principal)?;
 
     // Written, or proposed by the agent when it finished — never derived from
     // the prompt. A title cut from the opening sentence of a request reads like
@@ -4714,6 +4794,7 @@ pub(super) async fn open_pull_request(
 
         match open_one(
             &state,
+            org,
             session.owner.as_str(),
             &c.slug,
             &c.branch,
@@ -4764,7 +4845,9 @@ pub(super) async fn open_pull_request(
                 others.join("\n")
             );
 
-            if let Err(e) = link_up(&state, session.owner.as_str(), slug, url, &with_links).await {
+            if let Err(e) =
+                link_up(&state, org, session.owner.as_str(), slug, url, &with_links).await
+            {
                 tracing::warn!(%slug, "could not cross-link the pull request: {e:#}");
             }
         }
@@ -4783,6 +4866,7 @@ pub(super) async fn open_pull_request(
 #[allow(clippy::too_many_arguments)]
 async fn open_one(
     state: &AppState,
+    org: &crate::org::Org,
     owner: &str,
     slug: &str,
     head: &str,
@@ -4798,12 +4882,13 @@ async fn open_one(
         .map_err(|e| format!("{e:#}"))?
         .ok_or_else(|| format!("{slug} isn't connected any more"))?;
 
-    let conn = super::connection_for_repo(state, &repo, owner)
+    let conn = super::connection_for_repo(state, org, &repo, owner)
         .await
         .ok_or_else(|| format!("{slug} isn't on a host Firetower can open requests on"))?;
 
     let token = super::git_token(
         state,
+        org,
         &conn,
         owner,
         &format!("opening a {} for {}", conn.kind.change_noun, repo.slug),
@@ -4830,6 +4915,7 @@ async fn open_one(
 /// Put the links to its siblings into a pull request that is already open.
 async fn link_up(
     state: &AppState,
+    org: &crate::org::Org,
     owner: &str,
     slug: &str,
     url: &str,
@@ -4840,10 +4926,10 @@ async fn link_up(
         .repo_for(slug, owner)
         .await?
         .ok_or_else(|| anyhow::anyhow!("{slug} isn't connected"))?;
-    let conn = super::connection_for_repo(state, &repo, owner)
+    let conn = super::connection_for_repo(state, org, &repo, owner)
         .await
         .ok_or_else(|| anyhow::anyhow!("no git host for {slug}"))?;
-    let token = super::git_token(state, &conn, owner, "cross-linking a request")
+    let token = super::git_token(state, org, &conn, owner, "cross-linking a request")
         .await
         .ok_or_else(|| anyhow::anyhow!("not authorized"))?;
 
@@ -4933,6 +5019,7 @@ async fn require_ready(
 /// A cross-agent continuation gets its own conversation in the same workspace.
 pub(super) async fn continue_with_account(
     state: &AppState,
+    org: &crate::org::Org,
     owner: &str,
     session: &Session,
     account: &str,
@@ -4977,11 +5064,11 @@ pub(super) async fn continue_with_account(
     // to be true before the relaunch below puts the session back to Working.
     state.fleet.forget_questions(&session.id).await;
     if kind == session.agent {
-        super::accounts::pin(state, owner, &session.id, account, kind).await?;
+        super::accounts::pin(state, org, owner, &session.id, account, kind).await?;
         // Keep the target selected on an uncertain launch: the worker may have
         // received it even if its acknowledgment was lost. Never misattribute
         // its later usage to the previous account.
-        relaunch(state, session, owner).await?;
+        relaunch(state, org, session, owner).await?;
         for control in controls {
             // Claude Code's model is sent below instead, from the replay. Both
             // say the same thing when this snapshot's reader has seen the log,
@@ -5089,6 +5176,7 @@ pub(super) async fn continue_with_account(
     // working with, exactly as the session it continues did.
     let next = start_another_agent(
         state.clone(),
+        org.clone(),
         owner.to_string(),
         workspace,
         req,

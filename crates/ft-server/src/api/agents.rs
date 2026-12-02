@@ -5,7 +5,7 @@
 //! the one machine it was signed in on. So "can this agent run" is a question
 //! about a particular host, never a global one.
 
-use super::access::may_share;
+use super::access::{acting_in, may_share};
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::access::FiledKind;
 use crate::auth::Principal;
@@ -42,6 +42,7 @@ fn owner(principal: &Principal) -> Result<&str, ApiError> {
 
 pub(super) async fn agent_env(
     state: &AppState,
+    org: &crate::org::Org,
     kind: Agent,
     session: &SessionId,
     owner: &str,
@@ -49,6 +50,7 @@ pub(super) async fn agent_env(
     let carried = agent_credential(
         &state.db,
         &state.vault,
+        org,
         kind,
         owner,
         session,
@@ -74,6 +76,7 @@ pub(super) async fn agent_env(
 pub(crate) async fn agent_credential(
     db: &crate::db::Db,
     vault: &crate::vault::Vault,
+    org: &crate::org::Org,
     kind: Agent,
     owner: &str,
     session: &SessionId,
@@ -99,7 +102,7 @@ pub(crate) async fn agent_credential(
         return Ok(Vec::new());
     };
 
-    let Some(secret) = vault.get(account.credential(), why).await? else {
+    let Some(secret) = vault.get(account.credential(org), why).await? else {
         return Ok(Vec::new());
     };
 
@@ -117,6 +120,7 @@ pub(crate) async fn agent_credential(
 /// worse error than not writing it at all.
 pub(super) async fn agent_home(
     state: &AppState,
+    org: &crate::org::Org,
     kind: Agent,
     session: &SessionId,
     owner: &str,
@@ -135,7 +139,7 @@ pub(super) async fn agent_home(
     let Some(secret) = state
         .vault
         .get(
-            account.credential(),
+            account.credential(org),
             &format!("starting {session} with {}", kind.label()),
         )
         .await?
@@ -328,6 +332,7 @@ pub(super) async fn list_agents(
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<AgentView>>> {
     let owner = owner(&principal)?;
+    let org = acting_in(&principal)?;
     let modes = state.db.agent_modes(owner).await?;
     let presence = state.db.presence().await?;
     let hosts = state.db.hosts().await?;
@@ -368,13 +373,13 @@ pub(super) async fn list_agents(
             // Through the account, so that a subscription filed into a
             // directory still reads as connected: its credential is sealed
             // under the directory now, not under whoever connected it.
-            Some(a) => state.vault.holds(a.credential()).await?,
+            Some(a) => state.vault.holds(a.credential(org)).await?,
             // Nothing selected: the pre-accounts row, which is still keyed by
             // agent kind under the person.
             None => {
                 state
                     .vault
-                    .holds(Key::of(vault::AGENT, &agent_key(kind), owner))
+                    .holds(Key::of(org, vault::AGENT, &agent_key(kind), owner))
                     .await?
             }
         };
@@ -470,6 +475,7 @@ pub(super) async fn configure_agent(
         .filter(|s| !s.is_empty());
 
     let owner = owner(&principal)?;
+    let org = acting_in(&principal)?;
 
     // No secret and the same mode as before is a change to `enabled` alone:
     // the credential, wherever it lives, stays as it is.
@@ -516,7 +522,7 @@ pub(super) async fn configure_agent(
             state
                 .vault
                 .put(
-                    Key::of(vault::AGENT, &agent_key(kind), owner),
+                    Key::of(org, vault::AGENT, &agent_key(kind), owner),
                     value,
                     &format!("{} configured with {}", kind.label(), mode_words(req.mode)),
                 )
@@ -526,7 +532,7 @@ pub(super) async fn configure_agent(
             state
                 .vault
                 .forget(
-                    Key::of(vault::AGENT, &agent_key(kind), owner),
+                    Key::of(org, vault::AGENT, &agent_key(kind), owner),
                     &format!("{} no longer authenticates", kind.label()),
                 )
                 .await?
@@ -638,11 +644,15 @@ pub(super) async fn sign_agent_in(
 
     let vault = state.vault.clone();
     let db = state.db.clone();
+    // Captured before the task is spawned: the principal does not outlive the
+    // request, and the sign-in finishes long after this handler has answered.
+    let org = acting_in(&principal)?.clone();
     tokio::spawn(async move {
         match finished.await {
             Ok(Ok(credential)) => {
                 if let Err(e) =
-                    super::accounts::connect(&db, &vault, &owner, &account_id, &credential).await
+                    super::accounts::connect(&db, &vault, &org, &owner, &account_id, &credential)
+                        .await
                 {
                     tracing::warn!("recording the sign-in: {e:?}");
                     // The organisation is resolved again here rather than
@@ -749,7 +759,12 @@ pub(super) async fn forget_agent(
     state
         .vault
         .forget(
-            Key::of(vault::AGENT, &agent_key(kind), owner),
+            Key::of(
+                acting_in(&principal)?,
+                vault::AGENT,
+                &agent_key(kind),
+                owner,
+            ),
             &format!("{} was removed", kind.label()),
         )
         .await?;

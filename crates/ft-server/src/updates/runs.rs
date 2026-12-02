@@ -429,8 +429,12 @@ async fn preflight(state: &AppState, run: &Run, log: &Log) -> Result<String> {
         if !state.fleet.is_connected(&id).await {
             anyhow::bail!("{} is not connected", host.name);
         }
-        crate::fleet::Fleet::ssh_transport_for(&host, &state.home, Some(&state.vault))?
-            .with_context(|| format!("{} is not reached over ssh", host.name))?;
+        crate::fleet::Fleet::ssh_transport_for(
+            &host,
+            &state.home,
+            Some(&state.vault_in(&state.installation_org().await?)),
+        )?
+        .with_context(|| format!("{} is not reached over ssh", host.name))?;
         log.say(&format!(
             "{} answers as worker {}",
             host.name,
@@ -699,8 +703,12 @@ async fn upgrade_host(
         .host_by_id(&id)
         .await?
         .with_context(|| format!("host {host_id} is gone"))?;
-    let ssh = crate::fleet::Fleet::ssh_transport_for(&host, &state.home, Some(&state.vault))?
-        .context("a server host is reached over ssh")?;
+    let ssh = crate::fleet::Fleet::ssh_transport_for(
+        &host,
+        &state.home,
+        Some(&state.vault_in(&state.installation_org().await?)),
+    )?
+    .context("a server host is reached over ssh")?;
 
     // Taken out of service for the length of the step, and put back after
     // unless it was already out.

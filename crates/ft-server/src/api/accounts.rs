@@ -12,6 +12,7 @@
 //! mutation goes through it: renaming, reconnecting, disabling and choosing a
 //! default are decisions about somebody's own subscription, and a grant to use
 //! one is not a grant to reorganise it.
+use super::access::acting_in;
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::access::{filed_where, Level};
 use crate::{
@@ -84,8 +85,9 @@ impl Account {
     ///
     /// Falls back to `user_id` for an account with nothing stored yet, which is
     /// where a first `connect` writes.
-    pub(super) fn credential(&self) -> Key<'_> {
+    pub(super) fn credential<'a>(&'a self, org: &'a crate::org::Org) -> Key<'a> {
         Key::of(
+            org,
             vault::AGENT,
             &self.credential_key,
             self.credential_owner.as_deref().unwrap_or(&self.user_id),
@@ -130,11 +132,28 @@ fn name(value: &str) -> Result<&str, ApiError> {
 /// `a.path::text` after `a.*` on purpose, and it has to come second: `a.*`
 /// brings `path` through as an `ltree`, which nothing here can decode, and a
 /// later column of the same name is the one a lookup by name finds.
+///
+/// **Both vault subqueries filter by organisation, and it is correlated
+/// rather than bound.** `a.org_id` — the column ticket C3 put on
+/// `agent_accounts` — rather than a parameter this const would have to
+/// renumber at six call sites. Every surrounding query already restricts `a`
+/// to one organisation, so this reads the same answer back off the row.
+///
+/// Unscoped, this was worse than a leak. `credential_key` is not unique:
+/// before agent accounts existed it was the agent's name, so two
+/// organisations each holding a `ClaudeCode` row make `(SELECT s.owner …)`
+/// return two rows, and a scalar subquery that returns two rows is a Postgres
+/// error. The accounts screen would not have leaked quietly; it would have
+/// stopped answering.
 const ACCOUNT_COLUMNS: &str = "a.*, a.path::text AS path, \
      (SELECT s.owner FROM secrets s \
-       WHERE s.scope='agent' AND s.name=a.credential_key) AS credential_owner, \
-     EXISTS(SELECT 1 FROM secrets \
-             WHERE scope='agent' AND name=a.credential_key) AS credential_set, \
+       WHERE s.scope='agent' AND s.name=a.credential_key \
+         AND s.org_id=a.org_id) \
+       AS credential_owner, \
+     EXISTS(SELECT 1 FROM secrets sec \
+             WHERE sec.scope='agent' AND sec.name=a.credential_key \
+               AND sec.org_id=a.org_id) \
+       AS credential_set, \
      (SELECT username FROM users WHERE users.id=a.user_id) AS owner_name";
 
 /// One of this person's own accounts.
@@ -249,6 +268,7 @@ pub(super) async fn default_account(
 }
 pub(super) async fn validate(
     state: &AppState,
+    org: &crate::org::Org,
     owner: &str,
     id: &str,
     kind: Agent,
@@ -262,7 +282,7 @@ pub(super) async fn validate(
     // whoever it was stored for — asking under the borrower's name finds
     // nothing, which would report a connected subscription as needing to be set
     // up.
-    if !state.vault.holds(a.credential()).await? {
+    if !state.vault.holds(a.credential(org)).await? {
         return Err(invalid("this account uses host-local authentication; connect a portable credential before selecting it"));
     }
     Ok(a)
@@ -314,7 +334,7 @@ pub(crate) async fn spendable(state: &AppState, owner: &str) -> Result<Vec<Accou
         // A host-local credential cannot travel to whatever machine a child
         // gets, so it is not one this could spend — `validate` refuses it, and
         // offering it first would only make that refusal a surprise.
-        if !state.vault.holds(account.credential()).await? {
+        if !state.vault.holds(account.credential(scoped.org())).await? {
             continue;
         }
         account.limits = limits_of(&state.db, &account.id).await?;
@@ -325,12 +345,13 @@ pub(crate) async fn spendable(state: &AppState, owner: &str) -> Result<Vec<Accou
 
 pub(super) async fn pin(
     state: &AppState,
+    org: &crate::org::Org,
     owner: &str,
     session: &SessionId,
     id: &str,
     kind: Agent,
 ) -> Result<(), ApiError> {
-    validate(state, owner, id, kind).await?;
+    validate(state, org, owner, id, kind).await?;
     let scoped = state.db.scoped().await?;
     sqlx::query("UPDATE sessions SET agent_account_id=$1 WHERE id=$2 AND user_id=$3 AND org_id=$4")
         .bind(id)
@@ -436,7 +457,7 @@ pub(super) async fn create_account(
         return Err(e.into());
     }
     if let Some(secret) = secret {
-        if let Err(e) = connect(&state.db, &state.vault, owner, &id, secret).await {
+        if let Err(e) = connect(&state.db, &state.vault, scoped.org(), owner, &id, secret).await {
             sqlx::query("DELETE FROM agent_accounts WHERE id=$1 AND org_id=$2 AND state='pending'")
                 .bind(&id)
                 .bind(scoped.org_id())
@@ -453,6 +474,7 @@ pub(super) async fn create_account(
 pub(super) async fn connect(
     db: &crate::db::Db,
     vault: &vault::Vault,
+    org: &crate::org::Org,
     owner: &str,
     id: &str,
     secret: &str,
@@ -474,7 +496,7 @@ pub(super) async fn connect(
     for (label, key) in legacy {
         if let Some(previous) = vault
             .get(
-                Key::of(vault::AGENT, &key, owner),
+                Key::of(org, vault::AGENT, &key, owner),
                 "checking for a duplicate agent connection",
             )
             .await?
@@ -508,7 +530,7 @@ pub(super) async fn connect(
     vault
         .put_in(
             tx.tx(),
-            a.credential(),
+            a.credential(org),
             secret,
             &format!("connecting {}", a.name),
         )
@@ -585,9 +607,15 @@ pub(crate) async fn rotated(
     // secret beside the real one that nothing will ever read.
     let scoped = db.scoped().await?;
     let found: Option<(String, String, String, String)> = sqlx::query_as(
+        // Scoped the same way, and for the same two reasons, as
+        // `ACCOUNT_COLUMNS` above: the subquery is not unique across
+        // organisations, and a scalar subquery that finds two rows raises
+        // rather than picking one. Bound here rather than correlated because
+        // this one already has the organisation in hand.
         "SELECT a.id, a.name, a.credential_key, \
                 COALESCE((SELECT sec.owner FROM secrets sec \
-                           WHERE sec.scope = 'agent' AND sec.name = a.credential_key), \
+                           WHERE sec.org_id = $2 AND sec.scope = 'agent' \
+                             AND sec.name = a.credential_key), \
                          a.user_id) \
            FROM agent_accounts a \
            JOIN sessions s ON s.agent_account_id = a.id \
@@ -605,7 +633,7 @@ pub(crate) async fn rotated(
     // agent refreshes within seconds of starting, before anything out there has
     // looked once. So it reports what it sees and this decides, which it can,
     // because this is the side that knows what was lent.
-    let key = vault::Key::of(vault::AGENT, &credential_key, &owner);
+    let key = vault::Key::of(scoped.org(), vault::AGENT, &credential_key, &owner);
     let held = vault
         .get(key, "checking whether a credential really changed")
         .await?;
@@ -658,7 +686,15 @@ pub(super) async fn update_account(
         if secret.trim().is_empty() {
             return Err(invalid("paste a credential"));
         }
-        connect(&state.db, &state.vault, owner, &id, secret.trim()).await?;
+        connect(
+            &state.db,
+            &state.vault,
+            acting_in(&p)?,
+            owner,
+            &id,
+            secret.trim(),
+        )
+        .await?;
     }
     let label = req.name.as_deref().map(name).transpose()?;
     if req.is_default == Some(true) && (a.state != "connected" || !req.enabled.unwrap_or(a.enabled))
@@ -791,7 +827,8 @@ pub(super) async fn switch_account(
     Json(req): Json<SwitchAccount>,
 ) -> ApiResult<Json<SwitchedAccount>> {
     let owner = owner(&p)?.to_string();
-    switch_for(&state, &owner, SessionId::from_stored(id), req).await
+    let org = acting_in(&p)?.clone();
+    switch_for(&state, &org, &owner, SessionId::from_stored(id), req).await
 }
 
 /// Move a conversation onto another account, whatever it is in the middle of.
@@ -811,6 +848,7 @@ pub(super) async fn switch_account(
 /// for, rather than being made somebody's prerequisite for asking.
 pub(crate) async fn switch_for(
     state: &AppState,
+    org: &crate::org::Org,
     owner: &str,
     id: SessionId,
     req: SwitchAccount,
@@ -825,7 +863,7 @@ pub(crate) async fn switch_for(
     }
     let target = usable(&state.db, owner, &req.account_id).await?;
     let kind = Agent::from_name(&target.kind).ok_or_else(|| invalid("unknown agent"))?;
-    validate(state, owner, &target.id, kind).await?;
+    validate(state, org, owner, &target.id, kind).await?;
     if kind != session.agent && !req.accept_permission_change {
         return Err(invalid(
             "confirm the destination agent’s default permissions before handing off",
@@ -865,7 +903,7 @@ pub(crate) async fn switch_for(
     )
     .await?;
     let result =
-        super::sessions::continue_with_account(state, owner, &session, &target.id, kind).await;
+        super::sessions::continue_with_account(state, org, owner, &session, &target.id, kind).await;
     match result {
         Ok(next) => {
             let detail = format!(
@@ -1021,7 +1059,7 @@ pub(super) async fn set_fallback(
         let a = usable(&state.db, owner, account).await?;
         let kind = Agent::from_name(&a.kind).ok_or_else(|| invalid("unknown agent"))?;
         if req.enabled {
-            validate(&state, owner, account, kind).await?;
+            validate(&state, acting_in(&p)?, owner, account, kind).await?;
         }
     }
     let scoped = state.db.scoped().await?;
@@ -1075,6 +1113,7 @@ async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
         };
         match switch_for(
             state,
+            scoped.org(),
             &owner,
             id,
             SwitchAccount {
@@ -1135,6 +1174,13 @@ pub(super) async fn ensure_not_switching(
 
 #[cfg(test)]
 mod tests {
+    /// The organisation the test database was set up with.
+    ///
+    /// Read rather than invented: these tests write rows against real users,
+    /// so the organisation has to be the one those users are in.
+    async fn org(db: &crate::db::Db) -> crate::org::Org {
+        crate::org::of_installation(db.pool()).await.unwrap()
+    }
     use super::*;
     use crate::db::Db;
     async fn account(db: &Db, owner: &str, id: &str, label: &str) {
@@ -1243,14 +1289,21 @@ mod tests {
         let (db, owner) = Db::open_for_test_owned().await.unwrap();
         let vault = vault::Vault::new(db.pool().clone(), vault::crypto::RootKey::generate());
         account(&db, &owner, "first", "Team").await;
-        connect(&db, &vault, &owner, "first", "team-token")
+        connect(&db, &vault, &org(&db).await, &owner, "first", "team-token")
             .await
             .unwrap();
         let first = session(&db, &owner).await;
         account(&db, &owner, "second", "Personal").await;
-        connect(&db, &vault, &owner, "second", "personal-token")
-            .await
-            .unwrap();
+        connect(
+            &db,
+            &vault,
+            &org(&db).await,
+            &owner,
+            "second",
+            "personal-token",
+        )
+        .await
+        .unwrap();
         sqlx::query("UPDATE agent_accounts SET is_default=false WHERE id='first'")
             .execute(db.pool())
             .await
@@ -1280,6 +1333,7 @@ mod tests {
         let first_env = super::super::agents::agent_credential(
             &db,
             &vault,
+            &org(&db).await,
             Agent::ClaudeCode,
             &owner,
             &first,
@@ -1290,6 +1344,7 @@ mod tests {
         let second_env = super::super::agents::agent_credential(
             &db,
             &vault,
+            &org(&db).await,
             Agent::ClaudeCode,
             &owner,
             &second,
@@ -1309,14 +1364,16 @@ mod tests {
         let vault = vault::Vault::new(db.pool().clone(), vault::crypto::RootKey::generate());
         account(&db, &owner, "a", "Team").await;
         account(&db, &owner, "b", "Personal").await;
-        connect(&db, &vault, &owner, "a", "one-token")
+        connect(&db, &vault, &org(&db).await, &owner, "a", "one-token")
             .await
             .unwrap();
-        assert!(connect(&db, &vault, &owner, "b", "one-token")
-            .await
-            .is_err());
+        assert!(
+            connect(&db, &vault, &org(&db).await, &owner, "b", "one-token")
+                .await
+                .is_err()
+        );
         assert!(!vault
-            .holds(Key::of(vault::AGENT, "b", &owner))
+            .holds(Key::of(&org(&db).await, vault::AGENT, "b", &owner))
             .await
             .unwrap());
         assert_eq!(mine(&db, &owner, "a").await.unwrap().revision, 1);
@@ -1337,7 +1394,7 @@ mod tests {
         let vault = vault::Vault::new(db.pool().clone(), vault::crypto::RootKey::generate());
         vault
             .put(
-                Key::of(vault::AGENT, "ClaudeCode", &owner),
+                Key::of(&org(&db).await, vault::AGENT, "ClaudeCode", &owner),
                 "existing-token",
                 "test setup",
             )
@@ -1345,7 +1402,8 @@ mod tests {
             .unwrap();
         let id = session(&db, &owner).await;
         let ciphertext: Vec<u8> =
-            sqlx::query_scalar("SELECT ciphertext FROM secrets WHERE owner=$1")
+            sqlx::query_scalar("SELECT ciphertext FROM secrets WHERE org_id=$1 AND owner=$2")
+                .bind(org(&db).await.as_str())
                 .bind(&owner)
                 .fetch_one(db.pool())
                 .await
@@ -1389,18 +1447,23 @@ mod tests {
         assert_eq!(migrated.name, "Default account");
         assert_eq!(migrated.credential_key, "ClaudeCode");
         assert!(migrated.credential_set);
-        let after: Vec<u8> = sqlx::query_scalar("SELECT ciphertext FROM secrets WHERE owner=$1")
-            .bind(&owner)
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
+        let after: Vec<u8> =
+            sqlx::query_scalar("SELECT ciphertext FROM secrets WHERE org_id=$1 AND owner=$2")
+                .bind(org(&db).await.as_str())
+                .bind(&owner)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
         assert_eq!(
             ciphertext, after,
             "migration must not rewrite encrypted credentials"
         );
         assert_eq!(
             vault
-                .get(Key::of(vault::AGENT, "ClaudeCode", &owner), "after upgrade")
+                .get(
+                    Key::of(&org(&db).await, vault::AGENT, "ClaudeCode", &owner),
+                    "after upgrade"
+                )
                 .await
                 .unwrap()
                 .unwrap()

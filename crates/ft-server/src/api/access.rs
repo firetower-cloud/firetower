@@ -45,6 +45,29 @@ pub(super) fn whoever(principal: &Principal) -> ApiResult<&User> {
         .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))
 }
 
+/// Which organisation this request is acting in, or a refusal.
+///
+/// The companion to [`whoever`], and the one every vault call site on a
+/// request goes through. Read off the principal rather than resolved from the
+/// installation, for the reason `docs/org-scoping.md` gives: when the
+/// organisation starts coming from the URL and being checked against
+/// membership, every one of these call sites keeps working untouched.
+///
+/// Refuses rather than falling back. There is exactly one moment with no
+/// organisation to act in — first boot, between the migrations running and the
+/// first administrator being created — and reaching a secret then is a bug,
+/// not a case to be generous about. Quietly resolving the installation here
+/// would be the shortcut that makes the filter read back something nobody
+/// checked.
+pub(super) fn acting_in(principal: &Principal) -> ApiResult<&crate::org::Org> {
+    principal.org.as_ref().ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::InvalidRequest,
+            "this Firetower has no organisation yet",
+        )
+    })
+}
+
 /// Whoever is asking, if they administer the organisation.
 pub(super) fn org_admin(principal: &Principal) -> ApiResult<&User> {
     let user = whoever(principal)?;

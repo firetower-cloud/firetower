@@ -183,16 +183,16 @@ fn parse_subject(stored: &str) -> Result<SubjectKind> {
 /// **And each one names an organisation.** `directories_by_slug` is
 /// `(org_id, slug)`, so `d.shared` is a root two organisations can both have,
 /// and a count matching on the path alone would tell one of them how much work
-/// the other has filed there. `secrets` is the one kind left out: it has no
-/// `org_id` yet — `docs/global-uniques.md` §3 — and inventing a filter for a
-/// column that does not exist is not something a comment can fix.
+/// the other has filed there. `secrets` is counted the same way: it gained its
+/// `org_id` with the vault's own slice, and a path there is `d.<slug>` on a
+/// slug that is unique only within an organisation.
 fn directory_columns(org: usize) -> String {
     format!(
         "d.id, d.name, d.slug, \
      (SELECT count(*) FROM workspaces     x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS workspaces, \
      (SELECT count(*) FROM hosts          x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS hosts, \
      (SELECT count(*) FROM agent_accounts x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS agent_accounts, \
-     (SELECT count(*) FROM secrets        x WHERE x.path <@ ('d.' || d.slug)::ltree) AS secrets, \
+     (SELECT count(*) FROM secrets        x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS secrets, \
      (SELECT count(*) FROM skills         x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS skills, \
      (SELECT count(*) FROM projects       x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS projects"
     )
@@ -1028,13 +1028,15 @@ impl Access {
     /// [`crate::accounts`] spares the same row when it deletes, and these two
     /// have to agree: a row offered here and spared there is one an
     /// administrator must confirm destroying and then cannot.
+    ///
+    /// **The organisation, on every leg.** A path is `d.<slug>` or
+    /// `u.<slug>`, and a slug is unique *within an organisation* — see
+    /// `directories_by_slug` and `principals_by_slug`, both `(org_id, slug)`.
+    /// Two organisations can each have a directory called `backend`, so
+    /// `path <@ 'd.backend'` alone names rows in both. On the `secrets` leg
+    /// the consequence is somebody's credentials; on the others it is an
+    /// offboarding confirmation offering to destroy another tenant's work.
     pub async fn filed_under(&self, under: &str) -> Result<Vec<Filed>> {
-        // Every branch that *can* name an organisation does. A path is not a
-        // globally unique thing — two organisations can both have `d.shared`
-        // — so a bare `<@` here would list another tenant's workspaces on an
-        // offboarding confirmation, and then destroy them when it was agreed
-        // to. `secrets` is the one kind with no `org_id` yet
-        // (`docs/global-uniques.md` §3) and is left as it was.
         let scoped = self.scoped().await?;
         let rows = sqlx::query(&format!(
             "SELECT 'workspace' AS kind, w.id, w.path::text, w.name, w.repo AS detail,
@@ -1054,7 +1056,7 @@ impl Access {
                     s.path::text, s.name, s.scope,
                     u.name
                FROM secrets s LEFT JOIN principals u ON u.id = s.created_by
-              WHERE s.path <@ $1::ltree
+              WHERE s.path <@ $1::ltree AND s.org_id = $2
              UNION ALL
              SELECT 'skill', k.id, k.path::text, k.name, NULL, u.name
                FROM skills k LEFT JOIN principals u ON u.id = k.created_by
@@ -1106,6 +1108,14 @@ impl Access {
     }
 
     /// Where something is filed now.
+    ///
+    /// **Scoped for the `Secret` arm alone.** Every other kind is looked up
+    /// by a globally unique id and cannot collide; a secret is addressed by
+    /// `scope/name/owner`, and with the organisation's own (`owner = ''`)
+    /// that triple names one row per organisation. Without the filter this
+    /// returned another tenant's path, or — with two rows back from a
+    /// `fetch_optional` — an error on a screen that had asked a perfectly
+    /// ordinary question.
     pub async fn path_of(&self, kind: FiledKind, id: &str) -> Result<Option<ResourcePath>> {
         let table = Self::table(kind);
         // `Option<Option<_>>`: no row, and a row whose `path` is null, are two
@@ -1116,16 +1126,21 @@ impl Access {
         let found: Option<Option<String>> = match kind {
             FiledKind::Secret => {
                 let (scope, name, owner) = split_secret(id)?;
+                let scoped = self.scoped().await?;
                 sqlx::query_scalar(
                     "SELECT path::text FROM secrets
-                      WHERE scope = $1 AND name = $2 AND owner = $3",
+                      WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4",
                 )
+                .bind(scoped.org_id())
                 .bind(scope)
                 .bind(name)
                 .bind(owner)
-                .fetch_optional(&self.pool)
+                .fetch_optional(scoped.pool())
                 .await?
             }
+            // Every other kind is keyed by a globally unique id, so there is
+            // nothing an organisation would filter away. Those tables gain
+            // `org_id` in their own slices; this one is the vault's.
             _ => {
                 sqlx::query_scalar(&format!("SELECT path::text FROM {table} WHERE id = $1"))
                     .bind(id)
@@ -1293,7 +1308,8 @@ impl Access {
              SELECT 'secret', s.scope || '/' || s.name || '/' || s.owner, s.path::text,
                     s.scope || '/' || s.name, s.scope, NULL
                FROM secrets s
-              WHERE s.created_by = $1 AND s.path IS NOT NULL AND NOT (s.path <@ $2::ltree)
+              WHERE s.created_by = $1 AND s.org_id = $3
+                AND s.path IS NOT NULL AND NOT (s.path <@ $2::ltree)
              ORDER BY kind, name",
         )
         .bind(person)
@@ -1344,7 +1360,7 @@ impl Access {
              UNION ALL
              SELECT 'secret', s.scope || '/' || s.name || '/' || s.owner, s.scope || '/' || s.name,
                     s.extra_perms ->> $1
-               FROM secrets s WHERE s.extra_perms ? $1
+               FROM secrets s WHERE s.extra_perms ? $1 AND s.org_id = $2
              UNION ALL
              SELECT 'skill', k.id, k.name, k.extra_perms ->> $1
                FROM skills k WHERE k.extra_perms ? $1 AND k.org_id = $2",
@@ -1544,6 +1560,13 @@ impl Access {
     }
 
     /// The same, inside somebody else's transaction — see [`Vault::hand_over_in`].
+    ///
+    /// Which organisation's row is moving is not derivable from `id`: a
+    /// secret is addressed by `scope/name/owner`, and with an empty owner —
+    /// the organisation's own — that triple names one row per organisation.
+    /// It comes from [`crate::org::Home`] like every other answer to that
+    /// question in this crate, and the `Org` it resolves to is what the vault
+    /// key is built from.
     pub async fn transfer_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -1592,8 +1615,9 @@ impl Access {
                 let (scope, name, addressed) = split_secret(id)?;
                 let owner: String = sqlx::query_scalar(
                     "SELECT owner FROM secrets
-                      WHERE scope = $1 AND name = $2 AND owner = $3",
+                      WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4",
                 )
+                .bind(scoped.org_id())
                 .bind(scope)
                 .bind(name)
                 .bind(addressed)
@@ -1604,7 +1628,7 @@ impl Access {
                 if owner != holder {
                     vault
                         .hand_over(
-                            crate::vault::Key::of(scope, name, &owner),
+                            crate::vault::Key::of(scoped.org(), scope, name, &owner),
                             &holder,
                             &format!("filed at {to} by {by}"),
                         )
@@ -1617,9 +1641,10 @@ impl Access {
                 // which is two people's GitHub token on one person's move.
                 sqlx::query(
                     "UPDATE secrets SET path = $1::ltree
-                      WHERE scope = $2 AND name = $3 AND owner = $4",
+                      WHERE org_id = $2 AND scope = $3 AND name = $4 AND owner = $5",
                 )
                 .bind(to.to_ltree())
+                .bind(scoped.org_id())
                 .bind(scope)
                 .bind(name)
                 .bind(&holder)
@@ -1645,12 +1670,15 @@ impl Access {
                 .await?
                 .context("no agent account here")?;
 
-                let owner: Option<String> =
-                    sqlx::query_scalar("SELECT owner FROM secrets WHERE scope = $1 AND name = $2")
-                        .bind(crate::vault::AGENT)
-                        .bind(&credential)
-                        .fetch_optional(&mut **tx)
-                        .await?;
+                let owner: Option<String> = sqlx::query_scalar(
+                    "SELECT owner FROM secrets
+                      WHERE org_id = $1 AND scope = $2 AND name = $3",
+                )
+                .bind(scoped.org_id())
+                .bind(crate::vault::AGENT)
+                .bind(&credential)
+                .fetch_optional(&mut **tx)
+                .await?;
 
                 // The credential follows the subscription. It is attached, not
                 // filed: it has no path, and this is the only thing that ever
@@ -1659,7 +1687,12 @@ impl Access {
                 if let Some(owner) = owner.filter(|o| o != &holder) {
                     vault
                         .hand_over(
-                            crate::vault::Key::of(crate::vault::AGENT, &credential, &owner),
+                            crate::vault::Key::of(
+                                scoped.org(),
+                                crate::vault::AGENT,
+                                &credential,
+                                &owner,
+                            ),
                             &holder,
                             &format!("its subscription was filed at {to} by {by}"),
                         )
@@ -1877,14 +1910,16 @@ impl Access {
         let row: Option<serde_json::Value> = match kind {
             FiledKind::Secret => {
                 let (scope, name, owner) = split_secret(id)?;
+                let scoped = self.scoped().await?;
                 sqlx::query_scalar(
                     "SELECT extra_perms FROM secrets
-                      WHERE scope = $1 AND name = $2 AND owner = $3",
+                      WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4",
                 )
+                .bind(scoped.org_id())
                 .bind(scope)
                 .bind(name)
                 .bind(owner)
-                .fetch_optional(&self.pool)
+                .fetch_optional(scoped.pool())
                 .await?
             }
             _ => {
@@ -1964,6 +1999,8 @@ impl Access {
         self.write_exception(kind, id, &key, None).await
     }
 
+    /// Only the `Secret` arm names an organisation — every other kind is
+    /// keyed by a globally unique id, so there is nothing to filter away.
     async fn write_exception(
         &self,
         kind: FiledKind,
@@ -1984,16 +2021,18 @@ impl Access {
         let done = match kind {
             FiledKind::Secret => {
                 let (scope, name, owner) = split_secret(id)?;
+                let scoped = self.scoped().await?;
                 sqlx::query(&format!(
                     "UPDATE secrets SET {set}
-                      WHERE scope = $3 AND name = $4 AND owner = $5"
+                      WHERE org_id = $3 AND scope = $4 AND name = $5 AND owner = $6"
                 ))
                 .bind(key)
                 .bind(level)
+                .bind(scoped.org_id())
                 .bind(scope)
                 .bind(name)
                 .bind(owner)
-                .execute(&self.pool)
+                .execute(scoped.pool())
                 .await?
             }
             _ => {
@@ -2338,6 +2377,16 @@ mod tests {
     /// A vault, for the tests that move something sealed.
     fn vault(db: &Db) -> Vault {
         Vault::new(db.pool().clone(), RootKey::generate())
+    }
+
+    /// The organisation these tests act in, as an entitlement.
+    ///
+    /// `set_up` hands back an `OrgId` because that is what the rows carry.
+    /// The scoped calls take an `Org`, which is the proven form — see
+    /// `crate::org` for why the two are not the same type. `Org::resolved` is
+    /// crate-visible so tests can stand in for the resolution paths.
+    fn acting_in(org: &OrgId) -> crate::org::Org {
+        crate::org::Org::resolved(org.as_str())
     }
 
     async fn person(accounts: &Accounts, org: &OrgId, name: &str) -> UserId {
@@ -2728,7 +2777,7 @@ mod tests {
         .unwrap();
         vault
             .put(
-                crate::vault::Key::of(crate::vault::AGENT, &key, admin.as_str()),
+                crate::vault::Key::of(&acting_in(&org), crate::vault::AGENT, &key, admin.as_str()),
                 "a-token",
                 "connecting",
             )
@@ -2754,7 +2803,8 @@ mod tests {
         // Sealed under the directory now, and it still opens — a transfer is
         // open-then-seal, not an `UPDATE`, because the owner is in the
         // associated data of both crypto layers.
-        let held = crate::vault::Key::of(crate::vault::AGENT, &key, backend.id.as_str());
+        let in_org = acting_in(&org);
+        let held = crate::vault::Key::of(&in_org, crate::vault::AGENT, &key, backend.id.as_str());
         assert_eq!(
             vault
                 .get(held, "checking it followed")
@@ -2767,6 +2817,7 @@ mod tests {
         assert!(
             !vault
                 .holds(crate::vault::Key::of(
+                    &acting_in(&org),
                     crate::vault::AGENT,
                     &key,
                     admin.as_str()
@@ -2997,7 +3048,7 @@ mod tests {
 
         vault
             .put(
-                Key::of("global", "STRIPE_KEY", bob.as_str()),
+                Key::of(&acting_in(&org), "global", "STRIPE_KEY", bob.as_str()),
                 "sk_live_not_a_real_one",
                 "a test",
             )
@@ -3006,7 +3057,7 @@ mod tests {
 
         assert!(
             vault
-                .names_for(lisa.as_str(), Level::Viewer)
+                .names_for(&acting_in(&org), lisa.as_str(), Level::Viewer)
                 .await
                 .unwrap()
                 .is_empty(),
@@ -3025,7 +3076,7 @@ mod tests {
 
         assert_eq!(
             vault
-                .names_for(lisa.as_str(), Level::Viewer)
+                .names_for(&acting_in(&org), lisa.as_str(), Level::Viewer)
                 .await
                 .unwrap()
                 .len(),
@@ -3034,7 +3085,7 @@ mod tests {
         );
         assert!(
             vault
-                .names_for(lisa.as_str(), Level::Writer)
+                .names_for(&acting_in(&org), lisa.as_str(), Level::Writer)
                 .await
                 .unwrap()
                 .is_empty(),
@@ -3050,7 +3101,7 @@ mod tests {
             .await
             .unwrap();
         assert!(vault
-            .names_for(lisa.as_str(), Level::Viewer)
+            .names_for(&acting_in(&org), lisa.as_str(), Level::Viewer)
             .await
             .unwrap()
             .is_empty());
@@ -3075,7 +3126,7 @@ mod tests {
         for who in [&bob, &ana] {
             vault
                 .put(
-                    Key::of("global", "GITHUB_TOKEN", who.as_str()),
+                    Key::of(&acting_in(&org), "global", "GITHUB_TOKEN", who.as_str()),
                     "t",
                     "a test",
                 )
@@ -3093,7 +3144,10 @@ mod tests {
             .await
             .unwrap();
 
-        let seen = vault.names_for(lisa.as_str(), Level::Viewer).await.unwrap();
+        let seen = vault
+            .names_for(&acting_in(&org), lisa.as_str(), Level::Viewer)
+            .await
+            .unwrap();
         assert_eq!(seen.len(), 1, "bob's, and not ana's");
         assert_eq!(seen[0].owner, bob.as_str());
 
@@ -3117,10 +3171,14 @@ mod tests {
     /// the row that produced it.
     #[tokio::test]
     async fn something_filed_nowhere_says_so_rather_than_failing() {
-        let (db, access, _accounts, _org, _admin) = set_up().await;
+        let (db, access, _accounts, org, _admin) = set_up().await;
         let vault = vault(&db);
         vault
-            .put(Key::shared("firetower", "ssh-identity"), "k", "a test")
+            .put(
+                Key::shared(&acting_in(&org), "firetower", "ssh-identity"),
+                "k",
+                "a test",
+            )
             .await
             .unwrap();
 
@@ -3150,7 +3208,11 @@ mod tests {
 
         for who in [&bob, &ana] {
             vault
-                .put(Key::of("git", "github", who.as_str()), "t", "a test")
+                .put(
+                    Key::of(&acting_in(&org), "git", "github", who.as_str()),
+                    "t",
+                    "a test",
+                )
                 .await
                 .unwrap();
         }
@@ -3225,7 +3287,7 @@ mod tests {
         let key = id.to_string();
         vault
             .put(
-                Key::of(crate::vault::AGENT, &key, admin.as_str()),
+                Key::of(&acting_in(&org), crate::vault::AGENT, &key, admin.as_str()),
                 "t",
                 "a test",
             )
@@ -3234,8 +3296,9 @@ mod tests {
 
         let owner_now = || async {
             sqlx::query_scalar::<_, String>(
-                "SELECT owner FROM secrets WHERE scope = $1 AND name = $2",
+                "SELECT owner FROM secrets WHERE org_id = $1 AND scope = $2 AND name = $3",
             )
+            .bind(org.as_str())
             .bind(crate::vault::AGENT)
             .bind(&key)
             .fetch_one(db.pool())
@@ -3282,18 +3345,25 @@ mod tests {
 
         vault
             .put(
-                Key::of(crate::vault::TRACKER, "linear", ana.as_str()),
+                Key::of(
+                    &acting_in(&org),
+                    crate::vault::TRACKER,
+                    "linear",
+                    ana.as_str(),
+                ),
                 "lin_key",
                 "a test",
             )
             .await
             .unwrap();
 
+        let in_org = acting_in(&org);
         let resolve = |who: String| {
             let vault = &vault;
+            let in_org = &in_org;
             async move {
                 vault
-                    .owner_for(crate::vault::TRACKER, "linear", &who, Level::Viewer)
+                    .owner_for(in_org, crate::vault::TRACKER, "linear", &who, Level::Viewer)
                     .await
                     .unwrap()
             }
@@ -3400,7 +3470,11 @@ mod tests {
 
         // Hers, so it is what a deletion would take.
         vault
-            .put(Key::of("git", "github", ana.as_str()), "t", "a test")
+            .put(
+                Key::of(&acting_in(&org), "git", "github", ana.as_str()),
+                "t",
+                "a test",
+            )
             .await
             .unwrap();
 

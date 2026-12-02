@@ -110,14 +110,19 @@ lists each with its reason rather than widening it to refuse nothing.
 
 ## 3. Global, and the table has no organisation at all
 
-These cannot be widened without first adding `org_id`, which is a data
+These could not be widened without first adding `org_id`, which is a data
 migration and a backfill, not an index swap. They belong to the wider
-org-scoping programme, not to a free index widening.
+org-scoping programme, not to a free index widening — and as that programme
+lands, rows here are answered rather than deleted, so what was decided stays
+readable.
 
 Two rows have left this table. `workspaces_path_unique` and
 `agent_accounts_path_unique` got their column in
 `migrations/server/20261203120000_agents_and_workspaces_org.sql` (ticket C3)
-and are both `(org_id, path)` now — see §2a.
+and are both `(org_id, path)` now — see §2a. A third answer arrived with
+`migrations/server/20261202140000_vault_per_org.sql` (ticket B3): `secrets`
+and `secret_access` both carry `org_id`, so the two rows below are no longer
+waiting on a column.
 
 **And one judgement in the row that left was wrong, which is worth keeping.**
 This list said `workspaces` would have to be backfilled from
@@ -132,8 +137,8 @@ than the one that names a person.
 
 | Table | Claim | Columns | Judgement |
 | --- | --- | --- | --- |
-| `secrets` | `secrets_path_unique` | `(path)` where `path is not null` | **Needs a column first.** Placed when filed, attached when not — the partial index is that distinction. See the row below for the harder half. |
-| `secrets` | primary key | `(scope, name, owner)` | **Needs a column first, and a decision.** `owner` is a user id for a personal secret, so those are scoped by a principal. `owner = ''` is an installation-level secret and has no organisation anywhere in the key. Deciding whether a shared secret belongs to the installation or to one organisation is a product question, not an index one, and it has to be answered before this is widened. |
+| `secrets` | `secrets_path_unique` | `(path)` where `path is not null` | **Still to widen, and the column is there now.** Ticket B3 added `org_id` and moved the primary key; it left this partial index alone, so two organisations still cannot file a secret at the same path. Not a disclosure — the queries that read a filed secret all carry the organisation — but an ordinary act in one organisation that a row in another refuses, which is the §2 failure. `(org_id, path)` where `path is not null`, as a one-line index swap. |
+| `secrets` | primary key | `(scope, name, owner)` | **Answered by ticket B3.** `migrations/server/20261202140000_vault_per_org.sql` widened it to `(org_id, scope, name, owner)`, and the product question the old entry was waiting on is answered the same way: `owner = ''` is *an organisation's* shared secret, not the installation's. The organisation is on `vault::Key` so the compiler finds every site reaching for one, and `sealed_with` records per row which shape sealed it — the column is load-bearing, because the migration fills `org_id` in on every existing row and inferring the shape from it would reopen each one with an organisation it was never sealed with. |
 | `sessions` | `number` | ~~`(number)`~~ → `(org_id, number)` | **Decided, and it went the other way** — `20261204120000_sessions_org.sql` (ticket C1). The sequence is gone and each organisation has a counter row seeded at its own maximum, so existing numbers are unchanged and each organisation is gapless from its own point of view. The judgement here was "probably leave, nothing breaks"; what moved it was that the number is in the rail, in the name a bare agent falls back to (`Agent 4817`), and in what people call a session to each other — so a counter that visibly skips is both a disclosure of the volume next door and a thing a customer reports as a bug. The replacement is a row, not a sequence, so it is `UPDATE … SET n = n + 1 … RETURNING n` in one statement: see `Db::claim_session_number` for why that shape and not the two-statement one. |
 | `settings` | `key text primary key` | `(key)` | **Answered, and it stays.** `20261201130000_settings_per_org.sql` (ticket B4) split the question instead of widening the index: `org_settings` is `(org_id, key)` and holds what belongs to an organisation, and `settings` keeps its narrow key because what is left in it — the telemetry salt, the courier, whether telemetry is on at all — belongs to the deployment. Three of the four keys in use were the installation's, so widening would have made N copies of values that must agree. |
 
