@@ -263,11 +263,7 @@ impl Db {
         // — see `pool::tests`.
         let pool = Pool::over(
             pool,
-            pool::Settings::of(
-                connections,
-                connections,
-                std::time::Duration::from_secs(10),
-            ),
+            pool::Settings::of(connections, connections, std::time::Duration::from_secs(10)),
         );
 
         Self::migrated(pool).await
@@ -9862,11 +9858,12 @@ mod numbers_across_the_migration {
 
         and_then_this_ticket(&pool).await;
 
-        let quiet: i64 =
-            sqlx::query_scalar("SELECT last_number FROM session_numbers WHERE org_id = 'org_quiet'")
-                .fetch_one(&pool)
-                .await
-                .expect("an organisation with no sessions still gets a row");
+        let quiet: i64 = sqlx::query_scalar(
+            "SELECT last_number FROM session_numbers WHERE org_id = 'org_quiet'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("an organisation with no sessions still gets a row");
         assert_eq!(quiet, 0, "none issued, so the first one issued will be #1");
     }
 
@@ -10453,10 +10450,7 @@ mod two_organisations {
             .await
             .unwrap();
         let next_door_still = theirs.session(&next).await.unwrap().unwrap();
-        assert!(
-            next_door_still.proposed_title.is_none(),
-            "nor a proposal"
-        );
+        assert!(next_door_still.proposed_title.is_none(), "nor a proposal");
 
         // And the same write against our own session does land, so the
         // assertions above are about the organisation and not about the
@@ -10511,10 +10505,7 @@ mod two_organisations {
 
         // Deliveries, which are how a child hands a result back to its lead.
         db.queue_delivery(&ours, None, "ours").await.unwrap();
-        theirs
-            .queue_delivery(&next, None, "theirs")
-            .await
-            .unwrap();
+        theirs.queue_delivery(&next, None, "theirs").await.unwrap();
         db.queue_delivery(&next, None, "aimed next door")
             .await
             .unwrap();
@@ -10588,7 +10579,10 @@ mod two_organisations {
         // is the consequence the hole actually had.
         let started = a_workspace(&theirs, &them, "build-server").await;
         let place = theirs
-            .workspace_for(&them, &WorkspaceId::from_stored(started.as_str().to_string()))
+            .workspace_for(
+                &them,
+                &WorkspaceId::from_stored(started.as_str().to_string()),
+            )
             .await
             .unwrap()
             .unwrap();

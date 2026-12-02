@@ -332,15 +332,13 @@ pub(super) async fn pin(
 ) -> Result<(), ApiError> {
     validate(state, owner, id, kind).await?;
     let scoped = state.db.scoped().await?;
-    sqlx::query(
-        "UPDATE sessions SET agent_account_id=$1 WHERE id=$2 AND user_id=$3 AND org_id=$4",
-    )
-    .bind(id)
-    .bind(session.as_str())
-    .bind(owner)
-    .bind(scoped.org_id())
-    .execute(scoped.pool())
-    .await?;
+    sqlx::query("UPDATE sessions SET agent_account_id=$1 WHERE id=$2 AND user_id=$3 AND org_id=$4")
+        .bind(id)
+        .bind(session.as_str())
+        .bind(owner)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await?;
     Ok(())
 }
 
