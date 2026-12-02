@@ -22,18 +22,32 @@
 //! says B's version is fine to deliver. None of these is a missing
 //! `WHERE org_id`: the filter was never in `filed_where` to remove.
 //!
-//! **Why it is not fixed here.** The repair looks like one line — wrap the
-//! predicate in `{alias}.org_id = (SELECT me.org_id FROM principals me WHERE
-//! me.id = $person)` — and every table it reaches does carry `org_id`. But
-//! three of them (`workspaces`, `secrets`, `agent_accounts`) gained the
-//! column by `ALTER TABLE … ADD COLUMN org_id text`, nullable, with a
-//! backfill still running behind C2. On a live upgrade an equality against a
-//! NULL is false, so every row the backfill had not reached yet would vanish
-//! from its owner's screen: machines, secrets and subscriptions gone until a
-//! background job caught up. That is a product-visible, destructive change
-//! and it needs the backfill finished and the column `NOT NULL` first. It is
-//! C's remainder or D's, and it is a ticket of its own — around sixty call
-//! sites across eight tables and every screen in the product.
+//! **Why it is not fixed here, and the reason was checked rather than
+//! assumed.** Every table `filed_where` reaches — `hosts`, `workspaces`,
+//! `skills`, `secrets`, `agent_accounts`, `projects`, `roles`,
+//! `agent_teams`, `artifacts`, `principals` — carries `org_id NOT NULL`
+//! today, so there is no nullable-column or backfill obstacle. (The live
+//! backfill in `crate::backfill` covers `events` and `agent_lines`, which
+//! `filed_where` does not touch.) The reasons are these:
+//!
+//! - **It is not provably one line.** Wrapping the predicate in
+//!   `{alias}.org_id = (SELECT me.org_id FROM principals me WHERE
+//!   me.id = $person)` is plausible and probably right, but `filed_where`
+//!   has four clauses and two of them compare a **jsonb key built from a
+//!   slug** — `extra_perms ? ('u/' || me.slug)` and `?| ('t/' || p.slug)` —
+//!   which collide across organisations exactly as the paths do. Whether one
+//!   wrapping equality settles all four, or each needs its own, is a
+//!   question for whoever owns the change.
+//! - **It is the central definition of access**, pasted into around sixty
+//!   query sites across those tables and effectively every screen in the
+//!   product, and adding a correlated subquery to each of them changes plans
+//!   that nobody has measured.
+//! - **Slice D is row-level security and has not started.** RLS is a
+//!   mechanism for exactly this, below the query layer. Hand-patching the
+//!   predicate now may be work D throws away, and that is D's call.
+//!
+//! So it is a ticket of its own, and this suite's job is to make the gap
+//! executable rather than to change the product's access control without one.
 //!
 //! **And one write.** `db::record_agent_line` is a second, unrelated defect
 //! found the same way — see
