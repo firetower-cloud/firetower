@@ -59,6 +59,16 @@ pub struct Identity<'a> {
     /// place and still open: the ciphertext is bound to the owner, not only to
     /// the column that claims one.
     pub owner: &'a str,
+    /// Which organisation's, sealed in for the same reason the owner is —
+    /// and `None` for every secret written before there was an answer.
+    ///
+    /// **This is not "do we know the organisation", it is "what was this row
+    /// sealed with".** Every existing row has an `org_id` filled in by the
+    /// migration, and every one of them must still be opened *without* it.
+    /// The database column `sealed_with` is the authority; see
+    /// `20261202140000_vault_per_org.sql` for why keying off `org_id` instead
+    /// would make the whole vault unreadable.
+    pub org: Option<&'a str>,
     pub version: i32,
 }
 
@@ -66,9 +76,18 @@ impl Identity<'_> {
     /// Length-prefixed, so `("gi", "thub")` and `("git", "hub")` are different
     /// bytes. Concatenating without lengths is the classic way to make two
     /// distinct identities collide.
+    ///
+    /// **With `org: None` this produces exactly the bytes it always has.**
+    /// That is load-bearing rather than incidental: those bytes are what
+    /// every secret stored before this change was sealed under, and a stray
+    /// extra byte here is every credential in the installation becoming
+    /// undecryptable at once. The organisation is appended only when there is
+    /// one, which also keeps the two shapes distinct — the length prefix
+    /// means a shape-2 identity can never collide with a shape-1 identity
+    /// that happens to have a longer owner.
     fn associated_data(&self, layer: Layer) -> Vec<u8> {
         let mut out = Vec::with_capacity(
-            DOMAIN.len() + self.scope.len() + self.name.len() + self.owner.len() + 20,
+            DOMAIN.len() + self.scope.len() + self.name.len() + self.owner.len() + 24,
         );
         out.extend_from_slice(DOMAIN);
         out.push(layer as u8);
@@ -76,8 +95,42 @@ impl Identity<'_> {
             out.extend_from_slice(&(part.len() as u32).to_be_bytes());
             out.extend_from_slice(part.as_bytes());
         }
+        if let Some(org) = self.org {
+            out.extend_from_slice(&(org.len() as u32).to_be_bytes());
+            out.extend_from_slice(org.as_bytes());
+        }
         out.extend_from_slice(&self.version.to_be_bytes());
         out
+    }
+}
+
+/// Which shape of associated data sealed a row.
+///
+/// Stored per row rather than inferred, and deliberately a type rather than a
+/// bare integer so that the two cannot be mixed up at a call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealedWith {
+    /// Before the organisation existed in the identity. Read-only from here:
+    /// nothing new is ever written in this shape.
+    WithoutOrg = 1,
+    /// Everything written from this release on.
+    WithOrg = 2,
+}
+
+impl SealedWith {
+    /// From the column. Anything unrecognised is treated as the old shape,
+    /// because that is the one that cannot be wrong about rows that already
+    /// exist — a row from the future is a problem, but guessing *new* on it
+    /// turns a confusing error into an unopenable secret.
+    pub fn from_column(v: i16) -> Self {
+        match v {
+            2 => Self::WithOrg,
+            _ => Self::WithoutOrg,
+        }
+    }
+
+    pub fn as_column(self) -> i16 {
+        self as i16
     }
 }
 
@@ -251,6 +304,7 @@ mod tests {
             owner: "",
             scope: "agent",
             name: "ClaudeCode",
+            org: None,
             version: 1,
         }
     }
@@ -427,5 +481,127 @@ mod tests {
     #[test]
     fn a_key_never_prints_itself() {
         assert_eq!(format!("{:?}", RootKey::generate()), "RootKey(…)");
+    }
+
+    // ── the organisation in the identity ───────────────────────────────
+
+    /// **The bytes an existing secret was sealed under, pinned.**
+    ///
+    /// This is the regression that would destroy the vault: any change that
+    /// alters what `org: None` produces makes every credential already stored
+    /// undecryptable, and it would do so silently — new secrets would write
+    /// and read back perfectly, so a test suite written against fresh data
+    /// stays green while the installation's real secrets are gone.
+    ///
+    /// The expected bytes are built here by the *old* algorithm, written out
+    /// longhand. If somebody changes `associated_data`, this fails and says
+    /// what it costs.
+    #[test]
+    fn the_old_shape_is_byte_for_byte_what_it_always_was() {
+        let id = Identity {
+            scope: "github",
+            name: "token",
+            owner: "u_kevin",
+            org: None,
+            version: 7,
+        };
+
+        let mut expected = Vec::new();
+        expected.extend_from_slice(DOMAIN);
+        expected.push(Layer::Value as u8);
+        for part in ["github", "token", "u_kevin"] {
+            expected.extend_from_slice(&(part.len() as u32).to_be_bytes());
+            expected.extend_from_slice(part.as_bytes());
+        }
+        expected.extend_from_slice(&7i32.to_be_bytes());
+
+        assert_eq!(
+            id.associated_data(Layer::Value),
+            expected,
+            "a secret sealed before the organisation existed must still open"
+        );
+    }
+
+    /// Adding the organisation changes the identity, which is the point.
+    #[test]
+    fn the_two_shapes_are_different_bytes() {
+        let without = Identity {
+            scope: "github",
+            name: "token",
+            owner: "u_kevin",
+            org: None,
+            version: 1,
+        };
+        let with = Identity {
+            org: Some("org_acme"),
+            ..without
+        };
+        assert_ne!(
+            without.associated_data(Layer::Value),
+            with.associated_data(Layer::Value)
+        );
+    }
+
+    /// Two organisations' same-named secrets are different identities.
+    #[test]
+    fn one_organisations_secret_does_not_open_as_anothers() {
+        let root = RootKey::generate();
+        let mine = Identity {
+            scope: "github",
+            name: "token",
+            owner: "",
+            org: Some("org_acme"),
+            version: 1,
+        };
+        let theirs = Identity {
+            org: Some("org_globex"),
+            ..mine
+        };
+
+        let sealed = root.seal(mine, b"ghp_mine").unwrap();
+        assert_eq!(&*root.open(mine, &sealed).unwrap(), b"ghp_mine");
+        assert!(
+            root.open(theirs, &sealed).is_err(),
+            "the other organisation must not be able to open it even holding the row"
+        );
+    }
+
+    /// And the migration's own trap, asserted: a row sealed without the
+    /// organisation does not open once one is supplied.
+    ///
+    /// This is what would happen to every existing secret if `sealed_with`
+    /// were inferred from `org_id` rather than stored.
+    #[test]
+    fn an_old_row_does_not_open_under_the_new_shape() {
+        let root = RootKey::generate();
+        let old = Identity {
+            scope: "github",
+            name: "token",
+            owner: "",
+            org: None,
+            version: 1,
+        };
+        let sealed = root.seal(old, b"ghp_old").unwrap();
+
+        let upgraded = Identity {
+            org: Some("org_acme"),
+            ..old
+        };
+        assert!(
+            root.open(upgraded, &sealed).is_err(),
+            "which is why which shape sealed a row is recorded, not guessed"
+        );
+        assert_eq!(&*root.open(old, &sealed).unwrap(), b"ghp_old");
+    }
+
+    #[test]
+    fn the_sealed_with_column_round_trips_and_defaults_to_the_old_shape() {
+        assert_eq!(SealedWith::from_column(1), SealedWith::WithoutOrg);
+        assert_eq!(SealedWith::from_column(2), SealedWith::WithOrg);
+        assert_eq!(SealedWith::WithOrg.as_column(), 2);
+        // A value from a future release must not be read as "new": guessing
+        // new on an old row is an unopenable secret, guessing old is an
+        // error somebody can see.
+        assert_eq!(SealedWith::from_column(99), SealedWith::WithoutOrg);
     }
 }
