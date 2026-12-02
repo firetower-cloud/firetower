@@ -169,6 +169,7 @@ mod tests {
             owner: "",
             scope: "test",
             name: "one",
+            org: None,
             version: 1,
         }
     }

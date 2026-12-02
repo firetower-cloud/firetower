@@ -29,7 +29,8 @@ mod log;
 pub mod root;
 
 use anyhow::{Context, Result};
-use crypto::{Identity, RootKey, Sealed};
+use crate::org::Org;
+use crypto::{Identity, RootKey, Sealed, SealedWith};
 use sqlx::{Postgres, Row, Transaction};
 use zeroize::Zeroizing;
 
@@ -67,6 +68,14 @@ pub const CONNECTOR_CLIENT: &str = "connector-client";
 /// could ever agree on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key<'a> {
+    /// Which organisation's vault this is.
+    ///
+    /// On the key rather than passed beside it, so the compiler finds every
+    /// place a secret is reached for. A `Key` that could be built without one
+    /// would let a call site forget, and a forgotten filter here is one
+    /// tenant reading another's git tokens — the worst thing this programme
+    /// could ship.
+    pub org: &'a str,
     pub scope: &'a str,
     pub name: &'a str,
     pub owner: &'a str,
@@ -74,13 +83,23 @@ pub struct Key<'a> {
 
 impl<'a> Key<'a> {
     /// A secret belonging to one person.
-    pub fn of(scope: &'a str, name: &'a str, owner: &'a str) -> Self {
-        Self { scope, name, owner }
+    pub fn of(org: &'a Org, scope: &'a str, name: &'a str, owner: &'a str) -> Self {
+        Self {
+            org: org.as_str(),
+            scope,
+            name,
+            owner,
+        }
     }
 
-    /// A secret belonging to the install rather than to anybody in it.
-    pub fn shared(scope: &'a str, name: &'a str) -> Self {
+    /// A secret belonging to the organisation rather than to anybody in it.
+    ///
+    /// Was "belonging to the install" — the distinction this ticket draws is
+    /// that an installation can now hold more than one organisation, and a
+    /// shared secret is shared within *one of them*.
+    pub fn shared(org: &'a Org, scope: &'a str, name: &'a str) -> Self {
         Self {
+            org: org.as_str(),
             scope,
             name,
             owner: "",
@@ -230,8 +249,10 @@ impl Vault {
         reason: &str,
     ) -> Result<()> {
         let version: i32 = sqlx::query(
-            "SELECT version FROM secrets WHERE scope = $1 AND name = $2 AND owner = $3",
+            "SELECT version FROM secrets
+              WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4",
         )
+        .bind(key.org)
         .bind(key.scope)
         .bind(key.name)
         .bind(key.owner)
@@ -240,11 +261,16 @@ impl Vault {
         .map(|r| r.get::<i32, _>("version") + 1)
         .unwrap_or(1);
 
+        // Always the new shape. A write is the moment a row stops being one
+        // of the old ones — there is no path that writes shape 1 again, which
+        // is what makes the old shape drain away on its own rather than
+        // needing a migration of its own.
         let sealed = self.root.seal(
             Identity {
                 scope: key.scope,
                 name: key.name,
                 owner: key.owner,
+                org: Some(key.org),
                 version,
             },
             value.as_bytes(),
@@ -252,14 +278,15 @@ impl Vault {
 
         sqlx::query(&format!(
             "INSERT INTO secrets (scope, name, owner, version, wrapped_key, ciphertext,
-                                  updated_at, path, created_by)
+                                  updated_at, path, created_by, org_id, sealed_with)
              VALUES ($1, $2, $3, $4, $5, $6, now(), {WHERE_A_NEW_SECRET_LANDS},
-                     (SELECT id FROM users WHERE id = $3))
-             ON CONFLICT (scope, name, owner)
+                     (SELECT id FROM users WHERE id = $3), $7, $8)
+             ON CONFLICT (org_id, scope, name, owner)
              DO UPDATE SET version     = excluded.version,
                            wrapped_key = excluded.wrapped_key,
                            ciphertext  = excluded.ciphertext,
-                           updated_at  = excluded.updated_at"
+                           updated_at  = excluded.updated_at,
+                           sealed_with = excluded.sealed_with"
         ))
         .bind(key.scope)
         .bind(key.name)
@@ -267,6 +294,8 @@ impl Vault {
         .bind(version)
         .bind(&sealed.wrapped_key)
         .bind(&sealed.ciphertext)
+        .bind(key.org)
+        .bind(SealedWith::WithOrg.as_column())
         .execute(&mut **tx)
         .await?;
 
@@ -311,9 +340,10 @@ impl Vault {
         reason: &str,
     ) -> Result<()> {
         let row = sqlx::query(
-            "SELECT version, wrapped_key, ciphertext FROM secrets
-              WHERE scope = $1 AND name = $2 AND owner = $3 FOR UPDATE",
+            "SELECT version, wrapped_key, ciphertext, sealed_with FROM secrets
+              WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4 FOR UPDATE",
         )
+        .bind(key.org)
         .bind(key.scope)
         .bind(key.name)
         .bind(key.owner)
@@ -322,11 +352,18 @@ impl Vault {
         .with_context(|| format!("no {key} to hand over"))?;
 
         let version: i32 = row.get("version");
+        // Opened under whatever sealed it, and re-sealed under the new shape:
+        // handing a secret over is a write, so the row stops being an old one
+        // here the same way it would on any other write.
         let plain = self.root.open(
             Identity {
                 scope: key.scope,
                 name: key.name,
                 owner: key.owner,
+                org: match SealedWith::from_column(row.get("sealed_with")) {
+                    SealedWith::WithOrg => Some(key.org),
+                    SealedWith::WithoutOrg => None,
+                },
                 version,
             },
             &Sealed {
@@ -340,6 +377,7 @@ impl Vault {
                 scope: key.scope,
                 name: key.name,
                 owner: to,
+                org: Some(key.org),
                 version: version + 1,
             },
             &plain,
@@ -349,13 +387,15 @@ impl Vault {
         // editing a column beside it.
         sqlx::query(
             "UPDATE secrets SET owner = $1, version = $2, wrapped_key = $3, ciphertext = $4,
-                                updated_at = now()
-              WHERE scope = $5 AND name = $6 AND owner = $7",
+                                updated_at = now(), sealed_with = $5
+              WHERE org_id = $6 AND scope = $7 AND name = $8 AND owner = $9",
         )
         .bind(to)
         .bind(version + 1)
         .bind(&sealed.wrapped_key)
         .bind(&sealed.ciphertext)
+        .bind(SealedWith::WithOrg.as_column())
+        .bind(key.org)
         .bind(key.scope)
         .bind(key.name)
         .bind(key.owner)
@@ -395,9 +435,11 @@ impl Vault {
         reason: &str,
     ) -> Result<Option<Zeroizing<String>>> {
         let Some(row) = sqlx::query(
-            "SELECT version, wrapped_key, ciphertext
-             FROM secrets WHERE scope = $1 AND name = $2 AND owner = $3",
+            "SELECT version, wrapped_key, ciphertext, sealed_with
+             FROM secrets
+              WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4",
         )
+        .bind(key.org)
         .bind(key.scope)
         .bind(key.name)
         .bind(key.owner)
@@ -411,10 +453,18 @@ impl Vault {
             wrapped_key: row.get("wrapped_key"),
             ciphertext: row.get("ciphertext"),
         };
+        // **Which shape sealed this row decides how it is opened**, and the
+        // row says so. It is emphatically not "we have an organisation, so
+        // use it" — every row has one after the migration, and the ones that
+        // predate this release were sealed without it.
         let id = Identity {
             scope: key.scope,
             name: key.name,
             owner: key.owner,
+            org: match SealedWith::from_column(row.get("sealed_with")) {
+                SealedWith::WithOrg => Some(key.org),
+                SealedWith::WithoutOrg => None,
+            },
             version: row.get("version"),
         };
 
@@ -446,7 +496,11 @@ impl Vault {
     /// should ask — rendering a page is not a reason to touch a credential.
     pub async fn holds(&self, key: Key<'_>) -> Result<bool> {
         let row =
-            sqlx::query("SELECT 1 FROM secrets WHERE scope = $1 AND name = $2 AND owner = $3")
+            sqlx::query(
+                "SELECT 1 FROM secrets
+                  WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4",
+            )
+                .bind(key.org)
                 .bind(key.scope)
                 .bind(key.name)
                 .bind(key.owner)
@@ -464,7 +518,11 @@ impl Vault {
         let mut tx = self.pool.begin().await?;
 
         let removed =
-            sqlx::query("DELETE FROM secrets WHERE scope = $1 AND name = $2 AND owner = $3")
+            sqlx::query(
+                "DELETE FROM secrets
+                  WHERE org_id = $1 AND scope = $2 AND name = $3 AND owner = $4",
+            )
+                .bind(key.org)
                 .bind(key.scope)
                 .bind(key.name)
                 .bind(key.owner)
@@ -485,16 +543,18 @@ impl Vault {
     /// everybody at once: the git host it belonged to has been removed, so
     /// every token anybody held for it is now a string that opens nothing. The
     /// log keeps one entry per row, because each was somebody's.
-    pub async fn forget_all(&self, scope: &str, name: &str, reason: &str) -> Result<()> {
-        let owners: Vec<String> =
-            sqlx::query_scalar("SELECT owner FROM secrets WHERE scope = $1 AND name = $2")
+    pub async fn forget_all(&self, org: &Org, scope: &str, name: &str, reason: &str) -> Result<()> {
+        let owners: Vec<String> = sqlx::query_scalar(
+            "SELECT owner FROM secrets WHERE org_id = $1 AND scope = $2 AND name = $3",
+        )
+                .bind(org.as_str())
                 .bind(scope)
                 .bind(name)
                 .fetch_all(&self.pool)
                 .await?;
 
         for owner in owners {
-            self.forget(Key::of(scope, name, &owner), reason).await?;
+            self.forget(Key::of(org, scope, name, &owner), reason).await?;
         }
         Ok(())
     }
@@ -513,17 +573,19 @@ impl Vault {
     /// read, and [`crate::api::secrets`] decides who may ask for it.
     pub async fn names_for(
         &self,
+        org: &Org,
         person: &str,
         at_least: crate::access::Level,
     ) -> Result<Vec<Held>> {
         let rows = sqlx::query(&format!(
             "SELECT s.scope, s.name, s.owner, s.path::text AS path
                FROM secrets s
-              WHERE (s.owner = $1 OR {visible})
+              WHERE s.org_id = $2 AND (s.owner = $1 OR {visible})
               ORDER BY s.scope, s.name, s.owner",
             visible = crate::access::filed_where("s", 1, at_least)
         ))
         .bind(person)
+        .bind(org.as_str())
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.iter().map(held_from_row).collect())
@@ -538,6 +600,7 @@ impl Vault {
     /// considered: it belongs to the deployment and is asked for by name.
     pub async fn owner_for(
         &self,
+        org: &Org,
         scope: &str,
         name: &str,
         person: &str,
@@ -545,18 +608,30 @@ impl Vault {
     ) -> Result<Option<String>> {
         Ok(sqlx::query_scalar(&format!(
             "SELECT s.owner FROM secrets s
-              WHERE s.scope = $2 AND s.name = $3 AND (s.owner = $1 OR {visible})
+              WHERE s.org_id = $4 AND s.scope = $2 AND s.name = $3
+                AND (s.owner = $1 OR {visible})
               ORDER BY (s.owner = $1) DESC LIMIT 1",
             visible = crate::access::filed_where("s", 1, at_least)
         ))
         .bind(person)
         .bind(scope)
         .bind(name)
+        .bind(org.as_str())
         .fetch_optional(&self.pool)
         .await?)
     }
 
-    /// Every row, whoever may see it. For a sweep, never for a screen.
+    /// Every row in every organisation, whoever may see it.
+    ///
+    /// **Deliberately not scoped**, which is the one exception the convention
+    /// in `docs/org-scoping.md` asks to be written down. Its callers are
+    /// maintenance over the whole store — re-sealing every secret when the
+    /// root key rotates, and the start-up sweep — and both are properties of
+    /// the installation rather than of anybody in it. A per-organisation
+    /// version would have to be called once per organisation and would miss
+    /// any row whose organisation had been removed.
+    ///
+    /// Never reachable from a request. `names_for` is what a screen calls.
     pub async fn names(&self) -> Result<Vec<Held>> {
         let rows = sqlx::query(
             "SELECT s.scope, s.name, s.owner, s.path::text AS path
@@ -567,13 +642,14 @@ impl Vault {
         Ok(rows.iter().map(held_from_row).collect())
     }
 
-    /// The log, most recent first.
-    pub async fn access(&self, limit: i64) -> Result<Vec<Access>> {
+    /// The log, most recent first, for one organisation.
+    pub async fn access(&self, org: &Org, limit: i64) -> Result<Vec<Access>> {
         let rows = sqlx::query(
             "SELECT id, scope, name, owner, action, reason, at
-             FROM secret_access ORDER BY id DESC LIMIT $1",
+             FROM secret_access WHERE org_id = $2 ORDER BY id DESC LIMIT $1",
         )
         .bind(limit.clamp(1, 500))
+        .bind(org.as_str())
         .fetch_all(&self.pool)
         .await?;
 
@@ -594,6 +670,11 @@ impl Vault {
     /// Walk the chain from the beginning and report the first link that doesn't
     /// hold. Reads every row, so it is something you run, not something a page
     /// calls.
+    /// **Deliberately not scoped.** The digest chain is one chain across the
+    /// whole installation — each entry's digest follows from the one before
+    /// it, whoever owned that one — so walking a per-organisation subset
+    /// would find a break at every point the other organisation wrote. The
+    /// chain is an installation-level artefact and this verifies all of it.
     pub async fn verify(&self) -> Result<Verification> {
         let key = self.root.log_key();
         let rows = sqlx::query(
@@ -679,8 +760,9 @@ impl Vault {
         let digest = entry.digest(&*self.root.log_key(), previous.as_deref());
 
         sqlx::query(
-            "INSERT INTO secret_access (scope, name, owner, action, reason, at, previous, digest)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            "INSERT INTO secret_access
+                 (scope, name, owner, action, reason, at, previous, digest, org_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(key.scope)
         .bind(key.name)
@@ -690,6 +772,7 @@ impl Vault {
         .bind(at)
         .bind(previous)
         .bind(digest.as_slice())
+        .bind(key.org)
         .execute(&mut **tx)
         .await?;
 
