@@ -2352,7 +2352,15 @@ impl Db {
             // Says nothing about whose workspace it is, for the reason
             // `insert_session` gives: a refusal that confirms the row exists
             // is the disclosure `Db::session_of` refuses to make.
-            anyhow::bail!("that workspace is no longer here to start work in");
+            //
+            // Worded to match `insert_session`'s "no such machine here to
+            // start work on", which is the same act — a row refused on the
+            // way in for being outside this scope — rather than
+            // `rename_session`'s "no longer here", which is about a row that
+            // was found and has since gone. "No longer" would claim this
+            // workspace once existed here, which is a thing this statement
+            // cannot know and should not imply.
+            anyhow::bail!("no such workspace here to start work in");
         }
 
         tx.commit().await?;
