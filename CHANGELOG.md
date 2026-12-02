@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.67.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.66.0...firetower-v0.67.0) (2026-12-01)
+
+
+### Features
+
+* a project can be filed in a directory, and its workspaces go with it ([f081c27](https://github.com/firetower-cloud/firetower/commit/f081c2732d8ff4dbdf6ce663c275d8637e2c9f7a))
+* a project shows the artifacts its workspaces made ([7361e35](https://github.com/firetower-cloud/firetower/commit/7361e35bd998c44e6072836a6c8c9a1df63eb365))
+* a project's artifacts, where they are useful ([be39436](https://github.com/firetower-cloud/firetower/commit/be39436c169ef66e2a491a1ad08148e39ad29aa5))
+* **desktop:** the project's location chip opens the sharing sheet ([8710c0b](https://github.com/firetower-cloud/firetower/commit/8710c0b87c9cfb751458153da5cad6d4b15aef32))
+* **projects:** a project shows the artifacts its workspaces made ([4c0987b](https://github.com/firetower-cloud/firetower/commit/4c0987b78f8fb4a6dfd1a31bafe63cecbd68d9c5))
+* **projects:** a project's artifacts, where they are useful ([ce83b42](https://github.com/firetower-cloud/firetower/commit/ce83b42378db3913f3afa38e97082fd890fd6273))
+* **server:** a project can be filed in a directory, and its workspaces go too ([6bc7f26](https://github.com/firetower-cloud/firetower/commit/6bc7f26482fea40487dc47dc86fe4aaa3c2d64e4))
+* **server:** a project can be made in a directory ([30c4638](https://github.com/firetower-cloud/firetower/commit/30c4638b202870438b5d1f05c9d622916fe79f37))
+* **server:** a project in a directory says where a new workspace is born ([ab17b58](https://github.com/firetower-cloud/firetower/commit/ab17b58cd4ee7101160b2692850aec8f80ba7499))
+
+
+### Bug Fixes
+
+* **desktop:** a directory holding a project does not read as empty ([e366c70](https://github.com/firetower-cloud/firetower/commit/e366c702189402c580e83f8f00a11b74eee60d59))
+* **desktop:** the picker says the rule it now enforces ([056f2c1](https://github.com/firetower-cloud/firetower/commit/056f2c1ed8a2a8f715457d40a678a4792825a8e0))
+* **server:** count only the workspaces in a project the asker can open ([8f32953](https://github.com/firetower-cloud/firetower/commit/8f329534bbc0e63ea0f049f6a2769f221b39cc84))
+* **server:** hold the project still while a workspace joins it ([2908f12](https://github.com/firetower-cloud/firetower/commit/2908f12649d4429eac7725dc3c9c6818ea32770c))
+
 ## [0.66.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.65.0...firetower-v0.66.0) (2026-12-01)
 
 

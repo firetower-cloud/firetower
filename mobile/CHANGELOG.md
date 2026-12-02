@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.25.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.24.0...mobile-v0.25.0) (2026-12-01)
+
+
+### Features
+
+* a project can be filed in a directory, and its workspaces go with it ([f081c27](https://github.com/firetower-cloud/firetower/commit/f081c2732d8ff4dbdf6ce663c275d8637e2c9f7a))
+* a project shows the artifacts its workspaces made ([7361e35](https://github.com/firetower-cloud/firetower/commit/7361e35bd998c44e6072836a6c8c9a1df63eb365))
+* **projects:** a project shows the artifacts its workspaces made ([4c0987b](https://github.com/firetower-cloud/firetower/commit/4c0987b78f8fb4a6dfd1a31bafe63cecbd68d9c5))
+* **server:** a project can be made in a directory ([30c4638](https://github.com/firetower-cloud/firetower/commit/30c4638b202870438b5d1f05c9d622916fe79f37))
+
 ## [0.24.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.23.0...mobile-v0.24.0) (2026-12-01)
 
 
