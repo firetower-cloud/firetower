@@ -11469,7 +11469,11 @@ async fn a_disabled_owner_stops_their_schedules() {
 
     state
         .accounts
-        .set_disabled(&ft_core::UserId::from_stored(them.clone()), true)
+        .set_disabled(
+            &state.accounts.org().await.unwrap(),
+            &ft_core::UserId::from_stored(them.clone()),
+            true,
+        )
         .await
         .unwrap();
     let _ = &principal;
@@ -13487,7 +13491,11 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
         subject: "ana".into(),
         via: crate::auth::Via::Session,
         user: Some(ana.clone()),
-        org: Some(state.accounts.org().await.unwrap()),
+        // Resolved, not `None`. `auth::admit` puts the organisation on every
+        // principal it builds, and `change_email` reads it to scope the write
+        // — so a fixture that leaves it empty is not a signed-in person, it is
+        // first boot before anybody exists.
+        org: Some(crate::org::Org::resolved(org.as_str())),
     };
     let change = |email: &str| {
         super::auth::change_email(

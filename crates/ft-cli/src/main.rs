@@ -408,7 +408,7 @@ async fn set_password(username: &str, database_url: &str) -> Result<()> {
     let again = read_hidden("Again: ")?;
     anyhow::ensure!(first == again, "those didn't match");
 
-    accounts.set_password(&user.id, &first).await?;
+    accounts.set_password(&org, &user.id, &first).await?;
 
     eprintln!();
     eprintln!("  Done. Everywhere signed in as {username} has been signed out.");

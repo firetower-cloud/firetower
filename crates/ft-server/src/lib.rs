@@ -510,7 +510,12 @@ struct FirstAdmin {
 /// Either way the account is marked as needing a new password, so a credential
 /// that came out of a file cannot quietly become the permanent one.
 async fn ensure_admin(accounts: &accounts::Accounts) -> Result<Option<FirstAdmin>> {
-    if accounts.any_user().await? {
+    // The deployment-wide question, not the per-organisation one, and the two
+    // are no longer the same call. `create_first_admin` refuses once a user
+    // exists anywhere, so asking anything narrower here would mean going on to
+    // create an administrator and being refused — a control plane that will
+    // not start, in the gap between two checks that disagreed.
+    if accounts.deployment_claimed().await? {
         // Once somebody has signed in and chosen a password, the variables are
         // ignored — never re-applied, never compared. Editing an unrelated line
         // of a `.env` must not silently reset the administrator's password to
