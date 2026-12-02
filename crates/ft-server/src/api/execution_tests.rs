@@ -11414,7 +11414,11 @@ async fn a_disabled_owner_stops_their_schedules() {
 
     state
         .accounts
-        .set_disabled(&ft_core::UserId::from_stored(them.clone()), true)
+        .set_disabled(
+            &state.accounts.org().await.unwrap(),
+            &ft_core::UserId::from_stored(them.clone()),
+            true,
+        )
         .await
         .unwrap();
     let _ = &principal;

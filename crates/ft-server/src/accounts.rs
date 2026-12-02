@@ -105,9 +105,51 @@ impl Accounts {
     }
 
     // ── setting up ─────────────────────────────────────────────────────
+    //
+    // Two questions, which were one `SELECT EXISTS (SELECT 1 FROM users)`
+    // while a deployment held one organisation. They stopped having the same
+    // answer the moment it can hold two, so they are two calls with two
+    // names — choosing wrongly is then visible on the line rather than in a
+    // table nobody looked at.
 
-    /// Whether anybody can sign in yet.
-    pub async fn any_user(&self) -> Result<bool> {
+    /// Whether *this organisation* has anybody who can sign in.
+    ///
+    /// Per organisation, because that is what "set up" means for one: a
+    /// second organisation with no users of its own has not been set up,
+    /// however many the first one has. Unfiltered, this answered "somebody,
+    /// somewhere on this deployment" — which is a real question, and
+    /// [`Self::deployment_claimed`] is where it went.
+    ///
+    /// Nothing in the control plane asks this yet. The one place that asks
+    /// this family of question, `ensure_admin` at start-up, needs the
+    /// deployment-wide answer and says why below. This is the half that
+    /// becomes load-bearing the day a second organisation can be created,
+    /// and it is separate now so that nobody reaches for the deployment-wide
+    /// one by accident and gets "set up" for an organisation with nobody in
+    /// it.
+    pub async fn any_user(&self, org: &crate::org::Org) -> Result<bool> {
+        let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM users WHERE org_id = $1) AS present")
+            .bind(org.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .context("looking for a user")?;
+        Ok(row.get::<bool, _>("present"))
+    }
+
+    /// Whether anybody at all has claimed this deployment.
+    ///
+    /// **Deliberately not per organisation**, and [`Self::create_first_admin`]
+    /// is the reason: it refuses once a user exists *anywhere*, so whoever
+    /// decides whether to call it has to ask the same question it asks. A
+    /// caller asking the narrower one would find nobody in its organisation,
+    /// go to create the first administrator, and be refused — a control plane
+    /// that will not start, in the gap between two checks that disagreed.
+    ///
+    /// Its caller is `ensure_admin`, which seeds the first administrator from
+    /// `ADMIN_USERNAME`/`ADMIN_INITIAL_PASSWORD` before the listener binds.
+    /// There is nothing to scope it to in any case: the organisation does not
+    /// exist until the call this is deciding about makes one.
+    pub async fn deployment_claimed(&self) -> Result<bool> {
         let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM users) AS present")
             .fetch_one(&self.pool)
             .await
@@ -159,6 +201,15 @@ impl Accounts {
 
         // Inside the transaction, so two processes starting together cannot
         // both find nobody and both insert.
+        //
+        // **Deployment-wide, deliberately**, where everything else about a
+        // user now filters by organisation. This is the gate that stops a
+        // fresh install on a public address being claimed by whoever reaches
+        // it first, and "first" is a property of the install, not of an
+        // organisation — scoping it would make a second, unclaimed
+        // organisation a second way in. It is also the question
+        // [`Self::deployment_claimed`] asks on behalf of the caller, and the
+        // two have to stay the same question or start-up fails between them.
         let taken: bool = sqlx::query("SELECT EXISTS (SELECT 1 FROM users) AS present")
             .fetch_one(&mut *tx)
             .await?
@@ -373,14 +424,15 @@ impl Accounts {
         ))
     }
 
-    /// Admin or member. The last administrator cannot be made a member —
-    /// an organisation nobody can administer is a locked room.
     /// Give somebody an address, or change the one they have.
     ///
     /// The same checks `create_user` makes, because an address added later is
     /// the same thing as one added at the start. The only difference is that
     /// nobody was asked for it at the time.
-    pub async fn set_email(&self, id: &UserId, email: &str) -> Result<User> {
+    ///
+    /// Guarded by organisation like every other write here keyed by id — see
+    /// [`Self::set_role`] for why an unguessable id is not on its own enough.
+    pub async fn set_email(&self, org: &crate::org::Org, id: &UserId, email: &str) -> Result<User> {
         let email = email.trim();
         anyhow::ensure!(!email.is_empty(), "a person needs an email address");
         anyhow::ensure!(email.chars().count() <= 254, "that address is too long");
@@ -393,11 +445,12 @@ impl Accounts {
 
         let row = sqlx::query(
             "UPDATE users u SET email = $2 FROM principals p
-              WHERE p.id = u.id AND u.id = $1
+              WHERE p.id = u.id AND u.id = $1 AND u.org_id = $3
           RETURNING u.*, p.slug",
         )
         .bind(id.as_str())
         .bind(email)
+        .bind(org.as_str())
         .fetch_optional(&self.pool)
         .await;
         match row {
@@ -408,14 +461,24 @@ impl Accounts {
         }
     }
 
-    pub async fn set_role(&self, id: &UserId, role: &str) -> Result<User> {
+    /// Admin or member. The last administrator cannot be made a member —
+    /// an organisation nobody can administer is a locked room.
+    ///
+    /// **Guarded by organisation, though the id is unguessable.** An id that
+    /// leaks — in a log, a screenshot, a support ticket — must not by itself
+    /// be enough to make somebody else's member an administrator. One bound
+    /// parameter, and a user in another organisation reads as "no such user"
+    /// rather than as a refusal: whether somebody exists over there is not
+    /// something to be told either.
+    pub async fn set_role(&self, org: &crate::org::Org, id: &UserId, role: &str) -> Result<User> {
         anyhow::ensure!(
             matches!(role, "admin" | "member"),
             "a role is admin or member"
         );
         let mut tx = self.pool.begin().await?;
-        let user = sqlx::query("SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1 FOR UPDATE OF u")
+        let user = sqlx::query("SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1 AND u.org_id = $2 FOR UPDATE OF u")
             .bind(id.as_str())
+            .bind(org.as_str())
             .fetch_optional(&mut *tx)
             .await?
             .map(user_from_row)
@@ -426,9 +489,10 @@ impl Accounts {
         {
             bail!("{} is the only administrator", user.username);
         }
-        sqlx::query("UPDATE users SET role = $1 WHERE id = $2")
+        sqlx::query("UPDATE users SET role = $1 WHERE id = $2 AND org_id = $3")
             .bind(role)
             .bind(id.as_str())
+            .bind(org.as_str())
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
@@ -440,10 +504,20 @@ impl Accounts {
 
     /// Switch a user off or back on. Off ends their sessions at once; what
     /// they made stays theirs. The last administrator cannot be switched off.
-    pub async fn set_disabled(&self, id: &UserId, disabled: bool) -> Result<User> {
+    ///
+    /// Guarded by organisation for the reason [`Self::set_role`] gives:
+    /// switching somebody off is locking them out of their own company, and a
+    /// leaked id must not be enough to do it from outside.
+    pub async fn set_disabled(
+        &self,
+        org: &crate::org::Org,
+        id: &UserId,
+        disabled: bool,
+    ) -> Result<User> {
         let mut tx = self.pool.begin().await?;
-        let user = sqlx::query("SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1 FOR UPDATE OF u")
+        let user = sqlx::query("SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1 AND u.org_id = $2 FOR UPDATE OF u")
             .bind(id.as_str())
+            .bind(org.as_str())
             .fetch_optional(&mut *tx)
             .await?
             .map(user_from_row)
@@ -455,12 +529,18 @@ impl Accounts {
         {
             bail!("{} is the only administrator", user.username);
         }
-        sqlx::query("UPDATE users SET disabled = $1 WHERE id = $2")
+        sqlx::query("UPDATE users SET disabled = $1 WHERE id = $2 AND org_id = $3")
             .bind(disabled)
             .bind(id.as_str())
+            .bind(org.as_str())
             .execute(&mut *tx)
             .await?;
         if disabled {
+            // No organisation on this one, and it does not need one: a
+            // session belongs to the user it was opened for, so this is
+            // already as narrow as the user above — who was just proven to be
+            // in `org`. `user_sessions` carries no `org_id`, and adding one
+            // would be a second copy of a fact that could then disagree.
             sqlx::query("DELETE FROM user_sessions WHERE user_id = $1")
                 .bind(id.as_str())
                 .execute(&mut *tx)
@@ -472,19 +552,30 @@ impl Accounts {
 
     /// A new temporary password, said once; every session of theirs ends and
     /// the next sign-in has to replace it.
-    pub async fn reset_password(&self, id: &UserId) -> Result<String> {
+    ///
+    /// Guarded by organisation, and this is the write where it matters most:
+    /// without it a leaked id is a way to issue yourself a working credential
+    /// for somebody else's organisation. The `rows_affected` check below is
+    /// what turns the filter into a refusal rather than a silent no-op that
+    /// still hands back a password.
+    pub async fn reset_password(&self, org: &crate::org::Org, id: &UserId) -> Result<String> {
         let password = temporary_password();
         let mut tx = self.pool.begin().await?;
         let done = sqlx::query(
-            "UPDATE users SET password_hash = $1, must_change_password = TRUE WHERE id = $2",
+            "UPDATE users SET password_hash = $1, must_change_password = TRUE
+              WHERE id = $2 AND org_id = $3",
         )
         .bind(hash_password(&password)?)
         .bind(id.as_str())
+        .bind(org.as_str())
         .execute(&mut *tx)
         .await?;
         if done.rows_affected() == 0 {
             bail!("no such user");
         }
+        // Keyed by the user, who the update above just proved is in `org`.
+        // See `set_disabled` for why `user_sessions` carries no organisation
+        // of its own.
         sqlx::query("DELETE FROM user_sessions WHERE user_id = $1")
             .bind(id.as_str())
             .execute(&mut *tx)
@@ -501,9 +592,12 @@ impl Accounts {
     /// person who slugs the same way.
     ///
     /// Refused for the last administrator.
-    pub async fn delete_user(&self, id: &UserId) -> Result<()> {
+    ///
+    /// Guarded by organisation for the reason [`Self::set_role`] gives, and
+    /// this is the one that cannot be undone.
+    pub async fn delete_user(&self, org: &crate::org::Org, id: &UserId) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        self.delete_user_in(tx.tx(), id).await?;
+        self.delete_user_in(tx.tx(), org, id).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -517,10 +611,15 @@ impl Accounts {
     pub async fn delete_user_in(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        org: &crate::org::Org,
         id: &UserId,
     ) -> Result<()> {
-        let user = sqlx::query("SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1 FOR UPDATE OF u")
+        // The organisation is checked once, here, and everything below is
+        // keyed by this row or by the slug on it. A user in another
+        // organisation stops at this line, before anything has been deleted.
+        let user = sqlx::query("SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1 AND u.org_id = $2 FOR UPDATE OF u")
             .bind(id.as_str())
+            .bind(org.as_str())
             .fetch_optional(&mut **tx)
             .await?
             .map(user_from_row)
@@ -623,8 +722,9 @@ impl Accounts {
         .await
         .context("removing their credentials")?;
 
-        sqlx::query("DELETE FROM users WHERE id = $1")
+        sqlx::query("DELETE FROM users WHERE id = $1 AND org_id = $2")
             .bind(id.as_str())
+            .bind(org.as_str())
             .execute(&mut **tx)
             .await?;
 
@@ -717,6 +817,33 @@ impl Accounts {
         Ok(row.map(user_from_row))
     }
 
+    /// Who this id is, whoever they are.
+    ///
+    /// **Not filtered by organisation, and that is the right answer here.**
+    /// `users.id` is a ULID: globally unique, so there is nothing to filter
+    /// away — the row this returns is the row that id names, in whichever
+    /// organisation that is. What it is *not* is an authorisation, so the
+    /// claim worth making is about its callers, and it was checked rather
+    /// than assumed. Every one of them, today:
+    ///
+    /// - [`Self::session_user`], the one that wants no filter at all. A token
+    ///   proves identity, and identity is not org-shaped — see the comment
+    ///   there.
+    /// - `api::users::one_of_ours`, which is the only caller handed an id by
+    ///   a request. It compares `org_id` with the administrator's own and
+    ///   answers "no such user" otherwise, so every administrative read of
+    ///   somebody else passes through one org check.
+    /// - Six that resolve an owner id already held on a row — a session's,
+    ///   a schedule's, a delegated lead's — to put a username in a message or
+    ///   to check that the account still exists: `delegate`,
+    ///   `schedules::launch` (twice), `schedules::settle`, `api::sessions`
+    ///   and `api::schedules`. None takes its id from a URL, and none of them
+    ///   decides anything about access with what comes back.
+    ///
+    /// Writes do not rely on any of that. Each one keyed by an id — role,
+    /// disabled, email, both password paths, delete — carries its own
+    /// `AND org_id = $n`, rather than trusting a check that happened earlier
+    /// somewhere else.
     pub async fn user_by_id(&self, id: &UserId) -> Result<Option<User>> {
         let row = sqlx::query(
             "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1",
@@ -784,19 +911,38 @@ impl Accounts {
     ///
     /// Doing it any other way meant the first step of setting up threw you out
     /// halfway through it, which is how this was found.
-    pub async fn set_password(&self, id: &UserId, password: &str) -> Result<String> {
+    ///
+    /// Guarded by organisation like [`Self::reset_password`], and for a
+    /// sharper reason: this one *mints a session* at the end. Without the
+    /// filter and the `rows_affected` check, a leaked id would change nothing
+    /// and still return a working token for the user it named — a sign-in to
+    /// another organisation, handed over by the password-change path.
+    pub async fn set_password(
+        &self,
+        org: &crate::org::Org,
+        id: &UserId,
+        password: &str,
+    ) -> Result<String> {
         check_password(password)?;
 
         let mut tx = self.pool.begin().await?;
 
-        sqlx::query(
-            "UPDATE users SET password_hash = $1, must_change_password = FALSE WHERE id = $2",
+        let done = sqlx::query(
+            "UPDATE users SET password_hash = $1, must_change_password = FALSE
+              WHERE id = $2 AND org_id = $3",
         )
         .bind(hash_password(password)?)
         .bind(id.as_str())
+        .bind(org.as_str())
         .execute(&mut *tx)
         .await?;
+        if done.rows_affected() == 0 {
+            bail!("no such user");
+        }
 
+        // Keyed by the user, who the update above just proved is in `org`.
+        // See `set_disabled` for why `user_sessions` carries no organisation
+        // of its own.
         sqlx::query("DELETE FROM user_sessions WHERE user_id = $1")
             .bind(id.as_str())
             .execute(&mut *tx)
@@ -804,6 +950,11 @@ impl Accounts {
 
         // In the same transaction: a password that changed without leaving the
         // person who changed it a way back in is the failure this replaced.
+        //
+        // And for the same user as above — the one the filter and the
+        // `rows_affected` check just established is in `org`. This row is the
+        // reason both of those are here: a session minted for somebody in
+        // another organisation would be a sign-in, not a no-op.
         let token = mint_token();
         sqlx::query(
             "INSERT INTO user_sessions (token_hash, user_id, expires_at) VALUES ($1,$2,$3)",
@@ -822,6 +973,12 @@ impl Accounts {
 
     /// Start a session and hand back the token. Said once; only its hash is
     /// kept.
+    ///
+    /// No organisation on the row, deliberately. A session belongs to a user
+    /// and a user belongs to an organisation, so the organisation is already
+    /// carried — through the one foreign key that cannot disagree with
+    /// itself. See [`Self::session_user`] for why the *token* must not carry
+    /// one either.
     pub async fn open_session(&self, user: &UserId) -> Result<String> {
         let token = mint_token();
 
@@ -842,6 +999,20 @@ impl Accounts {
     ///
     /// Slides the expiry forward: a tool someone uses every day should not sign
     /// them out on a schedule that started the first time they signed in.
+    ///
+    /// **Not scoped by organisation, and it must stay that way.** This is the
+    /// one query here that looks unfinished and is not. A token is 32 bytes
+    /// of OS randomness, so `token_hash` cannot collide across organisations
+    /// and there is nothing for a filter to remove — but the reason is not
+    /// only that it would be redundant. The token answers **who**, and
+    /// nothing else. When a person can belong to several organisations, the
+    /// token will prove identity and the URL will say which organisation they
+    /// are acting in, checked against membership. An organisation bound onto
+    /// the token now would have to be unbound then, and the membership work
+    /// would be rebuilt on top of it.
+    ///
+    /// The same reasoning, from the other end, is in `auth::admit`, which is
+    /// where the organisation a request acts in is actually decided.
     pub async fn session_user(&self, token: &str) -> Result<Option<User>> {
         let hash = fingerprint(token);
 
@@ -869,6 +1040,11 @@ impl Accounts {
             .filter(|u| !u.disabled))
     }
 
+    /// End one session.
+    ///
+    /// Keyed by the token hash, which is globally unique, so there is nothing
+    /// an organisation would filter — and the only token anyone can present
+    /// is one they were given. See [`Self::session_user`].
     pub async fn close_session(&self, token: &str) -> Result<()> {
         sqlx::query("DELETE FROM user_sessions WHERE token_hash = $1")
             .bind(fingerprint(token))
@@ -879,6 +1055,14 @@ impl Accounts {
 
     /// Clear out what has expired. Nothing depends on this being prompt — an
     /// expired row is already refused — so it is housekeeping, not a deadline.
+    ///
+    /// **Across every organisation, deliberately.** This is the deployment's
+    /// own tidying, not a tenant's: it is run on a timer with no request in
+    /// front of it, it reads no row out and returns none to anybody, and an
+    /// expired session is already refused everywhere. Scoping it would leave
+    /// another organisation's dead rows accumulating with nothing left to
+    /// remove them — the same shape as the start-up sweep in `lib.rs`, and
+    /// the same reasoning.
     pub async fn sweep_sessions(&self) -> Result<u64> {
         let done = sqlx::query("DELETE FROM user_sessions WHERE expires_at < now()")
             .execute(&self.pool)
@@ -1069,6 +1253,12 @@ mod tests {
         Accounts::new(db.pool().clone())
     }
 
+    /// The organisation this installation was seeded with — what a request on
+    /// it would be acting in, resolved the way `auth::admit` resolves it.
+    async fn home(accounts: &Accounts) -> crate::org::Org {
+        accounts.org().await.unwrap()
+    }
+
     /// The invariant `principals` exists for.
     ///
     /// An exception written on somebody else's workspace — `{"u/ana": "writer"}`
@@ -1110,13 +1300,13 @@ mod tests {
         assert!(first.email.is_none(), "nothing was invented for them");
 
         let now = accounts
-            .set_email(&first.id, "  kevin@westlabs.com ")
+            .set_email(&home(&accounts).await, &first.id, "  kevin@westlabs.com ")
             .await
             .unwrap();
         assert_eq!(now.email.as_deref(), Some("kevin@westlabs.com"), "trimmed");
 
         let refused = accounts
-            .set_email(&first.id, "not-an-address")
+            .set_email(&home(&accounts).await, &first.id, "not-an-address")
             .await
             .expect_err("shaped like nothing");
         assert!(refused.to_string().contains("email address"), "{refused}");
@@ -1135,7 +1325,10 @@ mod tests {
             .0;
         assert_eq!(first.slug, "ana");
 
-        accounts.delete_user(&first.id).await.unwrap();
+        accounts
+            .delete_user(&home(&accounts).await, &first.id)
+            .await
+            .unwrap();
 
         // The account is gone; the identity is not.
         assert!(accounts
@@ -1198,7 +1391,10 @@ mod tests {
             .unwrap()
             .is_some());
 
-        accounts.delete_user(&ana.id).await.unwrap();
+        accounts
+            .delete_user(&home(&accounts).await, &ana.id)
+            .await
+            .unwrap();
 
         assert_eq!(
             access
@@ -1239,7 +1435,10 @@ mod tests {
             .await
             .unwrap();
 
-        accounts.delete_user(&ana).await.unwrap();
+        accounts
+            .delete_user(&home(&accounts).await, &ana)
+            .await
+            .unwrap();
 
         // The machine was at her own root, so it goes with her. It used to be
         // swept into `d/shared` on the grounds that compute is real — but that
@@ -1337,7 +1536,10 @@ mod tests {
         );
 
         accounts
-            .delete_user(&UserId::from_stored(founder.clone()))
+            .delete_user(
+                &home(&accounts).await,
+                &UserId::from_stored(founder.clone()),
+            )
             .await
             .unwrap();
 
@@ -1426,7 +1628,10 @@ mod tests {
     #[tokio::test]
     async fn the_first_administrator_can_only_be_created_once() {
         let accounts = accounts().await;
-        assert!(!accounts.any_user().await.unwrap());
+        // The deployment-wide question, which is the one this gate asks: there
+        // is no organisation to ask the narrower one of until the call below
+        // makes one.
+        assert!(!accounts.deployment_claimed().await.unwrap());
 
         let admin = accounts
             .create_first_admin("kevin", "a long enough password")
@@ -1436,7 +1641,7 @@ mod tests {
             admin.must_change_password,
             "it came from a file, not a person"
         );
-        assert!(accounts.any_user().await.unwrap());
+        assert!(accounts.deployment_claimed().await.unwrap());
 
         assert!(
             accounts
@@ -1463,9 +1668,13 @@ mod tests {
             .is_some());
 
         // What replaces it is held to the real minimum.
-        assert!(accounts.set_password(&admin.id, "four").await.is_err());
+        let home = home(&accounts).await;
         assert!(accounts
-            .set_password(&admin.id, "a long enough password")
+            .set_password(&home, &admin.id, "four")
+            .await
+            .is_err());
+        assert!(accounts
+            .set_password(&home, &admin.id, "a long enough password")
             .await
             .is_ok());
     }
@@ -1567,7 +1776,11 @@ mod tests {
         let phone = accounts.open_session(&admin.id).await.unwrap();
 
         let fresh = accounts
-            .set_password(&admin.id, "a different long password")
+            .set_password(
+                &home(&accounts).await,
+                &admin.id,
+                "a different long password",
+            )
             .await
             .unwrap();
 
@@ -1617,7 +1830,7 @@ mod tests {
         // Step one. The session it hands back is what the rest of the wizard
         // carries on with.
         let carried_on = accounts
-            .set_password(&admin.id, "something they chose")
+            .set_password(&home(&accounts).await, &admin.id, "something they chose")
             .await
             .unwrap();
         let who = accounts
@@ -1750,6 +1963,289 @@ mod tests {
         user
     }
 
+    /// A second organisation with nobody in it: a row in `organizations` and
+    /// nothing else.
+    ///
+    /// Inserted raw, like the one above, because nothing can create a second
+    /// organisation through a supported path — `create_first_admin` refuses
+    /// once any user exists, which is exactly the property the tests below
+    /// are about.
+    async fn an_organisation_with_nobody_in_it(accounts: &Accounts) -> crate::org::Org {
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
+            .bind("org_empty")
+            .bind("Empty")
+            .execute(&accounts.pool)
+            .await
+            .unwrap();
+        crate::org::Org::resolved("org_empty")
+    }
+
+    /// An installation with an administrator, and a second organisation with
+    /// an administrator of its own.
+    ///
+    /// Hands back the organisation a request on this installation acts in,
+    /// and the other organisation's user — whose id the tests below hold in
+    /// full, which is the point of them. They are not guessing it, and it is
+    /// not meant to be enough.
+    async fn next_door() -> (Accounts, crate::org::Org, User) {
+        let accounts = accounts().await;
+        accounts
+            .create_first_admin("admin", "a long enough password")
+            .await
+            .unwrap();
+        let home = accounts.org().await.unwrap();
+        let theirs = a_second_organisation_also_called(&accounts, "admin").await;
+
+        // A **second** administrator over there, and it is not decoration.
+        //
+        // Every write below also refuses to take the last administrator of an
+        // organisation — and that check reads `user.org_id`, so it was
+        // already scoped and already said no. With one administrator next
+        // door, the role, disable and delete tests passed with the
+        // organisation filter removed: they were asserting the
+        // last-administrator rule, not this one. Two administrators takes
+        // that answer away, and leaves the filter as the only thing standing
+        // between the id and the write.
+        accounts
+            .create_user(
+                &OrgId::from_stored("org_second".to_string()),
+                "dana",
+                "dana@second.test",
+                "admin",
+            )
+            .await
+            .unwrap();
+
+        (accounts, home, theirs)
+    }
+
+    /// What the other organisation's user looks like right now.
+    async fn as_stored(accounts: &Accounts, who: &UserId) -> User {
+        accounts
+            .user_by_id(who)
+            .await
+            .unwrap()
+            .expect("they are still there")
+    }
+
+    // ── a leaked id is not a way into somebody else's organisation ──────
+    //
+    // Six writes keyed by a user id, one test each. Every one of them holds
+    // the other organisation's exact id — these are not tests that an
+    // attacker cannot guess an id, they are tests that guessing one would not
+    // help.
+    //
+    // Each asserts **the write did not happen**, not merely that the call
+    // returned an error. A guard that refuses and writes anyway is the defect
+    // this is for, and only the state says which happened.
+
+    #[tokio::test]
+    async fn a_role_cannot_be_changed_from_another_organisation() {
+        let (accounts, home, theirs) = next_door().await;
+        assert_eq!(theirs.role, "admin");
+
+        let refused = accounts.set_role(&home, &theirs.id, "member").await;
+
+        assert_eq!(
+            as_stored(&accounts, &theirs.id).await.role,
+            "admin",
+            "the other organisation's administrator is still one"
+        );
+        assert!(refused.is_err(), "and it was refused rather than ignored");
+    }
+
+    #[tokio::test]
+    async fn a_user_cannot_be_switched_off_from_another_organisation() {
+        let (accounts, home, theirs) = next_door().await;
+        let signed_in = accounts.open_session(&theirs.id).await.unwrap();
+
+        let refused = accounts.set_disabled(&home, &theirs.id, true).await;
+
+        assert!(
+            !as_stored(&accounts, &theirs.id).await.disabled,
+            "they can still sign in to their own organisation"
+        );
+        assert!(
+            accounts.session_user(&signed_in).await.unwrap().is_some(),
+            "and were not signed out of the browser they already had open"
+        );
+        assert!(refused.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_address_cannot_be_changed_from_another_organisation() {
+        let (accounts, home, theirs) = next_door().await;
+        assert_eq!(theirs.email.as_deref(), Some("admin@second.test"));
+
+        let refused = accounts
+            .set_email(&home, &theirs.id, "somewhere@else.test")
+            .await;
+
+        assert_eq!(
+            as_stored(&accounts, &theirs.id).await.email.as_deref(),
+            Some("admin@second.test"),
+            "where a password reset would be sent is still theirs to decide"
+        );
+        assert!(refused.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_password_cannot_be_reset_from_another_organisation() {
+        let (accounts, home, theirs) = next_door().await;
+        let next_door = crate::org::Org::resolved("org_second");
+        accounts
+            .set_password(&next_door, &theirs.id, "a password they chose")
+            .await
+            .unwrap();
+        let signed_in = accounts.open_session(&theirs.id).await.unwrap();
+
+        let refused = accounts.reset_password(&home, &theirs.id).await;
+
+        // The reset is the sharp one: it replaces a password with one the
+        // caller is handed back. So what it must not have done is replace it.
+        assert!(
+            accounts
+                .authenticate(&next_door, "admin", "a password they chose")
+                .await
+                .unwrap()
+                .is_some(),
+            "their own password still opens their own organisation"
+        );
+        assert!(
+            !as_stored(&accounts, &theirs.id).await.must_change_password,
+            "and they were not told to replace a password nobody reset"
+        );
+        assert!(
+            accounts.session_user(&signed_in).await.unwrap().is_some(),
+            "nor signed out"
+        );
+        assert!(refused.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_password_cannot_be_replaced_from_another_organisation() {
+        let (accounts, home, theirs) = next_door().await;
+        let next_door = crate::org::Org::resolved("org_second");
+        accounts
+            .set_password(&next_door, &theirs.id, "a password they chose")
+            .await
+            .unwrap();
+        let signed_in = accounts.open_session(&theirs.id).await.unwrap();
+
+        let refused = accounts
+            .set_password(&home, &theirs.id, "one somebody else chose")
+            .await;
+
+        // This path *mints a session* for whoever it changed. Returning a
+        // token here would be a sign-in to another organisation, handed over
+        // by the password-change path — so the error itself is load-bearing,
+        // and so is the row being untouched.
+        assert!(refused.is_err(), "no token for somebody else's account");
+        assert!(
+            accounts
+                .authenticate(&next_door, "admin", "a password they chose")
+                .await
+                .unwrap()
+                .is_some(),
+            "the password they chose is still the one that works"
+        );
+        assert!(
+            accounts
+                .authenticate(&next_door, "admin", "one somebody else chose")
+                .await
+                .unwrap()
+                .is_none(),
+            "and the one written from outside opens nothing"
+        );
+        assert!(
+            accounts.session_user(&signed_in).await.unwrap().is_some(),
+            "their browser stayed signed in"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_user_cannot_be_deleted_from_another_organisation() {
+        let (accounts, home, theirs) = next_door().await;
+
+        // `delete_user` is a one-transaction wrapper around `delete_user_in`,
+        // which is where the guard is and which offboarding calls directly.
+        let refused = accounts.delete_user(&home, &theirs.id).await;
+
+        assert!(
+            accounts.user_by_id(&theirs.id).await.unwrap().is_some(),
+            "the other organisation still has its administrator"
+        );
+        let next_door = crate::org::Org::resolved("org_second");
+        assert!(
+            accounts
+                .user_by_name(&next_door, "admin")
+                .await
+                .unwrap()
+                .is_some(),
+            "and can still find them by name, which `delete_user` retires"
+        );
+        assert!(refused.is_err());
+    }
+
+    // ── what "set up" means, and for whom ───────────────────────────────
+
+    /// **Two questions that used to be one `SELECT EXISTS`.**
+    ///
+    /// "Has anybody claimed this deployment" and "has this organisation got
+    /// anybody in it" have the same answer for exactly as long as there is
+    /// one organisation. This is the test for the moment they stop.
+    #[tokio::test]
+    async fn a_second_organisation_with_nobody_in_it_is_not_set_up() {
+        let accounts = accounts().await;
+        accounts
+            .create_first_admin("admin", "a long enough password")
+            .await
+            .unwrap();
+        let home = accounts.org().await.unwrap();
+        let empty = an_organisation_with_nobody_in_it(&accounts).await;
+
+        assert!(
+            accounts.any_user(&home).await.unwrap(),
+            "the installation's own organisation has an administrator"
+        );
+        assert!(
+            !accounts.any_user(&empty).await.unwrap(),
+            "a second organisation does not inherit the first one's users"
+        );
+
+        // And the deployment-wide answer is still yes — which is the whole
+        // reason these are two calls. `ensure_admin` reads this one, and an
+        // empty organisation appearing must not make it seed a second
+        // administrator out of the environment.
+        assert!(accounts.deployment_claimed().await.unwrap());
+    }
+
+    /// `create_first_admin`'s own check stays deployment-wide, deliberately.
+    ///
+    /// It is the gate that stops a fresh install on a public address being
+    /// claimed by whoever reaches it first, and "first" is a property of the
+    /// install rather than of an organisation. Scoped, an empty organisation
+    /// would be a second way in — so this asserts the negative that keeps it
+    /// unscoped.
+    #[tokio::test]
+    async fn an_empty_second_organisation_is_not_a_second_way_to_claim_the_install() {
+        let accounts = accounts().await;
+        accounts
+            .create_first_admin("admin", "a long enough password")
+            .await
+            .unwrap();
+        let empty = an_organisation_with_nobody_in_it(&accounts).await;
+        assert!(!accounts.any_user(&empty).await.unwrap());
+
+        assert!(
+            accounts
+                .create_first_admin("someone-else", "another long password")
+                .await
+                .is_err(),
+            "an organisation with nobody in it is not an unclaimed install"
+        );
+    }
+
     /// **The worst unscoped query in the codebase, closed.**
     ///
     /// `user_by_name` had no organisation, so a trusted-proxy header naming
@@ -1809,9 +2305,14 @@ mod tests {
         let home = accounts.org().await.unwrap();
         let theirs = a_second_organisation_also_called(&accounts, "admin").await;
 
-        // Give the second organisation's admin a password of its own.
+        // Give the second organisation's admin a password of its own — in
+        // their organisation, which is the only one it can be set from.
         accounts
-            .set_password(&theirs.id, "a different long password")
+            .set_password(
+                &crate::org::Org::resolved("org_second"),
+                &theirs.id,
+                "a different long password",
+            )
             .await
             .unwrap();
 
