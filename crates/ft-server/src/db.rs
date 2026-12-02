@@ -2172,10 +2172,13 @@ impl Db {
         // queued into another organisation's conversation, which is what an
         // id in a log or a screenshot would otherwise be enough to do.
         //
-        // `from_session` is deliberately *not* also checked: it is nullable,
-        // it is a caption on the delivery rather than a thing anything reads
-        // back through, and a child and its lead are in the same organisation
-        // by construction — `set_lineage` is what enforces that.
+        // `from_session` is deliberately *not* also checked, and the reason
+        // was verified rather than assumed. It is nullable; it is never
+        // resolved back to a session — `take_deliveries` returns it and its
+        // only caller hands it to `delegate::joined`, which discards it
+        // (`.map(|(_, body)| body)`); and a child and its lead are in one
+        // organisation by construction, because `set_lineage` is the only
+        // production writer of `parent_id` and it now checks both ends.
         sqlx::query(
             "INSERT INTO deliveries (id, to_session, from_session, body, org_id)
              SELECT $1, s.id, $3, $4, s.org_id
@@ -3797,15 +3800,27 @@ impl Db {
                     -- is not in flight and does not block tomorrow; a run
                     -- still launching is.
                     -- **Unfiltered, and here is why.** This is the
-                    -- deployment's clock: `schedules` and `schedule_runs`
-                    -- carry no organisation a query could filter on yet, so
-                    -- there is no scope to apply and the tick runs for every
-                    -- tenant at once. The session is reached only through the
-                    -- run that already names it, and only to read a status
-                    -- into a boolean — no session row leaves this query, and
-                    -- the answer is about a schedule the caller already has.
-                    -- When the schedules surface is scoped, this is one of
-                    -- the places that gains a filter.
+                    -- deployment's clock. It has to fire every
+                    -- organisation's schedules, so narrowing it to one would
+                    -- stop the others running at all — which is a different
+                    -- shape from a tenant's read and is why it is an
+                    -- exception rather than an oversight.
+                    --
+                    -- To be exact about what is and is not available here,
+                    -- because a written reason that is wrong is worse than
+                    -- none: `schedule_runs` and `schedule_triggers` carry no
+                    -- `org_id` at all. `schedules` **does** carry one — but
+                    -- nothing in this crate filters on it, the schedules
+                    -- surface is unscoped end to end, and scoping it is a
+                    -- ticket of its own rather than something to do halfway
+                    -- from inside the clock.
+                    --
+                    -- What C1 is answerable for is the `sessions` read, and
+                    -- nothing crosses a boundary through it: the session is
+                    -- reached only through a run that already names it, and
+                    -- only to collapse a status into a boolean about a
+                    -- schedule the caller already holds. No session row
+                    -- leaves this query.
                     EXISTS (SELECT 1 FROM schedule_runs r
                              LEFT JOIN sessions x ON x.id = r.session_id
                              WHERE r.schedule_id = s.id
@@ -3992,13 +4007,15 @@ impl Db {
             "UPDATE schedule_runs r SET workspace_kept = false
               WHERE r.workspace_kept
                 AND r.session_id IS NOT NULL
-                -- Unfiltered for `schedules_due`'s reason: a schedule run
-                -- belongs to no organisation this query can name, and what
-                -- is asked of `sessions` is only whether the row still
-                -- exists. A session next door going away is as good a reason
-                -- to stop holding its workspace as one here, because the
-                -- id is a copy and `session_id` is unique across the
-                -- installation either way.
+                -- Unfiltered for `schedules_due`'s reason: this is the
+                -- deployment's sweep, and `schedule_runs` carries no
+                -- `org_id` to filter it by. What is asked of `sessions` is
+                -- only whether the row still exists, and the answer is a
+                -- count of rows updated. `session_id` here is a copy rather
+                -- than a foreign key — the scheduler writes it before the
+                -- session exists — and it is a ULID, so it names at most one
+                -- session in the installation whichever organisation that
+                -- session is in.
                 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id)",
         )
         .execute(&self.pool)
@@ -4264,10 +4281,11 @@ impl Db {
                 AND r.teardown_at IS NULL
                 AND r.workspace_kept
                 -- Unfiltered for `schedules_due`'s reason: the sweep is the
-                -- deployment's, `schedule_runs` names no organisation, and
-                -- both sessions here are reached through the run's own id.
-                -- Nothing about either row is returned — the answer is a
-                -- single boolean about whether this sweep owns the teardown.
+                -- deployment's and `schedule_runs` carries no `org_id` to
+                -- filter it by. Both sessions here are reached through the
+                -- run's own id, and nothing about either row is returned —
+                -- the answer is one boolean about whether this sweep owns
+                -- the teardown.
                 AND NOT EXISTS (
                       SELECT 1
                         FROM sessions mine

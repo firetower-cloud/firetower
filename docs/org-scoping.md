@@ -185,6 +185,22 @@ sequential test in the crate — which is why
 asserts the exact run `1..=8`. A test that creates sessions one after another
 proves nothing here.
 
+## The clock, which is also the deployment's
+
+Three queries in `db.rs` touch `sessions` and do not filter: `schedules_due`,
+`forget_purged_workspaces` and `claim_teardown`. All three are the scheduler,
+all three carry the reason above them, and the reason is the same one: the
+clock fires every organisation's schedules, so narrowing it to one would stop
+the others running.
+
+Be exact about what is available there, because **a written reason that is
+wrong is worse than none** — B3 found `vault::names()` claiming it was "never
+reachable from a request" when two handlers called it. `schedule_runs` and
+`schedule_triggers` carry no `org_id`. `schedules` **does**, and nothing in
+the crate filters on it: that surface is unscoped end to end and is a ticket
+of its own. What those three ask of `sessions` is a status or an existence
+collapsed into a boolean, and no session row leaves any of them.
+
 ## Sweeps that are the deployment's, not a tenant's
 
 There is exactly one query in the crate that touches an org-bearing table and
