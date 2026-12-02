@@ -463,53 +463,61 @@ mod tests {
         assert!(public(&vault, &globex).await.unwrap().is_none());
 
         // First use makes one, for each of them.
-        let theirs = ensure(&vault, &acme).await.unwrap();
-        let ours = ensure(&vault, &globex).await.unwrap();
+        let acme_key = ensure(&vault, &acme).await.unwrap();
+        let globex_key = ensure(&vault, &globex).await.unwrap();
 
         assert_ne!(
-            theirs.public_key, ours.public_key,
+            acme_key.public_key, globex_key.public_key,
             "two organisations on one installation must not dial out as each other"
         );
-        assert_ne!(theirs.fingerprint, ours.fingerprint);
+        assert_ne!(acme_key.fingerprint, globex_key.fingerprint);
 
-        // The line a person is told to run on a machine authorises their own
+        // The line a person is told to run on a machine authorises its own
         // organisation's key and nothing else. This is the half that leaves
         // the product: a leak here puts one tenant's key into the other
         // tenant's `authorized_keys` by hand, and no later filter undoes that.
-        assert!(theirs.install_command.contains(theirs.public_key.trim()));
-        assert!(!theirs.install_command.contains(ours.public_key.trim()));
-        assert!(ours.install_command.contains(ours.public_key.trim()));
-        assert!(!ours.install_command.contains(theirs.public_key.trim()));
+        assert!(acme_key
+            .install_command
+            .contains(acme_key.public_key.trim()));
+        assert!(!acme_key
+            .install_command
+            .contains(globex_key.public_key.trim()));
+        assert!(globex_key
+            .install_command
+            .contains(globex_key.public_key.trim()));
+        assert!(!globex_key
+            .install_command
+            .contains(acme_key.public_key.trim()));
 
         // And each reads back its own, not whichever was written last.
         assert_eq!(
             public(&vault, &acme).await.unwrap().unwrap().public_key,
-            theirs.public_key
+            acme_key.public_key
         );
         assert_eq!(
             public(&vault, &globex).await.unwrap().unwrap().public_key,
-            ours.public_key
+            globex_key.public_key
         );
 
         // `ensure` on an organisation that has one hands it back rather than
         // making a second.
         assert_eq!(
             ensure(&vault, &acme).await.unwrap().public_key,
-            theirs.public_key,
+            acme_key.public_key,
             "a key already made must not be replaced by asking for it"
         );
 
         // Rotating is one organisation's decision. The other's fleet stays
         // reachable, which it would not if there were one row behind both.
         let rotated = rotate(&vault, &acme).await.unwrap();
-        assert_ne!(rotated.public_key, theirs.public_key);
+        assert_ne!(rotated.public_key, acme_key.public_key);
         assert_eq!(
             public(&vault, &acme).await.unwrap().unwrap().public_key,
             rotated.public_key
         );
         assert_eq!(
             public(&vault, &globex).await.unwrap().unwrap().public_key,
-            ours.public_key,
+            globex_key.public_key,
             "rotating in one organisation must not cut another organisation off its machines"
         );
     }
@@ -683,17 +691,17 @@ mod tests {
         let globex = crate::org::Org::resolved("o_globex");
 
         let dir = tempfile::tempdir().unwrap();
-        let hers = write_for_ssh(dir.path(), &acme, "acme's private key\n").unwrap();
-        let theirs = write_for_ssh(dir.path(), &globex, "globex's private key\n").unwrap();
+        let acme_file = write_for_ssh(dir.path(), &acme, "acme's private key\n").unwrap();
+        let globex_file = write_for_ssh(dir.path(), &globex, "globex's private key\n").unwrap();
 
-        assert_ne!(hers, theirs, "two organisations, two files");
+        assert_ne!(acme_file, globex_file, "two organisations, two files");
         assert_eq!(
-            std::fs::read_to_string(&hers).unwrap(),
+            std::fs::read_to_string(&acme_file).unwrap(),
             "acme's private key\n",
             "the second organisation's write must not reach the first's file"
         );
         assert_eq!(
-            std::fs::read_to_string(&theirs).unwrap(),
+            std::fs::read_to_string(&globex_file).unwrap(),
             "globex's private key\n"
         );
 
@@ -711,7 +719,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&hers).unwrap().permissions().mode();
+            let mode = std::fs::metadata(&acme_file).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "ssh refuses a key others can read");
         }
     }
