@@ -179,13 +179,24 @@ fn parse_subject(stored: &str) -> Result<SubjectKind> {
 /// The counts are `<@` against each kind's path index — "everything filed under
 /// this root" — which is the same question the access check asks and the reason
 /// a directory needs no join to know what it holds.
-const DIRECTORY_COLUMNS: &str = "d.id, d.name, d.slug, \
-     (SELECT count(*) FROM workspaces     x WHERE x.path <@ ('d.' || d.slug)::ltree) AS workspaces, \
-     (SELECT count(*) FROM hosts          x WHERE x.path <@ ('d.' || d.slug)::ltree) AS hosts, \
-     (SELECT count(*) FROM agent_accounts x WHERE x.path <@ ('d.' || d.slug)::ltree) AS agent_accounts, \
+///
+/// **And each one names an organisation.** `directories_by_slug` is
+/// `(org_id, slug)`, so `d.shared` is a root two organisations can both have,
+/// and a count matching on the path alone would tell one of them how much work
+/// the other has filed there. `secrets` is the one kind left out: it has no
+/// `org_id` yet — `docs/global-uniques.md` §3 — and inventing a filter for a
+/// column that does not exist is not something a comment can fix.
+fn directory_columns(org: usize) -> String {
+    format!(
+        "d.id, d.name, d.slug, \
+     (SELECT count(*) FROM workspaces     x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS workspaces, \
+     (SELECT count(*) FROM hosts          x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS hosts, \
+     (SELECT count(*) FROM agent_accounts x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS agent_accounts, \
      (SELECT count(*) FROM secrets        x WHERE x.path <@ ('d.' || d.slug)::ltree) AS secrets, \
-     (SELECT count(*) FROM skills         x WHERE x.path <@ ('d.' || d.slug)::ltree) AS skills, \
-     (SELECT count(*) FROM projects       x WHERE x.path <@ ('d.' || d.slug)::ltree) AS projects";
+     (SELECT count(*) FROM skills         x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS skills, \
+     (SELECT count(*) FROM projects       x WHERE x.path <@ ('d.' || d.slug)::ltree AND x.org_id = ${org}) AS projects"
+    )
+}
 
 /// A named group of people.
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -496,11 +507,27 @@ where
 #[derive(Clone)]
 pub struct Access {
     pool: crate::db::Pool,
+    /// Which organisation the reads here belong to — see [`crate::org::Home`].
+    ///
+    /// Access is decided by *path*, and a path is built from slugs that are
+    /// unique within an organisation rather than across the installation. So
+    /// `u.kevin.…` and `d.shared.…` are not answers on their own: the
+    /// organisation is the other half of the question, and this is where it
+    /// comes from.
+    home: crate::org::Home,
 }
 
 impl Access {
+    /// The pool, scoped to this installation's organisation.
+    async fn scoped(&self) -> Result<crate::org::Scoped> {
+        self.home.scoped(&self.pool).await
+    }
+
     pub fn new(pool: crate::db::Pool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            home: crate::org::Home::default(),
+        }
     }
 
     // ── asking ─────────────────────────────────────────────────────────
@@ -739,14 +766,17 @@ impl Access {
     /// Every directory this person may at least look in, with what they may do
     /// and what is filed there.
     pub async fn directories_for(&self, person: &str) -> Result<Vec<Directory>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(&format!(
-            "SELECT {DIRECTORY_COLUMNS}, a.level
+            "SELECT {columns}, a.level
                    FROM directories d
                    JOIN directory_access a ON a.directory_id = d.id AND a.user_id = $1
-                  ORDER BY lower(d.name)"
+                  ORDER BY lower(d.name)",
+            columns = directory_columns(2)
         ))
         .bind(person)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await
         .context("reading the directories")?;
 
@@ -761,11 +791,12 @@ impl Access {
     /// `level` is still their own, and still absent when they have none.
     pub async fn directories_in(&self, org: &str, asker: &str) -> Result<Vec<Directory>> {
         let rows = sqlx::query(&format!(
-            "SELECT {DIRECTORY_COLUMNS}, a.level
+            "SELECT {columns}, a.level
                    FROM directories d
                    LEFT JOIN directory_access a ON a.directory_id = d.id AND a.user_id = $2
                   WHERE d.org_id = $1
-                  ORDER BY lower(d.name)"
+                  ORDER BY lower(d.name)",
+            columns = directory_columns(1)
         ))
         .bind(org)
         .bind(asker)
@@ -777,11 +808,14 @@ impl Access {
     }
 
     pub async fn directory(&self, id: &str) -> Result<Option<Directory>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&format!(
-            "SELECT {DIRECTORY_COLUMNS}, NULL::text AS level FROM directories d WHERE d.id = $1"
+            "SELECT {columns}, NULL::text AS level FROM directories d WHERE d.id = $1",
+            columns = directory_columns(2)
         ))
         .bind(id)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await
         .context("reading a directory")?;
 
@@ -995,19 +1029,26 @@ impl Access {
     /// have to agree: a row offered here and spared there is one an
     /// administrator must confirm destroying and then cannot.
     pub async fn filed_under(&self, under: &str) -> Result<Vec<Filed>> {
+        // Every branch that *can* name an organisation does. A path is not a
+        // globally unique thing — two organisations can both have `d.shared`
+        // — so a bare `<@` here would list another tenant's workspaces on an
+        // offboarding confirmation, and then destroy them when it was agreed
+        // to. `secrets` is the one kind with no `org_id` yet
+        // (`docs/global-uniques.md` §3) and is left as it was.
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(&format!(
             "SELECT 'workspace' AS kind, w.id, w.path::text, w.name, w.repo AS detail,
                     u.name AS owner_name
                FROM workspaces w LEFT JOIN principals u ON u.id = w.created_by
-              WHERE w.path <@ $1::ltree
+              WHERE w.path <@ $1::ltree AND w.org_id = $2
              UNION ALL
              SELECT 'machine', h.id, h.path::text, h.name, NULL, u.name
                FROM hosts h LEFT JOIN principals u ON u.id = h.created_by
-              WHERE h.path <@ $1::ltree AND {fleet}
+              WHERE h.path <@ $1::ltree AND h.org_id = $2 AND {fleet}
              UNION ALL
              SELECT 'agentAccount', a.id, a.path::text, a.name, a.kind, u.name
                FROM agent_accounts a LEFT JOIN principals u ON u.id = a.user_id
-              WHERE a.path <@ $1::ltree
+              WHERE a.path <@ $1::ltree AND a.org_id = $2
              UNION ALL
              SELECT 'secret', s.scope || '/' || s.name || '/' || s.owner,
                     s.path::text, s.name, s.scope,
@@ -1017,16 +1058,17 @@ impl Access {
              UNION ALL
              SELECT 'skill', k.id, k.path::text, k.name, NULL, u.name
                FROM skills k LEFT JOIN principals u ON u.id = k.created_by
-              WHERE k.path <@ $1::ltree
+              WHERE k.path <@ $1::ltree AND k.org_id = $2
              UNION ALL
              SELECT 'repository', r.id, r.path::text, r.slug, r.remote, u.name
                FROM repos r LEFT JOIN principals u ON u.id = r.added_by
-              WHERE r.path <@ $1::ltree
+              WHERE r.path <@ $1::ltree AND r.org_id = $2
              ORDER BY kind, name",
             fleet = crate::db::in_the_fleet("h")
         ))
         .bind(under)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await
         .context("reading what is filed there")?;
 
@@ -1051,8 +1093,9 @@ impl Access {
     /// with their own id. Selected explicitly so the shape of the row says so.
     pub async fn directory_by_slug(&self, org: &str, slug: &str) -> Result<Option<Directory>> {
         let row = sqlx::query(&format!(
-            "SELECT {DIRECTORY_COLUMNS}, NULL::text AS level FROM directories d
-              WHERE d.org_id = $1 AND d.slug = $2"
+            "SELECT {columns}, NULL::text AS level FROM directories d
+              WHERE d.org_id = $1 AND d.slug = $2",
+            columns = directory_columns(1)
         ))
         .bind(org)
         .bind(slug)
@@ -1234,15 +1277,18 @@ impl Access {
         // `created_by`: the person who connected one is `user_id`, and that is
         // already how they are found.
         let mine = format!("u.{slug}");
+        let scoped = self.scoped().await?;
         let created = sqlx::query(
             "SELECT 'workspace' AS kind, w.id, w.path::text, w.name, w.repo AS detail,
                     NULL::text AS owner_name
                FROM workspaces w
-              WHERE w.created_by = $1 AND w.path IS NOT NULL AND NOT (w.path <@ $2::ltree)
+              WHERE w.created_by = $1 AND w.org_id = $3
+                AND w.path IS NOT NULL AND NOT (w.path <@ $2::ltree)
              UNION ALL
              SELECT 'machine', h.id, h.path::text, h.name, NULL, NULL
                FROM hosts h
-              WHERE h.created_by = $1 AND h.path IS NOT NULL AND NOT (h.path <@ $2::ltree)
+              WHERE h.created_by = $1 AND h.org_id = $3
+                AND h.path IS NOT NULL AND NOT (h.path <@ $2::ltree)
              UNION ALL
              SELECT 'secret', s.scope || '/' || s.name || '/' || s.owner, s.path::text,
                     s.scope || '/' || s.name, s.scope, NULL
@@ -1252,7 +1298,8 @@ impl Access {
         )
         .bind(person)
         .bind(&mine)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await
         .context("reading what somebody made and filed elsewhere")?
         .into_iter()
@@ -1280,24 +1327,31 @@ impl Access {
 
     /// Everything whose `extra_perms` names one key.
     async fn named_by(&self, key: &str, through: HowReached) -> Result<Vec<Named>> {
+        // An exception key is `u/<slug>` or `t/<slug>`, and both slugs are
+        // unique per organisation — so without the filter this lists the
+        // things another organisation's `kevin` was named on as if they were
+        // this one's.
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             "SELECT 'workspace' AS kind, w.id, w.name, w.extra_perms ->> $1 AS level
-               FROM workspaces w WHERE w.extra_perms ? $1
+               FROM workspaces w WHERE w.extra_perms ? $1 AND w.org_id = $2
              UNION ALL
-             SELECT 'machine', h.id, h.name, h.extra_perms ->> $1 FROM hosts h WHERE h.extra_perms ? $1
+             SELECT 'machine', h.id, h.name, h.extra_perms ->> $1
+               FROM hosts h WHERE h.extra_perms ? $1 AND h.org_id = $2
              UNION ALL
              SELECT 'agentAccount', a.id, a.name, a.extra_perms ->> $1
-               FROM agent_accounts a WHERE a.extra_perms ? $1
+               FROM agent_accounts a WHERE a.extra_perms ? $1 AND a.org_id = $2
              UNION ALL
              SELECT 'secret', s.scope || '/' || s.name || '/' || s.owner, s.scope || '/' || s.name,
                     s.extra_perms ->> $1
                FROM secrets s WHERE s.extra_perms ? $1
              UNION ALL
              SELECT 'skill', k.id, k.name, k.extra_perms ->> $1
-               FROM skills k WHERE k.extra_perms ? $1",
+               FROM skills k WHERE k.extra_perms ? $1 AND k.org_id = $2",
         )
         .bind(key)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await
         .context("reading what names somebody directly")?;
 
@@ -1482,7 +1536,8 @@ impl Access {
         to: &ResourcePath,
         by: &str,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
         self.transfer_in(tx.tx(), vault, kind, id, to, by).await?;
         tx.commit().await?;
         Ok(())
@@ -1501,19 +1556,30 @@ impl Access {
         // who moved a credential, and an id there is a lookup they cannot do.
         by: &str,
     ) -> Result<()> {
+        let scoped = self.scoped().await?;
+
         // Who the new root *is*, for anything sealed against an owner. A person
         // or a directory: both are ids, and the vault does not care which.
+        //
+        // **Both lookups name the organisation, and that is not belt and
+        // braces.** `principals_by_slug` and `directories_by_slug` are both
+        // `(org_id, slug)`, so a bare lookup by slug can answer with another
+        // organisation's `kevin` or another organisation's `shared` — and the
+        // answer is the id a credential gets re-sealed against. Filing a
+        // subscription would hand its token to a stranger with the same name.
         let holder: String = match to.root() {
-            Some((ft_core::path::PERSONAL, slug)) => {
-                sqlx::query_scalar("SELECT id FROM principals WHERE slug = $1 AND kind = 'user'")
-                    .bind(slug)
-                    .fetch_optional(&mut **tx)
-                    .await?
-                    .with_context(|| format!("no person at u/{slug}"))?
-            }
+            Some((ft_core::path::PERSONAL, slug)) => sqlx::query_scalar(
+                "SELECT id FROM principals WHERE slug = $1 AND kind = 'user' AND org_id = $2",
+            )
+            .bind(slug)
+            .bind(scoped.org_id())
+            .fetch_optional(&mut **tx)
+            .await?
+            .with_context(|| format!("no person at u/{slug}"))?,
             Some((ft_core::path::DIRECTORY, slug)) => {
-                sqlx::query_scalar("SELECT id FROM directories WHERE slug = $1")
+                sqlx::query_scalar("SELECT id FROM directories WHERE slug = $1 AND org_id = $2")
                     .bind(slug)
+                    .bind(scoped.org_id())
                     .fetch_optional(&mut **tx)
                     .await?
                     .with_context(|| format!("no directory at d/{slug}"))?
@@ -1570,12 +1636,14 @@ impl Access {
                 // them equal, and quietly moved nothing — so the account came
                 // home and its key stayed with the directory, where its owner
                 // could no longer see it and no later move could find it either.
-                let credential: String =
-                    sqlx::query_scalar("SELECT credential_key FROM agent_accounts WHERE id = $1")
-                        .bind(id)
-                        .fetch_optional(&mut **tx)
-                        .await?
-                        .context("no agent account here")?;
+                let credential: String = sqlx::query_scalar(
+                    "SELECT credential_key FROM agent_accounts WHERE id = $1 AND org_id = $2",
+                )
+                .bind(id)
+                .bind(scoped.org_id())
+                .fetch_optional(&mut **tx)
+                .await?
+                .context("no agent account here")?;
 
                 let owner: Option<String> =
                     sqlx::query_scalar("SELECT owner FROM secrets WHERE scope = $1 AND name = $2")
@@ -1598,11 +1666,14 @@ impl Access {
                         .await?;
                 }
 
-                sqlx::query("UPDATE agent_accounts SET path = $1::ltree WHERE id = $2")
-                    .bind(to.to_ltree())
-                    .bind(id)
-                    .execute(&mut **tx)
-                    .await?;
+                sqlx::query(
+                    "UPDATE agent_accounts SET path = $1::ltree WHERE id = $2 AND org_id = $3",
+                )
+                .bind(to.to_ltree())
+                .bind(id)
+                .bind(scoped.org_id())
+                .execute(&mut **tx)
+                .await?;
             }
             FiledKind::Project => {
                 // **The project and every workspace in it, or neither.**
@@ -1666,12 +1737,13 @@ impl Access {
                     "SELECT x.name, w.name FROM workspaces w \
                        JOIN workspaces x \
                          ON x.path = subpath($1::ltree, 0, 2) || subpath(w.path, 2) \
-                        AND x.id <> w.id \
-                      WHERE w.project_id = $2 \
+                        AND x.id <> w.id AND x.org_id = $3 \
+                      WHERE w.project_id = $2 AND w.org_id = $3 \
                       ORDER BY w.name LIMIT 1",
                 )
                 .bind(to.to_ltree())
                 .bind(id)
+                .bind(scoped.org_id())
                 .fetch_optional(&mut **tx)
                 .await
                 .context("looking for something already filed there")?;
@@ -1696,10 +1768,11 @@ impl Access {
                 // of the past, and a record of the past does not change hands.
                 let moved = sqlx::query(
                     "UPDATE workspaces SET path = subpath($1::ltree, 0, 2) || subpath(path, 2) \
-                      WHERE project_id = $2",
+                      WHERE project_id = $2 AND org_id = $3",
                 )
                 .bind(to.to_ltree())
                 .bind(id)
+                .bind(scoped.org_id())
                 .execute(&mut **tx)
                 .await
                 .context("filing the workspaces in a project")?;
@@ -1752,11 +1825,18 @@ impl Access {
                 } else {
                     ""
                 };
+                // Every table this arm can name carries `org_id` — `secrets`,
+                // the one that does not, is handled in its own arm above. An
+                // id is a ULID and cannot collide, so this is the defence in
+                // depth `docs/org-scoping.md` asks of a write by id: an id
+                // that leaks in a log or a support ticket is not by itself
+                // enough to move another tenant's row.
                 let done = sqlx::query(&format!(
-                    "UPDATE {table} SET path = $1::ltree{releases} WHERE id = $2"
+                    "UPDATE {table} SET path = $1::ltree{releases} WHERE id = $2 AND org_id = $3"
                 ))
                 .bind(to.to_ltree())
                 .bind(id)
+                .bind(scoped.org_id())
                 .execute(&mut **tx)
                 .await
                 .map_err(|_| anyhow::anyhow!("there is already something filed at {to}"))?;
@@ -2634,9 +2714,11 @@ mod tests {
         let id = ulid::Ulid::new().to_string();
         let key = format!("account:{id}");
         sqlx::query(
-            "INSERT INTO agent_accounts (id, user_id, kind, name, mode, credential_key, state, path)
-             VALUES ($1, $2, 'ClaudeCode', 'Work', 'Subscription', $3, 'connected',
-                     ('u.admin.work_' || substr($1, 1, 8))::ltree)",
+            "INSERT INTO agent_accounts (id, user_id, org_id, kind, name, mode, credential_key,
+                                         state, path)
+             SELECT $1, u.id, u.org_id, 'ClaudeCode', 'Work', 'Subscription', $3, 'connected',
+                    ('u.admin.work_' || substr($1, 1, 8))::ltree
+               FROM users u WHERE u.id = $2",
         )
         .bind(&id)
         .bind(admin.as_str())
@@ -3130,9 +3212,10 @@ mod tests {
 
         let id = "acct_for_the_take_back";
         sqlx::query(
-            "INSERT INTO agent_accounts(id,user_id,kind,name,mode,credential_key,state,path) \
-             VALUES($1,$2,'ClaudeCode','Mine','Subscription',$1,'pending', \
-                    ('u.' || (SELECT slug FROM principals WHERE id=$2) || '.mine')::ltree)",
+            "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) \
+             SELECT $1,u.id,u.org_id,'ClaudeCode','Mine','Subscription',$1,'pending', \
+                    ('u.' || p.slug || '.mine')::ltree \
+               FROM users u JOIN principals p ON p.id = u.id WHERE u.id=$2",
         )
         .bind(id)
         .bind(admin.as_str())

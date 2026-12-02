@@ -68,6 +68,13 @@ pub struct StoredPresence {
 #[derive(Clone)]
 pub struct Db {
     pool: Pool,
+    /// Which organisation the queries run through this handle belong to.
+    ///
+    /// Resolved from the `installation` row and kept — see [`crate::org::Home`]
+    /// for why that is the only answer today and where the second one will
+    /// arrive. Every method here that touches a table carrying `org_id` asks
+    /// it, rather than each one inventing a way to find out.
+    home: crate::org::Home,
 }
 
 impl Db {
@@ -107,6 +114,42 @@ impl Db {
         &self.pool
     }
 
+    /// The pool, scoped to the organisation these queries belong to.
+    ///
+    /// **This is how a query in this module gets its `org_id`.** Reaching for
+    /// [`Db::pool`] to run one against a table that carries the column is a
+    /// review failure — see `docs/org-scoping.md`, and the module
+    /// documentation on [`crate::org::Scoped`] for why it is a type rather
+    /// than a convention.
+    ///
+    /// Fails on first boot, between the migrations running and the first
+    /// administrator being created, because there is genuinely no
+    /// organisation to act in. Nothing that reaches these tables can run then.
+    pub async fn scoped(&self) -> Result<crate::org::Scoped> {
+        self.home.scoped(&self.pool).await
+    }
+
+    /// The same database, read and written as a different organisation.
+    ///
+    /// The seam, and deliberately the same one [`Pool::as_org`] already is
+    /// for the connection limit: when the organisation starts coming from the
+    /// URL and being checked against membership, this is where the checked
+    /// answer is handed in, and no call site below changes.
+    ///
+    /// It is also what a test uses to be two tenants against one database —
+    /// on purpose. A cross-tenant test that went around the production
+    /// resolution path would be proving something about itself.
+    /// Public rather than crate-visible, and that gives nothing away: it
+    /// takes an [`crate::org::Org`], which has no public constructor, so a
+    /// caller outside this crate has no way to name an organisation it was
+    /// not handed.
+    pub fn as_org(&self, org: crate::org::Org) -> Self {
+        Self {
+            pool: self.pool.clone(),
+            home: crate::org::Home::fixed(org),
+        }
+    }
+
     async fn migrated(pool: Pool) -> Result<Self> {
         // Straight at the connections underneath. A migration is not a
         // tenant's query, and the organisation it would be charged to is in a
@@ -115,7 +158,10 @@ impl Db {
             .run(pool.raw())
             .await
             .context("applying control-plane migrations")?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            home: crate::org::Home::default(),
+        })
     }
 
     /// A machine for a test to point at, reached over ssh like every real one.
@@ -212,12 +258,13 @@ impl Db {
     /// One row, so one answer. It exists as a lookup rather than a constant
     /// because the things that ask — a host coming up, a repository being
     /// connected — happen where there may be nobody signed in to ask instead.
+    ///
+    /// Through the same [`crate::org::Home`] [`Db::scoped`] uses, so the
+    /// writes that read an organisation out of here and the reads that filter
+    /// on one cannot disagree about which organisation this handle is — and
+    /// so that [`Db::as_org`] moves both.
     pub async fn org(&self) -> Result<String> {
-        let row = sqlx::query("SELECT org_id FROM installation")
-            .fetch_optional(&self.pool)
-            .await?
-            .context("this Firetower has no organization yet")?;
-        Ok(row.get("org_id"))
+        Ok(self.home.org(&self.pool).await?.as_str().to_string())
     }
 
     /// Register a host, or leave the existing one alone.
@@ -342,10 +389,12 @@ impl Db {
         name: &str,
         by: ft_core::NamedBy,
     ) -> Result<Option<ft_core::NamedBy>> {
+        let scoped = self.scoped().await?;
         let wrote = sqlx::query(
             "UPDATE workspaces
                 SET name = $1, updated_at = $2, name_set_at = $2, name_set_by = $3
               WHERE id = (SELECT workspace_id FROM sessions WHERE id = $4)
+                AND org_id = $6
                 AND ($5 OR name_set_by IS NULL)",
         )
         .bind(name.trim())
@@ -354,7 +403,8 @@ impl Db {
         .bind(id.as_str())
         // A person always wins, so their write carries no condition at all.
         .bind(by == ft_core::NamedBy::Human)
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await
         .context("renaming a session")?
         .rows_affected();
@@ -384,12 +434,15 @@ impl Db {
     /// provenance — and one more column on the session list would be one more
     /// thing three clients regenerate for nobody's benefit.
     pub async fn workspace_named_by(&self, id: &SessionId) -> Result<Option<ft_core::NamedBy>> {
+        let scoped = self.scoped().await?;
         let row: Option<Option<String>> = sqlx::query_scalar(
             "SELECT name_set_by FROM workspaces \
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $1)",
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $1) \
+                AND org_id = $2",
         )
         .bind(id.as_str())
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await
         .context("reading who named a workspace")?;
         Ok(row
@@ -408,14 +461,17 @@ impl Db {
     /// the agent renames once over a name somebody typed — which is why the
     /// caller treats a failure here as worth a line rather than as nothing.
     pub async fn stamp_created_name(&self, id: &SessionId, by: ft_core::NamedBy) -> Result<()> {
+        let scoped = self.scoped().await?;
         sqlx::query(
             "UPDATE workspaces SET name_set_at = $1, name_set_by = $2
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)",
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)
+                AND org_id = $4",
         )
         .bind(chrono::Utc::now())
         .bind(by.as_str())
         .bind(id.as_str())
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await
         .context("recording who named a workspace")?;
         Ok(())
@@ -476,7 +532,13 @@ impl Db {
     /// what keeps a later replay from undoing this.
     pub async fn forget_session(&self, id: &SessionId) -> Result<()> {
         let now = chrono::Utc::now();
-        let mut tx = self.pool.begin().await?;
+        // The transaction is opened on the scoped pool so that every statement
+        // in it is rationed against this organisation's share, the same as a
+        // single query would be. `sessions` and `owed_teardowns` do not carry
+        // `org_id` — C1 and a later ticket — so only the workspace statement
+        // can filter today; it is the one that reaches a tenant's row.
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
         sqlx::query("UPDATE sessions SET status = 'Ended', updated_at = $1 WHERE id = $2")
             .bind(now)
             .bind(id.as_str())
@@ -489,10 +551,12 @@ impl Db {
         // workspace back.
         sqlx::query(
             "UPDATE workspaces SET forgotten_at = $1, updated_at = $1
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2)",
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2)
+                AND org_id = $3",
         )
         .bind(now)
         .bind(id.as_str())
+        .bind(scoped.org_id())
         .execute(&mut *tx)
         .await
         .context("forgetting a workspace")?;
@@ -505,11 +569,12 @@ impl Db {
             "INSERT INTO owed_teardowns (host_id, session_id, forgotten_at)
              SELECT w.host_id, s.id, $1
                FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
-              WHERE s.id = $2
+              WHERE s.id = $2 AND w.org_id = $3
              ON CONFLICT DO NOTHING",
         )
         .bind(now)
         .bind(id.as_str())
+        .bind(scoped.org_id())
         .execute(&mut *tx)
         .await
         .context("recording the teardown this host still owes")?;
@@ -606,6 +671,8 @@ impl Db {
     ) -> Result<u64> {
         use ft_core::turn::ModelUsage;
 
+        let scoped = self.scoped().await?;
+
         // The agent's breakdown where there is one, otherwise the whole turn
         // as a single line against the session's model.
         let single;
@@ -674,8 +741,9 @@ impl Db {
                    FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
                    JOIN hosts h ON h.id = w.host_id
-                   LEFT JOIN agent_accounts a ON a.id = s.agent_account_id
-                  WHERE s.id = $1
+                   LEFT JOIN agent_accounts a
+                          ON a.id = s.agent_account_id AND a.org_id = $15
+                  WHERE s.id = $1 AND w.org_id = $15
                  ON CONFLICT DO NOTHING",
             )
             .bind(session_id.as_str())
@@ -692,7 +760,8 @@ impl Db {
             .bind(row.cost_usd)
             .bind(usage.duration_ms.map(|d| d as i64))
             .bind(known)
-            .execute(&self.pool)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
             .await
             .context("recording what a turn cost")?;
             written += done.rows_affected();
@@ -720,6 +789,7 @@ impl Db {
         url: Option<&str>,
         title: Option<&str>,
     ) -> Result<()> {
+        let scoped = self.scoped().await?;
         sqlx::query(
             "INSERT INTO consumption_tasks (org_id, task_key, url, title, title_at)
              SELECT h.org_id, $2, $3, $4,
@@ -727,7 +797,7 @@ impl Db {
                FROM sessions s
                JOIN workspaces w ON w.id = s.workspace_id
                JOIN hosts h ON h.id = w.host_id
-              WHERE s.id = $1
+              WHERE s.id = $1 AND w.org_id = $5
              ON CONFLICT (org_id, task_key) DO UPDATE
                 SET url      = COALESCE(EXCLUDED.url, consumption_tasks.url),
                     title    = COALESCE(EXCLUDED.title, consumption_tasks.title),
@@ -737,7 +807,8 @@ impl Db {
         .bind(task_key)
         .bind(url)
         .bind(title)
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await
         .context("remembering what a task is called")?;
         Ok(())
@@ -761,16 +832,19 @@ impl Db {
     /// session, it has to do both in one transaction — or this sweep will take
     /// it within the minute, and that is the thing to remember here.
     pub async fn workspaces_to_purge(&self, limit: i64) -> Result<Vec<WorkspaceId>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query_scalar::<_, String>(
             "SELECT w.id FROM workspaces w
-              WHERE NOT EXISTS (
+              WHERE w.org_id = $2
+                AND NOT EXISTS (
                       SELECT 1 FROM sessions s
                        WHERE s.workspace_id = w.id AND s.status <> 'Ended')
               ORDER BY w.updated_at
               LIMIT $1",
         )
         .bind(limit)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await
         .context("listing workspaces whose data can go")?;
 
@@ -794,9 +868,11 @@ impl Db {
     /// again. This is kept because the cascade is worth testing on its own, and
     /// that is all it is for.
     pub async fn purge_workspace(&self, workspace_id: &WorkspaceId) -> Result<u64> {
-        let done = sqlx::query("DELETE FROM workspaces WHERE id = $1")
+        let scoped = self.scoped().await?;
+        let done = sqlx::query("DELETE FROM workspaces WHERE id = $1 AND org_id = $2")
             .bind(workspace_id.as_str())
-            .execute(&self.pool)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
             .await
             .context("purging a workspace")?;
         Ok(done.rows_affected())
@@ -840,17 +916,20 @@ impl Db {
     /// last report arrives — and also what a workspace that is already gone
     /// gives, which is the same nothing to do.
     pub async fn purge_finished_workspace(&self, workspace_id: &WorkspaceId) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
 
         // Nothing to hold still, so nothing to decide. Also the second caller's
         // ordinary case: the sweep listed this row and somebody else got to it
         // first.
-        let held: Option<String> =
-            sqlx::query_scalar("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE")
-                .bind(workspace_id.as_str())
-                .fetch_optional(&mut *tx)
-                .await
-                .context("holding a workspace still to see whether its work has finished")?;
+        let held: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM workspaces WHERE id = $1 AND org_id = $2 FOR UPDATE",
+        )
+        .bind(workspace_id.as_str())
+        .bind(scoped.org_id())
+        .fetch_optional(&mut *tx)
+        .await
+        .context("holding a workspace still to see whether its work has finished")?;
         if held.is_none() {
             // There was no row to lock, so there is nothing to hold open: the
             // transaction goes back now rather than when the handle drops.
@@ -861,11 +940,13 @@ impl Db {
         let done = sqlx::query(
             "DELETE FROM workspaces w
               WHERE w.id = $1
+                AND w.org_id = $2
                 AND NOT EXISTS (
                       SELECT 1 FROM sessions s
                        WHERE s.workspace_id = w.id AND s.status <> 'Ended')",
         )
         .bind(workspace_id.as_str())
+        .bind(scoped.org_id())
         .execute(&mut *tx)
         .await
         .context("purging a workspace whose work has finished")?;
@@ -918,13 +999,16 @@ impl Db {
 
     /// The machine has been told to tear this one down, so stop asking.
     pub async fn mark_cleaned(&self, id: &SessionId) -> Result<()> {
+        let scoped = self.scoped().await?;
         sqlx::query(
             "UPDATE workspaces SET cleaned_at = $1
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2)",
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2)
+                AND org_id = $3",
         )
         .bind(chrono::Utc::now())
         .bind(id.as_str())
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await
         .context("recording a teardown")?;
 
@@ -942,15 +1026,17 @@ impl Db {
     pub async fn live_sessions_on(&self, id: &HostId) -> Result<Vec<String>> {
         // A failed session holds nothing — no workspace, no agent, no claim on
         // the host. Counting it would block removing a host forever.
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             "SELECT s.title FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE w.host_id = $1 AND s.status NOT IN ($2, $3)",
+                  WHERE w.host_id = $1 AND w.org_id = $4 AND s.status NOT IN ($2, $3)",
         )
         .bind(id.as_str())
         .bind(format!("{:?}", SessionStatus::Ended))
         .bind(format!("{:?}", SessionStatus::Failed))
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
         Ok(rows.iter().map(|r| r.get::<String, _>("title")).collect())
     }
@@ -958,15 +1044,17 @@ impl Db {
     /// The same sessions, by id — for telling a worker to end them rather than
     /// for telling a person which they are.
     pub async fn live_session_ids_on(&self, id: &HostId) -> Result<Vec<SessionId>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             "SELECT s.id FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE w.host_id = $1 AND s.status NOT IN ($2, $3)",
+                  WHERE w.host_id = $1 AND w.org_id = $4 AND s.status NOT IN ($2, $3)",
         )
         .bind(id.as_str())
         .bind(format!("{:?}", SessionStatus::Ended))
         .bind(format!("{:?}", SessionStatus::Failed))
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
         Ok(rows
             .iter()
@@ -1210,10 +1298,14 @@ impl Db {
     /// No secret here, not even a flag for one: the vault owns those, and
     /// asking it is one query — see [`crate::vault::Vault::holds`].
     pub async fn agent_modes(&self, owner: &str) -> Result<Vec<(Agent, AgentMode, bool)>> {
-        let rows = sqlx::query("SELECT kind, mode, enabled FROM agents WHERE user_id = $1")
-            .bind(owner)
-            .fetch_all(&self.pool)
-            .await?;
+        let scoped = self.scoped().await?;
+        let rows = sqlx::query(
+            "SELECT kind, mode, enabled FROM agents WHERE user_id = $1 AND org_id = $2",
+        )
+        .bind(owner)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
+        .await?;
 
         Ok(rows
             .iter()
@@ -1314,9 +1406,17 @@ impl Db {
         mode: AgentMode,
         enabled: bool,
     ) -> Result<()> {
+        // `org_id` is read out of the owner's row rather than bound, so a
+        // caller cannot file one person's agent under another organisation —
+        // the same shape `record_event` uses. The `WHERE` on the owner's
+        // organisation is what refuses the write when the two disagree: an
+        // insert naming a user outside this scope writes no row at all,
+        // instead of writing one with the wrong owner.
+        let scoped = self.scoped().await?;
         sqlx::query(
-            "INSERT INTO agents (user_id, kind, mode, enabled, updated_at)
-             VALUES ($1, $2, $3, $4, $5)
+            "INSERT INTO agents (user_id, org_id, kind, mode, enabled, updated_at)
+             SELECT u.id, u.org_id, $2, $3, $4, $5 FROM users u
+              WHERE u.id = $1 AND u.org_id = $6
              ON CONFLICT(user_id, kind) DO UPDATE SET mode = excluded.mode,
                                                       enabled = excluded.enabled,
                                                       updated_at = excluded.updated_at",
@@ -1326,29 +1426,38 @@ impl Db {
         .bind(format!("{mode:?}"))
         .bind(enabled)
         .bind(chrono::Utc::now())
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
         Ok(())
     }
 
     /// Back to unconfigured. The stored value is the caller's to forget.
     pub async fn forget_agent(&self, owner: &str, kind: Agent) -> Result<()> {
-        sqlx::query("DELETE FROM agents WHERE user_id = $1 AND kind = $2")
+        let scoped = self.scoped().await?;
+        sqlx::query("DELETE FROM agents WHERE user_id = $1 AND kind = $2 AND org_id = $3")
             .bind(owner)
             .bind(format!("{kind:?}"))
-            .execute(&self.pool)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
             .await?;
         Ok(())
     }
 
     /// Remember what a host said, so the screen renders before we can ask again.
     pub async fn record_presence(&self, host: &HostId, found: &[AgentPresence]) -> Result<()> {
+        // Reported by a worker rather than by a person, so there is no request
+        // to take the organisation from — it comes from the machine's own row,
+        // and the `WHERE` makes a report about a host outside this scope write
+        // nothing rather than write it under the wrong organisation.
+        let scoped = self.scoped().await?;
         let now = chrono::Utc::now();
         for a in found {
             sqlx::query(
                 "INSERT INTO agent_presence
-                     (host_id, kind, installed, version, logged_in, account, checked_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                     (host_id, org_id, kind, installed, version, logged_in, account, checked_at)
+                 SELECT h.id, h.org_id, $2, $3, $4, $5, $6, $7 FROM hosts h
+                  WHERE h.id = $1 AND h.org_id = $8
                  ON CONFLICT(host_id, kind) DO UPDATE SET installed = excluded.installed,
                                                           version = excluded.version,
                                                           logged_in = excluded.logged_in,
@@ -1362,7 +1471,8 @@ impl Db {
             .bind(a.logged_in)
             .bind(a.account.as_deref())
             .bind(now)
-            .execute(&self.pool)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
             .await?;
         }
         Ok(())
@@ -1370,8 +1480,10 @@ impl Db {
 
     /// Everything every host last reported.
     pub async fn presence(&self) -> Result<Vec<StoredPresence>> {
-        let rows = sqlx::query("SELECT * FROM agent_presence")
-            .fetch_all(&self.pool)
+        let scoped = self.scoped().await?;
+        let rows = sqlx::query("SELECT * FROM agent_presence WHERE org_id = $1")
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await?;
 
         Ok(rows
@@ -1450,15 +1562,17 @@ impl Db {
     /// Ended ones don't count — their work is done and their history stays
     /// readable either way.
     pub async fn live_sessions_for_repo(&self, slug: &str) -> Result<Vec<String>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             "SELECT s.title FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE w.repo = $1 AND s.status NOT IN ($2, $3)",
+                  WHERE w.repo = $1 AND w.org_id = $4 AND s.status NOT IN ($2, $3)",
         )
         .bind(slug)
         .bind(format!("{:?}", SessionStatus::Ended))
         .bind(format!("{:?}", SessionStatus::Failed))
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
         Ok(rows.iter().map(|r| r.get::<String, _>("title")).collect())
     }
@@ -1583,14 +1697,17 @@ impl Db {
         session_id: &SessionId,
         share: ft_core::Share,
     ) -> Result<()> {
+        let scoped = self.scoped().await?;
         sqlx::query(
             "UPDATE workspaces SET share = $1, updated_at = $2
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)",
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)
+                AND org_id = $4",
         )
         .bind(serde_json::to_string(&share)?.trim_matches('"').to_string())
         .bind(chrono::Utc::now())
         .bind(session_id.as_str())
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
         Ok(())
     }
@@ -1630,7 +1747,8 @@ impl Db {
         name: Option<&str>,
     ) -> Result<()> {
         let now = chrono::Utc::now();
-        let mut tx = self.pool.begin().await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
 
         // The place first. It takes the session's id, so the worker's directory
         // and tmux names — built from the session id, and already on somebody's
@@ -1674,11 +1792,19 @@ impl Db {
             &id.as_str()[2..10.min(id.as_str().len())]
         );
 
-        sqlx::query(
+        // `org_id` is taken from the machine the worktree will live on, which
+        // is the route the migration backfilled by and the only one that is
+        // never null. Read out of `hosts` inside the insert rather than bound,
+        // so there is no way to file a workspace under an organisation its
+        // host does not belong to — and the `WHERE` refuses the insert
+        // outright if the host is outside this scope, rather than silently
+        // writing somebody else's row.
+        let placed = sqlx::query(
             "INSERT INTO workspaces
-               (id, created_by, host_id, repo, branch, base, size, share, name, created_at,
-                updated_at, path)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11::ltree)",
+               (id, created_by, host_id, org_id, repo, branch, base, size, share, name,
+                created_at, updated_at, path)
+             SELECT $1, $2, h.id, h.org_id, $4, $5, $6, $7, $8, $9, $10, $10, $11::ltree
+               FROM hosts h WHERE h.id = $3 AND h.org_id = $12",
         )
         .bind(id.as_str())
         .bind(owner)
@@ -1691,8 +1817,15 @@ impl Db {
         .bind(&called)
         .bind(now)
         .bind(&path)
+        .bind(scoped.org_id())
         .execute(&mut *tx)
         .await?;
+        if placed.rows_affected() == 0 {
+            // Says nothing about whose machine it is. A refusal that confirms
+            // the row exists is the disclosure `Db::session_of` refuses to
+            // make, and the same argument applies on the way in.
+            anyhow::bail!("no such machine here to start work on");
+        }
 
         sqlx::query(
             "INSERT INTO sessions
@@ -1726,12 +1859,16 @@ impl Db {
     /// threading it through every caller and test to get it inside the
     /// transaction.
     pub async fn bind_task(&self, workspace: &SessionId, key: &str, url: &str) -> Result<()> {
-        sqlx::query("UPDATE workspaces SET task_key = $1, task_url = $2 WHERE id = $3")
-            .bind(key)
-            .bind(url)
-            .bind(workspace.as_str())
-            .execute(&self.pool)
-            .await?;
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "UPDATE workspaces SET task_key = $1, task_url = $2 WHERE id = $3 AND org_id = $4",
+        )
+        .bind(key)
+        .bind(url)
+        .bind(workspace.as_str())
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await?;
         Ok(())
     }
 
@@ -1860,18 +1997,20 @@ impl Db {
     /// is what answers it with the child it already has rather than a second
     /// child.
     pub async fn child_by_req(&self, parent: &SessionId, req: &str) -> Result<Option<Session>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE s.parent_id = $1 AND s.spawn_req = $2",
+                  WHERE s.parent_id = $1 AND s.spawn_req = $2 AND w.org_id = $3",
                 columns = session_columns(None)
             )
             .as_str(),
         )
         .bind(parent.as_str())
         .bind(req)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?;
         let Some(row) = row else { return Ok(None) };
         Ok(self.with_checkouts(vec![row]).await?.pop())
@@ -1884,18 +2023,20 @@ impl Db {
     /// on the lead's behalf, never for a handler acting for a person: those
     /// list sessions through the predicate that knows what the person may see.
     pub async fn children_of(&self, parent: &SessionId) -> Result<Vec<Session>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE s.parent_id = $1
+                  WHERE s.parent_id = $1 AND w.org_id = $2
                   ORDER BY s.created_at",
                 columns = session_columns(None)
             )
             .as_str(),
         )
         .bind(parent.as_str())
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
         self.with_checkouts(rows).await
     }
@@ -1969,12 +2110,15 @@ impl Db {
     /// agent until this existed. A checkout whose repository has since been
     /// disconnected has no id and is not one defaults can be read for.
     pub async fn repo_ids_in(&self, workspace: &WorkspaceId) -> Result<Vec<RepoId>> {
+        let scoped = self.scoped().await?;
         Ok(sqlx::query_scalar::<_, String>(
             "SELECT repo_id FROM workspace_repos \
-              WHERE workspace_id = $1 AND repo_id IS NOT NULL ORDER BY position",
+              WHERE workspace_id = $1 AND org_id = $2 AND repo_id IS NOT NULL \
+              ORDER BY position",
         )
         .bind(workspace.as_str())
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await
         .context("reading a workspace's repositories")?
         .into_iter()
@@ -1993,15 +2137,17 @@ impl Db {
         owner: &str,
         id: &WorkspaceId,
     ) -> Result<Option<WorkspacePlace>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&format!(
             "SELECT w.id, w.host_id, w.repo, w.branch, w.base, w.size, w.share,
                         w.forgotten_at
-                   FROM workspaces w WHERE w.id = $1 AND {visible}",
+                   FROM workspaces w WHERE w.id = $1 AND w.org_id = $3 AND {visible}",
             visible = filed_where("w", 2, Level::Writer)
         ))
         .bind(id.as_str())
         .bind(owner)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?;
 
         let Some(r) = row else { return Ok(None) };
@@ -2076,11 +2222,12 @@ impl Db {
         limit: Option<u32>,
         before: Option<&str>,
     ) -> Result<Vec<Session>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE {visible}
+                  WHERE w.org_id = $4 AND {visible}
                     AND ($1::text IS NULL OR s.id < $1)
                   ORDER BY s.id DESC
                   LIMIT $2",
@@ -2093,7 +2240,8 @@ impl Db {
         // NULL is how Postgres spells "no limit".
         .bind(limit.map(i64::from))
         .bind(owner)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
 
         self.with_checkouts(rows).await
@@ -2119,17 +2267,20 @@ impl Db {
         workspace_id: &WorkspaceId,
         excluding: &SessionId,
     ) -> Result<Vec<SessionId>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(&format!(
             "SELECT s.id FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE {visible} AND s.workspace_id = $2 AND s.id <> $3 AND s.status <> $4",
+                  WHERE w.org_id = $5 AND {visible}
+                    AND s.workspace_id = $2 AND s.id <> $3 AND s.status <> $4",
             visible = filed_where("w", 1, Level::Writer)
         ))
         .bind(owner)
         .bind(workspace_id.as_str())
         .bind(excluding.as_str())
         .bind(format!("{:?}", SessionStatus::Ended))
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
 
         Ok(rows
@@ -2141,11 +2292,12 @@ impl Db {
     /// Every session of this person's that hasn't ended, for stopping them all
     /// at once. Never anybody else's — "end all" ends yours.
     pub async fn live_sessions(&self, owner: &str) -> Result<Vec<Session>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE s.user_id = $2 AND s.status != $1
+                  WHERE s.user_id = $2 AND w.org_id = $3 AND s.status != $1
                   ORDER BY s.id DESC",
                 columns = session_columns(None)
             )
@@ -2153,7 +2305,8 @@ impl Db {
         )
         .bind(format!("{:?}", SessionStatus::Ended))
         .bind(owner)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
 
         self.with_checkouts(rows).await
@@ -2225,11 +2378,12 @@ impl Db {
         id: &SessionId,
         at_least: Level,
     ) -> Result<Option<Session>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE s.id = $1 AND {visible}",
+                  WHERE s.id = $1 AND w.org_id = $3 AND {visible}",
                 columns = session_columns(Some(2)),
                 visible = filed_where("w", 2, at_least)
             )
@@ -2237,7 +2391,8 @@ impl Db {
         )
         .bind(id.as_str())
         .bind(owner)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?;
         let Some(row) = row else { return Ok(None) };
         Ok(self.with_checkouts(vec![row]).await?.pop())
@@ -2250,17 +2405,19 @@ impl Db {
     /// nobody to check against. Never reachable from an API handler: those use
     /// [`Db::session_of`].
     pub async fn session(&self, id: &SessionId) -> Result<Option<Session>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(
             format!(
                 "SELECT {columns} FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
-                  WHERE s.id = $1",
+                  WHERE s.id = $1 AND w.org_id = $2",
                 columns = session_columns(None)
             )
             .as_str(),
         )
         .bind(id.as_str())
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?;
         let Some(row) = row else { return Ok(None) };
         Ok(self.with_checkouts(vec![row]).await?.pop())
@@ -2282,16 +2439,18 @@ impl Db {
             return Ok(sessions);
         }
 
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             "SELECT s.id AS session_id, r.repo_id, r.slug, r.base, r.branch,
                     r.path, r.trouble, r.pull_request, r.pull_state
                FROM workspace_repos r
                JOIN sessions s ON s.workspace_id = r.workspace_id
-              WHERE s.id = ANY($1)
+              WHERE s.id = ANY($1) AND r.org_id = $2
               ORDER BY s.id, r.position",
         )
         .bind(&ids)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
 
         let mut by_session: std::collections::HashMap<String, Vec<Checkout>> =
@@ -2322,21 +2481,30 @@ impl Db {
 
     /// Write down what a session is checking out, replacing whatever was there.
     pub async fn record_checkouts(&self, id: &SessionId, checkouts: &[Checkout]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
         sqlx::query(
             "DELETE FROM workspace_repos
-             WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)",
+             WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)
+               AND org_id = $2",
         )
         .bind(id.as_str())
+        .bind(scoped.org_id())
         .execute(&mut *tx)
         .await?;
 
         for (position, c) in checkouts.iter().enumerate() {
+            // A checkout belongs to the place it is checked out in, so its
+            // organisation is read from the workspace rather than bound —
+            // there is then no value to get wrong. A workspace outside this
+            // scope selects no row and writes nothing.
             sqlx::query(
                 "INSERT INTO workspace_repos
-                   (workspace_id, position, repo_id, slug, base, branch, path, trouble, pull_request)
-                 VALUES ((SELECT workspace_id FROM sessions WHERE id = $1),
-                         $2, $3, $4, $5, $6, $7, $8, $9)",
+                   (workspace_id, org_id, position, repo_id, slug, base, branch, path,
+                    trouble, pull_request)
+                 SELECT w.id, w.org_id, $2, $3, $4, $5, $6, $7, $8, $9
+                   FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
+                  WHERE s.id = $1 AND w.org_id = $10",
             )
             .bind(id.as_str())
             .bind(position as i32)
@@ -2347,6 +2515,7 @@ impl Db {
             .bind(&c.path)
             .bind(c.trouble.as_deref())
             .bind(c.pull_request.as_deref())
+            .bind(scoped.org_id())
             .execute(&mut *tx)
             .await?;
         }
@@ -2362,24 +2531,29 @@ impl Db {
     /// state this function exists to avoid, and two separate writes are how you
     /// get one.
     pub async fn add_checkout(&self, id: &SessionId, c: &Checkout) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
 
         // `position` is an INT4, so `MAX(position) + 1` is one too. Reading it
         // as an i64 made sqlx refuse the row, which is what adding a repository
         // to a running session did instead of working.
         let next: i32 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(position) + 1, 0) FROM workspace_repos
-              WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)",
+              WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)
+                AND org_id = $2",
         )
         .bind(id.as_str())
+        .bind(scoped.org_id())
         .fetch_one(&mut *tx)
         .await?;
 
         sqlx::query(
             "INSERT INTO workspace_repos
-               (workspace_id, position, repo_id, slug, base, branch, path, trouble, pull_request)
-             VALUES ((SELECT workspace_id FROM sessions WHERE id = $1),
-                     $2, $3, $4, $5, $6, $7, $8, $9)",
+               (workspace_id, org_id, position, repo_id, slug, base, branch, path,
+                trouble, pull_request)
+             SELECT w.id, w.org_id, $2, $3, $4, $5, $6, $7, $8, $9
+               FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
+              WHERE s.id = $1 AND w.org_id = $10",
         )
         .bind(id.as_str())
         .bind(next)
@@ -2390,6 +2564,7 @@ impl Db {
         .bind(&c.path)
         .bind(c.trouble.as_deref())
         .bind(c.pull_request.as_deref())
+        .bind(scoped.org_id())
         .execute(&mut *tx)
         .await?;
 
@@ -2410,12 +2585,14 @@ impl Db {
         sqlx::query(
             "UPDATE workspaces SET repo = $1, branch = $2, base = $3, updated_at = now()
               WHERE id = (SELECT workspace_id FROM sessions WHERE id = $4)
+                AND org_id = $5
                 AND repo IS NULL",
         )
         .bind(&c.slug)
         .bind(&c.branch)
         .bind(&c.base)
         .bind(id.as_str())
+        .bind(scoped.org_id())
         .execute(&mut *tx)
         .await?;
 
@@ -2443,18 +2620,21 @@ impl Db {
         if moved.is_empty() {
             return Ok(());
         }
-        let mut tx = self.pool.begin().await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
         let now = chrono::Utc::now();
 
         for (path, branch) in moved {
             sqlx::query(
                 "UPDATE workspace_repos SET branch = $1
                   WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $2)
+                    AND org_id = $4
                     AND path = $3",
             )
             .bind(branch)
             .bind(id.as_str())
             .bind(path)
+            .bind(scoped.org_id())
             .execute(&mut *tx)
             .await?;
 
@@ -2463,10 +2643,12 @@ impl Db {
             let first = sqlx::query_scalar::<_, i32>(
                 "SELECT position FROM workspace_repos
                   WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)
+                    AND org_id = $3
                     AND path = $2",
             )
             .bind(id.as_str())
             .bind(path)
+            .bind(scoped.org_id())
             .fetch_optional(&mut *tx)
             .await?
             .is_some_and(|position| position == 0);
@@ -2474,11 +2656,13 @@ impl Db {
             if first {
                 sqlx::query(
                     "UPDATE workspaces SET branch = $1, updated_at = $2
-                      WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)",
+                      WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)
+                        AND org_id = $4",
                 )
                 .bind(branch)
                 .bind(now)
                 .bind(id.as_str())
+                .bind(scoped.org_id())
                 .execute(&mut *tx)
                 .await?;
             }
@@ -2495,6 +2679,7 @@ impl Db {
         path: &str,
         url: &str,
     ) -> Result<()> {
+        let scoped = self.scoped().await?;
         sqlx::query(
             // **And forget what became of the last one.** This is only ever
             // called having just opened a request, so whatever `pull_state`
@@ -2503,12 +2688,14 @@ impl Db {
             // would stay that way until the poller next ran.
             "UPDATE workspace_repos SET pull_request = $1, pull_state = NULL
               WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $2)
+                AND org_id = $4
                 AND path = $3",
         )
         .bind(url)
         .bind(id.as_str())
         .bind(path)
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
         Ok(())
     }
@@ -2523,14 +2710,16 @@ impl Db {
         path: &str,
         state: crate::oauth::PullState,
     ) -> Result<()> {
+        let scoped = self.scoped().await?;
         sqlx::query(
             "UPDATE workspace_repos SET pull_state = $1, pull_checked_at = now()
-              WHERE workspace_id = $2 AND path = $3",
+              WHERE workspace_id = $2 AND org_id = $4 AND path = $3",
         )
         .bind(serde_json::to_string(&state)?.trim_matches('"'))
         .bind(workspace.as_str())
         .bind(path)
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
         Ok(())
     }
@@ -2544,14 +2733,17 @@ impl Db {
         &self,
         workspace: &WorkspaceId,
     ) -> Result<Vec<(String, String, Option<chrono::DateTime<chrono::Utc>>)>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(
             "SELECT path, pull_request, pull_checked_at FROM workspace_repos
               WHERE workspace_id = $1
+                AND org_id = $2
                 AND pull_request IS NOT NULL
                 AND (pull_state IS NULL OR pull_state = 'open')",
         )
         .bind(workspace.as_str())
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
 
         Ok(rows
@@ -2624,7 +2816,8 @@ impl Db {
         kind: &EventKind,
         at: chrono::DateTime<chrono::Utc>,
     ) -> Result<Option<i64>> {
-        let mut tx = self.pool.begin().await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
 
         // `ON CONFLICT` names the worker's pair, which is the only thing that
         // can collide. A local event has no host, and NULLs are distinct, so it
@@ -2683,11 +2876,13 @@ impl Db {
                 sqlx::query(
                     "UPDATE workspace_repos SET branch = $1
                       WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $2)
+                        AND org_id = $4
                         AND slug = $3",
                 )
                 .bind(branch)
                 .bind(session_id.as_str())
                 .bind(slug)
+                .bind(scoped.org_id())
                 .execute(&mut *tx)
                 .await?;
             }
@@ -2703,10 +2898,12 @@ impl Db {
                 Some(slug) => sqlx::query_scalar::<_, i32>(
                     "SELECT position FROM workspace_repos
                       WHERE workspace_id = (SELECT workspace_id FROM sessions WHERE id = $1)
+                        AND org_id = $3
                         AND slug = $2",
                 )
                 .bind(session_id.as_str())
                 .bind(slug)
+                .bind(scoped.org_id())
                 .fetch_optional(&mut *tx)
                 .await?
                 .is_some_and(|position| position == 0),
@@ -2716,11 +2913,13 @@ impl Db {
             if first {
                 sqlx::query(
                     "UPDATE workspaces SET branch = $1, updated_at = $2
-                      WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)",
+                      WHERE id = (SELECT workspace_id FROM sessions WHERE id = $3)
+                        AND org_id = $4",
                 )
                 .bind(branch)
                 .bind(at)
                 .bind(session_id.as_str())
+                .bind(scoped.org_id())
                 .execute(&mut *tx)
                 .await?;
             }
@@ -2743,12 +2942,14 @@ impl Db {
                 "UPDATE sessions SET status = $1, note = $2, updated_at = $3
                   WHERE id = $4
                     AND status <> 'Ended'
-                    AND workspace_id IN (SELECT id FROM workspaces WHERE forgotten_at IS NULL)",
+                    AND workspace_id IN (SELECT id FROM workspaces
+                                          WHERE forgotten_at IS NULL AND org_id = $5)",
             )
             .bind(serde_json::to_string(status)?.trim_matches('"'))
             .bind(note.as_deref())
             .bind(at)
             .bind(session_id.as_str())
+            .bind(scoped.org_id())
             .execute(&mut *tx)
             .await?;
         }
@@ -2782,6 +2983,7 @@ impl Db {
     ) -> Result<bool> {
         // Two hops to the organisation, because `sessions` does not carry one
         // yet — ticket C1 adds it, and this join loses a level when it does.
+        let scoped = self.scoped().await?;
         let stored = sqlx::query(
             "INSERT INTO agent_lines (session_id, line_no, line, org_id)
              VALUES ($1, $2, $3,
@@ -2793,7 +2995,7 @@ impl Db {
         .bind(session_id.as_str())
         .bind(line_no)
         .bind(line)
-        .execute(&self.pool)
+        .execute(scoped.pool())
         .await?;
         Ok(stored.rows_affected() > 0)
     }
@@ -2821,13 +3023,16 @@ impl Db {
     /// Written once it exists, so a screen can tell "pushed" from "already
     /// open" without asking GitHub every time somebody looks.
     pub async fn record_pull_request(&self, session_id: &SessionId, url: &str) -> Result<()> {
+        let scoped = self.scoped().await?;
         sqlx::query(
             "UPDATE workspaces SET pull_request = $1, updated_at = now()
-              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2)",
+              WHERE id = (SELECT workspace_id FROM sessions WHERE id = $2)
+                AND org_id = $3",
         )
         .bind(url)
         .bind(session_id.as_str())
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
         Ok(())
     }
@@ -2940,16 +3145,19 @@ impl Db {
         kind: ft_core::controls::ControlKind,
         value: &str,
     ) -> Result<()> {
+        let scoped = self.scoped().await?;
         sqlx::query(
-            "INSERT INTO agent_control_preferences (user_id, agent, kind, value) \
-             VALUES ($1, $2, $3, $4) \
+            "INSERT INTO agent_control_preferences (user_id, org_id, agent, kind, value) \
+             SELECT u.id, u.org_id, $2, $3, $4 FROM users u \
+              WHERE u.id = $1 AND u.org_id = $5 \
              ON CONFLICT (user_id, agent, kind) DO UPDATE SET value = $4, chosen_at = now()",
         )
         .bind(user_id)
         .bind(format!("{agent:?}"))
         .bind(control_kind(kind))
         .bind(value)
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
         Ok(())
     }
@@ -2963,12 +3171,15 @@ impl Db {
         user_id: &str,
         agent: ft_core::Agent,
     ) -> Result<Vec<(ft_core::controls::ControlKind, String)>> {
+        let scoped = self.scoped().await?;
         let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT kind, value FROM agent_control_preferences WHERE user_id = $1 AND agent = $2",
+            "SELECT kind, value FROM agent_control_preferences \
+              WHERE user_id = $1 AND agent = $2 AND org_id = $3",
         )
         .bind(user_id)
         .bind(format!("{agent:?}"))
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
         Ok(rows
             .into_iter()
@@ -3069,11 +3280,13 @@ impl Db {
         // Joined to `sessions` rather than filtered on the id given: an event
         // stream is how a session narrates itself, and asking for somebody
         // else's id must return nothing rather than their build steps.
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(&format!(
             "SELECT e.id, e.session_id, e.payload, e.created_at
                  FROM events e JOIN sessions s ON s.id = e.session_id
                               JOIN workspaces w ON w.id = s.workspace_id
                  WHERE e.id > $1 AND ($2::text IS NULL OR e.session_id = $2)
+                   AND w.org_id = $4
                    AND {visible}
                  ORDER BY e.id",
             visible = filed_where("w", 3, Level::Viewer)
@@ -3081,7 +3294,8 @@ impl Db {
         .bind(since)
         .bind(session.map(|s| s.as_str()))
         .bind(owner)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?;
 
         rows.into_iter().map(event_from_row).collect()
@@ -3947,13 +4161,15 @@ impl Db {
         person: &str,
         account_id: &str,
     ) -> Result<Option<(String, bool)>> {
+        let scoped = self.scoped().await?;
         Ok(sqlx::query(
             "SELECT name, (enabled AND state = 'connected') AS spendable
-               FROM agent_accounts WHERE id = $1 AND user_id = $2",
+               FROM agent_accounts WHERE id = $1 AND user_id = $2 AND org_id = $3",
         )
         .bind(account_id)
         .bind(person)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?
         .map(|r| (r.get("name"), r.get("spendable"))))
     }
@@ -3966,15 +4182,18 @@ impl Db {
     /// has run on for a week is a week old. This catches the common case and
     /// is not a cap.
     pub async fn account_at_its_limit(&self, account_id: &str) -> Result<bool> {
+        let scoped = self.scoped().await?;
         Ok(sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM agent_account_limits l
                              WHERE l.account_id = $1
+                               AND l.org_id = $2
                                AND l.status IN ('blocked', 'rejected')
                                AND (l.resets_at IS NULL
                                  OR l.resets_at > extract(epoch FROM now())))",
         )
         .bind(account_id)
-        .fetch_one(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_one(scoped.pool())
         .await?)
     }
 
@@ -4879,10 +5098,11 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO workspaces (id, created_by, host_id, name, path, repo, branch,
+            "INSERT INTO workspaces (id, created_by, host_id, org_id, name, path, repo, branch,
                                      task_key, task_provider, task_url)
-             VALUES ('w_w', $1, 'h_w', 'agent/usage', 'u.admin'::ltree, 'acme/web', 'main',
-                     'github:acme/web#5138', 'github', 'https://github.com/acme/web/issues/5138')",
+             SELECT 'w_w', $1, h.id, h.org_id, 'agent/usage', 'u.admin'::ltree, 'acme/web', 'main',
+                    'github:acme/web#5138', 'github', 'https://github.com/acme/web/issues/5138'
+               FROM hosts h WHERE h.id = 'h_w'",
         )
         .bind(who)
         .execute(db.pool())
@@ -4923,8 +5143,9 @@ mod tests {
         let session = SessionId::from_stored(a_session(&db, &who).await);
 
         sqlx::query(
-            "INSERT INTO workspace_repos (workspace_id, path, slug, branch, base, position)
-             VALUES ('w_w', 'infra', 'acme/web', 'agent/x', 'main', 0)",
+            "INSERT INTO workspace_repos (workspace_id, org_id, path, slug, branch, base, position)
+             SELECT w.id, w.org_id, 'infra', 'acme/web', 'agent/x', 'main', 0
+               FROM workspaces w WHERE w.id = 'w_w'",
         )
         .execute(db.pool())
         .await
@@ -7267,9 +7488,10 @@ mod tests {
 
         let empty = WorkspaceId::new();
         sqlx::query(
-            "INSERT INTO workspaces (id, created_by, host_id, name, path)
-             VALUES ($1, $2, $3, 'nothing left in it',
-                     ('u.' || (SELECT slug FROM principals WHERE id = $2) || '.nothing')::ltree)",
+            "INSERT INTO workspaces (id, created_by, host_id, org_id, name, path)
+             SELECT $1, $2, h.id, h.org_id, 'nothing left in it',
+                    ('u.' || (SELECT slug FROM principals WHERE id = $2) || '.nothing')::ltree
+               FROM hosts h WHERE h.id = $3",
         )
         .bind(empty.as_str())
         .bind(&owner)
@@ -7536,9 +7758,10 @@ mod tests {
 
         let account = format!("aa_{}", SessionId::new());
         sqlx::query(
-            "INSERT INTO agent_accounts(id,user_id,kind,name,mode,credential_key,state,path)
-             VALUES($1,$2,'ClaudeCode','Acme','Subscription',$1,'ready',
-                    ('u.' || (SELECT slug FROM principals WHERE id = $2) || '.acme')::ltree)",
+            "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path)
+             SELECT $1,u.id,u.org_id,'ClaudeCode','Acme','Subscription',$1,'ready',
+                    ('u.' || (SELECT slug FROM principals WHERE id = $2) || '.acme')::ltree
+               FROM users u WHERE u.id = $2",
         )
         .bind(&account)
         .bind(&owner)
@@ -7547,8 +7770,9 @@ mod tests {
         .unwrap();
 
         sqlx::query(
-            "INSERT INTO agent_account_switches(session_id,to_account_id,next_session_id,after_line)
-             VALUES($1,$2,$3,0)",
+            "INSERT INTO agent_account_switches(session_id,org_id,to_account_id,next_session_id,after_line)
+             SELECT s.id,u.org_id,$2,$3,0
+               FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1",
         )
         .bind(from.as_str())
         .bind(&account)
@@ -9111,6 +9335,278 @@ mod tests {
     }
 }
 
+// ── Two organisations, one database ─────────────────────────────────────
+
+/// What ticket C3 exists to make false.
+///
+/// Every test in here asserts a **negative**: that one organisation's read
+/// comes back *empty* for another organisation's row. A test that only
+/// checked "A can see its own workspace" passes perfectly happily while A can
+/// also see B's, which is the entire failure this programme is about.
+///
+/// The collision is deliberate and is the point. Both organisations have a
+/// person called `admin`, so both slug to `admin`, so both file their work
+/// under the path `u.admin.…` — `principals_by_slug` is `(org_id, slug)`, so
+/// that is not a mistake either of them made. `filed_where` asks whether a
+/// row's path is under the asker's own prefix and gets `true` for the other
+/// organisation's workspace. The organisation is the only thing that tells
+/// them apart.
+#[cfg(test)]
+mod two_organisations {
+    use super::*;
+    use crate::org::Org;
+
+    /// The second organisation cannot be created through a supported path —
+    /// `create_first_admin` refuses once any user exists — so it goes in with
+    /// raw SQL, the same way `skills.rs` and `accounts.rs` do it. A fixture
+    /// for this is a ticket of its own.
+    const NEXT_DOOR: &str = "org_second";
+
+    /// A second organisation with a person in it whose name, and therefore
+    /// whose slug, is one the first organisation already uses.
+    ///
+    /// Returns a `Db` acting as that organisation, and its admin's id.
+    async fn next_door(db: &Db, username: &str) -> (Db, String) {
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Second')")
+            .bind(NEXT_DOOR)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let accounts = crate::accounts::Accounts::new(db.pool().clone());
+        let (user, _) = accounts
+            .create_user(
+                &ft_core::OrgId::from_stored(NEXT_DOOR.to_string()),
+                username,
+                "admin@second.test",
+                "admin",
+            )
+            .await
+            .unwrap();
+
+        (
+            db.as_org(Org::resolved(NEXT_DOOR)),
+            user.id.as_str().to_string(),
+        )
+    }
+
+    /// One machine and one workspace belonging to whichever organisation
+    /// `db` is acting as, and the session running in it.
+    async fn a_workspace(db: &Db, owner: &str, machine: &str) -> SessionId {
+        let host = db.ensure_test_host(machine, owner).await.unwrap();
+        let id = SessionId::new();
+        db.insert_session(
+            &id,
+            &host.id,
+            owner,
+            Some("acme/web"),
+            "Round the ledger",
+            "do it",
+            Some("ledger"),
+            Some("main"),
+            "ClaudeCode",
+            WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &[],
+            Some("Ledger rounding"),
+        )
+        .await
+        .unwrap();
+        id
+    }
+
+    /// **The headline.** A workspace id from the organisation next door
+    /// resolves to nothing here, even though the person asking has the same
+    /// slug as the person it is filed under.
+    #[tokio::test]
+    async fn one_organisation_cannot_read_another_s_workspace_by_id() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = a_workspace(&db, &mine, "our-machine").await;
+        let next = a_workspace(&theirs, &them, "their-machine").await;
+
+        let ours = WorkspaceId::from_stored(ours.as_str().to_string());
+        let next = WorkspaceId::from_stored(next.as_str().to_string());
+
+        // Each organisation finds its own. Asserted first so that an empty
+        // answer below cannot be "the read is broken for everybody".
+        assert!(
+            db.workspace_for(&mine, &ours).await.unwrap().is_some(),
+            "an organisation reads its own workspace"
+        );
+        assert!(
+            theirs.workspace_for(&them, &next).await.unwrap().is_some(),
+            "and so does the other one"
+        );
+
+        // And neither finds the other's. **Empty, not refused** — the id is
+        // the whole of the request, and there is nothing here that answers it.
+        assert!(
+            db.workspace_for(&mine, &next).await.unwrap().is_none(),
+            "the organisation next door's workspace must not resolve here"
+        );
+        assert!(
+            theirs.workspace_for(&them, &ours).await.unwrap().is_none(),
+            "and this one's must not resolve there"
+        );
+
+        // The same question asked of the other person's id, which is the
+        // version that would pass on an access check alone rather than on the
+        // organisation.
+        assert!(
+            db.workspace_for(&them, &next).await.unwrap().is_none(),
+            "nor by naming the person it belongs to"
+        );
+    }
+
+    /// The session reads behind the same workspace, by all three routes a
+    /// caller has: with a person, without one, and in a list.
+    #[tokio::test]
+    async fn a_session_in_another_organisation_is_not_here_either() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let ours = a_workspace(&db, &mine, "our-machine").await;
+        let next = a_workspace(&theirs, &them, "their-machine").await;
+
+        assert!(db.session_of(&mine, &ours).await.unwrap().is_some());
+        assert!(
+            db.session_of(&mine, &next).await.unwrap().is_none(),
+            "a session filed under an identical path in another organisation"
+        );
+        assert!(
+            db.session_to_work_in(&mine, &next).await.unwrap().is_none(),
+            "and it cannot be worked in either"
+        );
+
+        // `session` takes no person at all — it is what the fleet and the
+        // sweeps use — so the organisation is the only thing filtering it.
+        assert!(db.session(&ours).await.unwrap().is_some());
+        assert!(
+            db.session(&next).await.unwrap().is_none(),
+            "the unauthenticated read is scoped too, or the fleet is the way in"
+        );
+
+        let listed = db.sessions(&mine).await.unwrap();
+        assert_eq!(listed.len(), 1, "one organisation, one session");
+        assert_eq!(listed[0].id, ours);
+    }
+
+    /// The other half of the same fact, in the schema: `workspaces_path_unique`
+    /// was `(path)` and is now `(org_id, path)`.
+    ///
+    /// Without the widening, the second organisation to file a workspace at
+    /// `u.admin.ledger_rounding` is refused by a unique index — a hard failure
+    /// on an ordinary act, caused by a row it cannot see.
+    ///
+    /// The path is written out rather than taken from
+    /// [`Db::insert_session`]'s generator, because what is being tested is the
+    /// index and a generated path that happened to differ would test nothing.
+    #[tokio::test]
+    async fn two_organisations_may_file_a_workspace_at_the_same_path() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        // For the machines. Both organisations need one before they can hold
+        // a workspace, and `workspaces.host_id` is how a workspace reaches its
+        // organisation in the first place.
+        a_workspace(&db, &mine, "our-machine").await;
+        a_workspace(&theirs, &them, "their-machine").await;
+
+        let home = db.org().await.unwrap();
+        let taken = "u.admin.ledger_rounding";
+        let file = |org: &str, id: &str| {
+            let pool = db.pool().clone();
+            let (org, id) = (org.to_string(), id.to_string());
+            async move {
+                sqlx::query(
+                    "INSERT INTO workspaces (id, org_id, host_id, name, path)
+                     SELECT $1, $2, h.id, 'Ledger rounding', $3::ltree
+                       FROM hosts h WHERE h.org_id = $2 LIMIT 1",
+                )
+                .bind(id)
+                .bind(org)
+                .bind(taken)
+                .execute(&pool)
+                .await
+            }
+        };
+
+        file(&home, "w_ours").await.expect("ours lands");
+        file(NEXT_DOOR, "w_theirs")
+            .await
+            .expect("a second organisation may file a workspace at the same path");
+
+        // And the claim the index still makes: one of these *per organisation*.
+        let refused = file(&home, "w_again")
+            .await
+            .expect_err("but not twice within one organisation");
+        let refused = refused
+            .as_database_error()
+            .expect("the database refused it, rather than the pool");
+        assert!(refused.is_unique_violation());
+        assert_eq!(
+            refused.constraint(),
+            Some("workspaces_path_unique"),
+            "it has to be the path index that refuses"
+        );
+    }
+
+    /// An agent account is the other table C3 widened, and the one holding a
+    /// credential — so the same question, asked of the thing that actually
+    /// costs money when it is answered wrongly.
+    #[tokio::test]
+    async fn one_organisation_cannot_read_another_s_agent_account() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        let account = |db: &Db, owner: &str, id: &str| {
+            let db = db.clone();
+            let (owner, id) = (owner.to_string(), id.to_string());
+            async move {
+                let scoped = db.scoped().await.unwrap();
+                sqlx::query(
+                    "INSERT INTO agent_accounts
+                       (id, user_id, org_id, kind, name, mode, credential_key, state, path)
+                     SELECT $1, u.id, u.org_id, 'ClaudeCode', 'Default account',
+                            'Subscription', $1, 'connected',
+                            ('u.' || p.slug || '.claude')::ltree
+                       FROM users u JOIN principals p ON p.id = u.id
+                      WHERE u.id = $2 AND u.org_id = $3",
+                )
+                .bind(&id)
+                .bind(&owner)
+                .bind(scoped.org_id())
+                .execute(db.pool())
+                .await
+                .unwrap();
+                id
+            }
+        };
+
+        let ours = account(&db, &mine, "acc_ours").await;
+        let next = account(&theirs, &them, "acc_theirs").await;
+
+        assert!(
+            db.account_spendable(&mine, &ours).await.unwrap().is_some(),
+            "an organisation reads its own subscription"
+        );
+        assert!(
+            db.account_spendable(&them, &next).await.unwrap().is_none(),
+            "and not the one next door, even naming its owner"
+        );
+        assert!(
+            theirs
+                .account_spendable(&mine, &ours)
+                .await
+                .unwrap()
+                .is_none(),
+            "which holds in the other direction as well"
+        );
+    }
+}
+
 // ── Consumption, read back ──────────────────────────────────────────────
 //
 // Every read goes through `filed_where`, the same predicate as hosts,
@@ -10159,13 +10655,17 @@ impl Db {
                              -- chain can be walked at all. Null when the
                              -- workspace was in no project, which is the
                              -- ordinary case.
+                             -- Both of these reach `workspaces`, so both name
+                             -- the organisation. `$2` is the one the artifact
+                             -- is being written into, which is the only one
+                             -- whose workspace may stamp its provenance.
                              (SELECT w.project_id FROM sessions s
                                 JOIN workspaces w ON w.id = s.workspace_id
-                               WHERE s.id = $6),
+                               WHERE s.id = $6 AND w.org_id = $2),
                              (SELECT pr.name FROM sessions s
                                 JOIN workspaces w ON w.id = s.workspace_id
                                 JOIN projects pr ON pr.id = w.project_id
-                               WHERE s.id = $6),
+                               WHERE s.id = $6 AND w.org_id = $2),
                              $3,
                              (SELECT ('u.' || slug || '.' || $5)::ltree
                                 FROM principals WHERE id = $3),

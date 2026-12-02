@@ -142,12 +142,15 @@ const ACCOUNT_COLUMNS: &str = "a.*, a.path::text AS path, \
 /// Every mutation starts here. A grant lets somebody *use* a subscription, and
 /// nothing more — renaming or disconnecting one is its owner's.
 pub(super) async fn mine(db: &crate::db::Db, owner: &str, id: &str) -> Result<Account, ApiError> {
+    let scoped = db.scoped().await?;
     sqlx::query_as::<_, Account>(&format!(
-        "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a WHERE a.user_id=$1 AND a.id=$2"
+        "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a \
+          WHERE a.user_id=$1 AND a.id=$2 AND a.org_id=$3"
     ))
     .bind(owner)
     .bind(id)
-    .fetch_optional(db.pool())
+    .bind(scoped.org_id())
+    .fetch_optional(scoped.pool())
     .await?
     .ok_or_else(|| ApiError::not_found("account"))
 }
@@ -165,13 +168,16 @@ pub(crate) async fn nameable(
     person: &str,
     id: &str,
 ) -> Result<Option<Account>, ApiError> {
+    let scoped = db.scoped().await?;
     Ok(sqlx::query_as::<_, Account>(&format!(
-        "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a WHERE a.id=$2 AND {visible}",
+        "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a \
+          WHERE a.id=$2 AND a.org_id=$3 AND {visible}",
         visible = filed_where("a", 1, Level::Viewer)
     ))
     .bind(person)
     .bind(id)
-    .fetch_optional(db.pool())
+    .bind(scoped.org_id())
+    .fetch_optional(scoped.pool())
     .await?)
 }
 
@@ -185,13 +191,16 @@ pub(crate) async fn usable(
     person: &str,
     id: &str,
 ) -> Result<Account, ApiError> {
+    let scoped = db.scoped().await?;
     sqlx::query_as::<_, Account>(&format!(
-        "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a WHERE a.id=$2 AND {visible}",
+        "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a \
+          WHERE a.id=$2 AND a.org_id=$3 AND {visible}",
         visible = filed_where("a", 1, Level::Writer)
     ))
     .bind(person)
     .bind(id)
-    .fetch_optional(db.pool())
+    .bind(scoped.org_id())
+    .fetch_optional(scoped.pool())
     .await?
     .ok_or_else(|| ApiError::not_found("account"))
 }
@@ -204,16 +213,18 @@ pub(super) async fn selected(
     // through the session's workspace rather than through the account's own
     // directory: a colleague watching a shared session is being told what it is
     // authenticating as, which is a fact about the session in front of them.
+    let scoped = db.scoped().await?;
     Ok(sqlx::query_as::<_, Account>(&format!(
         "SELECT {ACCOUNT_COLUMNS} FROM sessions s
            JOIN workspaces w ON w.id = s.workspace_id
            JOIN agent_accounts a ON a.id = s.agent_account_id
-          WHERE s.id=$2 AND {visible}",
+          WHERE s.id=$2 AND w.org_id=$3 AND a.org_id=$3 AND {visible}",
         visible = filed_where("w", 1, Level::Viewer)
     ))
     .bind(owner)
     .bind(session.as_str())
-    .fetch_optional(db.pool())
+    .bind(scoped.org_id())
+    .fetch_optional(scoped.pool())
     .await?)
 }
 pub(super) async fn default_account(
@@ -224,13 +235,16 @@ pub(super) async fn default_account(
     // Their own, always. A default is a preference somebody set for themselves,
     // and inheriting a colleague's would start runs on a subscription nobody
     // chose in the moment.
+    let scoped = db.scoped().await?;
     Ok(sqlx::query_as::<_, Account>(&format!(
         "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a
-          WHERE a.user_id=$1 AND a.kind=$2 AND a.is_default AND a.enabled AND a.state='connected'"
+          WHERE a.user_id=$1 AND a.kind=$2 AND a.org_id=$3
+            AND a.is_default AND a.enabled AND a.state='connected'"
     ))
     .bind(owner)
     .bind(format!("{kind:?}"))
-    .fetch_optional(db.pool())
+    .bind(scoped.org_id())
+    .fetch_optional(scoped.pool())
     .await?)
 }
 pub(super) async fn validate(
@@ -255,13 +269,18 @@ pub(super) async fn validate(
 }
 /// What is known of one subscription's allowance, oldest window first.
 pub(crate) async fn limits_of(db: &crate::db::Db, id: &str) -> Result<Vec<Limit>, sqlx::Error> {
+    let scoped = db
+        .scoped()
+        .await
+        .map_err(|e| sqlx::Error::Configuration(e.into()))?;
     sqlx::query_as::<_, Limit>(
         "SELECT scope, status, resets_at, observed_at, \
              used_percent::float4 AS used_percent \
-        FROM agent_account_limits WHERE account_id=$1 ORDER BY scope",
+        FROM agent_account_limits WHERE account_id=$1 AND org_id=$2 ORDER BY scope",
     )
     .bind(id)
-    .fetch_all(db.pool())
+    .bind(scoped.org_id())
+    .fetch_all(scoped.pool())
     .await
 }
 
@@ -279,14 +298,16 @@ pub(crate) async fn limits_of(db: &crate::db::Db, id: &str) -> Result<Vec<Limit>
 /// spawn then refuses has offered a choice that was never there — a fresh
 /// instance of the failure this is part of removing.
 pub(crate) async fn spendable(state: &AppState, owner: &str) -> Result<Vec<Account>, ApiError> {
+    let scoped = state.db.scoped().await?;
     let rows = sqlx::query_as::<_, Account>(&format!(
         "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a
-          WHERE a.enabled AND a.state = 'connected' AND {visible}
+          WHERE a.enabled AND a.state = 'connected' AND a.org_id=$2 AND {visible}
           ORDER BY (a.user_id=$1) DESC, a.kind, a.is_default DESC, a.created_at",
         visible = filed_where("a", 1, Level::Writer)
     ))
     .bind(owner)
-    .fetch_all(state.db.pool())
+    .bind(scoped.org_id())
+    .fetch_all(scoped.pool())
     .await?;
     let mut held = Vec::new();
     for mut account in rows {
@@ -327,14 +348,16 @@ pub(super) async fn list_accounts(
     // Theirs and anything lent to them, their own first — a list that buried
     // somebody's own subscription among a team's would be a list nobody could
     // pick from quickly.
+    let scoped = state.db.scoped().await?;
     let mut rows = sqlx::query_as::<_, Account>(&format!(
         "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a
-          WHERE {visible}
+          WHERE a.org_id=$2 AND {visible}
           ORDER BY (a.user_id=$1) DESC, a.kind, a.is_default DESC, a.created_at",
         visible = filed_where("a", 1, Level::Viewer)
     ))
     .bind(owner(&p)?)
-    .fetch_all(state.db.pool())
+    .bind(scoped.org_id())
+    .fetch_all(scoped.pool())
     .await?;
     for account in &mut rows {
         account.limits = limits_of(&state.db, &account.id).await?;
@@ -396,8 +419,12 @@ pub(super) async fn create_account(
         ft_core::slug(&req.name),
         id[..8].to_lowercase()
     );
-    let result = sqlx::query("INSERT INTO agent_accounts(id,user_id,kind,name,mode,credential_key,state,path) VALUES($1,$2,$3,$4,$5,$6,'pending',$7::ltree)")
-        .bind(&id).bind(owner).bind(format!("{:?}", req.kind)).bind(label).bind(format!("{:?}",req.mode)).bind(&key).bind(&path).execute(state.db.pool()).await;
+    // The organisation comes out of the owner's row rather than being bound,
+    // so there is no value here to get wrong; the `WHERE` on it refuses the
+    // insert outright for a person outside this scope.
+    let scoped = state.db.scoped().await?;
+    let result = sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) SELECT $1,u.id,u.org_id,$3,$4,$5,$6,'pending',$7::ltree FROM users u WHERE u.id=$2 AND u.org_id=$8")
+        .bind(&id).bind(owner).bind(format!("{:?}", req.kind)).bind(label).bind(format!("{:?}",req.mode)).bind(&key).bind(&path).bind(scoped.org_id()).execute(scoped.pool()).await;
     if let Err(e) = result {
         if e.as_database_error()
             .is_some_and(|e| e.is_unique_violation())
@@ -408,9 +435,10 @@ pub(super) async fn create_account(
     }
     if let Some(secret) = secret {
         if let Err(e) = connect(&state.db, &state.vault, owner, &id, secret).await {
-            sqlx::query("DELETE FROM agent_accounts WHERE id=$1 AND state='pending'")
+            sqlx::query("DELETE FROM agent_accounts WHERE id=$1 AND org_id=$2 AND state='pending'")
                 .bind(&id)
-                .execute(state.db.pool())
+                .bind(scoped.org_id())
+                .execute(scoped.pool())
                 .await?;
             return Err(e);
         }
@@ -438,8 +466,9 @@ pub(super) async fn connect(
     );
     // Legacy credentials keep their encrypted vault names during migration.
     // Compare them only when a person connects another account, never on list.
-    let legacy: Vec<(String,String)> = sqlx::query_as("SELECT name,credential_key FROM agent_accounts WHERE user_id=$1 AND kind=$2 AND fingerprint IS NULL AND id!=$3")
-        .bind(owner).bind(&a.kind).bind(id).fetch_all(db.pool()).await?;
+    let scoped = db.scoped().await?;
+    let legacy: Vec<(String,String)> = sqlx::query_as("SELECT name,credential_key FROM agent_accounts WHERE user_id=$1 AND kind=$2 AND org_id=$4 AND fingerprint IS NULL AND id!=$3")
+        .bind(owner).bind(&a.kind).bind(id).bind(scoped.org_id()).fetch_all(scoped.pool()).await?;
     for (label, key) in legacy {
         if let Some(previous) = vault
             .get(
@@ -461,13 +490,14 @@ pub(super) async fn connect(
             }
         }
     }
-    let mut tx = db.pool().begin().await?;
-    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+    let mut tx = scoped.pool().begin().await?;
+    sqlx::query("SELECT id FROM users WHERE id=$1 AND org_id=$2 FOR UPDATE")
         .bind(owner)
+        .bind(scoped.org_id())
         .fetch_one(&mut *tx)
         .await?;
-    let duplicate: Option<String> = sqlx::query_scalar("SELECT name FROM agent_accounts WHERE user_id=$1 AND kind=$2 AND fingerprint=$3 AND id!=$4")
-        .bind(owner).bind(&a.kind).bind(&fingerprint).bind(id).fetch_optional(&mut *tx).await?;
+    let duplicate: Option<String> = sqlx::query_scalar("SELECT name FROM agent_accounts WHERE user_id=$1 AND kind=$2 AND fingerprint=$3 AND id!=$4 AND org_id=$5")
+        .bind(owner).bind(&a.kind).bind(&fingerprint).bind(id).bind(scoped.org_id()).fetch_optional(&mut *tx).await?;
     if let Some(label) = duplicate {
         return Err(invalid(format!(
             "this account is already connected as {label}"
@@ -481,10 +511,10 @@ pub(super) async fn connect(
             &format!("connecting {}", a.name),
         )
         .await?;
-    sqlx::query("UPDATE agent_accounts SET state='connected', enabled=true, revision=revision+1, fingerprint=$2, identity=$3, is_default=is_default OR NOT EXISTS(SELECT 1 FROM agent_accounts WHERE user_id=$4 AND kind=$5 AND is_default) WHERE id=$1")
-        .bind(id).bind(fingerprint).bind(identity).bind(owner).bind(&a.kind).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO agents(user_id,kind,mode,enabled) VALUES($1,$2,$3,true) ON CONFLICT(user_id,kind) DO UPDATE SET enabled=true")
-        .bind(owner).bind(&a.kind).bind(&a.mode).execute(&mut *tx).await?;
+    sqlx::query("UPDATE agent_accounts SET state='connected', enabled=true, revision=revision+1, fingerprint=$2, identity=$3, is_default=is_default OR NOT EXISTS(SELECT 1 FROM agent_accounts WHERE user_id=$4 AND kind=$5 AND org_id=$6 AND is_default) WHERE id=$1 AND org_id=$6")
+        .bind(id).bind(fingerprint).bind(identity).bind(owner).bind(&a.kind).bind(scoped.org_id()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO agents(user_id,org_id,kind,mode,enabled) SELECT u.id,u.org_id,$2,$3,true FROM users u WHERE u.id=$1 AND u.org_id=$4 ON CONFLICT(user_id,kind) DO UPDATE SET enabled=true")
+        .bind(owner).bind(&a.kind).bind(&a.mode).bind(scoped.org_id()).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -503,11 +533,16 @@ pub(crate) async fn note_limits(
     session_id: &str,
     windows: &[ft_proto::LimitWindow],
 ) -> anyhow::Result<()> {
+    // A limit belongs to the subscription it was observed on, so the
+    // organisation is read from the account rather than bound — and the join
+    // is what refuses a session whose account is another organisation's.
+    let scoped = db.scoped().await?;
     for w in windows {
         sqlx::query(
-            "INSERT INTO agent_account_limits(account_id,scope,status,resets_at,used_percent) \
-             SELECT agent_account_id,$2,'allowed',$3,$4 FROM sessions \
-              WHERE id=$1 AND agent_account_id IS NOT NULL \
+            "INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) \
+             SELECT a.id,a.org_id,$2,'allowed',$3,$4 FROM sessions s \
+               JOIN agent_accounts a ON a.id = s.agent_account_id \
+              WHERE s.id=$1 AND a.org_id=$5 \
              ON CONFLICT(account_id,scope) DO UPDATE SET \
                 status=excluded.status, resets_at=excluded.resets_at, \
                 used_percent=excluded.used_percent, observed_at=now()",
@@ -516,7 +551,8 @@ pub(crate) async fn note_limits(
         .bind(&w.window)
         .bind(w.resets_at)
         .bind(f64::from(w.used_percent))
-        .execute(db.pool())
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
     }
     Ok(())
@@ -545,16 +581,19 @@ pub(crate) async fn rotated(
     // rather than whoever the row belongs to. Both are what `Account`
     // reconstructs for exactly this, and getting either wrong writes a second
     // secret beside the real one that nothing will ever read.
+    let scoped = db.scoped().await?;
     let found: Option<(String, String, String, String)> = sqlx::query_as(
         "SELECT a.id, a.name, a.credential_key, \
                 COALESCE((SELECT sec.owner FROM secrets sec \
                            WHERE sec.scope = 'agent' AND sec.name = a.credential_key), \
                          a.user_id) \
            FROM agent_accounts a \
-           JOIN sessions s ON s.agent_account_id = a.id WHERE s.id = $1",
+           JOIN sessions s ON s.agent_account_id = a.id \
+          WHERE s.id = $1 AND a.org_id = $2",
     )
     .bind(session_id)
-    .fetch_optional(db.pool())
+    .bind(scoped.org_id())
+    .fetch_optional(scoped.pool())
     .await?;
     let Some((id, name, credential_key, owner)) = found else {
         return Ok(());
@@ -572,7 +611,7 @@ pub(crate) async fn rotated(
         return Ok(());
     }
 
-    let mut tx = db.pool().begin().await?;
+    let mut tx = scoped.pool().begin().await?;
     vault
         .put_in(
             tx.tx(),
@@ -583,8 +622,9 @@ pub(crate) async fn rotated(
         .await?;
     // The revision is what tells a running session its credential changed
     // underneath it, which is exactly what just happened.
-    sqlx::query("UPDATE agent_accounts SET revision = revision + 1 WHERE id = $1")
+    sqlx::query("UPDATE agent_accounts SET revision = revision + 1 WHERE id = $1 AND org_id = $2")
         .bind(&id)
+        .bind(scoped.org_id())
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -625,25 +665,31 @@ pub(super) async fn update_account(
             "connect and enable this account before making it the default",
         ));
     }
-    let mut tx = state.db.pool().begin().await?;
-    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+    let scoped = state.db.scoped().await?;
+    let mut tx = scoped.pool().begin().await?;
+    sqlx::query("SELECT id FROM users WHERE id=$1 AND org_id=$2 FOR UPDATE")
         .bind(owner)
+        .bind(scoped.org_id())
         .fetch_one(&mut *tx)
         .await?;
     if req.is_default == Some(true) {
-        sqlx::query("UPDATE agent_accounts SET is_default=false WHERE user_id=$1 AND kind=$2")
-            .bind(owner)
-            .bind(&a.kind)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE agent_accounts SET is_default=false \
+              WHERE user_id=$1 AND kind=$2 AND org_id=$3",
+        )
+        .bind(owner)
+        .bind(&a.kind)
+        .bind(scoped.org_id())
+        .execute(&mut *tx)
+        .await?;
     }
     if req.enabled == Some(false) && a.is_default && req.is_default != Some(false) {
         return Err(invalid(
             "choose another default account before disabling this one",
         ));
     }
-    let updated = sqlx::query("UPDATE agent_accounts SET name=COALESCE($2,name),is_default=COALESCE($3,is_default),enabled=COALESCE($4,enabled) WHERE id=$1")
-        .bind(&id).bind(label).bind(req.is_default).bind(req.enabled).execute(&mut *tx).await;
+    let updated = sqlx::query("UPDATE agent_accounts SET name=COALESCE($2,name),is_default=COALESCE($3,is_default),enabled=COALESCE($4,enabled) WHERE id=$1 AND org_id=$5")
+        .bind(&id).bind(label).bind(req.is_default).bind(req.enabled).bind(scoped.org_id()).execute(&mut *tx).await;
     if let Err(e) = updated {
         if e.as_database_error()
             .is_some_and(|e| e.is_unique_violation())
@@ -704,11 +750,13 @@ pub(super) async fn session_account(
         .await?
         .ok_or_else(|| ApiError::not_found("session"))?;
     let account = selected(&state.db, owner, &id).await?;
+    let scoped = state.db.scoped().await?;
     let switches = sqlx::query_as::<_, Switch>(
-        "SELECT * FROM agent_account_switches WHERE session_id=$1 ORDER BY id",
+        "SELECT * FROM agent_account_switches WHERE session_id=$1 AND org_id=$2 ORDER BY id",
     )
     .bind(id.as_str())
-    .fetch_all(state.db.pool())
+    .bind(scoped.org_id())
+    .fetch_all(scoped.pool())
     .await?;
     let limits = match &account {
         Some(account) => limits_of(&state.db, &account.id).await?,
@@ -793,8 +841,9 @@ pub(crate) async fn switch_for(
     if session.status == ft_core::SessionStatus::Ended {
         return Err(invalid("this workspace has ended"));
     }
-    let already_handed_off: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_account_switches WHERE session_id=$1 AND next_session_id IS NOT NULL AND state='continued')")
-        .bind(id.as_str()).fetch_one(state.db.pool()).await?;
+    let scoped = state.db.scoped().await?;
+    let already_handed_off: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_account_switches WHERE session_id=$1 AND org_id=$2 AND next_session_id IS NOT NULL AND state='continued')")
+        .bind(id.as_str()).bind(scoped.org_id()).fetch_one(scoped.pool()).await?;
     if already_handed_off {
         return Err(invalid(
             "this task was already handed off; open its continuation",
@@ -826,14 +875,14 @@ pub(crate) async fn switch_for(
                 kind.label(),
                 target.name
             );
-            sqlx::query("UPDATE agent_account_switches SET state='continued',next_session_id=$2,detail=$3 WHERE id=$1")
-                .bind(switch).bind(if next==id {None} else {Some(next.as_str())}).bind(detail).execute(state.db.pool()).await?;
+            sqlx::query("UPDATE agent_account_switches SET state='continued',next_session_id=$2,detail=$3 WHERE id=$1 AND org_id=$4")
+                .bind(switch).bind(if next==id {None} else {Some(next.as_str())}).bind(detail).bind(scoped.org_id()).execute(scoped.pool()).await?;
             Ok(Json(SwitchedAccount {
                 session_id: next.to_string(),
             }))
         }
         Err(e) => {
-            sqlx::query("UPDATE agent_account_switches SET state='failed',detail='The switch did not finish. Your workspace is preserved; retry when the host is ready.' WHERE id=$1").bind(switch).execute(state.db.pool()).await?;
+            sqlx::query("UPDATE agent_account_switches SET state='failed',detail='The switch did not finish. Your workspace is preserved; retry when the host is ready.' WHERE id=$1 AND org_id=$2").bind(switch).bind(scoped.org_id()).execute(scoped.pool()).await?;
             Err(e)
         }
     }
@@ -856,8 +905,11 @@ async fn claim(
     to: &str,
     after_line: i64,
 ) -> Result<i64, ApiError> {
-    sqlx::query_scalar("INSERT INTO agent_account_switches(session_id,from_account_id,to_account_id,after_line) SELECT id,$2,$3,$4 FROM sessions WHERE id=$1 AND status<>'Ended' AND agent_account_id IS NOT DISTINCT FROM $2 RETURNING id")
-        .bind(id.as_str()).bind(from).bind(to).bind(after_line).fetch_optional(db.pool()).await
+    // Two hops to the organisation, because `sessions` does not carry one yet
+    // — ticket C1 adds it, and this join loses a level when it does.
+    let scoped = db.scoped().await?;
+    sqlx::query_scalar("INSERT INTO agent_account_switches(session_id,org_id,from_account_id,to_account_id,after_line) SELECT s.id,u.org_id,$2,$3,$4 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND u.org_id=$5 AND s.status<>'Ended' AND s.agent_account_id IS NOT DISTINCT FROM $2 RETURNING id")
+        .bind(id.as_str()).bind(from).bind(to).bind(after_line).bind(scoped.org_id()).fetch_optional(scoped.pool()).await
         .map_err(|e| if e.as_database_error().is_some_and(|e| e.is_unique_violation()) { invalid("an account switch is already in progress") } else {e.into()})?
         .ok_or_else(|| invalid("the task changed while selecting an account; refresh and try again"))
 }
@@ -872,13 +924,14 @@ pub(crate) async fn record_limits(
         Ok(value) => value,
         Err(_) => return Ok(()),
     };
+    let scoped = db.scoped().await?;
     let claude = value.get("type").and_then(|v| v.as_str());
     let codex = value.get("method").and_then(|v| v.as_str());
     let successful = (claude == Some("result") && value["subtype"] == "success")
         || (codex == Some("turn/completed") && value["params"]["turn"]["status"] == "completed");
     if successful {
-        sqlx::query("UPDATE agent_account_limits SET status='allowed',observed_at=now() WHERE scope='account' AND account_id=(SELECT agent_account_id FROM sessions WHERE id=$1)")
-            .bind(id.as_str()).execute(db.pool()).await?;
+        sqlx::query("UPDATE agent_account_limits SET status='allowed',observed_at=now() WHERE scope='account' AND org_id=$2 AND account_id=(SELECT agent_account_id FROM sessions WHERE id=$1)")
+            .bind(id.as_str()).bind(scoped.org_id()).execute(scoped.pool()).await?;
     }
     if !matches!(claude, Some("rate_limit_event" | "error"))
         && !matches!(
@@ -900,8 +953,8 @@ pub(crate) async fn record_limits(
             used_percent,
         } = event
         {
-            sqlx::query("INSERT INTO agent_account_limits(account_id,scope,status,resets_at,used_percent) SELECT agent_account_id,$2,$3,$4,$5 FROM sessions WHERE id=$1 AND agent_account_id IS NOT NULL ON CONFLICT(account_id,scope) DO UPDATE SET status=excluded.status,resets_at=excluded.resets_at,used_percent=excluded.used_percent,observed_at=now()")
-                .bind(id.as_str()).bind(window).bind(status).bind(resets_at).bind(used_percent.map(f64::from)).execute(db.pool()).await?;
+            sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) SELECT a.id,a.org_id,$2,$3,$4,$5 FROM sessions s JOIN agent_accounts a ON a.id=s.agent_account_id WHERE s.id=$1 AND a.org_id=$6 ON CONFLICT(account_id,scope) DO UPDATE SET status=excluded.status,resets_at=excluded.resets_at,used_percent=excluded.used_percent,observed_at=now()")
+                .bind(id.as_str()).bind(window).bind(status).bind(resets_at).bind(used_percent.map(f64::from)).bind(scoped.org_id()).execute(scoped.pool()).await?;
         }
     }
     Ok(())
@@ -924,11 +977,14 @@ pub(super) async fn get_fallback(
         .session_of(owner(&p)?, &SessionId::from_stored(id.clone()))
         .await?
         .ok_or_else(|| ApiError::not_found("session"))?;
-    let row: Option<(bool, serde_json::Value)> =
-        sqlx::query_as("SELECT enabled,account_ids FROM agent_fallbacks WHERE session_id=$1")
-            .bind(id)
-            .fetch_optional(state.db.pool())
-            .await?;
+    let scoped = state.db.scoped().await?;
+    let row: Option<(bool, serde_json::Value)> = sqlx::query_as(
+        "SELECT enabled,account_ids FROM agent_fallbacks WHERE session_id=$1 AND org_id=$2",
+    )
+    .bind(id)
+    .bind(scoped.org_id())
+    .fetch_optional(scoped.pool())
+    .await?;
     Ok(Json(match row {
         Some((enabled, ids)) => Fallback {
             enabled,
@@ -964,8 +1020,9 @@ pub(super) async fn set_fallback(
             validate(&state, owner, account, kind).await?;
         }
     }
-    sqlx::query("INSERT INTO agent_fallbacks(session_id,enabled,account_ids) VALUES($1,$2,$3) ON CONFLICT(session_id) DO UPDATE SET enabled=excluded.enabled,account_ids=excluded.account_ids,updated_at=now()")
-        .bind(id).bind(req.enabled).bind(serde_json::json!(req.account_ids)).execute(state.db.pool()).await?;
+    let scoped = state.db.scoped().await?;
+    sqlx::query("INSERT INTO agent_fallbacks(session_id,org_id,enabled,account_ids) SELECT s.id,u.org_id,$2,$3 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND u.org_id=$4 ON CONFLICT(session_id) DO UPDATE SET enabled=excluded.enabled,account_ids=excluded.account_ids,updated_at=now()")
+        .bind(id).bind(req.enabled).bind(serde_json::json!(req.account_ids)).bind(scoped.org_id()).execute(scoped.pool()).await?;
     Ok(Json(req))
 }
 
@@ -986,14 +1043,24 @@ pub(crate) async fn watch_fallbacks(state: AppState) {
     }
 }
 async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
-    let rows: Vec<(String,String,serde_json::Value)> = sqlx::query_as("SELECT s.id,s.user_id,f.account_ids FROM agent_fallbacks f JOIN sessions s ON s.id=f.session_id WHERE f.enabled AND s.status IN ('HandedBack','Failed') AND EXISTS(SELECT 1 FROM agent_account_limits l WHERE l.account_id=s.agent_account_id AND l.status IN ('blocked','rejected') AND (l.resets_at IS NULL OR l.resets_at > extract(epoch from now()))) AND NOT EXISTS(SELECT 1 FROM agent_account_switches x WHERE x.session_id=s.id AND (x.state='switching' OR x.next_session_id IS NOT NULL))")
-        .fetch_all(state.db.pool()).await?;
+    // **Scoped, and the consequence is written down.** Everything this loop
+    // then does — `selected`, `switch_for`, `usable` — runs in the
+    // organisation resolved here, so a row from another one would be read as
+    // absent and the sweep would respond by switching that tenant's fallback
+    // off. Taking only this organisation's rows is the honest version of the
+    // same limit: today the installation has one organisation and this is
+    // every row, and a sweep that visits each organisation in turn is a
+    // change that belongs with the rest of the background work, not hidden
+    // inside a tick.
+    let scoped = state.db.scoped().await?;
+    let rows: Vec<(String,String,serde_json::Value)> = sqlx::query_as("SELECT s.id,s.user_id,f.account_ids FROM agent_fallbacks f JOIN sessions s ON s.id=f.session_id WHERE f.org_id=$1 AND f.enabled AND s.status IN ('HandedBack','Failed') AND EXISTS(SELECT 1 FROM agent_account_limits l WHERE l.account_id=s.agent_account_id AND l.org_id=$1 AND l.status IN ('blocked','rejected') AND (l.resets_at IS NULL OR l.resets_at > extract(epoch from now()))) AND NOT EXISTS(SELECT 1 FROM agent_account_switches x WHERE x.session_id=s.id AND x.org_id=$1 AND (x.state='switching' OR x.next_session_id IS NOT NULL))")
+        .bind(scoped.org_id()).fetch_all(scoped.pool()).await?;
     for (session, owner, ids) in rows {
         let id = SessionId::from_stored(session.clone());
         let current = selected(&state.db, &owner, &id).await?;
         let ids: Vec<String> = serde_json::from_value(ids)?;
-        let tried: Vec<String> = sqlx::query_scalar("SELECT DISTINCT used.account_id FROM agent_account_switches x JOIN agent_fallbacks f ON f.session_id=x.session_id CROSS JOIN LATERAL unnest(ARRAY[x.from_account_id,x.to_account_id]) AS used(account_id) WHERE x.session_id=$1 AND x.created_at>=f.updated_at AND used.account_id IS NOT NULL")
-            .bind(&session).fetch_all(state.db.pool()).await?;
+        let tried: Vec<String> = sqlx::query_scalar("SELECT DISTINCT used.account_id FROM agent_account_switches x JOIN agent_fallbacks f ON f.session_id=x.session_id AND f.org_id=x.org_id CROSS JOIN LATERAL unnest(ARRAY[x.from_account_id,x.to_account_id]) AS used(account_id) WHERE x.session_id=$1 AND x.org_id=$2 AND x.created_at>=f.updated_at AND used.account_id IS NOT NULL")
+            .bind(&session).bind(scoped.org_id()).fetch_all(scoped.pool()).await?;
         let target = ids
             .iter()
             .find(|a| !tried.contains(a) && current.as_ref().is_none_or(|c| &c.id != *a));
@@ -1021,20 +1088,26 @@ async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
                             && current.as_ref().is_none_or(|c| &c.id != *a)
                     })
                     .collect();
-                sqlx::query("INSERT INTO agent_fallbacks(session_id,enabled,account_ids) VALUES($1,$2,$3) ON CONFLICT(session_id) DO NOTHING")
-                    .bind(next.session_id).bind(!remainder.is_empty()).bind(serde_json::json!(remainder)).execute(state.db.pool()).await?;
-                sqlx::query("UPDATE agent_fallbacks SET enabled=false WHERE session_id=$1")
-                    .bind(&session)
-                    .execute(state.db.pool())
-                    .await?;
+                sqlx::query("INSERT INTO agent_fallbacks(session_id,org_id,enabled,account_ids) SELECT s.id,u.org_id,$2,$3 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND u.org_id=$4 ON CONFLICT(session_id) DO NOTHING")
+                    .bind(next.session_id).bind(!remainder.is_empty()).bind(serde_json::json!(remainder)).bind(scoped.org_id()).execute(scoped.pool()).await?;
+                sqlx::query(
+                    "UPDATE agent_fallbacks SET enabled=false WHERE session_id=$1 AND org_id=$2",
+                )
+                .bind(&session)
+                .bind(scoped.org_id())
+                .execute(scoped.pool())
+                .await?;
             }
             Ok(_) => (),
             Err(e) => {
                 tracing::warn!(session=%session,"automatic account switch paused: {:?}",e.code);
-                sqlx::query("UPDATE agent_fallbacks SET enabled=false WHERE session_id=$1")
-                    .bind(&session)
-                    .execute(state.db.pool())
-                    .await?;
+                sqlx::query(
+                    "UPDATE agent_fallbacks SET enabled=false WHERE session_id=$1 AND org_id=$2",
+                )
+                .bind(&session)
+                .bind(scoped.org_id())
+                .execute(scoped.pool())
+                .await?;
             }
         }
     }
@@ -1045,8 +1118,9 @@ pub(super) async fn ensure_not_switching(
     db: &crate::db::Db,
     id: &SessionId,
 ) -> Result<(), ApiError> {
-    let changing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_account_switches WHERE session_id=$1 AND state='switching')")
-        .bind(id.as_str()).fetch_one(db.pool()).await?;
+    let scoped = db.scoped().await?;
+    let changing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_account_switches WHERE session_id=$1 AND org_id=$2 AND state='switching')")
+        .bind(id.as_str()).bind(scoped.org_id()).fetch_one(scoped.pool()).await?;
     if changing {
         return Err(invalid("wait for the account switch to finish"));
     }
@@ -1058,7 +1132,7 @@ mod tests {
     use super::*;
     use crate::db::Db;
     async fn account(db: &Db, owner: &str, id: &str, label: &str) {
-        sqlx::query("INSERT INTO agent_accounts(id,user_id,kind,name,mode,credential_key,state,path) VALUES($1,$2,'ClaudeCode',$3,'Subscription',$1,'pending',('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree)")
+        sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) SELECT $1,u.id,u.org_id,'ClaudeCode',$3,'Subscription',$1,'pending',('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree FROM users u WHERE u.id=$2")
             .bind(id).bind(owner).bind(label).execute(db.pool()).await.unwrap();
     }
     async fn session(db: &Db, owner: &str) -> SessionId {
@@ -1277,10 +1351,14 @@ mod tests {
         .await
         .unwrap();
         // `agent_accounts` has just been rebuilt from the migration that created
-        // it, so the `path` a later one adds went with it. Put it back, filed
-        // where the later migration files it, or every read below is about a
-        // column that is missing rather than about anything this test came to
-        // check.
+        // it, so the columns later ones add went with it: the `path` from
+        // `20260929120000_people_teams_and_paths.sql` and the `org_id` from
+        // `20261203120000_agents_and_workspaces_org.sql`. Put them back, the
+        // way those migrations do, or every read below is about a column that
+        // is missing rather than about anything this test came to check.
+        //
+        // The four satellite tables were recreated empty a moment ago, so
+        // their `org_id` goes on with `NOT NULL` and nothing to backfill.
         sqlx::raw_sql(
             // The ids this migration invents are `legacy:<user>:<kind>`, and a
             // colon is not a label — which is exactly why a path is slugged
@@ -1289,7 +1367,14 @@ mod tests {
              UPDATE agent_accounts a SET path = ('u.' || u.slug || '.' || \
                  trim(both '_' from regexp_replace(lower(a.name || '_' || a.id), \
                                                    '[^a-z0-9]+', '_', 'g')))::ltree \
-               FROM principals u WHERE u.id = a.user_id;",
+               FROM principals u WHERE u.id = a.user_id; \
+             ALTER TABLE agent_accounts ADD COLUMN org_id text; \
+             UPDATE agent_accounts a SET org_id = u.org_id \
+               FROM users u WHERE u.id = a.user_id; \
+             ALTER TABLE agent_accounts ALTER COLUMN org_id SET NOT NULL; \
+             ALTER TABLE agent_account_limits   ADD COLUMN org_id text NOT NULL; \
+             ALTER TABLE agent_account_switches ADD COLUMN org_id text NOT NULL; \
+             ALTER TABLE agent_fallbacks        ADD COLUMN org_id text NOT NULL;",
         )
         .execute(db.pool())
         .await

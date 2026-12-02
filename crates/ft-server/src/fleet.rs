@@ -724,8 +724,11 @@ fn summarise(said: &str) -> Option<String> {
 /// Quiet about failing. A session that finished is finished whether or not
 /// anybody could think of a name for it, and the sheet works with an empty box.
 async fn describe(fleet: &Fleet, db: &Db, host_id: &HostId, session_id: &SessionId) {
-    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_account_switches WHERE session_id=$1 AND state='switching')")
-        .bind(session_id.as_str()).fetch_one(db.pool()).await.unwrap_or(true) { return; }
+    let Ok(scoped) = db.scoped().await else {
+        return;
+    };
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_account_switches WHERE session_id=$1 AND org_id=$2 AND state='switching')")
+        .bind(session_id.as_str()).bind(scoped.org_id()).fetch_one(scoped.pool()).await.unwrap_or(true) { return; }
 
     // Nothing to describe without a checkout, and nothing to open either.
     let session = match db.session(session_id).await {
