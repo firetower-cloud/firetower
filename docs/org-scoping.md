@@ -105,6 +105,48 @@ acting in — checked against membership. Binding an organisation onto the token
 now would have to be undone at that point, and it would mean rebuilding the
 membership work on top of it.
 
+## The membership that check will be against
+
+`memberships` is `(user_id, org_id, role)`, one row per person per
+organisation, added by `migrations/server/20261207120000_memberships.sql`
+(ticket M1). **Nothing reads it yet**, and that is deliberate: M1 is the
+expand half of an expand/contract change, so the new shape exists and is kept
+true while every existing reader carries on unchanged.
+
+**`users.org_id` is the user's *original* organisation** — the one their
+account was created in — and nothing more. It is still `not null`, still
+referenced by `users_org_matches_principal`, and still what around 55 call
+sites and 6 migrations derive an organisation from. M3 moves resolution onto
+the session, checks it against this table, and drops the column then.
+`Home`'s `Which::Fixed` arm is the seam it arrives through.
+
+**`role` is on the membership, not on `users`,** because it is a fact about a
+person *in an organisation*. Somebody can run one organisation and be an
+ordinary member of another, and a column on `users` has nowhere to put the
+second answer. `users.role` keeps its value and keeps being read until M3,
+for the same reason `users.org_id` does.
+
+So for the length of M1 and M2 there are **two copies of one fact**, and
+which is the truth is written down rather than inferred: `users` is, and
+`memberships` is kept in step with it by a trigger,
+`ft_mirror_membership` in
+`20261207120100_memberships_mirrored.sql`. That trigger is the one piece of
+this convention that is not greppable from Rust, which is a real cost — it is
+paid for by covering the raw-SQL inserts the test fixtures are full of, so
+the new shape is true of every row in the suite rather than only of rows that
+went through `Accounts`. It goes when `users.org_id` and `users.role` do.
+
+**One question about this table does not fit the three shapes in the
+row-level-security section below, and M2 has to answer it rather than reach
+for the nearest opt-out.** "Which organisations is this person in" is a read
+*across* organisations, so the `org_isolation` policy on `memberships` — which
+is `org_id = current_setting('firetower.org_id')`, like every other one —
+answers it with at most one row. It is not a sweep, it is not a question about
+the deployment, and it is not a deliberate look next door: it is a question
+about a *person*. Whether that makes a fourth shape or whether the switcher
+should ask it one organisation at a time is M2's decision, and it should be
+made on purpose.
+
 ## Where the organisation comes from on a request
 
 `Principal::org`, set in `auth::admit` once per request. Read it from there

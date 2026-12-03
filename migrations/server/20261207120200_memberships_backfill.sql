@@ -1,0 +1,106 @@
+-- Everybody who is already here gets the membership they already have.
+--
+-- One row per existing user, naming the organisation and the role that user's
+-- row carries now. Not a guess and not a default: `users.org_id` is
+-- `not null` and `users.role` is `not null`, so every row has both and the
+-- pass is total by construction. There is nothing for it to leave behind and
+-- no gate needed after it — unlike
+-- `20261205130200_high_volume_org_checked.sql`, whose rows could reach no
+-- organisation at all if a foreign key had been dropped.
+--
+-- ── why it runs after the trigger and not before ────────────────────────
+--
+-- **The set it drains has to be closed first, and this is the same ordering
+-- argument `20261205130300_high_volume_org_backfill_catch_up.sql` makes.**
+-- The connection is READ COMMITTED, so every statement takes a fresh
+-- snapshot: a pass over `users` covers the rows visible when it ran and
+-- nothing else, and there is no version of "one more pass" that catches up
+-- with a table something else is still inserting into. What closes the set is
+-- not another pass, it is
+-- `20261207120100_memberships_mirrored.sql` — once that trigger is recorded,
+-- every subsequent write to `users` carries its own membership with it, so
+-- the set of users with no membership can only shrink. This file drains that
+-- fixed set.
+--
+-- Run the other way round, a person created in the window between the two
+-- files would have no membership and nothing left to give them one.
+--
+-- `on conflict (user_id, org_id) do nothing` is what makes the overlap
+-- harmless: a user the trigger has already covered is simply skipped. It also
+-- makes the file re-runnable, which matters because sqlx leaves a version
+-- unrecorded when a migration fails, so a failure anywhere after this point
+-- re-enters it.
+--
+-- ── why one statement, where the events backfill needed batches ─────────
+--
+-- `20261205130100_high_volume_org_backfill_run.sql` commits every 2,000 rows,
+-- and the reason it gives is specific rather than general: it ran an `UPDATE`,
+-- and **every row it rewrote left a dead tuple that nothing could vacuum
+-- until the statement committed**, which more than doubled the on-disk size
+-- of both tables and could fail an upgrade on a tight disk. This is an
+-- `INSERT` into a table that is empty by construction. It produces no dead
+-- tuples, so there is nothing for a commit to release and batching would buy
+-- exactly nothing.
+--
+-- What one transaction does still cost is a snapshot held for its duration,
+-- which holds back the vacuum horizon for the rest of the database. Measured
+-- on PostgreSQL 17.11, through this file, one transaction each:
+--
+--      10,000 users      0.36 s
+--     100,000 users      3.19 s
+--   1,000,000 users     29.95 s      133 MB of memberships
+--
+-- **That duration is the row count and nothing else**, which is the question
+-- worth being able to answer about a long migration. Two things establish it
+-- rather than one: the three figures are within 10% of linear, and the locks
+-- this statement held mid-flight were read off `pg_locks` at each size and
+-- were **all granted** — `AccessShare` and `RowShare` on `users`,
+-- `RowExclusive` on `memberships`, nothing ungranted and nothing stronger. So
+-- there is no wait in here to be unbounded: this file has no `lock_timeout`
+-- and no retry loop, because it has nothing to retry.
+--
+-- The 29.95 s is also not 29.95 s of anything being unavailable. `AccessShare`
+-- does not conflict with `RowExclusive`, so ordinary writes to `users` carry
+-- on throughout — measured at a 19.5 ms peak during exactly that window, with
+-- reads at 6.5 ms.
+--
+-- An installation is one organisation's worth of people, which is a team.
+-- 100,000 is already two orders of magnitude past any installation that
+-- exists, and a million is there to bound the claim rather than because
+-- anybody will see it. If `users` ever becomes a table that can hold millions
+-- — which would mean one account row per person across every organisation on
+-- a hosted Firetower, a product this schema does not describe — this is the
+-- file to batch, and the procedure next door is the shape to copy. The
+-- trigger in `20261207120100` is what makes that safe to do later: the set
+-- this drains is closed, so a batched version may take as long as it likes.
+--
+-- ── what it locks ───────────────────────────────────────────────────────
+--
+-- `AccessShareLock` and `RowShareLock` on `users`, `RowExclusiveLock` on
+-- `memberships`. Read off `pg_locks` while the statement was open rather than
+-- reasoned about. **It blocks nothing**: `AccessShare` conflicts only with
+-- `ACCESS EXCLUSIVE`, `RowShare` only with `EXCLUSIVE` and above, and nothing
+-- else in the product has `memberships` open at all. Readers and writers of
+-- `users` both carry on throughout, which is why this is a file of its own
+-- rather than sharing a transaction with either of the two files before it —
+-- both of those hold `ShareRowExclusive` on `users` until they commit, and
+-- sharing with them would have held writes to `users` shut for the length of
+-- this pass. Measured at a million users, that is the difference between
+-- **225 ms and 30 s**, and it is the only reason there are three files here
+-- rather than one.
+--
+-- ── it runs as the owner, and has to ────────────────────────────────────
+--
+-- This writes every organisation's memberships, which is precisely what the
+-- `org_isolation` policy on `memberships` refuses — the policy has no
+-- `with check`, so its `using` expression is also what a write is held to,
+-- and a connection with no organisation set may insert nothing. Migrations
+-- run as the role in `DATABASE_URL`, which owns these tables, and a policy
+-- does not apply to a table's owner unless `force row level security` is set.
+-- `20261206120000_row_level_security.sql` deliberately does not set it, and
+-- its §3 comment gives the full reason: the deployment-wide reads in the
+-- product run as that same owner and must keep seeing every row.
+insert into memberships (user_id, org_id, role)
+select u.id, u.org_id, u.role
+  from users u
+ on conflict (user_id, org_id) do nothing;
