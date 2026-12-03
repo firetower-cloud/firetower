@@ -201,6 +201,29 @@ pub(super) const EXCUSED: &[Excused] = &[
                  is reached by a version id. Nothing asserts it.",
     },
     Excused {
+        table: "memberships",
+        why: Why::Elsewhere,
+        reason: "Which organisations a person belongs to, and their role in \
+                 each. Covered by \
+                 `upgrade::every_existing_user_gets_the_membership_they_already_had`, \
+                 which seeds two organisations and shows each person filed \
+                 under their own rather than under the installation's, and by \
+                 `upgrade::a_second_organisation_is_a_second_row_and_not_a_conflict`, \
+                 which puts one person in two. \
+                 \
+                 **Be exact about what that is and is not.** Those prove the \
+                 table keeps two organisations' rows apart. They do not prove \
+                 a query filters, because there is no query: M1 is the expand \
+                 half of an expand/contract change and nothing in the product \
+                 reads this table yet. So there is no missing `WHERE org_id` \
+                 to find — the `org_isolation` policy is on it, which \
+                 `rls::every_org_bearing_table_is_under_a_policy` checks, and \
+                 that is the whole of the surface today. **M2 is where it \
+                 earns a block in `surfaces.rs`**: the first read of it is the \
+                 organisation switcher, and that read is the thing worth a \
+                 negative assertion.",
+    },
+    Excused {
         table: "owed_teardowns",
         why: Why::Unproven,
         reason: "A workspace a machine still owes a teardown for, written \
