@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.71.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.70.0...firetower-v0.71.0) (2026-12-03)
+
+
+### Features
+
+* **server:** a person can belong to several organisations (M1, expand) ([#623](https://github.com/firetower-cloud/firetower/issues/623)) ([acc305d](https://github.com/firetower-cloud/firetower/commit/acc305d6a83154eb7e7035df8fb2c82bdd68feb7))
+
+
+### Bug Fixes
+
+* **server:** a connector's credential key was the deployment's, not a tenant's ([#620](https://github.com/firetower-cloud/firetower/issues/620)) ([2f6aa93](https://github.com/firetower-cloud/firetower/commit/2f6aa93c3b0e1858816635427eeb21b564df68b3))
+
 ## [0.70.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.69.0...firetower-v0.70.0) (2026-12-03)
 
 
