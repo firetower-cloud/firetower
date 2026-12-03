@@ -14,41 +14,33 @@
  * is why nothing outside the ticks is reached for even when everything inside
  * them is spent.
  *
- * Hand-written rather than generated: the endpoints are being built to
- * `CONTRACT.md` in parallel, so this is the client's half of that contract
- * and `orval` will replace it when the spec carries them.
+ * This is a thin layer over the generated client rather than a second one
+ * beside it: the endpoints are `orval`'s now, and what is here is the two
+ * things the generated hooks do not decide — how often to re-read, and what a
+ * workspace with no answer yet is drawn as.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { http } from "~/client/http";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  getLimitPolicyQueryKey,
+  resumeLimitPolicy,
+  setLimitPolicy,
+  useLimitPolicy as useGeneratedLimitPolicy,
+} from "~/api/generated/limits/limits";
+import type { Mode, Policy, PolicyEdit, SavedSelection } from "~/api/generated/model";
 
+export type { Policy as LimitPolicy, PolicyEdit, SavedSelection } from "~/api/generated/model";
 /** Who sorts the plans. `smart` and `manual` run the same list. */
-export type LimitMode = "smart" | "manual" | "ask";
+export type { Mode as LimitMode } from "~/api/generated/model";
 
-/** A saved set of plans, per workspace. Naming one is optional. */
-export type SavedSelection = { id: string; name: string; accountIds: string[] };
-
-/** A switch that failed for real, as opposed to a host that blinked. */
-export type Stopped = {
-  /** Null when the switch failed before any plan was tried. */
-  accountId: string | null;
-  at: string;
-};
-
-export type LimitPolicy = {
-  mode: LimitMode;
-  /** The authorised accounts. The boundary. Order is irrelevant here. */
-  selection: string[];
-  /** Meaningful only under `manual`; a subset of `selection`. */
-  order: string[];
-  /** False after a genuine switch failure, never after a transient one. */
-  switchingEnabled: boolean;
-  stopped: Stopped | null;
-  selections: SavedSelection[];
-};
-
-/** What a workspace with no answer yet is drawn as: Smart over nothing. */
-export const NO_POLICY: LimitPolicy = {
-  mode: "smart",
+/**
+ * What a workspace with no answer yet is drawn as: Smart over nothing.
+ *
+ * Smart because that is the migration's default for a workspace that never
+ * had a saved fallback, and an empty selection because an answer that has not
+ * arrived must not be drawn as permission to spend anything.
+ */
+export const NO_POLICY: Policy = {
+  mode: "smart" as Mode,
   selection: [],
   order: [],
   switchingEnabled: true,
@@ -56,50 +48,49 @@ export const NO_POLICY: LimitPolicy = {
   selections: [],
 };
 
-const at = (workspaceId: string) => `/api/v1/workspaces/${workspaceId}/limit-policy`;
-export const limitPolicyKey = (workspaceId: string) => ["limit-policy", workspaceId];
+export const limitPolicyKey = (workspaceId: string) => getLimitPolicyQueryKey(workspaceId);
 
 export function useLimitPolicy(workspaceId: string | undefined) {
-  return useQuery({
-    queryKey: limitPolicyKey(workspaceId ?? ""),
-    queryFn: () => http<LimitPolicy>(at(workspaceId as string)),
-    enabled: !!workspaceId,
-    /* The server changes this under us — a switch that fails writes `stopped`
-       with nobody at the keyboard — so it is polled at the rate the account
-       state beside it already is. */
-    refetchInterval: 5000,
+  return useGeneratedLimitPolicy(workspaceId ?? "", {
+    query: {
+      enabled: !!workspaceId,
+      /* The server changes this under us — a switch that fails writes
+         `stopped` with nobody at the keyboard — so it is re-read at the rate
+         the account state beside it already is. */
+      refetchInterval: 5000,
+    },
   });
 }
-
-/** A partial update. Everything on the policy is independently settable. */
-export const saveLimitPolicy = (workspaceId: string, patch: Partial<LimitPolicy>) =>
-  http<LimitPolicy>(at(workspaceId), { method: "PUT", body: JSON.stringify(patch) });
-
-/** Switching back on after a failure: clears `stopped` in the same breath. */
-export const resumeSwitching = (workspaceId: string) =>
-  http<LimitPolicy>(`${at(workspaceId)}/resume`, { method: "POST" });
 
 /**
  * Saving with no Save button.
  *
- * The order control and the ticks both act on the spot — the prototype is
- * explicit that ticking *is* the consent and that order saves on each move —
- * so every write goes through here, which writes the answer into the cache so
- * the menu does not flicker back to the old value while the request is out.
+ * The order control and the ticks both act on the spot: the prototype is
+ * explicit that ticking *is* the consent and that order saves on each move.
+ * So every write goes through here, which puts the answer straight into the
+ * cache — otherwise the menu flickers back to the old value while the
+ * request is still out, on a control somebody is mid-reorder in.
  */
 export function useSaveLimitPolicy(workspaceId: string | undefined) {
   const cache = useQueryClient();
+  const key = limitPolicyKey(workspaceId ?? "");
   return useMutation({
-    mutationFn: (patch: Partial<LimitPolicy>) => saveLimitPolicy(workspaceId as string, patch),
-    onSuccess: (policy) => cache.setQueryData(limitPolicyKey(workspaceId ?? ""), policy),
-    onSettled: () => cache.invalidateQueries({ queryKey: limitPolicyKey(workspaceId ?? "") }),
+    mutationFn: (data: PolicyEdit) => setLimitPolicy(workspaceId as string, data),
+    onSuccess: (policy) => cache.setQueryData(key, policy),
+    onSettled: () => cache.invalidateQueries({ queryKey: key }),
   });
 }
 
+/** Switching back on after a failure. Clears `stopped` in the same breath. */
 export function useResumeSwitching(workspaceId: string | undefined) {
   const cache = useQueryClient();
+  const key = limitPolicyKey(workspaceId ?? "");
   return useMutation({
-    mutationFn: () => resumeSwitching(workspaceId as string),
-    onSuccess: (policy) => cache.setQueryData(limitPolicyKey(workspaceId ?? ""), policy),
+    mutationFn: () => resumeLimitPolicy(workspaceId as string),
+    onSuccess: (policy) => cache.setQueryData(key, policy),
   });
 }
+
+/** A saved set's name, for a set that was saved without one. */
+export const selectionName = (s: SavedSelection, n: number): string =>
+  s.name?.trim() || `${n === 1 ? "1 plan" : `${n} plans`}`;

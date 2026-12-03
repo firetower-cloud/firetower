@@ -30,7 +30,7 @@ import { useChooseControl, useSessionControls } from "~/api/generated/conversati
 import { takeDraft } from "~/workspace/draft";
 import { delivering, forget as forgetUndelivered, useUndelivered } from "~/workspace/outbox";
 import { AccountNotice } from "~/ui/AccountSwitcher";
-import { PlanControl } from "~/ui/limits/PlanControl";
+import { PlanControl, PlanSelectionSheet } from "~/ui/limits/PlanControl";
 import { ContextStrip } from "~/ui/limits/ContextStrip";
 import { useCompact } from "~/ui/limits/width";
 import { PersonaLine } from "~/ui/Persona";
@@ -155,6 +155,10 @@ export function Composer({
      width it has is not the window's. See `useCompact`. */
   const bar = useRef<HTMLDivElement>(null);
   const compact = useCompact(bar);
+  /* Which plans this can use. One sheet for the composer: the plan menu, the
+     account pane and the notice that says there is nothing left all open it,
+     because there is one boundary and one place it is set. */
+  const [choosing, setChoosing] = useState(false);
   /* Dictation writes into `text` like a second pair of hands. It is given the
      box because stopping puts the caret back where the words ended, and the
      setter because everything it hears is an ordinary edit to the draft —
@@ -429,7 +433,8 @@ export function Composer({
   return (
     <div className="shrink-0 px-8 pb-6">
       <div className="mx-auto w-full max-w-[46rem]">
-        <AccountNotice />
+        <AccountNotice onChoosePlans={() => setChoosing(true)} />
+        {choosing && <PlanSelectionSheet session={session} onClose={() => setChoosing(false)} />}
         {voice.blocked && (
           <VoiceDialog blocked={voice.blocked} onDismiss={voice.dismiss} onConfigure={voice.configure} />
         )}
@@ -625,7 +630,7 @@ export function Composer({
                 on one control, said where the account is chosen rather than
                 in a hint row underneath. It carries the policy as its
                 qualifier, which is what let the second chip go. */}
-            <PlanControl session={session} compact={compact} />
+            <PlanControl session={session} compact={compact} onChoosePlans={() => setChoosing(true)} />
 
             {/* A different quantity entirely, and drawn so it cannot be read
                 as the same one: the plan drains on the provider's clock and

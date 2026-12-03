@@ -3,7 +3,7 @@ import { http } from "~/client/http";
 import type { Agent, AgentMode } from "./generated/model";
 
 import type { Account, Limit, SessionAccount as AccountState } from "./generated/model";
-export type { Account, Limit, Fallback } from "./generated/model";
+export type { Account, Limit } from "./generated/model";
 export type { SessionAccount as AccountState } from "./generated/model";
 
 export const accountsKey = ["/api/v1/agent-accounts"];

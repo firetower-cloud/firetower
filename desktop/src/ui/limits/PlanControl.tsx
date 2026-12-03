@@ -20,6 +20,7 @@ import { Pop } from "~/ui/Pop";
 import { useNow } from "~/ui/clock";
 import { useAccountSwitch } from "~/ui/AccountSwitcher";
 import { NoPlanFace, PlanFace } from "./PlanChip";
+import { SelectionSheet } from "./SelectionSheet";
 import { AccountPane, OnLimit, PlanHeadroom } from "./PlanMenu";
 import { COPY, clockSaid } from "./copy";
 import { planTitle, readout, windowShort, type ChipState, type Plan } from "./rules";
@@ -239,4 +240,44 @@ function switchSaid(
   const at = clockSaid((last as { at?: string }).at);
   if (!from || !reason || !at) return last.detail ?? undefined;
   return COPY.menu.history(from.name, at, windowShort(reason).toLowerCase());
+}
+
+/**
+ * The selection sheet, mounted once for the composer.
+ *
+ * Opened from three places — the plan menu, the account pane and the notice
+ * that says there is nothing left — and all three reach the same surface,
+ * because there is one boundary and one place it is set.
+ */
+export function PlanSelectionSheet({ session, onClose }: { session: Session; onClose: () => void }) {
+  const accounts = useAccounts();
+  const policy = useLimitPolicy(session.id).data ?? NO_POLICY;
+  const save = useSaveLimitPolicy(session.id);
+  /* Everything connected and runnable, not only what is already ticked: this
+     is the surface where the boundary is widened as well as narrowed. */
+  const all = ((accounts.data ?? []) as Plan[]).filter(usable);
+
+  return (
+    <SelectionSheet
+      accounts={all}
+      selection={policy.selection}
+      selections={policy.selections}
+      onClose={onClose}
+      /* In force the moment it is ticked. No Save step for the ticks. */
+      onTick={(selection) => save.mutate({ selection })}
+      onUseSaved={(accountIds) => save.mutate({ selection: accountIds })}
+      /* The whole saved set, replacing what is there — an entry with no
+         `id` is a new one, which is how the server reads it. Saving the same
+         name twice replaces that one rather than leaving two sets a person
+         cannot tell apart. */
+      onSave={(name) =>
+        save.mutate({
+          selections: [
+            ...policy.selections.filter((s) => !name || s.name !== name),
+            { name: name || null, accountIds: policy.selection },
+          ],
+        })
+      }
+    />
+  );
 }

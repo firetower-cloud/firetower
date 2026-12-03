@@ -238,13 +238,13 @@ export function useAccountSwitch(): { pick: (accountId: string) => void } | null
   return s ? { pick: s.pickFrom } : null;
 }
 
-export function AccountNotice() {
+export function AccountNotice({ onChoosePlans }: { onChoosePlans?: () => void } = {}) {
   const s = useContext(Ctx);
   if (!s) return null;
-  return <LimitNotices shared={s} />;
+  return <LimitNotices shared={s} onChoosePlans={onChoosePlans} />;
 }
 
-function LimitNotices({ shared }: { shared: Shared }) {
+function LimitNotices({ shared, onChoosePlans }: { shared: Shared; onChoosePlans?: () => void }) {
   const { session, blocked, last, account } = shared;
   const now = useNow();
   const policy = useLimitPolicy(session.id).data ?? NO_POLICY;
@@ -287,20 +287,37 @@ function LimitNotices({ shared }: { shared: Shared }) {
           }
           sub={COPY.notice.stoppedSub}
           actions={
-            <button
-              className="btn primary sm"
-              disabled={resume.isPending}
-              onClick={() => resume.mutate()}
-              data-testid="limit-resume"
-            >
-              {COPY.notice.resume}
-            </button>
+            <>
+              <button
+                className="btn primary sm"
+                disabled={resume.isPending}
+                onClick={() => resume.mutate()}
+                data-testid="limit-resume"
+              >
+                {COPY.notice.resume}
+              </button>
+              {onChoosePlans && (
+                <button className="btn quiet sm" onClick={onChoosePlans}>
+                  {COPY.menu.choosePlans}
+                </button>
+              )}
+            </>
           }
         />
       )}
 
       {!switchingOff && spent && (
-        <LimitNotice title={COPY.notice.spent} sub={COPY.notice.spentSub(resetGroups(pool, now))} />
+        <LimitNotice
+          title={COPY.notice.spent}
+          sub={COPY.notice.spentSub(resetGroups(pool, now))}
+          actions={
+            onChoosePlans && (
+              <button className="btn plain sm" onClick={onChoosePlans}>
+                {COPY.menu.choosePlans}
+              </button>
+            )
+          }
+        />
       )}
 
       {!switchingOff && !spent && full && account && bind && (

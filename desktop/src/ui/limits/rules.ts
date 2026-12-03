@@ -492,3 +492,16 @@ export function modelReach(
     tone: staleAccount(best, now) ? "mute" : tone(binding(best) as Limit),
   };
 }
+
+/**
+ * The selection with one plan ticked or unticked.
+ *
+ * Here rather than inline in the sheet because it is the whole of what a tick
+ * *does* — there is no draft, no staging and no Save step for the ticks, so
+ * this function's answer is what goes to the server and is in force a moment
+ * later. Order is not meaningful in a selection, so a plan comes back on the
+ * end rather than where it was.
+ */
+export function toggled(selection: string[], id: string): string[] {
+  return selection.includes(id) ? selection.filter((x) => x !== id) : [...selection, id];
+}
