@@ -255,13 +255,51 @@ pub async fn rows_without_an_organisation(pool: &Pool) -> Result<(i64, i64)> {
 mod tests {
     use super::*;
 
-    /// Release 2, as the file an operator actually applies.
+    /// Release 2, as the files an operator actually applies.
     ///
     /// The migration text itself, not a copy of it: a test against a
     /// paraphrase proves something about the paraphrase. Every test below
-    /// runs this exact string.
-    const RELEASE_2: &str =
-        include_str!("../../../migrations/server/20261205130000_high_volume_org_release_2.sql");
+    /// runs these exact strings.
+    ///
+    /// **Ten files rather than one, and they are applied one at a time
+    /// because that is the only way they work.** `20261205130100` and
+    /// `20261205130300` are `-- no-transaction` and hold a single `CALL`
+    /// each: a procedure may `COMMIT` part-way through only when the `CALL`
+    /// that reached it is outside a transaction block, and Postgres puts a
+    /// simple query holding more than one statement back inside one. So
+    /// `sqlx::raw_sql` over the concatenation of these would fail with
+    /// "invalid transaction termination" — which is also what would happen
+    /// if somebody merged two of the files to tidy them up.
+    ///
+    /// The rest are a file per *table* rather than per step, so that no
+    /// transaction ever holds ACCESS EXCLUSIVE on one of these two while
+    /// waiting for a lock on the other. Concatenating them would put that
+    /// back too, and it is the more expensive of the two mistakes: QA
+    /// measured 28.4 s of ACCESS EXCLUSIVE on `events` from one ordinary
+    /// reader of `agent_lines`, on a two-row table.
+    const RELEASE_2: &[&str] = &[
+        include_str!("../../../migrations/server/20261205130000_high_volume_org_release_2.sql"),
+        include_str!("../../../migrations/server/20261205130100_high_volume_org_backfill_run.sql"),
+        include_str!("../../../migrations/server/20261205130200_high_volume_org_checked.sql"),
+        include_str!("../../../migrations/server/20261205130210_events_org_promised.sql"),
+        include_str!("../../../migrations/server/20261205130220_agent_lines_org_promised.sql"),
+        include_str!(
+            "../../../migrations/server/20261205130300_high_volume_org_backfill_catch_up.sql"
+        ),
+        include_str!("../../../migrations/server/20261205130400_events_org_validated.sql"),
+        include_str!("../../../migrations/server/20261205130410_agent_lines_org_validated.sql"),
+        include_str!("../../../migrations/server/20261205130500_events_org_required.sql"),
+        include_str!("../../../migrations/server/20261205130510_agent_lines_org_required.sql"),
+    ];
+
+    /// Apply release 2 the way the migrator does: in order, one file per
+    /// statement batch, each on its own.
+    async fn apply_release_2(pool: &Pool) -> Result<()> {
+        for sql in RELEASE_2 {
+            sqlx::raw_sql(sql).execute(pool).await?;
+        }
+        Ok(())
+    }
 
     /// Put the schema back to where C2 release 1 left it, so release 2 can be
     /// applied to the state it was written for.
@@ -397,8 +435,7 @@ mod tests {
              to give it one"
         );
 
-        sqlx::raw_sql(RELEASE_2)
-            .execute(pool)
+        apply_release_2(pool)
             .await
             .expect("release 2 has to apply unattended, whatever the backfill got to");
 
@@ -449,8 +486,7 @@ mod tests {
             "nothing is owed now"
         );
 
-        sqlx::raw_sql(RELEASE_2)
-            .execute(pool)
+        apply_release_2(pool)
             .await
             .expect("release 2 applies once nothing is unscoped");
 

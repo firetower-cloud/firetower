@@ -53,17 +53,37 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 ///
 /// Written out rather than derived, because this is the list the audit in the
 /// pull request covers and a migration that joins the set without joining the
-/// list is the thing [`the_programme_is_the_eight_migrations_it_claims`]
-/// catches.
-const THE_PROGRAMME: [i64; 8] = [
-    20261201121000, // skills_path_per_org
-    20261201130000, // settings_per_org
-    20261202090000, // high_volume_org_release_1
+/// list is the thing [`the_programme_is_the_migrations_it_claims`] catches.
+///
+/// **The first three shipped in `firetower-v0.68.0` and can never be edited
+/// again** — not even their comments, because sqlx checksums the bytes. See
+/// [`a_published_migration_is_never_edited`].
+///
+/// **Ten of the seventeen do one table's worth of work each**, which is the
+/// shape of the fix rather than an accident of taste. Two of them hold a
+/// single statement because a procedure may only commit part-way through
+/// when the `CALL` that reached it is outside a transaction block — see
+/// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
+/// that no transaction ever holds `ACCESS EXCLUSIVE` on one of the two large
+/// tables while waiting for a lock on the other.
+const THE_PROGRAMME: [i64; 17] = [
+    20261201121000, // skills_path_per_org          published in v0.68.0
+    20261201130000, // settings_per_org             published in v0.68.0
+    20261202090000, // high_volume_org_release_1    published in v0.68.0
     20261202140000, // vault_per_org
     20261203120000, // agents_and_workspaces_org
     20261204120000, // sessions_org
     20261205120000, // connector_pending_org
-    20261205130000, // high_volume_org_release_2
+    20261205130000, // high_volume_org_release_2          the batched procedure
+    20261205130100, // high_volume_org_backfill_run       the bulk pass
+    20261205130200, // high_volume_org_checked            the gate, read-only
+    20261205130210, // events_org_promised                closes the race
+    20261205130220, // agent_lines_org_promised           closes the race
+    20261205130300, // high_volume_org_backfill_catch_up
+    20261205130400, // events_org_validated               the scan that blocks nothing
+    20261205130410, // agent_lines_org_validated          the scan that blocks nothing
+    20261205130500, // events_org_required                set not null
+    20261205130510, // agent_lines_org_required           set not null
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -87,6 +107,11 @@ fn some_of_the_set(keep: impl Fn(i64) -> bool) -> Migrator {
         ),
         ..Migrator::DEFAULT
     }
+}
+
+/// The whole set, run the way the control plane runs it.
+fn the_whole_set() -> Migrator {
+    some_of_the_set(|_| true)
 }
 
 /// A schema of its own, with every migration *before* the programme in it.
@@ -128,14 +153,11 @@ async fn before_the_programme() -> sqlx::PgPool {
 /// **The upgrade.** Everything the installation has not applied yet, through
 /// the migrator the control plane uses, with nothing allowed to refuse.
 async fn and_then_the_upgrade(pool: &sqlx::PgPool) {
-    sqlx::migrate!("../../migrations/server")
-        .run(pool)
-        .await
-        .expect(
-            "the upgrade has to apply unattended. A migration that refuses here is an \
+    the_whole_set().run(pool).await.expect(
+        "the upgrade has to apply unattended. A migration that refuses here is an \
              installation that cannot take this release — there is nobody at the keyboard \
              during an upgrade to read a hint and act on it",
-        );
+    );
 }
 
 /// One organisation's worth of an installation that has been used.
@@ -555,7 +577,7 @@ async fn release_2_still_refuses_a_row_that_can_reach_no_organisation() {
     .await
     .expect("an event with nothing to resolve");
 
-    let refused = sqlx::migrate!("../../migrations/server")
+    let refused = the_whole_set()
         .run(&pool)
         .await
         .expect_err("release 2 must refuse rather than apply a constraint that breaks the install");
@@ -567,9 +589,17 @@ async fn release_2_still_refuses_a_row_that_can_reach_no_organisation() {
         );
     }
 
-    // And it refused as a whole. The backfill, the count and the `ALTER` are
-    // one transaction, so there is no half-applied state to reason about
-    // afterwards.
+    // And it refused before changing the shape of the table.
+    //
+    // **This is no longer one transaction, and the claim is narrower than it
+    // used to be.** The backfill is `20261205130100`, which commits a batch
+    // at a time on purpose, and the count is the start of `20261205130200`;
+    // what remains true, and is what matters, is that the count comes before
+    // the first statement that narrows the column and shares its transaction
+    // with it. So a refusal leaves rows that had an organisation to find
+    // carrying it — which is work the next attempt does not repeat — and
+    // leaves `org_id` still nullable, which is the thing that would otherwise
+    // have broken the installation.
     let required: String = sqlx::query_scalar(
         "SELECT is_nullable FROM information_schema.columns
           WHERE table_schema = current_schema()
@@ -581,12 +611,13 @@ async fn release_2_still_refuses_a_row_that_can_reach_no_organisation() {
     assert_eq!(required, "YES", "nothing was applied");
 }
 
-/// The eight files the audit covers are the eight the set actually has.
+/// The files the audit covers are the ones the set actually has.
 ///
-/// A ninth migration added to the programme without being listed is a
-/// migration nobody audited for whether it refuses and what it locks.
+/// A migration added to the programme without being listed is a migration
+/// nobody audited for whether it refuses, what it locks, and whether it may
+/// share a transaction with anything.
 #[tokio::test]
-async fn the_programme_is_the_eight_migrations_it_claims() {
+async fn the_programme_is_the_migrations_it_claims() {
     let found: Vec<i64> = sqlx::migrate!("../../migrations/server")
         .iter()
         .map(|m| m.version)
@@ -599,4 +630,283 @@ async fn the_programme_is_the_eight_migrations_it_claims() {
          file lists. Anything added to the set has to be audited for whether it \
          can refuse and what it locks — see the pull request that added this test."
     );
+}
+
+/// **A `-- no-transaction` migration holds exactly one statement**, and
+/// anything that must run outside a transaction is in one.
+///
+/// This is the invariant the non-blocking half of the programme rests on, and
+/// it is invisible in the files themselves, so it is asserted here.
+///
+/// sqlx hands a migration to Postgres as a single simple-Query message
+/// (`conn.execute(&*migration.sql)`, which takes the unprepared path because
+/// a migration carries no bind arguments). Postgres wraps a simple query
+/// holding **more than one** statement in an implicit transaction block. So
+/// `-- no-transaction` removes sqlx's own `BEGIN` and nothing else: the
+/// second statement added to one of these files puts the block straight back,
+/// and `CREATE INDEX CONCURRENTLY` fails with "cannot run inside a
+/// transaction block" while a procedure's `COMMIT` fails with "invalid
+/// transaction termination".
+///
+/// Those failures are loud, which is the only reason this is a convenience
+/// rather than the last line of defence. It exists so that the person who
+/// adds the statement finds out from a test that explains why, instead of
+/// from a Postgres error that reads like a bug in their SQL.
+#[tokio::test]
+async fn a_no_transaction_migration_holds_one_statement() {
+    /// The file with its `--` comments removed. Crude on purpose: none of
+    /// these files contains a string literal, let alone one with `--` in it,
+    /// and the check is worth more as something a reader can confirm at a
+    /// glance than as a SQL lexer.
+    fn code(sql: &str) -> String {
+        sql.lines()
+            .map(|l| l.split("--").next().unwrap_or("").trim_end())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string()
+    }
+
+    let mut single = 0;
+    for m in sqlx::migrate!("../../migrations/server").iter() {
+        let code = code(&m.sql);
+        if m.no_tx {
+            single += 1;
+            assert_eq!(
+                code.matches(';').count(),
+                1,
+                "{} is marked `-- no-transaction` but holds more than one statement. \
+                 Postgres wraps a multi-statement simple query in an implicit \
+                 transaction block, so the opt-out stops working and whatever needed \
+                 to be outside a transaction fails on the first installation that has \
+                 rows in it. Give the extra statement a file of its own.\n{code}",
+                m.version
+            );
+            assert!(
+                code.ends_with(';'),
+                "{}'s only statement has to be the whole of it",
+                m.version
+            );
+        } else {
+            let lowered = code.to_lowercase();
+            assert!(
+                !lowered.contains("concurrently") && !lowered.starts_with("call "),
+                "{} runs something that cannot be inside a transaction block, but it \
+                 is not marked `-- no-transaction`. The header has to be the literal \
+                 first bytes of the file — sqlx tests it with \
+                 `sql.starts_with(\"-- no-transaction\")`, so a blank line or a comment \
+                 above it silently turns it off.",
+                m.version
+            );
+        }
+    }
+    assert!(
+        single >= 2,
+        "only {single} migrations opt out of a transaction, which is fewer than the \
+         programme ships. Either a file lost its header or this test is looking at \
+         the wrong directory."
+    );
+}
+
+/// **A row that arrives while the upgrade is running is work, not a
+/// failure.**
+///
+/// This is the defect that made the previous release 2 abort on any
+/// installation that was being used. The file was one transaction, but the
+/// connection is READ COMMITTED, so every statement in it took a fresh
+/// snapshot: the backfill filled in what it could see, and the count that
+/// followed saw a later table. A row inserted and committed in between was
+/// invisible to the first and plainly null to the second, so the gate raised
+/// `check_violation` and the whole upgrade came down. One row was enough.
+///
+/// **No existing test could catch it**, and that is the interesting part.
+/// Every other test in this file seeds an installation and then applies
+/// migrations with nothing else writing, so the window never opens. A test
+/// that proves unattended upgrade only because the database is quiet is not
+/// proving unattended upgrade.
+///
+/// The interleaving is done by stepping the migrator rather than by racing a
+/// thread, so it is deterministic: the row goes in at exactly the point the
+/// bulk backfill has finished and the gate has not yet run.
+#[tokio::test]
+async fn release_2_takes_a_row_that_arrives_while_it_is_running() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // Up to and including the bulk backfill, which has now filled in every
+    // row it could see.
+    some_of_the_set(|v| v <= 20261205130100)
+        .run(&pool)
+        .await
+        .expect("everything through the bulk backfill");
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM events WHERE org_id IS NULL").await,
+        0,
+        "the bulk pass filled in what was there when it ran"
+    );
+
+    // And now the product writes, the way it does throughout an unattended
+    // upgrade. Neither row carries an organisation: this is a build that
+    // predates the column being required.
+    for sql in [
+        "INSERT INTO events (host_id, seq, session_id, payload)
+         VALUES ('org_one_h', 9001, 'org_one_s', '{\"k\":3}'::jsonb)",
+        "INSERT INTO agent_lines (session_id, line_no, line)
+         VALUES ('org_one_s', 3, 'a line written mid-upgrade')",
+    ] {
+        sqlx::query(sql)
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("a write that lands mid-upgrade: {sql}\n{e}"));
+    }
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM events WHERE org_id IS NULL").await,
+        1,
+        "which leaves a row the backfill has already walked past"
+    );
+
+    // The gate must read that as work rather than as corruption. Against the
+    // predicate this replaces — `count(*) where org_id is null` — this is the
+    // line that failed, and with it the operator's whole upgrade.
+    some_of_the_set(|v| v <= 20261205130200)
+        .run(&pool)
+        .await
+        .expect(
+            "a row that simply has not been filled in yet is not a row that can reach \
+             no organisation, and must not refuse the upgrade",
+        );
+
+    // **And from here the set of unattributed rows is closed.** The two `NOT
+    // VALID` constraints are not checked against the rows already in the
+    // table, but they are enforced on every write from the moment they are
+    // recorded — which is what makes the remaining steps finite while the
+    // product carries on writing. They are a file per table so that neither
+    // is held shut while the other waits for a lock; see
+    // `20261205130210_events_org_promised.sql`.
+    some_of_the_set(|v| v <= 20261205130220)
+        .run(&pool)
+        .await
+        .expect("the two promises");
+
+    let refused = sqlx::query(
+        "INSERT INTO events (host_id, seq, session_id, payload)
+         VALUES ('org_one_h', 9002, 'org_one_s', '{\"k\":4}'::jsonb)",
+    )
+    .execute(&pool)
+    .await
+    .expect_err("an insert with no organisation has to be refused once the gate has run");
+    assert!(
+        refused.to_string().contains("events_org_id_not_null"),
+        "refused by the wrong thing: {refused}"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    // The row that arrived mid-upgrade was filled in by the catch-up pass,
+    // and filed under its own session's organisation rather than a guess.
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM events e JOIN sessions s ON s.id = e.session_id
+              WHERE e.org_id IS DISTINCT FROM s.org_id",
+        )
+        .await,
+        0,
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM events").await, 3);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM events WHERE org_id = 'org_one'"
+        )
+        .await,
+        3,
+        "including the one written after the pass that was meant to cover it"
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM agent_lines WHERE org_id = 'org_one'"
+        )
+        .await,
+        3,
+    );
+}
+
+/// **A migration that has been published is never edited again** — not its
+/// statements, and not its comments either.
+///
+/// sqlx records a SHA-384 of each migration's bytes in `_sqlx_migrations`,
+/// and on every start it checks what is on disk against what it recorded. A
+/// file that no longer hashes to what it did stops the control plane with
+/// `migration <version> was previously applied but has been modified`, before
+/// any migration runs. **No retry recovers it**: the bytes are wrong on every
+/// subsequent start too, so the installation stays down until somebody with
+/// a shell puts the old file back. That is the worst failure this programme
+/// can produce, and it lands on exactly the installations an upgrade is
+/// supposed to rescue.
+///
+/// **A comment is bytes.** This branch edited only a comment in
+/// `20261202090000` — correcting a genuinely wrong explanation of why
+/// `CREATE INDEX CONCURRENTLY` was not used — and a real `firetower-v0.68.0`
+/// installation would not start. The correction now lives in
+/// `20261205130000_high_volume_org_release_2.sql`, which has never shipped,
+/// and the wrong paragraph stays where it is.
+///
+/// The digests are what `git show firetower-v0.68.0:<path> | shasum -a 384`
+/// produces. **If this test fails, do not update the digest.** Put the file
+/// back and make the change somewhere that has not shipped.
+#[test]
+fn a_published_migration_is_never_edited() {
+    /// Version, the release that published it, and the SHA-384 it had there.
+    const PUBLISHED: &[(i64, &str, &str)] = &[
+        (
+            20261201121000,
+            "firetower-v0.68.0",
+            "62b56bcd669491598dccc03c450c50ab399bce2afde2b0267e7be15fa1992832\
+             7f2b15f09fba62eaebb88b898f200b63",
+        ),
+        (
+            20261201130000,
+            "firetower-v0.68.0",
+            "5d7ff86338657c5ee50eca08fd837c4da60a586fa54e25f7350becad531c71a7\
+             b5a11b0742a46614f77f16099b32bc25",
+        ),
+        (
+            20261202090000,
+            "firetower-v0.68.0",
+            "f9287e4e85c0e5e950b4685f8f6a4b3db95ce1007ff33dada0566415c6385c86\
+             5f94fa36caad973b81076855683a88e3",
+        ),
+    ];
+
+    for (version, release, published) in PUBLISHED {
+        let found = sqlx::migrate!("../../migrations/server")
+            .iter()
+            .find(|m| m.version == *version)
+            .unwrap_or_else(|| {
+                panic!(
+                    "migration {version} is gone, and it shipped in {release}. Renaming or \
+                     removing a published migration is the same failure as editing one: \
+                     sqlx has its version recorded and will not find it."
+                )
+            })
+            .checksum
+            .iter()
+            .fold(String::new(), |mut hex, b| {
+                use std::fmt::Write;
+                let _ = write!(hex, "{b:02x}");
+                hex
+            });
+
+        assert_eq!(
+            found, *published,
+            "{version} no longer hashes to what {release} published. Every installation \
+             that has taken {release} records the old digest, so this file is now the \
+             thing that stops their control plane starting — including if all that \
+             changed was a comment or how a line was wrapped. Put the file back and make \
+             the change in a migration that has not shipped."
+        );
+    }
 }
