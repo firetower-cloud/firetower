@@ -442,3 +442,53 @@ export function compactLevel(width: number): 0 | 1 | 2 | 3 {
    fact that these are the Usage pane's own helpers is visible here. */
 export { fullness, resets, tone, untilText, windowSaid };
 export type { Account, Agent, Limit };
+
+/* ── what choosing a model will cost ─────────────────────────────────── */
+
+/**
+ * The headroom of the best plan in the selection that can serve this model,
+ * and how many plans that is.
+ *
+ * **Headroom, not runway.** Nothing in this product measures a burn rate, and
+ * an estimate drawn from a rate we do not have is a confident lie about the
+ * exact number somebody is deciding on. `about four hours at your pace` is
+ * out of scope and stays out.
+ *
+ * Two models on one provider get the same figure, which is correct: allowance
+ * is metered per plan and per window, not per model.
+ */
+export function modelReach(
+  engine: string,
+  engineLabel: string,
+  pool: Plan[],
+  now: number,
+): { note: string; tone: Tone | "mute" } {
+  const serves = pool.filter((a) => a.kind === engine);
+  if (!serves.length) return { note: `${engineLabel}. Not in this selection.`, tone: "mute" };
+
+  /* With room in it: not refusing, and not at the bottom of its binding
+     window. A full meter is not a stop, but it is not headroom either. */
+  const live = serves.filter((a) => {
+    const b = binding(a);
+    return !!b && !refusingNow(a) && (b.usedPercent ?? 100) < 100;
+  });
+  if (!live.length) {
+    const soonest = serves
+      .map(binding)
+      .filter((b): b is Limit => !!b && b.resetsAt != null)
+      .sort((x, y) => (x.resetsAt ?? 0) - (y.resetsAt ?? 0))[0];
+    return soonest
+      ? { note: `No plan for another ${untilText((soonest.resetsAt as number) * 1000 - now)}`, tone: "brick" }
+      : { note: "No reading yet", tone: "mute" };
+  }
+
+  const best = smartOrder(live, engine, now)[0];
+  const left = headroom(best) ?? 0;
+  return {
+    note:
+      live.length === 1
+        ? `${left}% left on your best plan, the one that runs it`
+        : `${left}% left on your best plan, of ${live.length}`,
+    tone: staleAccount(best, now) ? "mute" : tone(binding(best) as Limit),
+  };
+}

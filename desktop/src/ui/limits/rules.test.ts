@@ -20,6 +20,7 @@ import {
   headroom,
   isStale,
   manualOrder,
+  modelReach,
   qualifier,
   readout,
   smartOrder,
@@ -367,3 +368,72 @@ describe("what the composer bar drops as it narrows", () => {
 /** A `Plan` is an `Account` and the compiler has to keep agreeing. */
 const _shape: Account = healthy;
 void _shape;
+
+/**
+ * What choosing a model will cost — the figure the picker puts under it.
+ *
+ * **Headroom, never runway.** Nothing in this product measures a burn rate,
+ * and the one thing this line must not do is turn a number we have into an
+ * estimate we do not.
+ */
+describe("what a model's reach line says", () => {
+  const roomy = plan("roomy", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 63 })]);
+  const tight = plan("tight", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 81 })]);
+  const codex = plan("codex", "Codex", [limit({ scope: "5_hour", usedPercent: 10 })]);
+
+  it("names the best plan's headroom and how many plans that is", () => {
+    expect(modelReach("ClaudeCode", "Claude Code", [roomy, tight], NOW).note).toBe(
+      "37% left on your best plan, of 2",
+    );
+  });
+
+  it("says so differently when there is only one plan that runs it", () => {
+    expect(modelReach("ClaudeCode", "Claude Code", [roomy, codex], NOW).note).toBe(
+      "37% left on your best plan, the one that runs it",
+    );
+  });
+
+  /* Allowance is metered per plan and per window, not per model, so two
+     models on one provider get the same figure. The caller computes it once
+     for the pane for exactly that reason. */
+  it("is one figure for the provider, not one per model", () => {
+    const once = modelReach("ClaudeCode", "Claude Code", [roomy, tight], NOW);
+    const again = modelReach("ClaudeCode", "Claude Code", [roomy, tight], NOW);
+    expect(once).toEqual(again);
+  });
+
+  it("estimates no runway, at any headroom", () => {
+    for (const p of [roomy, tight, codex]) {
+      const { note } = modelReach(p.kind, "Whatever", [p], NOW);
+      expect(note).not.toMatch(/hour|minute|at your pace|about/);
+    }
+  });
+
+  it("says a provider has no plan here rather than offering nothing", () => {
+    expect(modelReach("Codex", "Codex", [roomy], NOW).note).toBe("Codex. Not in this selection.");
+  });
+
+  /* Still a sentence, and the row stays clickable. Greying it out is how an
+     interface says you are being withheld from. */
+  it("says when the nearest plan comes back, when every one of them is spent", () => {
+    const spent = plan("spent", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 100, status: "blocked", resetsAt: inMinutes(72) }),
+    ]);
+    expect(modelReach("ClaudeCode", "Claude Code", [spent], NOW).note).toBe("No plan for another 1h 12m");
+  });
+
+  /* A window reading 100% has not refused anything, but it is not headroom
+     either — so the plan is still a target and still has nothing to give. */
+  it("counts a full window as no room, without calling it a refusal", () => {
+    const full = plan("full", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 100, status: "reached", resetsAt: inMinutes(30) }),
+    ]);
+    expect(modelReach("ClaudeCode", "Claude Code", [full], NOW).note).toBe("No plan for another 30m");
+    expect(excludedWhy(full)).toBe(null);
+  });
+
+  it("spends no colour on a plan that is fine", () => {
+    expect(modelReach("ClaudeCode", "Claude Code", [roomy], NOW).tone).toBe("sage");
+    expect(modelReach("ClaudeCode", "Claude Code", [tight], NOW).tone).toBe("amber");
+  });
+});

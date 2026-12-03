@@ -1278,11 +1278,16 @@ export function StartComposer({
                 <Icon of={ChevronDown} size={12} className="text-mute" />
               </button>
               {kind && (
+                /* `accounts={mine}` — the whole account, not three of its
+                   fields. `limits[]` has been populated on the wire all
+                   along and was narrowed away one line before the only place
+                   that wanted it, which is why the picker could not say how
+                   much was left on a plan. */
                 <RunPicker
                   agent={kind}
                   agentLabel={agents.find((a) => a.kind === kind)?.label}
                   agents={agents.filter((a) => a.supported).map((a) => ({ kind: a.kind, label: a.label }))}
-                  accounts={mine.map((a) => ({ id: a.id, name: a.name, isDefault: a.isDefault }))}
+                  accounts={mine}
                   accountId={account?.id ?? ""}
                   agentLocked={!!pinned}
                   controls={controls}

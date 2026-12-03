@@ -518,11 +518,16 @@ export function NewSchedule({
                       permissions and the sandbox — one control, the same one
                       the Dashboard and the conversation use. */}
                   {kind && (
+                    /* `accounts={mine}` — the same widening as the Dashboard's
+                       composer, and it matters more here: a scheduled run
+                       happens with nobody watching, so how much allowance the
+                       plan it picks has left is part of deciding whether to
+                       schedule it at all. */
                     <RunPicker
                       agent={kind}
                       agentLabel={agents.find((a) => a.kind === kind)?.label}
                       agents={agents.filter((a) => a.supported).map((a) => ({ kind: a.kind, label: a.label }))}
-                      accounts={mine.map((a) => ({ id: a.id, name: a.name, isDefault: a.isDefault }))}
+                      accounts={mine}
                       accountId={account?.id ?? ""}
                       agentLocked={!!pinned}
                       controls={controls}
