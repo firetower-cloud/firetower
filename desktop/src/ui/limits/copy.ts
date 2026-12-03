@@ -142,6 +142,17 @@ export const COPY = {
     /** A rule, a label, and the plans that cannot be an automatic target. */
     excluded: "Not switched to",
 
+    /**
+     * The one line in either menu that changes with where it was opened from.
+     *
+     * It survives the cut that took the rest of the scope note because it is
+     * not labelling the room it stands in: it says that **this** change
+     * outlives the thing being started, which nothing else on the bar can
+     * show. A running conversation's menu says nothing, because there the
+     * surface is the scope.
+     */
+    keptForNew: "Kept for new workspaces",
+
     switchNow: "Switch now",
     choosePlans: "Which plans this can use",
     back: "Account",

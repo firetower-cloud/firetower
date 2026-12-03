@@ -42,6 +42,7 @@ export function SelectionSheet({
   onTick,
   onSave,
   onUseSaved,
+  nameable = true,
 }: {
   /** Every plan this person could tick — not only the ones already in force. */
   accounts: Plan[];
@@ -55,6 +56,15 @@ export function SelectionSheet({
   /** Remember the ticked set. The name is optional. */
   onSave: (name: string) => void;
   onUseSaved: (accountIds: string[]) => void;
+  /**
+   * Whether this set can be given a name.
+   *
+   * False on the new-workspace bar: the set being edited *is* the remembered
+   * default, and a saved selection belongs to the workspace it was saved in
+   * rather than to a person's habit. Naming one here would be a second kind
+   * of saved thing with nowhere to live.
+   */
+  nameable?: boolean;
 }) {
   const now = useNow();
   const [name, setName] = useState("");
@@ -153,28 +163,32 @@ export function SelectionSheet({
               ? COPY.selection.empty
               : COPY.selection.ticked(selection.length, accounts.length)}
           </span>
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            aria-label={COPY.selection.nameLabel}
-            placeholder={COPY.selection.namePlaceholder}
-            className="h-8 w-[11rem] rounded-lg bg-overlay px-2.5 text-ui text-bone placeholder:text-mute focus:outline-none"
-            data-testid="selection-name-field"
-          />
-          {/* Not a Save for the ticks — those are already in force. This
-              remembers the set, and naming it is optional. */}
-          <button
-            type="button"
-            className="btn plain sm disabled:opacity-50"
-            disabled={selection.length === 0}
-            onClick={() => {
-              onSave(name.trim());
-              setName("");
-            }}
-            data-testid="selection-save"
-          >
-            {COPY.selection.save}
-          </button>
+          {nameable && (
+            <>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                aria-label={COPY.selection.nameLabel}
+                placeholder={COPY.selection.namePlaceholder}
+                className="h-8 w-[11rem] rounded-lg bg-overlay px-2.5 text-ui text-bone placeholder:text-mute focus:outline-none"
+                data-testid="selection-name-field"
+              />
+              {/* Not a Save for the ticks — those are already in force. This
+                  remembers the set, and naming it is optional. */}
+              <button
+                type="button"
+                className="btn plain sm disabled:opacity-50"
+                disabled={selection.length === 0}
+                onClick={() => {
+                  onSave(name.trim());
+                  setName("");
+                }}
+                data-testid="selection-save"
+              >
+                {COPY.selection.save}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

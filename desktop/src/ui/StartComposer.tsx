@@ -48,6 +48,7 @@ import {
 import { Icon } from "~/components/ui";
 import { AgentMark } from "~/components/AgentMark";
 import { RunPicker } from "~/ui/RunPicker";
+import { NewPlanControl } from "~/ui/limits/NewPlanControl";
 import { Mic } from "~/ui/voice/Mic";
 import { VoiceDialog } from "~/ui/voice/Dialogs";
 import { useVoice } from "~/ui/voice/useVoice";
@@ -1297,6 +1298,15 @@ export function StartComposer({
                   onPickControl={(k, v) => setChosen((p) => ({ ...p, [k]: v }))}
                 />
               )}
+
+              {/* **Shown, not asked.** The policy this workspace will be
+                  started with, written on the bar where it can be changed
+                  before anything starts rather than put in the way as a
+                  question. Changing it here changes it for next time;
+                  changing it mid-conversation does not, and its menu is the
+                  one place that says so. */}
+              {kind && account && <NewPlanControl agent={kind} accountId={account.id} />}
+
               {/* **The branch, before you commit to it rather than after.**
                   Mono, quiet, and it tracks the first line as you type, so
                   editing the title is visibly editing the branch. It is drawn

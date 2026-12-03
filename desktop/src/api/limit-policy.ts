@@ -21,9 +21,12 @@
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  getDefaultLimitPolicyQueryKey,
   getLimitPolicyQueryKey,
   resumeLimitPolicy,
+  setDefaultLimitPolicy,
   setLimitPolicy,
+  useDefaultLimitPolicy as useGeneratedDefaultLimitPolicy,
   useLimitPolicy as useGeneratedLimitPolicy,
 } from "~/api/generated/limits/limits";
 import type { Mode, Policy, PolicyEdit, SavedSelection } from "~/api/generated/model";
@@ -128,3 +131,60 @@ export function useResumeSwitching(session: Workspaceish | undefined) {
 /** A saved set's name, for a set that was saved without one. */
 export const selectionName = (s: SavedSelection, n: number): string =>
   s.name?.trim() || `${n === 1 ? "1 plan" : `${n} plans`}`;
+
+/* ── what the next workspace will be started with ─────────────────────── */
+
+/**
+ * The remembered default: a **different question** from every other hook
+ * here, which is why it is a different endpoint.
+ *
+ * Those act on a workspace that exists. This is what the next one gets, read
+ * at exactly one moment — when a workspace is created without a policy — and
+ * never consulted again. A second answer that could disagree with the
+ * workspace's own would be the inherited-and-overridable value
+ * `docs/delegation.md` forbids.
+ *
+ * **`null` is a real answer**: this person has never said. The generated
+ * signature says `Policy` because the handler's `Option<Policy>` lost its
+ * optionality in the schema, so it is read as nullable here rather than
+ * trusted — see `seededDefault` for what is drawn instead.
+ */
+export function useDefaultLimitPolicy() {
+  return useGeneratedDefaultLimitPolicy<Policy | null>({
+    query: { select: (policy) => policy ?? null },
+  });
+}
+
+/**
+ * What a new workspace will actually be started with, remembered or not.
+ *
+ * With no remembered row the server seeds Smart over every plan this person
+ * can spend, and there is no endpoint that answers *what would that be* — so
+ * the bar computes it from the accounts it already has in hand, which is the
+ * only way to show somebody the policy before it exists.
+ *
+ * **Not a second definition of anything.** It mirrors one documented line of
+ * `Limits::ensure` and is used for display, where the alternative is a bar
+ * that says nothing on the one screen the prototype asks it to speak on.
+ */
+export const seededDefault = (remembered: Policy | null, spendable: string[]): Policy =>
+  remembered ?? { ...NO_POLICY, selection: spendable };
+
+/**
+ * Remember what to start the next workspace with.
+ *
+ * **Only the new-workspace bar calls this.** Setting a policy on a workspace
+ * that already exists deliberately does not, and that difference is the whole
+ * of what the two surfaces are for — one says `Kept for new workspaces` and
+ * the other says nothing, because it changes this workspace and only this one.
+ */
+export function useSaveDefaultLimitPolicy() {
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: (data: PolicyEdit) => setDefaultLimitPolicy(data),
+    onSuccess: (policy) => cache.setQueryData(getDefaultLimitPolicyQueryKey(), policy),
+    onSettled: () => cache.invalidateQueries({ queryKey: getDefaultLimitPolicyQueryKey() }),
+  });
+}
+
+export { getDefaultLimitPolicyQueryKey as defaultLimitPolicyKey };
