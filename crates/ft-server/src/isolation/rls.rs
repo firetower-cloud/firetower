@@ -558,10 +558,12 @@ async fn every_org_bearing_table_is_under_a_policy() {
          added after it ran — add a migration that covers it"
     );
     assert!(
-        covered.len() >= 36,
-        "thirty-seven org-bearing tables were under a policy when slice D landed \
-         and {} are now. Fewer is coverage that went away: if that is deliberate, \
-         say which in the pull request body and move this number",
+        covered.len() >= 38,
+        "thirty-eight org-bearing tables are under a policy — thirty-seven when \
+         slice D landed, and `connectors` since it gained an organisation — and \
+         {} are now. Fewer is coverage that went away: if that is deliberate, \
+         say which in the pull request body and move this number. The floor read \
+         36 against 37 tables, which let one lose its policy in silence",
         covered.len()
     );
 

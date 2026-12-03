@@ -59,14 +59,14 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// again** — not even their comments, because sqlx checksums the bytes. See
 /// [`a_published_migration_is_never_edited`].
 ///
-/// **Ten of the eighteen do one table's worth of work each**, which is the
+/// **Eleven of the nineteen do one table's worth of work each**, which is the
 /// shape of the fix rather than an accident of taste. Two of them hold a
 /// single statement because a procedure may only commit part-way through
 /// when the `CALL` that reached it is outside a transaction block — see
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one of the two large
 /// tables while waiting for a lock on the other.
-const THE_PROGRAMME: [i64; 21] = [
+const THE_PROGRAMME: [i64; 22] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -110,6 +110,35 @@ const THE_PROGRAMME: [i64; 21] = [
     // in it is a catalogue write and the gate at the end has to see the
     // grants the rest of it made.
     20261206120000,
+    // connectors_org. The same three questions:
+    //
+    // **Can it refuse?** No, and that is a property it was given rather than
+    // one it happened to have. The backfill joins `skills` on
+    // `connectors.skill_id`, which is `primary key references skills(id) on
+    // delete cascade`, and `skills.org_id` has been `not null` since that
+    // table was created — so no row can be left null for `set not null` to
+    // trip over. The `delete from connectors where org_id is null` in front
+    // of it holds even if that chain is ever relaxed, which is the shape
+    // `20261205120000_connector_pending_org.sql` took for the same reason.
+    // The foreign key it adds validates values that all came out of
+    // `skills.org_id`, which already carries the identical foreign key, so it
+    // cannot find one `organizations` does not have. The policy is created
+    // under an `if not exists` on `pg_policy`.
+    //
+    // **What does it lock?** ACCESS EXCLUSIVE on `connectors` alone, plus
+    // SHARE ROW EXCLUSIVE on `organizations` while the foreign key is added.
+    // `add column` with no default is a catalogue write; the `update`, the
+    // `set not null` and the foreign key each read the table once. That is
+    // one row per imported plugin that declares a server — tens on a large
+    // installation, bounded by what somebody has imported rather than by
+    // anything that grows with use — which is why this is one transaction
+    // and not the staged shape `events` and `agent_lines` needed. Measured
+    // on PostgreSQL 17 against a migrated schema holding 200 connectors —
+    // far more than any installation has — at 15 ms for the whole file.
+    //
+    // **May it share a transaction?** Yes, and it must: `set not null` has to
+    // see the backfill, and the policy has to see the column.
+    20261207120000,
     // ── M1: a person can belong to several organisations ────────────────
     //
     // Three files, audited for the same three questions. They are the expand
@@ -125,7 +154,7 @@ const THE_PROGRAMME: [i64; 21] = [
     // both `not null`, so every row has an answer and none can be stranded).
     //
     // **What do they lock?** `ShareRowExclusiveLock` on `users` — and on
-    // `organizations` for `20261207120000`'s second foreign key — held to the
+    // `organizations` for `20261208120000`'s second foreign key — held to the
     // commit of each file. **No table is ever `ACCESS EXCLUSIVE` where
     // another session could see it**, which was measured rather than assumed:
     // `CREATE TRIGGER` has taken `ShareRowExclusive` since PostgreSQL 9.5, and
@@ -133,22 +162,22 @@ const THE_PROGRAMME: [i64; 21] = [
     // `AccessShare`, so reads never wait; it does conflict with
     // `RowExclusive`, so writes to `users` do. Measured end to end at a
     // million users with an ordinary reader and writer on `users` throughout:
-    // 225 ms, 41 ms and 29.4 s for the three files, with reads peaking at
+    // 225 ms, 41 ms and 29.9 s for the three files, with reads peaking at
     // 6.5 ms and writes at 19.5 ms. At a realistic 1,000 users the three
     // total 124 ms.
     //
     // **May they share a transaction?** No, and that is why there are three.
     // The first two hold `ShareRowExclusive` on `users` until they commit, so
     // folding the backfill into either would hold writes to `users` shut for
-    // the length of a pass over it — 19.7 s at a million rows instead of
-    // 50 ms. The order is also load-bearing: the trigger is recorded *before*
+    // the length of a pass over it — 30 s at a million rows instead of
+    // 225 ms. The order is also load-bearing: the trigger is recorded *before*
     // the backfill drains, so the set of users with no membership is closed
     // before anything tries to empty it. That is `20261205130300`'s argument,
     // and `the_trigger_closes_the_window_and_the_backfill_drains_it` is it
     // executed.
-    20261207120000, // memberships                 the table
-    20261207120100, // memberships_mirrored        the trigger that keeps it true
-    20261207120200, // memberships_backfill        everybody already here
+    20261208120000, // memberships                 the table
+    20261208120100, // memberships_mirrored        the trigger that keeps it true
+    20261208120200, // memberships_backfill        everybody already here
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -234,8 +263,8 @@ async fn and_then_the_upgrade(pool: &sqlx::PgPool) {
 ///
 /// **Every table the programme puts `org_id` on is represented**, and that is
 /// the point rather than thoroughness for its own sake: `SET NOT NULL` over
-/// an empty table proves nothing, and there are twenty-six of them across the
-/// eight files. The paths differ per organisation because the pre-programme
+/// an empty table proves nothing, and there are twenty-seven of them across
+/// the nine files. The paths differ per organisation because the pre-programme
 /// indexes this seeds under are `unique (path)` with no organisation in them
 /// — which is the bug three of these migrations fix, and not one a seed may
 /// walk into while setting up.
@@ -294,6 +323,14 @@ const AN_INSTALLATION_IN_USE: &[&str] = &[
     "INSERT INTO owed_teardowns (host_id, session_id) VALUES ($1 || '_h', $1 || '_s_gone')",
     "INSERT INTO connector_pending (state, skill_id, owner, verifier) \
      VALUES ($1 || '_state', $1 || '_sk', $1 || '_p', 'v')",
+    // The server that bundle declares. The address is the same in both
+    // organisations on purpose: it is what makes
+    // `connectors::credential_key` resolve across them before
+    // `20261207120000_connectors_org.sql` scopes the `min()`, so a seed with
+    // two distinct addresses would leave that migration applying over rows
+    // that never collided.
+    "INSERT INTO connectors (skill_id, server, url, auth) \
+     VALUES ($1 || '_sk', 'ledger', 'https://mcp.ledger.test/mcp', 'oauth')",
     // This person's git token, sealed before organisations existed, and the
     // line the audit chain kept when it was written.
     //
@@ -421,6 +458,7 @@ async fn an_installation_with_history_upgrades_unattended() {
         "deliveries",
         "owed_teardowns",
         "connector_pending",
+        "connectors",
     ] {
         let rows = count(&pool, &format!("SELECT count(*) FROM {table}")).await;
         assert!(
@@ -527,6 +565,76 @@ async fn release_2_gives_each_organisation_its_own_rows() {
         .await,
         0,
         "and nothing is misfiled in either direction"
+    );
+}
+
+/// **The connector backfill files each row under its own bundle's
+/// organisation**, and the policy lands on the table it just gave one to.
+///
+/// Two claims an installation with one organisation cannot make. `update
+/// connectors c set org_id = k.org_id from skills k where k.id = c.skill_id`
+/// is one join away from reading the organisation off `installation`, and
+/// against a single tenant the two are indistinguishable. The second claim is
+/// the one that is easy to forget rather than easy to get wrong:
+/// `20261206120000_row_level_security.sql` finds its tables in the catalogue
+/// *at the moment it runs*, so a table that gains an `org_id` afterwards is
+/// covered only because the migration that gave it one says so.
+#[tokio::test]
+async fn connectors_are_filed_under_the_bundle_they_hang_off() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_in_use(&pool, "org_two", "ana").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // Both organisations' bundles name the identical address, which is what
+    // made the shared credential key cross them in the first place.
+    assert_eq!(
+        count(&pool, "SELECT count(DISTINCT url) FROM connectors").await,
+        1,
+        "the two organisations have to be at one address or this proves \
+         nothing about the key that is shared between them"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM connectors c JOIN skills k ON k.id = c.skill_id
+              WHERE c.org_id <> k.org_id",
+        )
+        .await,
+        0,
+        "a connector is filed under an organisation that is not its bundle's"
+    );
+    for org in ["org_one", "org_two"] {
+        assert_eq!(
+            count(
+                &pool,
+                &format!("SELECT count(*) FROM connectors WHERE org_id = '{org}'")
+            )
+            .await,
+            1,
+            "{org} keeps its own connector rather than having it filed next door"
+        );
+    }
+
+    // And the backstop is on it, which the catalogue loop in the
+    // row-level-security migration could not have done — it ran first.
+    let guarded: i64 = count(
+        &pool,
+        "SELECT count(*) FROM pg_class c
+           JOIN pg_policy p ON p.polrelid = c.oid
+          WHERE c.relname = 'connectors'
+            AND c.relnamespace = current_schema()::regnamespace
+            AND p.polname = 'org_isolation' AND c.relrowsecurity",
+    )
+    .await;
+    assert_eq!(
+        guarded, 1,
+        "`connectors` gained an organisation and no policy came with it. \
+         Every migration that adds an `org_id` from here on has to enable row \
+         level security and create the policy itself"
     );
 }
 
@@ -1048,19 +1156,51 @@ fn a_published_migration_is_never_edited() {
         ),
     ];
 
-    // The three M1 files are deliberately absent: they have not shipped, so
-    // they are still editable. **Add them here the day they do**, which is
-    // what this assertion is for — the previous fifteen went unlisted for a
-    // release because nobody was told to come back.
-    let listed = PUBLISHED.len();
+    /// The programme's migrations that have **not** shipped, and so are still
+    /// editable.
+    ///
+    /// Explicit, rather than "whatever is not in `PUBLISHED`". Two lists that
+    /// have to add up to [`THE_PROGRAMME`] means a new migration cannot join
+    /// the set without somebody deciding which of the two it is on, and a
+    /// release going out is one version moving from here to there with its
+    /// digest beside it.
+    ///
+    /// **This replaces `PUBLISHED.len() == THE_PROGRAMME.len() - 3`, which was
+    /// wrong within a day of being written.** The three it meant were the M1
+    /// files; `20261207120000_connectors_org.sql` then landed from another
+    /// ticket, also unshipped, and the arithmetic read that as the programme
+    /// having lost a pin. A count cannot say *which* files it expects to be
+    /// unpinned, so it cannot tell "nobody pinned the new release" from
+    /// "somebody added a migration".
+    const UNPUBLISHED: &[i64] = &[
+        20261207120000, // connectors_org
+        20261208120000, // memberships
+        20261208120100, // memberships_mirrored
+        20261208120200, // memberships_backfill
+    ];
+
+    let mut accounted: Vec<i64> = PUBLISHED
+        .iter()
+        .map(|(v, _, _)| *v)
+        .chain(UNPUBLISHED.iter().copied())
+        .collect();
+    accounted.sort_unstable();
+    let before = accounted.len();
+    accounted.dedup();
     assert_eq!(
-        listed,
-        THE_PROGRAMME.len() - 3,
-        "the programme has {} migrations and {listed} of them are pinned to a \
-         release. The three M1 files are the unshipped ones; if a release has \
-         gone out since, pin its files here with \
-         `shasum -a 384 migrations/server/<file>` before anything edits them",
-        THE_PROGRAMME.len()
+        before,
+        accounted.len(),
+        "a version is on both lists — a migration is either frozen or it is not"
+    );
+    assert_eq!(
+        accounted,
+        THE_PROGRAMME.to_vec(),
+        "every migration in the programme is either pinned to the release that \
+         published it or listed as not yet shipped, and these do not add up. A \
+         new migration goes on one of the two lists; a new release moves its \
+         versions from UNPUBLISHED to PUBLISHED with \
+         `shasum -a 384 migrations/server/<file>` beside each one, before \
+         anything is allowed to edit them."
     );
 
     for (version, release, published) in PUBLISHED {
@@ -1095,7 +1235,7 @@ fn a_published_migration_is_never_edited() {
 
 // ── M1: a person can belong to several organisations ────────────────────
 //
-// `20261207120000_memberships.sql` and the two files after it. The expand
+// `20261208120000_memberships.sql` and the two files after it. The expand
 // half of an expand/contract change, so there is nothing new to observe from
 // outside — which is exactly why these tests have to be sharper than usual.
 // The whole claim is about a table nothing reads yet, and the way a claim
@@ -1375,7 +1515,7 @@ async fn the_trigger_closes_the_window_and_the_backfill_drains_it() {
 
     // Just the table. Nobody is covered, and that is the state the next two
     // files are each responsible for a different half of.
-    some_of_the_set(|v| v <= 20261207120000)
+    some_of_the_set(|v| v <= 20261208120000)
         .run(&pool)
         .await
         .expect("everything up to the memberships table");
@@ -1389,7 +1529,7 @@ async fn the_trigger_closes_the_window_and_the_backfill_drains_it() {
     // on writes and the people already here are not writes. So anything found
     // in this table after the next step can only have come from the backfill,
     // and the backfill cannot be passing because the trigger covered for it.
-    some_of_the_set(|v| v <= 20261207120100)
+    some_of_the_set(|v| v <= 20261208120100)
         .run(&pool)
         .await
         .expect("and the trigger");

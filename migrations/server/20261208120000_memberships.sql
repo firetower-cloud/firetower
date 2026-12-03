@@ -24,7 +24,7 @@
 --     reads. `users.org_id` is the user's *original* organisation — the one
 --     they were created in — and nothing else;
 --   * **this table is kept true** by the trigger in
---     `20261207120100_memberships_mirrored.sql`, so it is not a snapshot that
+--     `20261208120100_memberships_mirrored.sql`, so it is not a snapshot that
 --     goes stale the first time somebody is promoted. A second copy that can
 --     silently disagree is worse than no copy at all, because M3 would then
 --     move the reads onto a stale answer about who may administer what.

@@ -17,7 +17,7 @@
 -- nothing else, and there is no version of "one more pass" that catches up
 -- with a table something else is still inserting into. What closes the set is
 -- not another pass, it is
--- `20261207120100_memberships_mirrored.sql` — once that trigger is recorded,
+-- `20261208120100_memberships_mirrored.sql` — once that trigger is recorded,
 -- every subsequent write to `users` carries its own membership with it, so
 -- the set of users with no membership can only shrink. This file drains that
 -- fixed set.
@@ -71,7 +71,7 @@
 -- — which would mean one account row per person across every organisation on
 -- a hosted Firetower, a product this schema does not describe — this is the
 -- file to batch, and the procedure next door is the shape to copy. The
--- trigger in `20261207120100` is what makes that safe to do later: the set
+-- trigger in `20261208120100` is what makes that safe to do later: the set
 -- this drains is closed, so a batched version may take as long as it likes.
 --
 -- ── what it locks ───────────────────────────────────────────────────────

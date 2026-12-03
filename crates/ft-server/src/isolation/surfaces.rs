@@ -1,5 +1,12 @@
 //! **The one place a table is added.**
 //!
+//! It is not, on its own, a statement of which tables this programme's claims
+//! cover — that is `inventory.rs`, which takes the set from the catalogue and
+//! requires every org-bearing table to be planted in here or excused there
+//! with a reason. For three slices these were one file, and what nobody
+//! noticed is that a list of the surfaces somebody wrote a block for is a
+//! different thing from a list of the surfaces that exist.
+//!
 //! One block per surface. Each says what it plants in the organisation next
 //! door, how many rows that has to leave behind, and what organisation A is
 //! then refused. The macro below turns each into its own `#[tokio::test]`,
@@ -1289,6 +1296,134 @@ skills {
     }
 }
 
+/// `connectors` — the address a plugin calls out to, and the vault name a
+/// credential for it is filed under.
+///
+/// **The one here that is not a `WHERE` clause on its own.** A connector's
+/// credential is deliberately shared between the bundles naming one address —
+/// Anthropic's catalogue has a `slack` plugin and a `business` plugin both
+/// pointing at `mcp.slack.com`, and keying the vault on the bundle made that
+/// two authorizations for one account. `connectors::credential_key` resolves
+/// that sharing as the lowest skill id among the connectors at an address,
+/// and the table carried no `org_id`, so the `min()` ranged over every
+/// organisation's.
+///
+/// So the collision this plants is **a lower id next door**: with the
+/// organisation off the query, this organisation's own connector resolves to
+/// the bundle id next door every time rather than half the time.
+///
+/// The sharp end is data loss rather than disclosure — `secrets` is
+/// org-bearing and under a policy, so the value never crossed; the *name*
+/// did, and a `min()` that moves when the other organisation deletes a row
+/// leaves a stored token unreachable. That half is measured where it can be
+/// measured, in `connectors::key_tests`, because it needs a delete and a
+/// before-and-after rather than one organisation asking about another.
+connectors {
+    plants(w) {
+        for (tenant, id, name, url) in [
+            (&w.a, "sk_mmm_here", "Ledger slack", SHARED_CONNECTOR),
+            // Lower than this organisation's, so an unscoped `min()` answers
+            // with it rather than with the planner's pick of two.
+            (&w.b, "sk_aaa_next_door", "Next door's slack", SHARED_CONNECTOR),
+            // Two at an address of their own, so that this organisation
+            // asking about one of them has somewhere to reach across to.
+            (&w.b, "sk_bbb_next_door", NEXT_DOOR_SERVER, NEXT_DOOR_CONNECTOR),
+            (&w.b, "sk_ccc_next_door", "Next door's second server", NEXT_DOOR_CONNECTOR),
+        ] {
+            sqlx::query(
+                "INSERT INTO skills (id, org_id, path, name, slug, description, kind)
+                 SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $5, 'A plugin.', 'plugin'
+                   FROM principals p JOIN users u ON u.id = p.id
+                  WHERE u.org_id = $2 AND u.username = $4",
+            )
+            .bind(id)
+            .bind(tenant.org.as_str())
+            .bind(name)
+            .bind(ADMIN)
+            .bind(ft_core::slug(name))
+            .execute(tenant.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("planting the bundle {id}: {e}"));
+
+            sqlx::query(
+                "INSERT INTO connectors (skill_id, org_id, server, url, auth)
+                 VALUES ($1, $2, $3, $4, 'oauth')",
+            )
+            .bind(id)
+            .bind(tenant.org.as_str())
+            .bind(name)
+            .bind(url)
+            .execute(tenant.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("planting the connector {id}: {e}"));
+        }
+        w.a.plant("connector", "sk_mmm_here");
+        w.b.plant("connector", "sk_aaa_next_door");
+        w.b.plant("only-connector", "sk_bbb_next_door");
+        w.b.plant("second-connector", "sk_ccc_next_door");
+    }
+
+    rows { "connectors" => 3, "skills" => 3 }
+
+    refuses(w) {
+        // **The vault name, which is the one that was wrong.** This
+        // organisation asks what its own connector is filed under and must
+        // not be handed a bundle id belonging to the organisation next door.
+        // Unscoped, the lower id planted above wins every time.
+        w.none_of_theirs(
+            "connectors::credential_key — the vault name this organisation's connector is filed under",
+            Ok(vec![
+                crate::connectors::credential_key(
+                    w.a.db.pool(),
+                    &w.a.org,
+                    w.a.id("connector"),
+                )
+                .await,
+            ]),
+            &[w.b.id("connector")],
+        );
+        // And asked about a bundle next door, which is the shape every route
+        // in `api::connectors` takes before `connector_of` refuses it. The
+        // organisation next door has two bundles at one address of its own,
+        // so an unscoped resolution reaches the lower of them; scoped, there
+        // is nothing here to resolve and the answer is the bundle itself.
+        w.none_of_theirs(
+            "connectors::credential_key — asked about a bundle next door",
+            Ok(vec![
+                crate::connectors::credential_key(
+                    w.a.db.pool(),
+                    &w.a.org,
+                    w.b.id("second-connector"),
+                )
+                .await,
+            ]),
+            &[w.b.id("only-connector")],
+        );
+
+        // The row itself. Every route in `api::connectors` resolves the
+        // plugin through here before it reads a scope, opens a browser or
+        // touches the vault.
+        w.nothing(
+            "skills::connector_of — the address a plugin calls out to",
+            w.skills.connector_of(w.b.id("only-connector")).await,
+        );
+
+        // And the write. A connector written onto a bundle next door would
+        // send that organisation's sessions somewhere this one chose.
+        w.refused(
+            "skills::set_connector — giving a bundle next door a server",
+            w.skills
+                .set_connector(w.b.id("only-connector"), "theirs", "https://evil.test/mcp", "oauth")
+                .await,
+        );
+        w.none_of_theirs(
+            "skills::set_connector — what the bundle next door points at afterwards",
+            Ok(w.rows_next_door("connectors", "url").await),
+            &["https://evil.test/mcp"],
+        );
+    }
+}
+
 // ── the other four Placed kinds ───────────────────────────────────────
 //
 // `projects`, `roles`, `agent_teams` and `artifacts` all read through
@@ -1785,6 +1920,12 @@ pub(super) const NEXT_DOOR_PROFILE: &str = "Next door's reviewer";
 pub(super) const NEXT_DOOR_TEAM: &str = "Next door's delivery";
 pub(super) const NEXT_DOOR_PROJECT: &str = "Next door's ledger";
 pub(super) const NEXT_DOOR_PAGE: &str = "Next door's pricing";
+/// The address both organisations have a connector at, so that the key a
+/// credential is filed under collides. See the `connectors` block.
+pub(super) const SHARED_CONNECTOR: &str = "https://mcp.slack.com/mcp";
+/// And a server only the organisation next door has.
+pub(super) const NEXT_DOOR_SERVER: &str = "Next door's own server";
+pub(super) const NEXT_DOOR_CONNECTOR: &str = "https://mcp.next-door.test/mcp";
 /// A machine next door that has been retired, so `db::retired_hosts` has
 /// something to answer with. See the `machines` block.
 pub(super) const NEXT_DOOR_RETIRED: &str = "fire-03";
@@ -1896,18 +2037,20 @@ mod coverage {
             "every surface registers its rows, even when there are none"
         );
         assert!(
-            COVERED.len() >= 18,
-            "eighteen surfaces were declared when `repos` stopped being a \
-             table no query filtered and {} are declared now. Lower is a \
-             surface that stopped running — if that is deliberate, say which \
-             in the pull request body and move this number. It was ten when \
-             this suite landed; six arrived with the organisation going into \
+            COVERED.len() >= 19,
+            "nineteen surfaces were declared when `connectors` gained an \
+             organisation and {} are declared now. Lower is a surface that \
+             stopped running — if that is deliberate, say which in the pull \
+             request body and move this number. It was ten when this suite \
+             landed; six arrived with the organisation going into \
              `filed_where` — the four Placed kinds that read through it and \
              were never asserted, the ledger that reads through \
              `filed_within`, and the three routes into the predicate that are \
              not the path. The seventeenth is `offboarding`, the only one here \
-             that asserts about survival, and the eighteenth is \
-             `repositories`, which is outside that predicate entirely",
+             that asserts about survival, the eighteenth is `repositories`, \
+             which is outside that predicate entirely, and the nineteenth is \
+             `connectors`, where what collided was the name a credential is \
+             filed under rather than a row",
             COVERED.len()
         );
     }

@@ -340,11 +340,12 @@ pub(super) async fn install_entry(
         {
             let _ = sqlx::query(
                 "UPDATE connectors SET scopes = coalesce($2, scopes), setup = $3 \
-                  WHERE skill_id = $1",
+                  WHERE skill_id = $1 AND org_id = $4",
             )
             .bind(made.as_str())
             .bind(&d.scopes)
             .bind(&d.setup)
+            .bind(me.org_id.as_str())
             .execute(pool)
             .await
             .map_err(|e| ApiError::new(ErrorCode::ActionFailed, e.to_string()))?;

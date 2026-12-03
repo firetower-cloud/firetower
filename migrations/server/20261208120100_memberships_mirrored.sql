@@ -102,7 +102,7 @@
 -- One statement, `on conflict … do update`, so there is no instant at which
 -- the row is absent or at which two callers disagree, and so it is safe to
 -- run against a row the backfill has already written. The backfill in
--- `20261207120200` and this trigger therefore cannot produce different
+-- `20261208120200` and this trigger therefore cannot produce different
 -- answers: it is the same three values from the same row either way.
 --
 -- `after`, not `before`: `memberships.user_id` references `users(id)`, so the
