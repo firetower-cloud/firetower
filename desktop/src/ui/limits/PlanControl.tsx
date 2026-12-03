@@ -38,7 +38,8 @@ export function usePlanState(session: Session) {
   const agents = useAgents();
   /* A workspace *is* the session here, and the policy is the workspace's.
      There is no per-session override and none is to be added. */
-  const policy = useLimitPolicy(session).data ?? NO_POLICY;
+  const answered = useLimitPolicy(session);
+  const policy = answered.data ?? NO_POLICY;
 
   const account = (current.data?.account ?? null) as Plan | null;
   const all = (accounts.data ?? []) as Plan[];
@@ -74,7 +75,10 @@ export function usePlanState(session: Session) {
     policy,
     state,
     last,
-    loaded: !!current.data,
+    /* Both reads, because the chip reports on both. An unanswered policy is
+       not an empty selection, and a chip drawn on one would tell somebody
+       `No plan ticked` — that work cannot start — on every reload. */
+    loaded: !!current.data && !!answered.data,
     engineLabel: (kind: string) => agents.data.find((a) => a.kind === kind)?.label ?? kind,
   };
 }
@@ -123,7 +127,7 @@ export function PlanControl({
         data-open={open || undefined}
         data-tone={account && !empty ? readout(account, now).tone : "none"}
         data-testid="composer-plan"
-        title={account && !empty ? planTitle(account, state, label, now) : undefined}
+        title={account && !empty ? planTitle(account, state, label, now) : COPY.plan.cannotStart}
         className="control plan min-w-0 shrink overflow-hidden text-mute hover:bg-raise hover:text-bone"
       >
         {account && !empty ? (

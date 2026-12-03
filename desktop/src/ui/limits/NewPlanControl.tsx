@@ -87,7 +87,7 @@ export function NewPlanControl({
         data-open={open || undefined}
         data-tone={empty ? "none" : readout(account, now).tone}
         data-testid="new-on-limit"
-        title={empty ? undefined : planTitle(account, state, label, now)}
+        title={empty ? COPY.plan.cannotStart : planTitle(account, state, label, now)}
         className="control plan min-w-0 shrink overflow-hidden text-mute hover:bg-raise hover:text-bone"
       >
         {empty ? <NoPlanFace /> : <PlanFace account={account} state={state} now={now} />}

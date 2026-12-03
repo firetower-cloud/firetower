@@ -33,6 +33,7 @@ import { AccountNotice } from "~/ui/AccountSwitcher";
 import { PlanControl, PlanSelectionSheet } from "~/ui/limits/PlanControl";
 import { ContextStrip } from "~/ui/limits/ContextStrip";
 import { useCompact } from "~/ui/limits/width";
+import { useWorkBlocked } from "~/ui/limits/blocked";
 import { PersonaLine } from "~/ui/Persona";
 import { AgentPicker } from "~/ui/AgentPicker";
 import { Mic } from "~/ui/voice/Mic";
@@ -155,6 +156,11 @@ export function Composer({
      width it has is not the window's. See `useCompact`. */
   const bar = useRef<HTMLDivElement>(null);
   const compact = useCompact(bar);
+  /* **Nothing ticked means work cannot start, and the composer is where
+     that has to bite.** The sheet says so where it can be undone; a bar that
+     stayed live under it would be announcing a constraint it does not keep. */
+  const blocked = useWorkBlocked(session);
+  const off = disabled || !!blocked;
   /* Which plans this can use. One sheet for the composer: the plan menu, the
      account pane and the notice that says there is nothing left all open it,
      because there is one boundary and one place it is set. */
@@ -356,7 +362,7 @@ export function Composer({
   const submit = (said: string = text) => {
     /* Sending mid-upload would send the message without the file it was about
        — the path does not exist until the upload answers. */
-    if (send.isPending || disabled || busy) return;
+    if (send.isPending || off || busy) return;
     const images = chips.flatMap((c) => (c.image ? [c.image] : []));
     const named = chips.filter((c) => c.kind === "file" && c.path).map((c) => c.path).join("\n");
     /* A mention is an attachment too, named under the message — with the
@@ -498,7 +504,7 @@ export function Composer({
 
         <div
           className={`relative rounded-2xl border border-line bg-panel shadow-(--shadow-float) transition-colors duration-150 focus-within:border-line-soft ${
-            disabled ? "opacity-60" : ""
+            off ? "opacity-60" : ""
           }`}
         >
           <Chips chips={chips} onDrop={drop} />
@@ -540,7 +546,7 @@ export function Composer({
             ref={box}
             rows={1}
             value={text}
-            disabled={disabled}
+            disabled={off}
             aria-autocomplete="list"
             aria-expanded={panel}
             aria-controls={panel ? "composer-suggestions" : undefined}
@@ -567,7 +573,7 @@ export function Composer({
               }
             }}
             placeholder={
-              disabled ? (whyNot ?? "This session has ended.") : asking ? "Answer above, or say something else" : "Say something to the agent"
+              blocked ?? (disabled ? (whyNot ?? "This session has ended.") : asking ? "Answer above, or say something else" : "Say something to the agent")
             }
             className="in scroll-slim block resize-none bg-transparent px-4 py-3.5 placeholder:text-mute focus:outline-none"
           />
@@ -672,8 +678,8 @@ export function Composer({
             ) : (
               <button
                 onClick={say}
-                disabled={disabled || busy || (!text.trim() && chips.length === 0)}
-                title={busy ? (chips.some((c) => c.pending && c.kind === "artifact") ? "Waiting for the artifact" : "Waiting for the files") : "Send"}
+                disabled={off || busy || (!text.trim() && chips.length === 0)}
+                title={blocked ?? (busy ? (chips.some((c) => c.pending && c.kind === "artifact") ? "Waiting for the artifact" : "Waiting for the files") : "Send")}
                 className={`${SEND} ml-auto grid w-8 place-items-center bg-bone text-ground transition-opacity duration-150 hover:opacity-90 disabled:bg-raise disabled:text-mute`}
               >
                 <ArrowUp className="h-4 w-4" strokeWidth={2.5} />

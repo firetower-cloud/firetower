@@ -92,6 +92,15 @@ export const COPY = {
     switchingTo: (name: string) => `Moving to ${name}`,
     /** Nothing is ticked, so there is no plan and no figure. */
     noneTicked: "No plan ticked",
+    /**
+     * Why the composer will not take a message.
+     *
+     * The sheet says the same thing in its own words where it can be undone;
+     * this says it where somebody is about to try. A promise of a constraint
+     * that is not enforced is worse than no promise — it is the interface
+     * telling somebody they are safe when they are not.
+     */
+    cannotStart: "Work cannot start until a plan is ticked.",
   },
 
   /** The mode, in the segmented control's own words, so the chip and the
