@@ -127,6 +127,20 @@ pub struct Worker {
     store: Store,
     git: GitRoot,
     /// Where this worker keeps everything, including the log a hook appends to.
+    ///
+    /// **One per machine, with no organisation in it, and that is correct
+    /// rather than an oversight.** Nothing in this crate knows what an
+    /// organisation is: a worker is told a session id and a workspace, every
+    /// session on the machine shares this directory, this store and this
+    /// tmux server, and an agent in one of them can reach another's
+    /// checkouts.
+    ///
+    /// That is safe for exactly one reason — **a machine belongs to exactly
+    /// one organisation**, so everything under here already belongs to the
+    /// same tenant. It is enforced where a machine is added, in
+    /// `ft_server::db::Db::machine_held_elsewhere`; if that check ever goes,
+    /// this directory is the leak, and no `WHERE org_id` in the control plane
+    /// is on the right side of the connection to stop it.
     root: PathBuf,
     /// The highest sequence number already sent to a control plane.
     ///

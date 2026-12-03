@@ -74,12 +74,24 @@ pub(super) async fn create_host(
         ));
     }
 
+    // Two questions with one answer. This organisation having it already is
+    // an ordinary mistake; another organisation having it is the invariant
+    // `Db::ensure_host` enforces — a machine belongs to exactly one
+    // organisation, because everything that runs on it shares one worker and
+    // one state directory.
+    //
+    // **The same sentence either way, on purpose.** Saying which organisation
+    // holds it would tell somebody who may not see that organisation that it
+    // exists, and the refusal already says as much as it is safe to say.
+    // The reason is in the server log, where an operator who can see across
+    // organisations reads it: see the message `ensure_host` carries.
     if state
         .db
         .hosts()
         .await?
         .iter()
         .any(|host| host.compute == compute)
+        || state.db.machine_held_elsewhere(&compute).await?.is_some()
     {
         return Err(ApiError::new(
             ErrorCode::InvalidRequest,
