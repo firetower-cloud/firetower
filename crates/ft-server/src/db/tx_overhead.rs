@@ -1204,7 +1204,10 @@ fn a_production_sized_claim() {
          Set FIRETOWER_BENCH_ROWS to say otherwise."
     );
     assert!(
-        !WIDE.is_empty() && NARROW.len() < WIDE.len(),
+        // `NARROW.len() < WIDE.len()` already says the wide set is non-empty,
+        // so an explicit `!WIDE.is_empty()` is both redundant and — because
+        // both are consts — something clippy's `const-is-empty` refuses.
+        NARROW.len() < WIDE.len(),
         "the scope comparison needs the wide set to be wider than the narrow one"
     );
     // What eight times the data actually showed, so the caveat above is a
