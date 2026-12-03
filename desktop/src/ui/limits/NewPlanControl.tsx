@@ -23,7 +23,6 @@ import { ChevronRight } from "lucide-react";
 import { usable, useAccounts } from "~/api/accounts";
 import {
   consistent,
-  NO_POLICY,
   useNewWorkspaceLimitPolicy,
   useSaveDefaultLimitPolicy,
 } from "~/api/limit-policy";
@@ -59,20 +58,20 @@ export function NewPlanControl({
      when nothing has been, and that is the case this bar exists for. The
      server answers it from the same call workspace creation makes, so what
      is shown here and what the workspace gets cannot drift. */
-  const resolved = useNewWorkspaceLimitPolicy();
-  const policy = resolved.data ?? NO_POLICY;
+  const policy = useNewWorkspaceLimitPolicy().data ?? null;
 
   const account = all.find((a) => a.id === accountId);
-  const pool = all.filter((a) => policy.selection.includes(a.id));
-  const empty = policy.selection.length === 0;
   const label = AGENT_LABEL[agent] ?? agent;
-  const state: ChipState = { mode: policy.mode, selectionLabel: null };
 
   /* Nothing to report on until there is an account to report on, and
      nothing to say until the answer arrives — a bar drawn before it would
      report `No plan ticked` for a person who has ticked plenty. The New page
      already has its own answer for having no account at all. */
-  if (!account || !resolved.data) return null;
+  if (!account || !policy) return null;
+
+  const pool = all.filter((a) => policy.selection.includes(a.id));
+  const empty = policy.selection.length === 0;
+  const state: ChipState = { mode: policy.mode, selectionLabel: null };
 
   const shut = () => setOpen(false);
 
@@ -187,6 +186,12 @@ export function NewPlanMenu({
       <OnLimit
         account={account}
         pool={pool}
+        /* **No chain here, and none invented.** A chain is what *this
+           session* would try, and there is no session yet — the workspace
+           does not exist. The order control is the thing being set and it is
+           drawn; the list it would run is not knowable until there is
+           something to run it, so nothing stands in for it. */
+        chain={null}
         mode={mode}
         order={order}
         selection={selection}

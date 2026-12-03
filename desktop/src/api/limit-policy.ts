@@ -36,11 +36,20 @@ export type { Policy as LimitPolicy, PolicyEdit, SavedSelection } from "~/api/ge
 export type { Mode as LimitMode } from "~/api/generated/model";
 
 /**
- * What a workspace with no answer yet is drawn as: Smart over nothing.
+ * An empty policy: Smart over nothing.
  *
- * Smart because that is the migration's default for a workspace that never
- * had a saved fallback, and an empty selection because an answer that has not
- * arrived must not be drawn as permission to spend anything.
+ * **Not a fallback for an answer that has not arrived.** It was used as one
+ * — `useLimitPolicy(session).data ?? NO_POLICY` — and an empty selection is
+ * a real state meaning *work cannot start*, so every surface doing that said
+ * "you have nothing ticked" during the moment before it knew. The chip said
+ * it on the bar, the Overview row said it as a fact about the workspace, and
+ * the selection sheet drew every plan unticked — where one click then wrote
+ * a selection of one and destroyed a real six-plan boundary.
+ *
+ * *I do not know yet* and *you have nothing* are not the same sentence, and
+ * from the outside they are indistinguishable. So this is the shape a policy
+ * takes when the **server** says nothing is ticked, and a surface with no
+ * answer yet draws nothing instead.
  */
 export const NO_POLICY: Policy = {
   mode: "smart" as Mode,
@@ -49,6 +58,10 @@ export const NO_POLICY: Policy = {
   switchingEnabled: true,
   stopped: null,
   selections: [],
+  /* No write has happened, so there is nothing to have moved. The server
+     bumps this on every write that can change what is authorised, and the
+     switcher carries it from the moment it ranks to the moment it claims. */
+  revision: 0,
 };
 
 export const limitPolicyKey = (workspaceId: string) => getLimitPolicyQueryKey(workspaceId);

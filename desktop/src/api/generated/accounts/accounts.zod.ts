@@ -127,6 +127,12 @@ export const SessionAccountResponse = zod.object({
   "state": zod.string(),
   "switchable": zod.boolean().describe('Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make.')
 })]).optional(),
+  "chain": zod.array(zod.object({
+  "accountId": zod.string(),
+  "excluded": zod.string().nullish().describe('Why it is not a candidate: `blocked` for a provider currently refusing,\n`no-signal` for an engine that can never report a limit. Absent when it\nis a candidate.'),
+  "next": zod.boolean().describe('The one this session would move to next.'),
+  "position": zod.int().nullish().describe('Where it sits in the order, counting from nought. Absent when it is\nexcluded, because an excluded plan has no position — that is the whole\npoint of drawing it below a rule rather than last in a list.')
+}).describe('One plan in the order this session would try them, as the server orders\nthem.\n\n**The ranking has one definition and this is how it leaves the server.**\nIt was computed a second time on the desk, and the two disagreed: with one\nplan fresh at 41% and another carrying no reading at all, the menu drew one\nas next and the sweep took the other. The menu is the one place somebody\nlooks to find out what will happen, and it was answering with its own\narithmetic.\n\nThat is the same failure this whole feature exists to remove — `exhausted()`\ndisagreeing with `quota.rs` — arriving in the most important algorithm\nhere. So `ranked_chain` is built from `ft_core::switching`, the sweep takes\nits target from it, and this is that same list on the wire.')).describe('What this session would try, in order, if its plan refused now.\n\nServer-computed, so the menu draws the order the sweep will actually\ntake rather than one it worked out for itself.'),
   "limits": zod.array(zod.object({
   "observedAt": zod.iso.datetime({"offset":true}).describe('When this was last heard, which is the only thing that makes the rest of\nit readable.\n\nA limit is **observed, not authoritative**: it is recorded from what an\nagent volunteered mid-session, so headroom on a subscription nothing has\nrun on for a week is a week old. A percentage without its age buys worse\ndecisions than no percentage at all. Both queries already selected the\ncolumn and threw it away.'),
   "resetsAt": zod.int().nullish(),
@@ -140,6 +146,7 @@ export const SessionAccountResponse = zod.object({
   "detail": zod.string().nullish(),
   "fromAccountId": zod.string().nullish().describe('The plan it was on. Null for a session that was running on host-local\nauthentication and had no named account to leave.'),
   "nextSessionId": zod.string().nullish(),
+  "reason": zod.string().nullish().describe('The window whose refusal caused this, as `limits[].scope` spells it —\n`five_hour`, `seven_day`. Null when a person switched by hand, which is\nnot an answer to a refusal.\n\nWithout it the record of *why* a switch happened had nowhere to live\nbut the prose of `detail`, so the one line that says which window\nfilled could not be composed at all.'),
   "state": zod.string(),
   "toAccountId": zod.string()
 }))

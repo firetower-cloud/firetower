@@ -23,6 +23,7 @@ import * as zod from 'zod';
 export const DefaultLimitPolicyResponse = zod.union([zod.null(),zod.object({
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
+  "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),
   "selection": zod.array(zod.string()).describe('The authorised accounts. The boundary; order is irrelevant here.'),
   "selections": zod.array(zod.object({
   "accountIds": zod.array(zod.string()),
@@ -57,6 +58,7 @@ export const SetDefaultLimitPolicyBody = zod.object({
 export const SetDefaultLimitPolicyResponse = zod.object({
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
+  "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),
   "selection": zod.array(zod.string()).describe('The authorised accounts. The boundary; order is irrelevant here.'),
   "selections": zod.array(zod.object({
   "accountIds": zod.array(zod.string()),
@@ -93,6 +95,7 @@ export const SetDefaultLimitPolicyResponse = zod.object({
 export const NewWorkspaceLimitPolicyResponse = zod.object({
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
+  "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),
   "selection": zod.array(zod.string()).describe('The authorised accounts. The boundary; order is irrelevant here.'),
   "selections": zod.array(zod.object({
   "accountIds": zod.array(zod.string()),
@@ -113,6 +116,7 @@ export const LimitPolicyParams = zod.object({
 export const LimitPolicyResponse = zod.object({
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
+  "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),
   "selection": zod.array(zod.string()).describe('The authorised accounts. The boundary; order is irrelevant here.'),
   "selections": zod.array(zod.object({
   "accountIds": zod.array(zod.string()),
@@ -144,6 +148,7 @@ export const SetLimitPolicyBody = zod.object({
 export const SetLimitPolicyResponse = zod.object({
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
+  "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),
   "selection": zod.array(zod.string()).describe('The authorised accounts. The boundary; order is irrelevant here.'),
   "selections": zod.array(zod.object({
   "accountIds": zod.array(zod.string()),
@@ -170,6 +175,7 @@ export const ResumeLimitPolicyParams = zod.object({
 export const ResumeLimitPolicyResponse = zod.object({
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
+  "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),
   "selection": zod.array(zod.string()).describe('The authorised accounts. The boundary; order is irrelevant here.'),
   "selections": zod.array(zod.object({
   "accountIds": zod.array(zod.string()),

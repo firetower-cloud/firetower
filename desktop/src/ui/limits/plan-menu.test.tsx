@@ -17,7 +17,7 @@ import type { Limit } from "~/api/generated/model";
 import { AccountPane, OnLimit, PlanHeadroom } from "./PlanMenu";
 import { PlanFace } from "./PlanChip";
 import { makePlan } from "./plans.fixture";
-import { manualOrder, reorder, type Plan } from "./rules";
+import { reorder, type Plan } from "./rules";
 
 const NOW = Date.parse("2026-12-03T12:00:00Z");
 const minutes = (n: number) => new Date(NOW - n * 60_000).toISOString();
@@ -53,11 +53,26 @@ const kimi = plan("kimi", "Northwind — Kimi", "KimiCode", [
 const cursor = plan("cursor", "Northwind — Cursor", "CursorAgent", []);
 
 const noop = () => {};
+
+/**
+ * A chain as the server sends one: targets numbered from nought in order,
+ * exclusions with no position and `excluded` naming the reason.
+ *
+ * Built by hand rather than computed, which is the point — the client has no
+ * ranking of its own to build one with, and these fixtures stand in for
+ * `accounts::ranked_chain`.
+ */
+const chainOf = (targets: string[], excluded: [string, "blocked" | "no-signal"][] = [], next = targets[0]) => [
+  ...targets.map((accountId, i) => ({ accountId, position: i, next: accountId === next })),
+  ...excluded.map(([accountId, why]) => ({ accountId, next: false, excluded: why })),
+];
+
 const onLimit = (over: Partial<Parameters<typeof OnLimit>[0]> = {}) =>
   renderToStaticMarkup(
     <OnLimit
       account={kevin}
       pool={[kevin, damien, personal]}
+      chain={chainOf(["personal", "damien"])}
       mode="smart"
       order={[]}
       selection={[kevin.id, damien.id, personal.id]}
@@ -181,7 +196,11 @@ describe("the on-limit half, behind one row", () => {
     const many = ["a", "b", "c", "d", "e"].map((id, i) =>
       plan(id, `Plan ${id}`, "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 10 + i })]),
     );
-    const html = onLimit({ account: kevin, pool: [kevin, ...many] });
+    const html = onLimit({
+      account: kevin,
+      pool: [kevin, ...many],
+      chain: chainOf(many.map((p) => p.id)),
+    });
     expect(html).toContain('data-testid="limit-order-more"');
     expect(html).toContain("2 more");
   });
@@ -189,7 +208,13 @@ describe("the on-limit half, behind one row", () => {
 
 describe("Manual", () => {
   it("gives each row up and down buttons, in place", () => {
-    const html = onLimit({ mode: "manual", order: ["damien", "personal"] });
+    const html = onLimit({
+      mode: "manual",
+      order: ["kevin", "damien", "personal"],
+      /* Manual returns the typed order with exclusions applied and no
+         re-sorting, minus the plan in use. */
+      chain: chainOf(["damien", "personal"]),
+    });
     expect(html).toContain('data-testid="limit-plan-up-damien"');
     expect(html).toContain('data-testid="limit-plan-down-damien"');
     // The first row cannot go up and the last cannot go down.
@@ -204,8 +229,15 @@ describe("Manual", () => {
     expect(html).not.toContain("dragstart");
   });
 
+  /* Personal has far more room left than Damien, and under Manual that is
+     not the question — the server returns the typed order and the client
+     renders it without a second opinion. */
   it("runs the order that was set, whatever the figures say", () => {
-    const html = onLimit({ mode: "manual", order: ["damien", "personal"] });
+    const html = onLimit({
+      mode: "manual",
+      order: ["kevin", "damien", "personal"],
+      chain: chainOf(["damien", "personal"]),
+    });
     expect(html.indexOf("limit-plan-damien")).toBeLessThan(html.indexOf("limit-plan-personal"));
   });
 });
@@ -221,7 +253,15 @@ describe("Ask me", () => {
 });
 
 describe("what is out of the running", () => {
-  const mixed = { account: kevin, pool: [kevin, damien, alexBlocked, kimi, cursor] };
+  const mixed = {
+    account: kevin,
+    pool: [kevin, damien, alexBlocked, kimi, cursor],
+    chain: chainOf(["damien"], [
+      ["alex", "blocked"],
+      ["kimi", "no-signal"],
+      ["cursor", "no-signal"],
+    ]),
+  };
 
   it("puts it below a rule rather than last in the ranking", () => {
     const html = onLimit(mixed);
@@ -251,7 +291,7 @@ describe("what is out of the running", () => {
   });
 
   it("gives an excluded row no move buttons in Manual", () => {
-    const html = onLimit({ ...mixed, mode: "manual", order: ["damien", "alex", "kimi"] });
+    const html = onLimit({ ...mixed, mode: "manual", order: ["kevin", "damien", "alex", "kimi"] });
     expect(html).not.toContain('data-testid="limit-plan-up-alex"');
     expect(html).not.toContain('data-testid="limit-plan-up-kimi"');
     expect(html).toContain('data-testid="limit-plan-up-damien"');
@@ -276,7 +316,7 @@ describe("the account pane Switch now swaps to", () => {
     renderToStaticMarkup(
       <AccountPane
         pool={pool}
-        agent="ClaudeCode"
+        chain={chainOf(pool.filter((a) => a.id !== "kevin").map((a) => a.id))}
         currentId="kevin"
         now={NOW}
         onBack={noop}
@@ -321,16 +361,23 @@ describe("the account pane Switch now swaps to", () => {
  * see a loop.
  *
  * So this drives the composition `OnLimit` makes, repeatedly, with no React
- * in the way: the stored order becomes a view through `manualOrder`, a press
- * becomes a new stored order through `reorder`, and round again.
+ * in the way: the server's chain is the view, a press becomes a new stored
+ * order through `reorder`, and round again. The chain is a fixture because
+ * the client no longer has any way to compute one.
  */
 describe("reordering under Manual, over and over", () => {
   const plans = [kevin, damien, personal, alexBlocked];
   const selection = plans.map((p) => p.id);
-  /** What `OnLimit` draws and writes: the pool minus the plan in use. */
+  /**
+   * What `OnLimit` draws and writes.
+   *
+   * Under Manual the server returns the typed order with exclusions applied
+   * and no re-sorting, so the chain follows the stored order — minus the
+   * plan in use, which the server leaves out because the card's heading is
+   * that plan.
+   */
   const press = (stored: string[], id: string, to: "up" | "down") => {
-    const rest = plans.filter((p) => p.id !== kevin.id);
-    const view = manualOrder(rest, stored, kevin.kind, NOW).map((p) => p.id);
+    const view = stored.filter((x) => x !== kevin.id);
     return reorder(view, id, to, stored, selection) ?? stored;
   };
 
@@ -406,5 +453,55 @@ describe("the chip while a switch is in flight", () => {
      destination, which is better than naming nothing at all. */
   it("says something when the destination is not known", () => {
     expect(face({ mode: "smart", switching: true })).toContain("Moving to Startup plan (Kevin)");
+  });
+});
+
+/**
+ * **One plan connected: the empty list is the finding. Draw nothing.**
+ *
+ * `policy/alone` reads like a state wanting a sentence, and the prototype's
+ * own cut list answers it — *"No other plan connected. Connect one in
+ * Configuration."* was cut, with that reason. The chip reads normally, the
+ * chain is simply empty, and the absence is the information.
+ *
+ * This asserts the **absence**, which is the only form in which a
+ * draw-nothing decision survives somebody later feeling the gap needs
+ * filling. Every string in the menu is named here, so a new one cannot be
+ * added for this state without the test saying so.
+ */
+describe("with one plan and nowhere to switch", () => {
+  const alone = () =>
+    onLimit({ account: kevin, pool: [kevin], chain: [], mode: "smart", selection: [kevin.id] });
+
+  it("draws no ordered list rather than an empty one", () => {
+    expect(alone()).not.toContain('data-testid="limit-order-list"');
+    expect(alone()).not.toContain('data-testid="limit-order-more"');
+  });
+
+  it("draws no Not switched to rule, because nothing is excluded", () => {
+    expect(alone()).not.toContain('data-testid="limit-excluded-list"');
+    expect(alone()).not.toContain("Not switched to");
+  });
+
+  it("invents no sentence about being alone", () => {
+    const html = alone();
+    for (const invented of [
+      "No other plan",
+      "Connect one",
+      "only plan",
+      "one plan",
+      "nothing to switch",
+      "Nothing to switch",
+    ]) {
+      expect(html, `the menu grew a sentence for policy/alone: ${invented}`).not.toContain(invented);
+    }
+  });
+
+  /* What it does say is what it says with ten plans: the setting, in the
+     segmented control's own words. The state is in the chain's length. */
+  it("still offers the order control, unchanged", () => {
+    const html = alone();
+    expect(html).toContain('data-testid="limit-order"');
+    expect(html).toContain("Smart");
   });
 });

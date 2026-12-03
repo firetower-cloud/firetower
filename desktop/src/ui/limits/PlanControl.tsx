@@ -13,7 +13,7 @@
 import { useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useAccounts, usable, useSessionAccount } from "~/api/accounts";
-import { consistent, NO_POLICY, useLimitPolicy, useSaveLimitPolicy } from "~/api/limit-policy";
+import { consistent, useLimitPolicy, useSaveLimitPolicy } from "~/api/limit-policy";
 import type { Session, Switch } from "~/api/generated/model";
 import { useAgents, why } from "~/data";
 import { Pop } from "~/ui/Pop";
@@ -38,30 +38,37 @@ export function usePlanState(session: Session) {
   const agents = useAgents();
   /* A workspace *is* the session here, and the policy is the workspace's.
      There is no per-session override and none is to be added. */
-  const answered = useLimitPolicy(session);
-  const policy = answered.data ?? NO_POLICY;
+  /* **Null until it has been read**, never an empty default. The two are
+     different sentences — *I do not know yet* and *you have nothing ticked*
+     — and a surface cannot tell them apart once the fallback has happened. */
+  const policy = useLimitPolicy(session).data ?? null;
 
   const account = (current.data?.account ?? null) as Plan | null;
   const all = (accounts.data ?? []) as Plan[];
   /* The boundary. Nothing outside the ticks is offered, ranked or reached
      for, including when everything inside them is spent. */
-  const pool = all.filter((a) => usable(a) && policy.selection.includes(a.id));
+  const pool = all.filter((a) => usable(a) && !!policy?.selection.includes(a.id));
   const switches = Array.isArray(current.data?.switches) ? current.data.switches : [];
+  /* **The order the sweep will actually take**, computed server-side by
+     `accounts::ranked_chain` and read, never re-derived. Guarded on shape
+     the way `switches` beside it is: an answer that is there but is not this
+     shape used to take the whole workspace down. */
+  const chain = Array.isArray(current.data?.chain) ? current.data.chain : [];
   const last = switches.at(-1);
 
   /* The saved selection whose plans are exactly the ones in force, if there
      is one. It is in the tooltip and the menu and never on the chip: removed
      at review, and recorded in the prototype as the one requirement the
      drawing no longer meets. */
-  const named = policy.selections.find(
+  const named = policy?.selections.find(
     (s) =>
       s.accountIds.length === policy.selection.length &&
       s.accountIds.every((id) => policy.selection.includes(id)),
   );
 
   const state: ChipState = {
-    mode: policy.mode,
-    stopped: !policy.switchingEnabled,
+    mode: policy?.mode ?? "smart",
+    stopped: !!policy && !policy.switchingEnabled,
     switching: last?.state === "switching",
     /* Where it is going. The session still holds the plan it is leaving
        until the move lands, so the account in hand is the wrong one to name. */
@@ -78,13 +85,14 @@ export function usePlanState(session: Session) {
     account,
     all,
     pool,
+    chain,
     policy,
     state,
     last,
     /* Both reads, because the chip reports on both. An unanswered policy is
        not an empty selection, and a chip drawn on one would tell somebody
        `No plan ticked` — that work cannot start — on every reload. */
-    loaded: !!current.data && !!answered.data,
+    loaded: !!current.data && !!policy,
     engineLabel: (kind: string) => agents.data.find((a) => a.kind === kind)?.label ?? kind,
   };
 }
@@ -107,13 +115,13 @@ export function PlanControl({
   /* Closed is the default and is the headroom answer. The on-limit half is
      one click, and stays open while the order is changed. */
   const [limitOpen, setLimitOpen] = useState(false);
-  const { now, account, pool, policy, state, last, loaded, engineLabel } = usePlanState(session);
+  const { now, account, pool, chain, policy, state, last, loaded, engineLabel } = usePlanState(session);
   const save = useSaveLimitPolicy(session);
   const switcher = useAccountSwitch();
 
   /* Nothing to say until the answer arrives. A control drawn before it would
      report headroom for an account that may not be the one in use. */
-  if (!loaded) return null;
+  if (!loaded || !policy) return null;
 
   const empty = policy.selection.length === 0;
   const label = account ? engineLabel(account.kind) : "";
@@ -148,7 +156,7 @@ export function PlanControl({
           {pane === "account" ? (
             <AccountPane
               pool={pool}
-              agent={session.agent}
+              chain={chain}
               currentId={account.id}
               now={now}
               onBack={() => setPane(null)}
@@ -178,6 +186,7 @@ export function PlanControl({
               <OnLimit
                 account={account}
                 pool={pool}
+                chain={chain}
                 mode={policy.mode}
                 order={policy.order}
                 selection={policy.selection}
@@ -255,14 +264,12 @@ function switchSaid(last: Switch | undefined, pool: Plan[]): string | undefined 
      authentication has no named plan to leave. */
   const from = last.fromAccountId ? pool.find((a) => a.id === last.fromAccountId) : undefined;
   const at = clockSaid(last.createdAt);
-  /* The window that filled is the one field `CONTRACT.md` asked for and the
-     wire does not carry yet. It was read through a cast, which compiled, so
-     nothing failed — it simply fell through to `detail` every time and the
-     Copy table's sentence was unreachable. Typed as an extension rather than
-     cast away, so this reads the real field the moment it lands. */
-  const reason = (last as Switch & { reason?: string | null }).reason;
-  if (!from || !at || !reason) return last.detail ?? undefined;
-  return COPY.menu.history(from.name, at, windowShort(reason).toLowerCase());
+  /* `reason` is on the wire now, so the Copy table's sentence is reachable
+     at last. It was read through a cast that compiled and always missed, so
+     this fell through to the raw `detail` every time — which is still the
+     answer when the server did not say which window filled. */
+  if (!from || !at || !last.reason) return last.detail ?? undefined;
+  return COPY.menu.history(from.name, at, windowShort(last.reason).toLowerCase());
 }
 
 /**
@@ -274,11 +281,18 @@ function switchSaid(last: Switch | undefined, pool: Plan[]): string | undefined 
  */
 export function PlanSelectionSheet({ session, onClose }: { session: Session; onClose: () => void }) {
   const accounts = useAccounts();
-  const policy = useLimitPolicy(session).data ?? NO_POLICY;
+  const policy = useLimitPolicy(session).data;
   const save = useSaveLimitPolicy(session);
   /* Everything connected and runnable, not only what is already ticked: this
      is the surface where the boundary is widened as well as narrowed. */
   const all = ((accounts.data ?? []) as Plan[]).filter(usable);
+
+  /* **Nothing until the answer is in, and here that is not cosmetic.** An
+     empty fallback drew every plan unticked, and a tick from that state
+     wrote a selection of exactly the one just pressed — destroying a real
+     boundary on one click, which is the whole thing this sheet exists to
+     protect. */
+  if (!policy) return null;
 
   return (
     <SelectionSheet

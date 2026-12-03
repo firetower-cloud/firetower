@@ -24,7 +24,7 @@
  * `reached` is a meter. See `exhausted()` in `~/api/accounts`, which is the
  * client predicate that used to disagree.
  */
-import type { Account, Agent, Limit } from "~/api/generated/model";
+import type { Account, Agent, Limit, RankedPlan } from "~/api/generated/model";
 import { fullness, resets, tone, untilText, windowSaid } from "~/ui/config/usage-rules";
 
 /**
@@ -150,6 +150,7 @@ export function ageShort(ms: number): string {
 export function binding(a: Plan): Limit | null {
   const live = (a.limits ?? []).filter((l) => fullness(l) != null);
   if (!live.length) return null;
+  /* NOT A RANKING: one plan's own windows against each other. */
   return live
     .slice()
     .sort(
@@ -167,6 +168,7 @@ export function others(a: Plan): Limit[] {
 
 /** Shortest window first, always. Position is the window, in `.twin`. */
 export const byWindow = (a: Plan): Limit[] =>
+  /* NOT A RANKING: one plan's own windows, shortest first. */
   (a.limits ?? []).slice().sort((x, y) => windowMs(x.scope) - windowMs(y.scope));
 
 /** How much of the binding window is left, as a whole percent. */
@@ -224,58 +226,43 @@ export function excludedWhy(a: Plan): Excluded | null {
 export const canTarget = (list: Plan[]): Plan[] => list.filter((a) => !excludedWhy(a));
 export const cannotTarget = (list: Plan[]): Plan[] => list.filter((a) => excludedWhy(a));
 
-/* ── the order ───────────────────────────────────────────────────────── */
+/* ── the order, which is the server's and not ours ───────────────────── */
 
 /**
- * Smart's ranking, stated once.
+ * **There is no client-side ranking, and there must never be one again.**
  *
- * Same provider as the current plan first; then most room left in the window
- * nearest running out; ties to the plan whose binding window resets soonest;
- * a reading older than its own window below any fresh one.
+ * A second implementation of `ft_core::switching::key()` lived here —
+ * provider affinity, the binding window, the reset tie-break, staleness
+ * relative to the window — and the two disagreed. QA put a fresh plan at 41%
+ * beside one with no reading at all: the menu drew the fresh one
+ * `data-next="true"` and the sweep took the other. The row labelled *next*
+ * was a promise the server did not keep, in the one place somebody looks to
+ * find out what will happen.
  *
- * Plans that cannot be a target are **not** sorted into this. They are sorted
- * after it and drawn below a rule, because last in a ranked list still reads
- * as a candidate and below a rule does not.
+ * That is the `exhausted()`-versus-`quota.rs` drift this feature exists to
+ * delete, re-created inside the same change — the third client-side mirror
+ * of a server rule here, after the engine list and the seeded default.
+ *
+ * So the chain comes down the wire from `accounts::ranked_chain`, which is
+ * the same call the sweep picks its target from, and these three read it.
+ * Nothing below sorts, and nothing below may.
  */
-export function rankOrder(list: Plan[], agent: string | null, now: number): Plan[] {
-  return list.slice().sort((x, y) => {
-    const provider = Number(y.kind === agent) - Number(x.kind === agent);
-    if (provider) return provider;
-    const bx = binding(x);
-    const by = binding(y);
-    /* A plan with no reading at all is as unvouched-for as a stale one, and
-       sorts with them rather than above a plan we actually know about. */
-    const sx = bx ? staleAccount(x, now) : true;
-    const sy = by ? staleAccount(y, now) : true;
-    if (sx !== sy) return sx ? 1 : -1;
-    if (!bx && !by) return 0;
-    if (!bx) return 1;
-    if (!by) return -1;
-    const ux = bx.usedPercent ?? 100;
-    const uy = by.usedPercent ?? 100;
-    if (ux !== uy) return ux - uy;
-    return (
-      (bx.resetsAt ?? Number.MAX_SAFE_INTEGER) - (by.resetsAt ?? Number.MAX_SAFE_INTEGER)
-    );
-  });
-}
 
-/** The whole list in the order the menu draws it: targets, then the rest. */
-export const smartOrder = (list: Plan[], agent: string | null, now: number): Plan[] =>
-  rankOrder(canTarget(list), agent, now).concat(rankOrder(cannotTarget(list), agent, now));
+/** What the chain says about one plan, by id. */
+export const rowFor = (chain: RankedPlan[], id: string): RankedPlan | undefined =>
+  chain.find((r) => r.accountId === id);
 
 /**
- * The chain under Manual: the saved order, then anything it has never seen.
+ * The numbered part, in the server's order.
  *
- * A plan ticked after the order was saved has no place in it, and dropping it
- * would be the selection and the order quietly disagreeing. It goes on the
- * end, where Smart would have put an unranked thing anyway.
+ * `position` counts from nought and is absent on an excluded row, because an
+ * excluded plan has no position — that is the whole point of drawing it
+ * below a rule rather than last in a list. Never synthesise one.
  */
-export function manualOrder(list: Plan[], order: string[], agent: string | null, now: number): Plan[] {
-  const named = order.map((id) => list.find((a) => a.id === id)).filter((a): a is Plan => !!a);
-  const rest = list.filter((a) => !named.includes(a));
-  return named.concat(rankOrder(rest, agent, now));
-}
+export const chainTargets = (chain: RankedPlan[]): RankedPlan[] => chain.filter((r) => !r.excluded);
+
+/** The part below the rule, in the server's order. */
+export const chainExcluded = (chain: RankedPlan[]): RankedPlan[] => chain.filter((r) => !!r.excluded);
 
 /* ── what the chip says ──────────────────────────────────────────────── */
 
@@ -435,7 +422,7 @@ export function compactLevel(width: number): 0 | 1 | 2 | 3 {
 /* Re-exported so a component needs one import rather than two, and so the
    fact that these are the Usage pane's own helpers is visible here. */
 export { fullness, resets, tone, untilText, windowSaid };
-export type { Account, Agent, Limit };
+export type { Account, Agent, Limit, RankedPlan };
 
 /* ── what choosing a model will cost ─────────────────────────────────── */
 
@@ -467,6 +454,8 @@ export function modelReach(
     return !!b && !refusingNow(a) && (b.usedPercent ?? 100) < 100;
   });
   if (!live.length) {
+    /* NOT A RANKING: the earliest reset among windows, to say when the
+       next plan comes back. It chooses a time, not a plan to switch to. */
     const soonest = serves
       .map(binding)
       .filter((b): b is Limit => !!b && b.resetsAt != null)
@@ -476,7 +465,11 @@ export function modelReach(
       : { note: "No reading yet", tone: "mute" };
   }
 
-  const best = smartOrder(live, engine, now)[0];
+  /* **The best plan is the one with the most room**, which is what the
+     sentence says — not the one the sweep would take. Two different
+     questions, and this one needs no ranking: a maximum over the plans that
+     can serve this model. */
+  const best = live.reduce((a, b) => ((headroom(b) ?? 0) > (headroom(a) ?? 0) ? b : a));
   const left = headroom(best) ?? 0;
   return {
     note:

@@ -137,7 +137,7 @@ function draw(session: Session, policy: Partial<LimitPolicy>) {
       observedAt: new Date().toISOString(),
     } as Limit,
   ])];
-  const state: SessionAccount = { account: plans[0], limits: plans[0].limits, switches: [] };
+  const state: SessionAccount = { account: plans[0], limits: plans[0].limits, switches: [], chain: [] };
   cache.setQueryData(sessionAccountKey(session.id), state);
   cache.setQueryData(accountsKey, plans);
   /* Keyed by **workspace**, which is the only place the server keeps it. */

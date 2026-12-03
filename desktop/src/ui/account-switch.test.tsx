@@ -59,7 +59,7 @@ function draw({
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false } },
   });
-  const state: SessionAccount = { account: on, limits: on.limits, switches };
+  const state: SessionAccount = { account: on, limits: on.limits, switches, chain: [] };
   cache.setQueryData(sessionAccountKey(SESSION.id), state);
   cache.setQueryData(accountsKey, all);
   cache.setQueryData(limitPolicyKey(SESSION.id), {

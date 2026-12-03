@@ -20,13 +20,11 @@ import {
   excludedWhy,
   headroom,
   isStale,
-  manualOrder,
   modelReach,
   qualifier,
   planTitle,
   readout,
   reorder,
-  smartOrder,
   staleAccount,
   ticks,
   windowShort,
@@ -225,89 +223,19 @@ describe("what is out of the running, and why", () => {
   });
 });
 
-describe("Smart's order", () => {
-  const codexFull = plan("codex", "Codex", [limit({ scope: "5_hour", usedPercent: 2 })]);
-  const claudeSome = plan("claude", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 40 })]);
-
-  it("puts the same provider first, even with less room", () => {
-    expect(smartOrder([codexFull, claudeSome], "ClaudeCode", NOW).map((a) => a.id)).toEqual([
-      "claude",
-      "codex",
-    ]);
-  });
-
-  it("then takes most room left in the window nearest running out", () => {
-    const roomy = plan("roomy", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 8 })]);
-    expect(smartOrder([claudeSome, roomy], "ClaudeCode", NOW).map((a) => a.id)).toEqual([
-      "roomy",
-      "claude",
-    ]);
-  });
-
-  it("breaks a tie on which resets soonest", () => {
-    const late = plan("late", "ClaudeCode", [
-      limit({ scope: "five_hour", usedPercent: 40, resetsAt: inMinutes(300) }),
-    ]);
-    const soon = plan("soon", "ClaudeCode", [
-      limit({ scope: "five_hour", usedPercent: 40, resetsAt: inMinutes(30) }),
-    ]);
-    expect(smartOrder([late, soon], "ClaudeCode", NOW).map((a) => a.id)).toEqual(["soon", "late"]);
-  });
-
-  it("ranks a stale reading below any fresh one, however good its number", () => {
-    const staleAndEmpty = plan("stale", "ClaudeCode", [
-      limit({ scope: "five_hour", usedPercent: 1, observedAt: minutes(60 * 48) }),
-    ]);
-    const freshAndFull = plan("fresh", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 88 })]);
-    expect(smartOrder([staleAndEmpty, freshAndFull], "ClaudeCode", NOW).map((a) => a.id)).toEqual([
-      "fresh",
-      "stale",
-    ]);
-  });
-
-  /* Below a rule, not last in the ranking. Last in a ranked list still reads
-     as a candidate; below a rule does not. */
-  it("sorts what cannot be a target after everything that can", () => {
-    const blocked = plan("blocked", "ClaudeCode", [
-      limit({ scope: "five_hour", usedPercent: 100, status: "blocked" }),
-    ]);
-    const kimi = plan("kimi", "KimiCode", [limit({ scope: "five_hour", usedPercent: 1 })]);
-    const order = smartOrder([blocked, kimi, claudeSome], "ClaudeCode", NOW).map((a) => a.id);
-    expect(order[0]).toBe("claude");
-    expect(order.slice(1).sort()).toEqual(["blocked", "kimi"]);
-  });
-});
-
-describe("Manual's order", () => {
-  const a = plan("a", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 90 })]);
-  const b = plan("b", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 10 })]);
-  const c = plan("c", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 50 })]);
-
-  it("is the order you set, whatever the figures say", () => {
-    expect(manualOrder([a, b, c], ["a", "b", "c"], "ClaudeCode", NOW).map((x) => x.id)).toEqual([
-      "a",
-      "b",
-      "c",
-    ]);
-  });
-
-  /* A plan ticked after the order was saved has no place in it. Dropping it
-     would be the selection and the order quietly disagreeing. */
-  it("puts a plan the saved order has never seen on the end, ranked", () => {
-    expect(manualOrder([a, b, c], ["a"], "ClaudeCode", NOW).map((x) => x.id)).toEqual([
-      "a",
-      "b",
-      "c",
-    ]);
-  });
-
-  it("ignores an id in the order for a plan that is no longer there", () => {
-    expect(manualOrder([a, b], ["gone", "b", "a"], "ClaudeCode", NOW).map((x) => x.id)).toEqual([
-      "b",
-      "a",
-    ]);
-  });
-});
+/**
+ * **The ordering tests went with the ordering.**
+ *
+ * Smart's ranking and Manual's order were tested here against a second
+ * implementation of `ft_core::switching::key()` — and a test of a mirror
+ * proves the mirror consistent with itself, not with the thing it mirrors.
+ * The two disagreed in front of QA while every one of these passed.
+ *
+ * The chain is the server's now, with `the_chain_the_menu_reads_is_the_one_
+ * the_sweep_takes` asserting the plan marked `next` is the plan the switch
+ * actually takes. What is left to test on this side is that the client reads
+ * it and computes nothing — see `no-local-ranking.test.ts`.
+ */
 
 describe("the window's own name", () => {
   it("reads Claude's and Codex's spellings of five hours the same way", () => {

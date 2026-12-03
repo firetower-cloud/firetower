@@ -15,7 +15,7 @@ import { ControlOptions, Option } from "~/ui/ControlOptions";
 import { useNow } from "~/ui/clock";
 import { ExcludedGroup, PlanRow } from "~/ui/limits/PlanRow";
 import { COPY } from "~/ui/limits/copy";
-import { cannotTarget, canTarget, rankOrder, type Plan } from "~/ui/limits/rules";
+import { cannotTarget, canTarget, type Plan } from "~/ui/limits/rules";
 import type { Agent, Choice, Control, ControlKind } from "~/api/generated/model";
 
 type AgentOpt = { kind: Agent; label: string };
@@ -258,7 +258,13 @@ export function AccountOptions({
   return (
     <div data-testid="account-menu">
       <Back label={COPY.accounts.back} onBack={onBack} />
-      {rankOrder(canTarget(accounts), agent, now).map((a) => (
+      {/* **In the order they came, not one worked out here.** This is a
+          picker and not a chain: there is no session yet to ask what would
+          be tried next, and a list sorted by a local guess at the sweep's
+          ranking is the mirror this feature spent three commits deleting.
+          The split into targets and exclusions is the server's `switchable`,
+          read rather than derived. */}
+      {canTarget(accounts).map((a) => (
         <PlanRow
           key={a.id}
           account={a}
@@ -274,7 +280,7 @@ export function AccountOptions({
           would do, and picking one of these is a thing a person may do and
           Smart may not. */}
       <ExcludedGroup
-        plans={rankOrder(cannotTarget(accounts), agent, now)}
+        plans={cannotTarget(accounts)}
         now={now}
         testPrefix="account-row"
         onPick={(a) => onPick(a.id)}

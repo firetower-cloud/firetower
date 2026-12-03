@@ -49,7 +49,7 @@ function draw(selection: string[] | undefined) {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false } },
   });
-  const state: SessionAccount = { account: kevin, limits: kevin.limits, switches: [] };
+  const state: SessionAccount = { account: kevin, limits: kevin.limits, switches: [], chain: [] };
   cache.setQueryData(sessionAccountKey(SESSION.id), state);
   cache.setQueryData(accountsKey, [kevin]);
   if (selection) {

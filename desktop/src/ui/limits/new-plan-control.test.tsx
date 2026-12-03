@@ -165,9 +165,22 @@ describe("the one line that depends on where the menu was opened from", () => {
   it("is otherwise the same menu, down to the order control", () => {
     const html = menu(true);
     expect(html).toContain('data-testid="limit-order"');
-    expect(html).toContain('data-testid="limit-order-list"');
     expect(html).toContain('data-testid="limit-choose-plans"');
     // And it offers no Switch now: nothing is running to switch.
     expect(html).not.toContain('data-testid="plan-switch-now"');
+  });
+
+  /**
+   * **No chain, and none invented.**
+   *
+   * A chain is what *this session* would try, computed by the server from a
+   * session that exists. There is none here — the workspace does not exist
+   * yet — so the list it would run is not knowable, and the bar draws the
+   * order control without it rather than working one out. That is the same
+   * rule as the chip not reporting `No plan ticked` on an un-arrived read:
+   * do not draw a conclusion about state you do not have.
+   */
+  it("draws no ordered list, because there is no session to have one", () => {
+    expect(menu(true)).not.toContain('data-testid="limit-order-list"');
   });
 });

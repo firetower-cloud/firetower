@@ -12,24 +12,23 @@ import { ExcludedGroup, PlanRow } from "./PlanRow";
 import { Gauge, GaugeLine } from "./Gauge";
 import { COPY } from "./copy";
 import {
-  ageShort,
   ageText,
   binding,
   canReportLimits,
   canTarget,
   cannotTarget,
+  chainExcluded,
+  chainTargets,
   checkedAt,
-  manualOrder,
   modeSaid,
-  reorder,
   others,
-  rankOrder,
-  smartOrder,
+  reorder,
   staleAccount,
   staleWindow,
   windowShort,
   type LimitMode,
   type Plan,
+  type RankedPlan,
 } from "./rules";
 
 /**
@@ -168,6 +167,7 @@ export function LimitNotice({
 export function OnLimit({
   account,
   pool,
+  chain,
   mode,
   order,
   selection,
@@ -179,8 +179,21 @@ export function OnLimit({
   onOrder,
 }: {
   account: Plan;
-  /** Only what is ticked **and runnable**. Nothing else is listed. */
+  /** Only what is ticked **and runnable**, for looking a row's plan up. */
   pool: Plan[];
+  /**
+   * What this session would try, in order, **as the server computed it**.
+   *
+   * `accounts::ranked_chain`, which is the same call the sweep picks its
+   * target from. Nothing here sorts it, renumbers it or decides which row is
+   * next: a client that worked any of that out for itself is how the menu
+   * came to label one plan and the sweep take another.
+   *
+   * Null on a surface with no session to ask about — the new-workspace bar,
+   * where no chain exists because no workspace does. There the list is not
+   * drawn rather than invented.
+   */
+  chain: RankedPlan[] | null;
   mode: LimitMode;
   order: string[];
   /**
@@ -199,28 +212,24 @@ export function OnLimit({
   onMode: (mode: LimitMode) => void;
   onOrder: (order: string[]) => void;
 }) {
-  /* The plan in use is **not** in this list. The card's own heading is that
-     plan, three lines up, and repeating it cost a 46px row to say something
-     the reader had just read. */
-  const rest = pool.filter((a) => a.id !== account.id);
-  const ranked =
-    mode === "manual" ? manualOrder(rest, order, account.kind, now) : smartOrder(rest, account.kind, now);
-  /* Manual sorts what it can reach; it cannot promote a plan that is refusing
-     or an engine that can never report, so those drop out of the numbering in
-     both modes. The order you set is kept — it is simply not consulted for a
-     plan nothing could switch to. */
-  const chain = canTarget(ranked);
-  const out = cannotTarget(ranked);
-  const shown = chain.slice(0, 3);
-  const more = chain.length - shown.length;
-  const nextId = chain[0]?.id;
+  /* The plan in use is **not** in this list — the card's own heading is that
+     plan, three lines up. The server leaves it out of the chain for the same
+     reason, so there is nothing to filter here. */
+  const rows = chain ?? [];
+  const plan = (row: RankedPlan) => pool.find((a) => a.id === row.accountId);
+  /* Targets and exclusions are the server's split, read off `excluded`.
+     Numbered rows and rows below the rule, in the order they arrived. */
+  const targets = chainTargets(rows);
+  const out = chainExcluded(rows);
+  const shown = targets.slice(0, 3);
+  const more = targets.length - shown.length;
 
   const move = (id: string, to: "up" | "down") => {
-    /* The move is applied to the list as drawn, and `reorder` puts back what
+    /* The move is applied to the chain as drawn, and `reorder` puts back what
        the drawing left out — the plan in use, and anything ticked but not
        runnable right now. Writing the rendered rows straight back is what
        walked the plan in use to the bottom one press at a time. */
-    const next = reorder(ranked.map((a) => a.id), id, to, order, selection);
+    const next = reorder(rows.map((r) => r.accountId), id, to, order, selection);
     if (next) onOrder(next);
   };
 
@@ -270,22 +279,31 @@ export function OnLimit({
               and says what it is instead. */}
           {mode === "ask" && <div className="gsub pt-0">{COPY.menu.askList}</div>}
 
-          {chain.length > 0 && (
+          {shown.length > 0 && (
             <div className="px-[3px]" data-testid="limit-order-list">
-              {shown.map((a, i) => (
-                <PlanRow
-                  key={a.id}
-                  account={a}
-                  now={now}
-                  position={mode === "ask" ? undefined : i + 1}
-                  dimmed={mode === "ask"}
-                  move={mode === "manual"}
-                  first={i === 0}
-                  last={i === shown.length - 1}
-                  next={a.id === nextId && mode !== "ask"}
-                  onMove={(to) => move(a.id, to)}
-                />
-              ))}
+              {shown.map((row, i) => {
+                const a = plan(row);
+                if (!a) return null;
+                return (
+                  <PlanRow
+                    key={row.accountId}
+                    account={a}
+                    now={now}
+                    /* The server's own number, which counts from nought.
+                       Ask me orders nothing in advance, so it has none. */
+                    position={mode === "ask" ? undefined : (row.position ?? 0) + 1}
+                    dimmed={mode === "ask"}
+                    move={mode === "manual"}
+                    first={i === 0}
+                    last={i === shown.length - 1}
+                    /* **`next`, never "the first row".** A plan already tried
+                       this episode keeps its place and is skipped as the
+                       target, so the two are not the same row. */
+                    next={row.next && mode !== "ask"}
+                    onMove={(to) => move(row.accountId, to)}
+                  />
+                );
+              })}
               {more > 0 && (
                 <div className="gsub pt-0.5" data-testid="limit-order-more">
                   {COPY.menu.more(more)}
@@ -294,7 +312,11 @@ export function OnLimit({
             </div>
           )}
 
-          <ExcludedGroup plans={out} now={now} numbered={mode !== "ask"} />
+          <ExcludedGroup
+            plans={out.map(plan).filter((a): a is Plan => !!a)}
+            now={now}
+            numbered={mode !== "ask"}
+          />
         </>
       )}
     </>
@@ -310,7 +332,7 @@ export function OnLimit({
  */
 export function AccountPane({
   pool,
-  agent,
+  chain,
   currentId,
   now,
   onBack,
@@ -318,15 +340,24 @@ export function AccountPane({
   onChoosePlans,
 }: {
   pool: Plan[];
-  agent: string;
+  /** The server's order. See `OnLimit` — nothing here sorts it either. */
+  chain: RankedPlan[];
   currentId?: string;
   now: number;
   onBack: () => void;
   onPick: (account: Plan) => void;
   onChoosePlans?: () => void;
 }) {
-  const list = rankOrder(canTarget(pool), agent, now);
-  const out = rankOrder(cannotTarget(pool), agent, now);
+  /* The plan in use leads, because it is the one you are on and the pane is
+     about leaving it. Everything else is the chain, in the chain's order —
+     which is the same order the sweep would try them in, and not one worked
+     out here. A plan in the pool that the chain does not mention is still
+     offered: a person may pick what the switcher may not. */
+  const current = pool.filter((a) => a.id === currentId);
+  const ranked = chain.map((r) => pool.find((a) => a.id === r.accountId)).filter((a): a is Plan => !!a);
+  const rest = pool.filter((a) => a.id !== currentId && !ranked.includes(a));
+  const list = canTarget([...current, ...ranked, ...rest]);
+  const out = cannotTarget([...ranked, ...rest]);
   const row = (a: Plan) => (
     <PlanRow
       key={a.id}
