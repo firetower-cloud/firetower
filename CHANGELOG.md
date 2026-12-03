@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.70.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.69.0...firetower-v0.70.0) (2026-12-03)
+
+
+### Features
+
+* **server:** row-level security underneath the typed org-scoping (slice D) ([#617](https://github.com/firetower-cloud/firetower/issues/617)) ([6db67b7](https://github.com/firetower-cloud/firetower/commit/6db67b7c216dfcebe09bc3e2bd28e423093aff5d))
+
 ## [0.69.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.68.0...firetower-v0.69.0) (2026-12-03)
 
 
