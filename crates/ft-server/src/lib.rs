@@ -49,6 +49,10 @@ pub mod vault;
 /// file in `tests/`.
 #[cfg(test)]
 mod isolation;
+/// The migration set applied to a database that has history, rather than to
+/// the empty one every other test starts from. Tests only.
+#[cfg(test)]
+mod upgrade;
 mod web;
 
 pub use api::ApiDoc;
