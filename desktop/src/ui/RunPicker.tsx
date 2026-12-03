@@ -10,11 +10,12 @@
  */
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
-import { AgentMark, AGENT_LABEL } from "~/components/AgentMark";
+import { AgentMark } from "~/components/AgentMark";
+import { ControlOptions, Option } from "~/ui/ControlOptions";
 import { useNow } from "~/ui/clock";
 import { ExcludedGroup, PlanRow } from "~/ui/limits/PlanRow";
 import { COPY } from "~/ui/limits/copy";
-import { cannotTarget, canTarget, modelReach, rankOrder, type Plan } from "~/ui/limits/rules";
+import { cannotTarget, canTarget, rankOrder, type Plan } from "~/ui/limits/rules";
 import type { Agent, Choice, Control, ControlKind } from "~/api/generated/model";
 
 type AgentOpt = { kind: Agent; label: string };
@@ -193,44 +194,6 @@ function Row({ label, value, onOpen }: { label: string; value?: string; onOpen: 
   );
 }
 
-function Option({
-  label,
-  note,
-  tone,
-  testId,
-  chosen,
-  onPick,
-}: {
-  label: string;
-  note?: string;
-  /** A colour on the note, for the two bands that mean something. */
-  tone?: string;
-  testId?: string;
-  chosen: boolean;
-  onPick: () => void;
-}) {
-  return (
-    <button
-      onClick={onPick}
-      data-testid={testId}
-      className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-raise"
-    >
-      <Check
-        className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${chosen ? "text-bone" : "text-transparent"}`}
-        strokeWidth={2}
-      />
-      <span className="min-w-0">
-        {/* **A model no plan can serve is still clickable.** Greying it out
-            is how an interface says you are being withheld from, which this
-            codebase has already decided against — the sentence under it says
-            what will happen, which is more use than a disabled row. */}
-        <span className="block truncate text-ui text-bone">{label}</span>
-        {note && <span className={`block text-meta ${tone ?? "text-mute"}`}>{note}</span>}
-      </span>
-    </button>
-  );
-}
-
 function AgentOption({
   agent,
   label,
@@ -316,54 +279,6 @@ export function AccountOptions({
         testPrefix="account-row"
         onPick={(a) => onPick(a.id)}
       />
-    </div>
-  );
-}
-
-/**
- * One of the agent's own settings, and — for the model — what choosing it
- * will cost.
- *
- * The reach line is computed **once for the pane**, not once per row: every
- * model here is this engine's, and allowance is metered per plan and per
- * window rather than per model. Two models on one provider showing different
- * figures would be a number nobody measured.
- */
-export function ControlOptions({
-  control,
-  agent,
-  accounts,
-  now,
-  value,
-  onBack,
-  onPick,
-}: {
-  control: Control;
-  agent: Agent;
-  accounts: Plan[];
-  now: number;
-  value?: string;
-  onBack: () => void;
-  onPick: (value: string) => void;
-}) {
-  const reach =
-    control.kind === "model" ? modelReach(agent, AGENT_LABEL[agent] ?? agent, accounts, now) : null;
-  return (
-    <div data-testid={control.kind === "model" ? "model-menu" : undefined}>
-      <Back label={control.fallback} onBack={onBack} />
-      {control.choices.map((c) => (
-        <Option
-          key={c.value}
-          label={c.label}
-          note={reach?.note ?? c.note ?? undefined}
-          /* Colour only where it means something. A row of three sage notes
-             is three signals spent on "this is fine", which is not news. */
-          tone={reach?.tone === "amber" || reach?.tone === "brick" ? `text-${reach.tone}` : undefined}
-          testId={control.kind === "model" ? `model-row-${c.value}` : undefined}
-          chosen={c.value === value}
-          onPick={() => onPick(c.value)}
-        />
-      ))}
     </div>
   );
 }

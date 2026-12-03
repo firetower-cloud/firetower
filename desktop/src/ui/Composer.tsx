@@ -30,7 +30,7 @@ import { useChooseControl, useSessionControls } from "~/api/generated/conversati
 import { takeDraft } from "~/workspace/draft";
 import { delivering, forget as forgetUndelivered, useUndelivered } from "~/workspace/outbox";
 import { AccountNotice } from "~/ui/AccountSwitcher";
-import { PlanControl, PlanSelectionSheet } from "~/ui/limits/PlanControl";
+import { PlanControl, PlanSelectionSheet, usePlanState } from "~/ui/limits/PlanControl";
 import { ContextStrip } from "~/ui/limits/ContextStrip";
 import { useCompact } from "~/ui/limits/width";
 import { useWorkBlocked } from "~/ui/limits/blocked";
@@ -160,6 +160,7 @@ export function Composer({
      that has to bite.** The sheet says so where it can be undone; a bar that
      stayed live under it would be announcing a constraint it does not keep. */
   const blocked = useWorkBlocked(session);
+  const { pool } = usePlanState(session);
   const off = disabled || !!blocked;
   /* Which plans this can use. One sheet for the composer: the plan menu, the
      account pane and the notice that says there is nothing left all open it,
@@ -630,6 +631,11 @@ export function Composer({
               disabled={acp && choose.isPending}
               onPick={set}
               compact={compact}
+              /* The plans this conversation may run on, so the model pane
+                 can say what choosing one will cost. Ticked only: a figure
+                 drawn from a plan outside the selection would be headroom
+                 nothing is allowed to spend. */
+              accounts={pool}
             />
 
             {/* How much allowance is left and what happens when it is gone,

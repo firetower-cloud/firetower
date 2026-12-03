@@ -34,29 +34,12 @@
  * of this file and the reason for this paragraph.
  */
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { AgentMark } from "~/components/AgentMark";
+import { useNow } from "~/ui/clock";
+import { ControlOptions, toneOf } from "~/ui/ControlOptions";
+import type { Plan } from "~/ui/limits/rules";
 import type { Agent, Choice, Control, ControlKind } from "~/api/generated/model";
-
-/**
- * What a caution looks like — and only one of the two gets a colour.
- *
- * Moved here with the pickers it paints, unchanged. `grants` is the fence
- * coming down, which is brick: the signal this palette already spends on
- * destruction.
- *
- * `neverAsks` deliberately gets **nothing**. It was red, alongside
- * "Everything", and it does not widen anything — Claude Code's `dontAsk`
- * refuses what it may not do and Codex's `never` fails. Ember is the obvious
- * second tone and is the one colour that must not be borrowed: `STYLE.md` opens
- * with "ember is the only loud thing on screen… it stops answering [is
- * something waiting on you] the moment it answers anything else", and the same
- * file rules out inventing a fourth hue. So the distinction is carried by the
- * note under the label, which already says what happens, and the alarm stays
- * spent on the one option that earns it.
- */
-const CAUTION = { grants: "text-brick", neverAsks: undefined } as const;
-const toneOf = (c?: Choice["caution"]) => (c ? CAUTION[c] : undefined);
 
 export function AgentPicker({
   agent,
@@ -64,6 +47,7 @@ export function AgentPicker({
   controls,
   valueOf,
   onPick,
+  accounts = [],
   disabled = false,
   compact = 0,
 }: {
@@ -76,6 +60,15 @@ export function AgentPicker({
   /** What is in force for one of them, optimism and fallbacks already applied. */
   valueOf: (control: Control) => string | undefined;
   onPick: (kind: ControlKind, value: string) => void;
+  /**
+   * The plans this conversation may run on — the ticked ones, already
+   * filtered to the selection.
+   *
+   * Only the model pane reads them, and only to say what choosing a model
+   * will cost: the headroom of the best plan that can serve it. Empty is a
+   * real answer and draws no line rather than a wrong one.
+   */
+  accounts?: Plan[];
   disabled?: boolean;
   /**
    * How much room the bar around this has. At 1 and above the effort
@@ -90,6 +83,7 @@ export function AgentPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [pane, setPane] = useState<ControlKind | null>(null);
+  const now = useNow();
 
   // Escape backs out one level, then closes. Two presses to leave from inside
   // a pane, which is what every menu on this platform does.
@@ -209,23 +203,20 @@ export function AgentPicker({
               controls
                 .filter((c) => c.kind === pane)
                 .map((control) => (
-                  <div key={control.kind}>
-                    <Back label={control.fallback} onBack={() => setPane(null)} />
-                    {control.choices.map((c) => (
-                      <Option
-                        key={c.value}
-                        label={c.label}
-                        note={c.note ?? undefined}
-                        tone={toneOf(c.caution)}
-                        chosen={c.value === valueOf(control)}
-                        disabled={disabled}
-                        onPick={() => {
-                          onPick(control.kind, c.value);
-                          shut();
-                        }}
-                      />
-                    ))}
-                  </div>
+                  <ControlOptions
+                    key={control.kind}
+                    control={control}
+                    agent={agent}
+                    accounts={accounts}
+                    now={now}
+                    value={valueOf(control)}
+                    disabled={disabled}
+                    onBack={() => setPane(null)}
+                    onPick={(v) => {
+                      onPick(control.kind, v);
+                      shut();
+                    }}
+                  />
                 ))
             )}
           </div>
@@ -254,37 +245,6 @@ function Row({
           the setting's name is what is being looked for. */}
       <span className={`min-w-0 shrink truncate text-ui ${tone ?? "text-mute"}`}>{value ?? ""}</span>
       <ChevronRight className="h-3.5 w-3.5 shrink-0 text-mute" strokeWidth={2} />
-    </button>
-  );
-}
-
-/** One choice on a second pane. The shape the single pickers always had. */
-function Option({
-  label,
-  note,
-  tone,
-  chosen,
-  disabled = false,
-  onPick,
-}: {
-  label: string;
-  note?: string;
-  tone?: string;
-  chosen: boolean;
-  disabled?: boolean;
-  onPick: () => void;
-}) {
-  return (
-    <button
-      disabled={disabled}
-      onClick={onPick}
-      className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-raise"
-    >
-      <Check className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${chosen ? "text-bone" : "text-transparent"}`} strokeWidth={2} />
-      <span className="min-w-0">
-        <span className={`block truncate text-ui ${tone ?? "text-bone"}`}>{label}</span>
-        {note && <span className="block text-meta text-mute">{note}</span>}
-      </span>
     </button>
   );
 }

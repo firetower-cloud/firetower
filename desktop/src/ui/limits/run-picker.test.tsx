@@ -14,7 +14,8 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Control, Limit } from "~/api/generated/model";
-import { AccountOptions, ControlOptions } from "~/ui/RunPicker";
+import { AccountOptions } from "~/ui/RunPicker";
+import { ControlOptions } from "~/ui/ControlOptions";
 import { makePlan } from "./plans.fixture";
 import type { Plan } from "./rules";
 
