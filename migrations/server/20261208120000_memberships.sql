@@ -128,6 +128,26 @@
 -- else's transaction runs. Keeping each attempt short and standing back
 -- between them is what lets that queue drain.
 --
+-- **The other thing it can wait behind is a vacuum, and that was found by
+-- measuring rather than by reading the matrix.** `ShareRowExclusive`
+-- conflicts with `ShareUpdateExclusive`, which is the lock a routine
+-- autovacuum takes — so this file and `20261208120100` can queue behind one
+-- on `users`. It turned up in the lock samples for the million-row arm: a
+-- single backend holding `users | ShareUpdateExclusiveLock` for 4.8 s, which
+-- `pg_stat_user_tables` then attributed to the two autovacuums the seed's own
+-- inserts had triggered.
+--
+-- It is mostly harmless and the exception is worth naming. PostgreSQL cancels
+-- a *routine* autovacuum when a conflicting lock request turns up, so the
+-- ordinary case costs the `deadlock_timeout` and no more. An
+-- **anti-wraparound** autovacuum is not cancellable and can run for a long
+-- time on a large table — the case `20261205130400` sets out — so on an
+-- installation whose `users` is both huge and overdue, these two files can
+-- exhaust their 30 attempts, raise, and leave the upgrade to be retried by
+-- the next start of the control plane. That is the right failure: nothing is
+-- applied, the retry is free, and the alternative is holding writes to
+-- `users` for however long an anti-wraparound vacuum takes.
+--
 -- **When it does raise, nothing has been applied, and the next attempt
 -- finishes the job — which was executed rather than reasoned about**, because
 -- a migration that bounds its wait and cannot be retried is worse than one

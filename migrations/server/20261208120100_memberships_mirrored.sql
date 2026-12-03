@@ -193,6 +193,12 @@ $ft$;
 -- and what it cost — 28.4 s of `ACCESS EXCLUSIVE` on a two-row table, because
 -- one `ALTER TABLE` waited on a reader while holding another table shut.
 --
+-- It can also wait behind a **vacuum** on `users`, because
+-- `ShareRowExclusive` conflicts with `ShareUpdateExclusive`.
+-- `20261208120000` has that in full, including the one case that is not
+-- merely a `deadlock_timeout`: an anti-wraparound autovacuum, which is not
+-- cancellable.
+--
 -- `create or replace trigger` rather than `create trigger`: available from
 -- PostgreSQL 14, and it makes each retry idempotent without an `if exists`
 -- lookup that would be a second thing to keep in step with the name.
