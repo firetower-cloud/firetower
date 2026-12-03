@@ -150,8 +150,15 @@ impl Accounts {
     /// There is nothing to scope it to in any case: the organisation does not
     /// exist until the call this is deciding about makes one.
     pub async fn deployment_claimed(&self) -> Result<bool> {
+        // `unguarded`, for the reason above: the question is about the
+        // deployment, and the whole point is that it must agree with what
+        // `create_first_admin` asks. On the default path it would answer
+        // "nobody in *this* organisation", the caller would go and create a
+        // first administrator, and `create_first_admin` would refuse —
+        // a control plane that will not start, in the gap between two checks
+        // that disagreed.
         let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM users) AS present")
-            .fetch_one(&self.pool)
+            .fetch_one(&self.pool.unguarded())
             .await
             .context("looking for a user")?;
         Ok(row.get::<bool, _>("present"))
@@ -197,7 +204,16 @@ impl Accounts {
         // is — and refusing to create it would mean refusing to start over a
         // value in a file, which helps nobody.
 
-        let mut tx = self.pool.begin().await?;
+        // `unguarded`, and this is the one call where it is not a judgement
+        // but an ordering fact: the organisation this transaction writes does
+        // not exist until this transaction writes it, so there is nothing for
+        // a policy to hold the inserts to and a `WITH CHECK` would refuse
+        // every one of them. The pool's own answer is `unknown` here for the
+        // same reason, so the guard would be off anyway — it is named rather
+        // than relied on, because a window that closes by accident is not a
+        // thing to build on.
+        let pool = self.pool.unguarded();
+        let mut tx = pool.begin().await?;
 
         // Inside the transaction, so two processes starting together cannot
         // both find nobody and both insert.
@@ -1297,6 +1313,30 @@ mod tests {
         Accounts::new(db.pool().clone())
     }
 
+    /// The same, for a test that stands up a **second** organisation.
+    ///
+    /// **Why the guard comes off, and why only here.** Slice D holds every
+    /// statement to the organisation its handle belongs to, and these methods
+    /// take the organisation as an *argument* while running on the
+    /// installation's handle — so a call that writes `org_second` through an
+    /// installation that is `org_first` is refused by the policy. In
+    /// production the two cannot disagree: an installation has exactly one
+    /// organisation, so the argument is always the handle's own. In a test
+    /// that plants a neighbour they disagree by construction.
+    ///
+    /// It does not weaken what these tests check. Every one of them is a
+    /// negative about the `WHERE org_id = $1` in the query, the same layer
+    /// `isolation::surfaces` covers and for the same reason — with the policy
+    /// in force the database would answer them whether or not the filter was
+    /// there. `isolation::rls` is where the policy is the subject.
+    ///
+    /// When slice E makes a second organisation reachable by a request, these
+    /// methods take a `Scoped` instead of an `Org` and this helper goes.
+    async fn accounts_across_organisations() -> Accounts {
+        let db = Db::open_for_test().await.unwrap();
+        Accounts::new(db.pool().unguarded())
+    }
+
     /// The organisation this installation was seeded with — what a request on
     /// it would be acting in, resolved the way `auth::admit` resolves it.
     async fn home(accounts: &Accounts) -> crate::org::Org {
@@ -2038,7 +2078,7 @@ mod tests {
     /// full, which is the point of them. They are not guessing it, and it is
     /// not meant to be enough.
     async fn next_door() -> (Accounts, crate::org::Org, User) {
-        let accounts = accounts().await;
+        let accounts = accounts_across_organisations().await;
         accounts
             .create_first_admin("admin", "a long enough password")
             .await
@@ -2309,7 +2349,7 @@ mod tests {
     /// its own admin" passes happily while A also finds B's.
     #[tokio::test]
     async fn an_admin_in_one_organisation_is_not_the_admin_in_another() {
-        let accounts = accounts().await;
+        let accounts = accounts_across_organisations().await;
         let mine = accounts
             .create_first_admin("admin", "a long enough password")
             .await
@@ -2347,7 +2387,7 @@ mod tests {
     /// you in to whichever organisation the planner picked.
     #[tokio::test]
     async fn a_password_is_only_good_in_its_own_organisation() {
-        let accounts = accounts().await;
+        let accounts = accounts_across_organisations().await;
         accounts
             .create_first_admin("admin", "a long enough password")
             .await
@@ -2406,7 +2446,7 @@ mod tests {
     /// wrote" passes happily while both share one row.
     #[tokio::test]
     async fn two_organisations_hold_their_own_settings_for_one_key() {
-        let accounts = accounts().await;
+        let accounts = accounts_across_organisations().await;
         accounts
             .create_first_admin("admin", "a long enough password")
             .await

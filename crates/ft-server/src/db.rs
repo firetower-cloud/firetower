@@ -152,7 +152,16 @@ impl Db {
     /// not handed.
     pub fn as_org(&self, org: crate::org::Org) -> Self {
         Self {
-            pool: self.pool.clone(),
+            // **The pool moves too, and that was always the intent.** This
+            // seam is described as the same one `Pool::as_org` is for the
+            // connection limit, and it was not: a handle made here kept the
+            // installation's key, so a second organisation's queries were
+            // rationed against the first's share. Slice D made it matter for
+            // a second reason — the pool is also what decides which
+            // organisation a statement is held to, so a `Db` acting as one
+            // organisation and reading through a pool keyed to another would
+            // be filtered to the wrong one.
+            pool: self.pool.as_org(org.as_str()),
             home: crate::org::Home::fixed(org),
         }
     }
@@ -1219,6 +1228,19 @@ impl Db {
     /// Nothing crosses the boundary. It returns the address the caller
     /// already handed in, so the only thing a caller learns is the answer to
     /// the question the invariant exists to ask.
+    ///
+    /// **Run through [`Db::pool`] rather than through the `Scoped`, and slice
+    /// D is why.** The organisation is still resolved and still bound — the
+    /// filter here is `<>`, so it needs one — but a statement on the scoped
+    /// path now runs as `firetower_tenant` with a row-level-security policy
+    /// saying `org_id = <this organisation>`. The policy and this `WHERE`
+    /// clause are exact opposites, so together they match nothing: the check
+    /// would have answered "nobody else has it" every single time, and
+    /// [`Db::ensure_host`] would have silently stopped refusing a machine two
+    /// organisations both claim. That is the one place in the crate where the
+    /// backstop and a deliberate cross-organisation read collide, and it is
+    /// resolved by taking the read off the tenant path rather than by
+    /// weakening the policy.
     pub async fn machine_held_elsewhere(&self, compute: &Compute) -> Result<Option<String>> {
         let Some((address, port)) = machine_address(compute) else {
             return Ok(None);
@@ -1235,7 +1257,7 @@ impl Db {
         .bind(scoped.org_id())
         .bind(&address)
         .bind(i32::from(port))
-        .fetch_optional(scoped.pool())
+        .fetch_optional(&self.pool.unguarded())
         .await
         .context("checking whether a machine is already somebody else's")?;
 
@@ -4040,7 +4062,11 @@ impl Db {
         )
         .bind(now)
         .bind(at_once)
-        .fetch_all(&self.pool)
+        // `unguarded`, for the reason written into the statement above: this
+        // is the deployment's clock and it has to see every organisation's
+        // schedules. On the default path the policy would narrow it to the
+        // installation's own and the others would simply stop firing.
+        .fetch_all(&self.pool.unguarded())
         .await?;
 
         Ok(rows
@@ -4219,7 +4245,7 @@ impl Db {
                 -- session is in.
                 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id)",
         )
-        .execute(&self.pool)
+        .execute(&self.pool.unguarded())
         .await?
         .rows_affected())
     }
@@ -4496,7 +4522,7 @@ impl Db {
                          AND kin.status IN ('Starting', 'Working', 'NeedsYou'))",
         )
         .bind(id.as_str())
-        .execute(&self.pool)
+        .execute(&self.pool.unguarded())
         .await?
         .rows_affected();
         Ok(won > 0)

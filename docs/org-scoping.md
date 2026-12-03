@@ -303,6 +303,96 @@ left to remove them. It is not an exception to the rule above, because
 `user_sessions` carries no `org_id`: a session belongs to a user and the user
 carries the organisation. Its reason is written on it either way.
 
+## The layer underneath: row-level security
+
+Everything above is a *discipline*. There are around 857 `sqlx::query`
+runtime strings in `ft-server`, not one `sqlx::query!` macro and no
+`QueryBuilder`, so nothing in the compiler catches a missing `WHERE org_id =
+$1`. `Scoped` makes the organisation *available* by construction; it cannot
+make it *used*. Slice D adds the layer that holds when the discipline slips.
+
+**It needs no operator action, and that was the requirement rather than a
+nicety.** Firetower upgrades itself, so a design that asked every installation
+to change its `DATABASE_URL` would be enforced only on the installations whose
+operator happened to do it — and silently absent on the rest, which is worse
+than not shipping. So:
+
+- a migration creates `firetower_tenant`: no password, `NOLOGIN`, neither
+  `SUPERUSER` nor `BYPASSRLS`. Nothing connects as it;
+- every table carrying `org_id` gets `ENABLE ROW LEVEL SECURITY` and one
+  policy, `org_id = current_setting('firetower.org_id', true)`. The list comes
+  from the catalogue, not from a list in the file, so a table that gains an
+  organisation later cannot be forgotten;
+- the server keeps its existing connection, and **a statement on the tenant
+  path runs inside a transaction that first issues `SET LOCAL ROLE
+  firetower_tenant` and the organisation.** Both are undone by the commit, so
+  nothing rides a pooled connection into the next request.
+
+The keystone is that **`SET ROLE` to a non-superuser drops superuser for the
+duration** — PostgreSQL decides whether to apply a policy from the *current*
+user, not the session user. That is what lets the policies bite on an
+installation connecting as the cluster's bootstrap superuser, which is every
+installation. It is measured rather than cited:
+`isolation::rls::the_tenant_path_runs_as_a_role_the_policies_apply_to`.
+
+### Which queries it covers, and which it deliberately does not
+
+**The boundary is `Scoped`, and it is the boundary this document already
+draws.** `db::pool::Pool::as_org` — which only `org::Scoped::new` calls —
+returns a guarded handle. So the rule above gains a second clause:
+
+> a query against a table that carries `org_id` goes through a `Scoped`, and a
+> query that goes through a `Scoped` is held to its organisation by the
+> database as well as by its own `WHERE` clause
+
+Everything else runs exactly as it did. That is not a gap left for later; it
+is where the deployment-wide work lives and it has to keep seeing every row:
+the three scheduler queries, the start-up sweep over
+`agent_account_switches`, `accounts::deployment_claimed`,
+`accounts::deployment_setting`, `backfill::rows_without_an_organisation`, and
+the migrations themselves. `installation` carries no policy for the same
+reason in reverse — it is the row that *answers* which organisation this is,
+so a policy needing the organisation already set would mean nothing could ever
+resolve one.
+
+One query had to move. `Db::machine_held_elsewhere` asks "does another
+organisation already have this machine", so its filter is `org_id <> $1` — the
+exact opposite of the policy, and together they match nothing. It now runs
+through `Db::pool` with its reason written on it. **If you write a second
+query of that shape, it belongs there too**: a deliberate look across
+organisations is not a tenant query.
+
+### `FORCE ROW LEVEL SECURITY` is deliberately not used
+
+`FORCE` makes a policy apply to the table's *owner*, which is whoever ran the
+migrations — the role in `DATABASE_URL`, the one every deployment-wide query
+above runs as. On the installations Firetower ships it would change nothing,
+because that role is a superuser and a superuser bypasses a forced policy
+exactly as it bypasses an unforced one. On an installation pointed at an
+unprivileged role it would turn all of those reads into "no rows", silently.
+And it buys nothing on the tenant path, which runs as `firetower_tenant` —
+not the owner, and subject to the policy either way.
+`isolation::rls::forcing_row_level_security_would_break_the_deployment_wide_reads`
+is that reason executed rather than written down.
+
+### What it costs
+
+Four round trips where there was one, on the guarded path only: `BEGIN`, the
+one statement that sets the role and the organisation, the query, `COMMIT`.
+`db::tx_overhead` prices it — ticket D0 measured it before any of this was
+written, and the arms are still there.
+
+### Testing it
+
+**An RLS test that passes because the typed scoping already filtered the query
+proves nothing.** Every assertion in `isolation/surfaces.rs` would pass with
+every policy dropped; it has to, because the filter in the query is what
+answers it. The only statement that tells the two layers apart is one with no
+filter in it — `SELECT org_id FROM sessions` — run as the constrained role.
+That is `isolation/rls.rs`, and it carries its own control:
+`the_same_unscoped_read_leaks_with_the_policies_off` takes the policies off,
+runs the identical statements, and **fails if the leak does not appear**.
+
 ## One code path
 
 There is no single-tenant fast path, and there will not be one. Every

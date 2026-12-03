@@ -2507,12 +2507,18 @@ mod tests {
         // `org_id`, because both predicates now lead with it — see
         // `access::org_of`. A probe table without one would be testing a shape
         // no table `filed_where` reaches actually has.
+        // The DDL goes through an unguarded handle because slice D's tenant
+        // role has USAGE on the schema and not CREATE — it runs queries, it
+        // does not build schemas. Everything below still reads `probe`
+        // through the ordinary guarded pool: the migration's
+        // `alter default privileges` is what grants the new table to that
+        // role, so this is also where that grant is exercised.
         sqlx::query(
             "CREATE TABLE probe (id text primary key, org_id text not null,
                                  path ltree not null,
                                  extra_perms jsonb not null default '{}')",
         )
-        .execute(pool)
+        .execute(&pool.unguarded())
         .await
         .unwrap();
         sqlx::query(

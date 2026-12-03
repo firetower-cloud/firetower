@@ -4266,6 +4266,12 @@ mod tests {
     async fn two_organisations_may_hold_a_skill_at_the_same_path() {
         let (db, _admin) = crate::db::Db::open_for_test_owned().await.unwrap();
         let skills = Skills::new(db.pool().clone());
+        // The second organisation's row goes in through an unguarded handle:
+        // slice D holds a statement to the organisation its handle belongs
+        // to, and this installation belongs to the first. The *index* is what
+        // this test is about, and the index does not care which handle wrote
+        // the row.
+        let plain = db.pool().unguarded();
         let first = db.org().await.unwrap();
 
         assert!(
@@ -4283,7 +4289,7 @@ mod tests {
         sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
             .bind("org_second")
             .bind("Second")
-            .execute(db.pool())
+            .execute(&plain)
             .await
             .unwrap();
 
@@ -4299,7 +4305,7 @@ mod tests {
         .bind("skill-creator")
         .bind("skill_creator_second")
         .bind("Write a skill.")
-        .execute(db.pool())
+        .execute(&plain)
         .await
         .expect("a second organisation may hold a skill at the same path");
 
@@ -4314,7 +4320,7 @@ mod tests {
         .bind("skill-creator-again")
         .bind("skill_creator_again")
         .bind("Write a skill.")
-        .execute(db.pool())
+        .execute(&plain)
         .await;
 
         let refused = twice.unwrap_err();

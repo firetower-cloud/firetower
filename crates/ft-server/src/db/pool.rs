@@ -70,11 +70,12 @@
 
 use anyhow::{Context, Result};
 use futures::stream::{BoxStream, Stream};
-use futures::FutureExt;
+use futures::{FutureExt, TryStreamExt};
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::{PgPoolOptions, PgQueryResult, PgRow, PgStatement, PgTypeInfo};
 use sqlx::{
-    Describe, Either, Error, Execute, Executor, PgConnection, PgPool, Postgres, Transaction,
+    Connection, Describe, Either, Error, Execute, Executor, PgConnection, PgPool, Postgres,
+    Transaction,
 };
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -86,6 +87,33 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 /// Where every event here is published. A target of its own so that turning
 /// this on is `RUST_LOG=db.pool=debug` and not the whole crate.
 pub const TARGET: &str = "db.pool";
+
+/// The role a tenant's query runs as.
+///
+/// Created by `migrations/server/20261206120000_row_level_security.sql`, with
+/// neither `SUPERUSER` nor `BYPASSRLS` and no password, because nothing ever
+/// connects as it — it is reached only by `SET LOCAL ROLE` from the session
+/// the server already has. That is what makes slice D need no new
+/// `DATABASE_URL` and no operator action, which was the hard requirement.
+///
+/// **Switching to it drops superuser for the duration**, which is the whole
+/// design: PostgreSQL decides whether to apply a policy from the *current*
+/// user rather than the session user, so the policies bite even though every
+/// shipped installation connects as the cluster's bootstrap superuser. The
+/// migration proves the switch works before it finishes, and
+/// `db::tx_overhead::the_shipped_role_is_constrained_by_every_policy` proves
+/// it again against the pool the product actually uses.
+pub const TENANT_ROLE: &str = "firetower_tenant";
+
+/// The setting the policies read, and the one [`constrain`] writes.
+///
+/// A name with a dot in it, which is what PostgreSQL requires of a setting
+/// that is not one of its own. The policies ask for it with the missing-is-
+/// null flag, so a connection that skipped the preamble sees **nothing**
+/// rather than everything — which is the direction to fail in, and the reason
+/// the role and the organisation are written by one statement that either
+/// lands or does not.
+pub const ORG_SETTING: &str = "firetower.org_id";
 
 /// How many connections to open, if the machine's shape is the wrong guess —
 /// a database on another machine, mostly, where the cores that matter are not
@@ -268,6 +296,25 @@ fn held(asked: usize, name: &'static str, low: usize, high: usize) -> usize {
 enum Key {
     /// Read once from the `installation` row and kept. It cannot change: a
     /// control plane belongs to one organisation for the life of its database.
+    ///
+    /// **Slice E has to change what reaches this arm, and here is the exact
+    /// failure if it does not.** Since slice D this key decides more than a
+    /// semaphore: it is also the organisation the row-level-security policies
+    /// are set to. Today that is right, because an installation has one
+    /// organisation and a request cannot act in another. The day one can, a
+    /// request acting in B that runs a query through a handle on this arm
+    /// gets the policy set to **A**, the installation's — and an unfiltered
+    /// read then returns A's rows to somebody acting in B. That is the leak
+    /// direction, not the safe one.
+    ///
+    /// The seam already exists and is one call: `Db::as_org(org)` moves both
+    /// the pool key and the `org::Home`, so the `WHERE org_id = $1` and the
+    /// policy follow the same resolved organisation and cannot disagree.
+    /// Whatever slice E builds to resolve an organisation from the URL has to
+    /// hand it in there before a handler touches the database.
+    /// `isolation::rls::the_default_handle_is_the_installations_organisation`
+    /// pins what happens today so the change is a failing test rather than a
+    /// memory.
     Installation(Arc<RwLock<Installation>>),
     /// An organisation the caller already resolved — the request's own, via
     /// [`crate::org::Scoped`].
@@ -344,6 +391,43 @@ impl Limits {
     }
 }
 
+/// Whether queries through this handle run as [`TENANT_ROLE`].
+///
+/// **On by default, and that is the whole value of slice D.** A backstop that
+/// only protected queries which had already gone through [`crate::org::Scoped`]
+/// would protect the queries that were written correctly and miss the ones
+/// that were not — the two layers would fail together, against exactly the
+/// failure the second layer exists for. So every handle in the product is
+/// [`Guard::On`], and *seeing across organisations is the thing that takes an
+/// act*: [`Pool::unguarded`], which greps in one line, at a call site that
+/// says why.
+///
+/// That inverts the thing worth inverting. Forgetting a `WHERE org_id = $1`
+/// is safe, because the policy is still there. Forgetting to use `Scoped` is
+/// safe, because the handle you reached for instead is guarded too. What is
+/// *not* safe by default is looking at the whole deployment, which is a
+/// decision somebody has to write down.
+///
+/// Nine queries in the product genuinely are the deployment's rather than a
+/// tenant's — the three scheduler sweeps that fire every organisation's
+/// schedules, the start-up sweep over `agent_account_switches`,
+/// `accounts::deployment_claimed` and `create_first_admin`, `backfill`'s two
+/// `WHERE org_id IS NULL` passes, and `Db::machine_held_elsewhere`. Each of
+/// those names `unguarded()` and carries its reason, which is the same
+/// standard `docs/org-scoping.md` already sets for a query with no
+/// `WHERE org_id` in it, and
+/// `isolation::rls::the_guard_is_only_turned_off_where_it_is_meant_to_be`
+/// pins the count so a tenth cannot arrive quietly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Guard {
+    /// Every statement runs inside a transaction that first switches to
+    /// [`TENANT_ROLE`] and sets the organisation. Both are undone by the
+    /// commit.
+    On,
+    /// Deliberately not. See [`Pool::unguarded`].
+    Off,
+}
+
 /// The control plane's connection pool.
 ///
 /// Stands in for `PgPool` everywhere a query is run — it is an
@@ -355,6 +439,7 @@ pub struct Pool {
     inner: PgPool,
     limits: Arc<Limits>,
     key: Key,
+    guard: Guard,
 }
 
 impl Pool {
@@ -378,6 +463,7 @@ impl Pool {
                 shares: RwLock::new(HashMap::new()),
             }),
             key: Key::Installation(Arc::new(RwLock::new(Installation::default()))),
+            guard: Guard::On,
         }
     }
 
@@ -393,7 +479,70 @@ impl Pool {
             inner: self.inner.clone(),
             limits: self.limits.clone(),
             key: Key::Fixed(org.into()),
+            // Inherited rather than forced on, so that a handle somebody
+            // deliberately opted out of does not quietly opt back in when it
+            // is scoped. There is one way to turn the guard off and it is
+            // below.
+            guard: self.guard,
         }
+    }
+
+    /// The same pool, with the row-level-security guard off.
+    ///
+    /// **The opt-out, and it is meant to be conspicuous.** Everything else in
+    /// the product is held to one organisation by the database as well as by
+    /// its own `WHERE` clause; this is how a query says it is the
+    /// deployment's rather than a tenant's. `grep -n 'unguarded()'` is the
+    /// whole list, and every one of them carries a reason the way
+    /// `docs/org-scoping.md` requires of a query with no organisation in it.
+    ///
+    /// Three shapes qualify, and nothing else should:
+    ///
+    /// | shape | why |
+    /// |---|---|
+    /// | a sweep that is the clock's, not a tenant's | `schedules_due`, `forget_purged_workspaces`, `claim_teardown`, the start-up sweep over `agent_account_switches` — narrowing them stops the other organisations' work running |
+    /// | a question *about* the deployment | `accounts::deployment_claimed`, `Db::machine_held_elsewhere`, `backfill`'s `WHERE org_id IS NULL` — the answer is only meaningful across organisations |
+    /// | a test fixture planting what a request could not | the second organisation in `isolation`, and the benchmark's two |
+    ///
+    /// If what you are writing is none of those, it is a tenant's query and
+    /// it belongs on the default path.
+    pub fn unguarded(&self) -> Self {
+        Self {
+            guard: Guard::Off,
+            ..self.clone()
+        }
+    }
+
+    /// This organisation's permit, and the organisation its statements are
+    /// held to if this handle is guarded.
+    ///
+    /// One resolution for both, because they are the same question asked
+    /// twice — which organisation is this query for — and asking it twice
+    /// would be a second round trip on every statement before the
+    /// `installation` row is cached.
+    ///
+    /// **Where the organisation comes from, and what slice E must change.**
+    /// The same place the `WHERE org_id = $1` gets it: [`Pool::org`], which
+    /// is the `installation` row for a handle on [`Key::Installation`] and
+    /// the resolved organisation for one on [`Key::Fixed`]. Deliberately the
+    /// same, so the filter and the policy cannot be set to two different
+    /// organisations. See [`Key::Installation`] for the one way that becomes
+    /// wrong.
+    ///
+    /// **Answers `None` while the organisation is unknown**, which is first
+    /// boot: between the migrations finishing and the first administrator
+    /// being created there is no organisation, and a connection switched to
+    /// [`TENANT_ROLE`] with none set can see nothing — so the call that
+    /// *creates* the first administrator could not run. That window closes
+    /// the moment the `installation` row exists and never reopens: a control
+    /// plane belongs to one organisation for the life of its database, so
+    /// [`Key::Installation`] caches the answer and never returns to
+    /// [`UNKNOWN`].
+    async fn gated(&self) -> Result<(OwnedSemaphorePermit, Option<Arc<str>>), Error> {
+        let org = self.org().await;
+        let permit = self.permit_for(&org).await?;
+        let held = (self.guard == Guard::On && &*org != UNKNOWN).then(|| org.clone());
+        Ok((permit, held))
     }
 
     /// The pool underneath, for the two things that are not queries:
@@ -511,7 +660,13 @@ impl Pool {
     /// error.
     async fn permit(&self) -> Result<OwnedSemaphorePermit, Error> {
         let org = self.org().await;
-        let share = self.limits.share(&org);
+        self.permit_for(&org).await
+    }
+
+    /// The same, for a caller that has already resolved which organisation
+    /// this statement is for — see [`Pool::gated`].
+    async fn permit_for(&self, org: &Arc<str>) -> Result<OwnedSemaphorePermit, Error> {
+        let share = self.limits.share(org);
         if let Ok(permit) = share.clone().try_acquire_owned() {
             return Ok(permit);
         }
@@ -557,8 +712,16 @@ impl Pool {
     /// `COMMIT`, and that is exactly the span a slow tenant occupies the pool
     /// for.
     pub async fn begin(&self) -> Result<Tx<'_>, Error> {
-        let permit = self.permit().await?;
-        let tx = self.inner.begin().await?;
+        let (permit, held) = self.gated().await?;
+        let mut tx = self.inner.begin().await?;
+        // The one extra round trip slice D costs a transaction. Inside it,
+        // rather than before `BEGIN`, because `SET LOCAL` is what makes both
+        // settings revert at the commit — a `SET` that outlived the
+        // transaction would ride the connection back into the pool and the
+        // next caller would inherit somebody else's organisation.
+        if let Some(org) = held {
+            constrain(&mut tx, &org).await?;
+        }
         Ok(Tx {
             tx,
             _permit: permit,
@@ -566,6 +729,13 @@ impl Pool {
     }
 
     /// One connection, held until it is dropped, with the permit alongside it.
+    ///
+    /// **Not guarded**, and it has one caller: `Db::take_scheduler_lock`,
+    /// which holds a session-level advisory lock across a whole scheduler
+    /// pass. A session lock is the point there — a transaction one would mean
+    /// holding a pool connection open for the two minutes a launch takes — so
+    /// there is no transaction to hang a `SET LOCAL` on, and the pass is the
+    /// deployment's work rather than a tenant's in any case.
     pub async fn acquire(&self) -> Result<Conn, Error> {
         let permit = self.permit().await?;
         let conn = self.inner.acquire().await?;
@@ -574,6 +744,30 @@ impl Pool {
             _permit: permit,
         })
     }
+}
+
+/// Hand a connection to [`TENANT_ROLE`], for this transaction only.
+///
+/// **One statement, and that is deliberate.** The role and the organisation
+/// have to arrive together or not at all: a connection holding the role with
+/// no organisation sees nothing, and a connection holding the organisation
+/// with no role is not constrained by anything. One round trip also keeps the
+/// wrapper at the four the D0 benchmark priced — `BEGIN`, this, the query,
+/// `COMMIT` — rather than five.
+///
+/// `set_config('role', …)` rather than `SET LOCAL ROLE …`, because `SET` will
+/// not take a bound parameter and an organisation interpolated into SQL is
+/// the shape of defect this whole programme is about not shipping. The two
+/// are the same thing: `SET ROLE x` is `SET role = x`, and `role` is an
+/// ordinary setting. `true` is the local flag, so the commit undoes both.
+async fn constrain(conn: &mut PgConnection, org: &str) -> Result<(), Error> {
+    sqlx::query("SELECT set_config('role', $1, true), set_config($2, $3, true)")
+        .bind(TENANT_ROLE)
+        .bind(ORG_SETTING)
+        .bind(org)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 /// A transaction and the permit it is running under.
@@ -659,6 +853,35 @@ impl<S: Stream + Unpin> Stream for Held<S> {
 /// Each method is the pool's own, with a permit taken first and held for as
 /// long as the query holds a connection. The permit is this organisation's,
 /// so the most of the pool it can ever be occupying is its share of it.
+///
+/// ## What slice D added, and what it costs
+///
+/// On a handle [`Pool::as_org`] produced — a tenant's, reached through
+/// [`crate::org::Scoped`] — a statement is no longer one round trip. It is
+/// `BEGIN`, [`constrain`], the statement, `COMMIT`, because `SET LOCAL` only
+/// exists inside a transaction and a session-level `SET` would ride a pooled
+/// connection into somebody else's request. Four round trips instead of one
+/// is exactly what ticket D0 measured before any of this was written; see
+/// [`super::tx_overhead`] for the numbers rather than the arithmetic.
+///
+/// `sqlx` funnels `fetch_all`, `fetch_one`, `fetch_optional` and `execute`
+/// through the two methods below, so there is nowhere else to put this.
+///
+/// **The rows are collected before the commit**, which is forced rather than
+/// chosen: the transaction has to end on the way out of this call, so a
+/// stream that outlived it would be reading from a connection that had
+/// already been handed back. Every reader in this crate is `fetch_all`,
+/// `fetch_one` or `fetch_optional`, each of which collects anyway — there is
+/// not one `.fetch(` against a pool in `ft-server` — so nothing is buffering
+/// that was not buffering before.
+///
+/// One thing that is *not* a problem, said because it looks like one: both
+/// kinds of handle share the same connections, and `sqlx` caches prepared
+/// statements on them. A plan made under one role is not reused under
+/// another — PostgreSQL records which role a plan's row-level security was
+/// resolved for and re-plans when it changes. The cost of that is why
+/// [`super::tx_overhead`] throws away the first queries after it moves a
+/// policy.
 impl<'p> Executor<'p> for &'p Pool {
     type Database = Postgres;
 
@@ -672,11 +895,35 @@ impl<'p> Executor<'p> for &'p Pool {
     {
         Box::pin(
             async move {
-                match self.permit().await {
-                    Ok(permit) => Box::pin(Held {
+                let (permit, held) = match self.gated().await {
+                    Ok(both) => both,
+                    Err(e) => {
+                        return Box::pin(futures::stream::once(std::future::ready(Err(e))))
+                            as BoxStream<'e, _>
+                    }
+                };
+                let Some(org) = held else {
+                    return Box::pin(Held {
                         inner: self.inner.fetch_many(query),
                         _permit: permit,
-                    }) as BoxStream<'e, _>,
+                    });
+                };
+                let got: Result<Vec<_>, Error> = async {
+                    let mut conn = self.inner.acquire().await?;
+                    let mut tx = conn.begin().await?;
+                    constrain(&mut tx, &org).await?;
+                    let rows = (&mut *tx).fetch_many(query).try_collect().await?;
+                    tx.commit().await?;
+                    Ok(rows)
+                }
+                .await;
+                // Given back here rather than ridden out on the stream: the
+                // connection has already gone, so the share this organisation
+                // is occupying is zero from this point and holding the permit
+                // would ration it for time it is not using.
+                drop(permit);
+                match got {
+                    Ok(rows) => Box::pin(futures::stream::iter(rows.into_iter().map(Ok))),
                     Err(e) => Box::pin(futures::stream::once(std::future::ready(Err(e)))),
                 }
             }
@@ -693,11 +940,26 @@ impl<'p> Executor<'p> for &'p Pool {
         E: 'q + Execute<'q, Postgres>,
     {
         Box::pin(async move {
-            let _permit = self.permit().await?;
-            self.inner.fetch_optional(query).await
+            let (_permit, held) = self.gated().await?;
+            let Some(org) = held else {
+                return self.inner.fetch_optional(query).await;
+            };
+            let mut conn = self.inner.acquire().await?;
+            let mut tx = conn.begin().await?;
+            constrain(&mut tx, &org).await?;
+            // On the error path `tx` is dropped unawaited, which is how
+            // `sqlx` rolls a transaction back — so a statement the policy
+            // refuses hands the connection back clean rather than poisoned.
+            let got = (&mut *tx).fetch_optional(query).await?;
+            tx.commit().await?;
+            Ok(got)
         })
     }
 
+    /// Not guarded, and neither is [`Executor::describe`] below: both ask
+    /// the server about the *shape* of a statement and neither reads a row,
+    /// so there is nothing for a policy to filter. Wrapping them would buy
+    /// three round trips and no isolation.
     fn prepare_with<'e, 'q: 'e>(
         self,
         sql: &'q str,

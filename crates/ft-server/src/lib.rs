@@ -343,8 +343,12 @@ pub async fn run(config: Config) -> Result<()> {
     //
     // Nothing crosses a tenant boundary here: it reads no row out, returns no
     // row to anybody, and writes one state that was already untrue.
+    // `unguarded`, for the reason three lines up: every organisation's
+    // switches died with the process, and on the default path the policy
+    // would leave the others saying `switching` with nothing left to finish
+    // them — the very wedge this sweep exists to clear.
     sqlx::query("UPDATE agent_account_switches SET state='failed',detail='The server restarted during the switch. Check the selected account and retry.' WHERE state='switching'")
-        .execute(state.db.pool()).await?;
+        .execute(&state.db.pool().unguarded()).await?;
     // A session asking for a child reaches the fleet's connection loop, which
     // has no business starting sessions and nothing to start them with. It
     // hands the request here, where everything starting one takes is to hand.
