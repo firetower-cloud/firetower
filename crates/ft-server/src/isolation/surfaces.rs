@@ -1,5 +1,12 @@
 //! **The one place a table is added.**
 //!
+//! It is not, on its own, a statement of which tables this programme's claims
+//! cover — that is `inventory.rs`, which takes the set from the catalogue and
+//! requires every org-bearing table to be planted in here or excused there
+//! with a reason. For three slices these were one file, and what nobody
+//! noticed is that a list of the surfaces somebody wrote a block for is a
+//! different thing from a list of the surfaces that exist.
+//!
 //! One block per surface. Each says what it plants in the organisation next
 //! door, how many rows that has to leave behind, and what organisation A is
 //! then refused. The macro below turns each into its own `#[tokio::test]`,
