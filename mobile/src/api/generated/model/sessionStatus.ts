@@ -15,6 +15,7 @@ export const SessionStatus = {
   Ready: 'Ready',
   NeedsYou: 'NeedsYou',
   HandedBack: 'HandedBack',
+  Limited: 'Limited',
   Failed: 'Failed',
   Ended: 'Ended',
 } as const;

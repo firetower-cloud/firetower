@@ -4399,13 +4399,27 @@ fn describe(child: &Session) -> String {
 /// the compression death spiral; over the cap, the head and the tail are kept
 /// and the middle says how much was cut. The child's own conversation has all
 /// of it, and the lead can open that like anybody.
+///
+/// **The reason survives whatever else the child said.** The note used to be
+/// a *fallback* for the child's last words — `said.or(note)` — so a child that
+/// managed one sentence before its plan ran out reached its lead with that
+/// sentence and no mention of running out at all. The lead then had every
+/// means of fixing it (its own allowance, a list of plans, a tool for moving a
+/// child onto one) and no way of knowing it needed to. So where the child
+/// stopped for a reason it did not choose, the reason is stated first and the
+/// child's own words follow it.
 pub fn hand_back_body(child: &Session, said: Option<&str>, note: Option<&str>) -> String {
     const ROOM: usize = 6000;
-    let text = said
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(note)
-        .unwrap_or("(it said nothing)");
+    let said = said.map(str::trim).filter(|s| !s.is_empty());
+    let text = match (child.status.out_of_allowance(), note, said) {
+        // Both, in that order: what happened to it, then what it managed to
+        // say about it.
+        (true, Some(why), Some(said)) => format!("{why}\n\n{said}"),
+        (true, Some(why), None) => why.to_string(),
+        (_, _, Some(said)) => said.to_string(),
+        (_, note, None) => note.unwrap_or("(it said nothing)").to_string(),
+    };
+    let text = text.as_str();
     let text = if text.chars().count() > ROOM {
         let total = text.chars().count();
         let head: String = text.chars().take(ROOM / 2).collect();
@@ -4469,10 +4483,14 @@ mod tests {
     use super::*;
 
     fn child(name: &str, said_branch: Option<&str>) -> Session {
+        resting(name, said_branch, "HandedBack")
+    }
+
+    fn resting(name: &str, said_branch: Option<&str>, status: &str) -> Session {
         serde_json::from_value(json!({
             "id": "s_child", "owner": "u_kevin", "path": "u/kevin/child", "number": 7,
             "name": name, "title": "Review", "prompt": "Task: review", "agent": "ClaudeCode",
-            "size": "Medium", "status": "HandedBack", "hostId": "h_1", "workspaceId": "w_1",
+            "size": "Medium", "status": status, "hostId": "h_1", "workspaceId": "w_1",
             "branch": said_branch, "createdAt": "2026-10-28T12:00:00Z", "updatedAt": "2026-10-28T12:00:00Z",
         }))
         .unwrap()
@@ -4600,6 +4618,46 @@ mod tests {
         assert!(noted.contains("47 pass, 1 fail"));
         let mute = hand_back_body(&child("qa", None), None, None);
         assert!(mute.contains("(it said nothing)"));
+    }
+
+    /// **A child that ran out reaches its lead saying so, whatever else it
+    /// said.**
+    ///
+    /// The note used to be a fallback for the child's last words, so a child
+    /// that managed one sentence before its plan ran out arrived with that
+    /// sentence and nothing about the limit — and the lead, which has its own
+    /// allowance and a tool for moving a child onto it, was never told there
+    /// was anything to move.
+    #[test]
+    fn a_child_that_ran_out_says_so_whatever_else_it_said() {
+        let spent = resting("engineer", None, "Limited");
+        let why = "Ran out of allowance on this plan.";
+
+        let chatty = hand_back_body(&spent, Some("I had got as far as the parser."), Some(why));
+        assert!(chatty.contains(why), "the reason survives: {chatty}");
+        assert!(
+            chatty.contains("I had got as far as the parser."),
+            "and so do its own words: {chatty}"
+        );
+        assert!(
+            chatty.find(why) < chatty.find("I had got as far"),
+            "the reason comes first, because it is what the lead acts on: {chatty}"
+        );
+
+        // And a child that said nothing is still not silent about why.
+        let mute = hand_back_body(&spent, None, Some(why));
+        assert!(mute.contains(why), "{mute}");
+        assert!(!mute.contains("(it said nothing)"), "{mute}");
+
+        // An ordinary hand-back is unchanged: its note is a *summary* of what
+        // it said, and repeating it above itself would be noise.
+        let ordinary = hand_back_body(
+            &child("qa", None),
+            Some("47 pass, 1 fail"),
+            Some("Tests run."),
+        );
+        assert!(!ordinary.contains("Tests run."), "{ordinary}");
+        assert!(ordinary.contains("47 pass, 1 fail"), "{ordinary}");
     }
 
     #[test]

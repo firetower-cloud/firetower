@@ -212,6 +212,20 @@ struct Progress {
     /// Whether a turn is open, so a subagent reporting knows whether the
     /// session is coming to rest or the agent is already off again.
     in_turn: bool,
+    /// The provider refused this turn, and this is what it said.
+    ///
+    /// **Held across the rest of the turn, which is the point.** The refusal
+    /// arrives as its own line and the turn then ends with an ordinary
+    /// `result`, so the status the refusal set used to be overwritten a
+    /// moment later by the one every finished turn sets — and a session that
+    /// ran out of allowance came to rest indistinguishable from one that
+    /// finished its work. Held here, the turn's own ending reads it and
+    /// rests the session as [`SessionStatus::Limited`] with this note
+    /// intact.
+    ///
+    /// Cleared by the next `TurnStarted`: a new turn is a new question, and
+    /// if the plan is still spent the provider says so again.
+    limited: Option<String>,
     /// What the person who started this chose last time, for the pickers to
     /// fall back to before the agent has said anything of its own.
     ///
@@ -232,6 +246,7 @@ impl Progress {
             running: HashSet::new(),
             resting: None,
             in_turn: false,
+            limited: None,
             // Codex cannot be given work until a thread exists, so its first
             // prompt waits here for the answer that creates one. Claude Code
             // was handed its prompt with the first message and has none.
@@ -462,17 +477,25 @@ impl Progress {
                     ..
                 } => self.said.push_str(&delta),
 
+                // **Only an explicit refusal**, which is `quota::blocked` and
+                // nothing wider. A meter at 100% is `reached` and keeps
+                // running; widening this predicate is the one change that
+                // would make the feature stop work it should not.
                 E::Limited { status, .. } if ft_core::quota::blocked(&status) => {
-                    moved = Some((
-                        SessionStatus::HandedBack,
-                        Some("Usage limit reached. Switch accounts or wait for the reset.".into()),
-                    ));
+                    let note = LIMIT_NOTE.to_string();
+                    // Remembered as well as acted on. The turn is about to end
+                    // with a line of its own, and without this the status and
+                    // the note that line writes would bury the reason.
+                    self.limited = Some(note.clone());
+                    moved = Some((SessionStatus::Limited, Some(note)));
                 }
                 E::TurnStarted { .. } => {
                     self.said.clear();
                     self.in_turn = true;
-                    // A new turn supersedes the rest the last one was owed.
+                    // A new turn supersedes the rest the last one was owed,
+                    // and asks the provider again.
                     self.resting = None;
+                    self.limited = None;
                     moved = Some((SessionStatus::Working, None));
                 }
                 E::RequestResolved { req, .. } => resolved.push(req.to_string()),
@@ -526,8 +549,27 @@ impl Progress {
                     // A turn we stopped is not a turn that broke, whatever the
                     // agent calls it on the way out.
                     let asked_for = std::mem::take(&mut self.stopped);
-                    let ended = match status {
-                        TurnStatus::Failed if !asked_for => (SessionStatus::Failed, note),
+                    let ended = match (&self.limited, status) {
+                        /* **The refusal outranks how the turn ended, and its
+                        note survives whatever else was said.** A provider
+                        that refuses still closes the turn, usually as a
+                        failure and sometimes as a perfectly ordinary
+                        success with an apology in it — so reading only the
+                        turn's own ending reported a session that ran out of
+                        allowance as one that broke, or as one that finished.
+                        Neither is something anything downstream can act on.
+
+                        **The note is the limit's alone**, and the turn's own
+                        summary is dropped rather than appended to it. The
+                        summary is the first part of what the agent said, and
+                        the whole of what it said travels beside the note
+                        anyway — `hand_back_body` puts the reason first and
+                        the agent's words after it, so keeping the summary
+                        here would print the same sentence twice, once
+                        truncated. What the inbox row wants from a session
+                        that ran out is the one fact it can act on. */
+                        (Some(limit), _) => (SessionStatus::Limited, Some(limit.clone())),
+                        (None, TurnStatus::Failed) if !asked_for => (SessionStatus::Failed, note),
                         // Handed back rather than finished: it did a turn and
                         // is waiting for the next thing, which is a resting
                         // state and not an end.
@@ -537,7 +579,12 @@ impl Progress {
                     // ending is not the session stopping — more transcript is
                     // coming without anybody asking for it. A turn that
                     // *failed* rests anyway: something went wrong here, and
-                    // that is worth reporting whatever is still running.
+                    // that is worth reporting whatever is still running. So
+                    // does one that ran out of allowance, for a sharper
+                    // reason: the switcher is waiting on that status, and a
+                    // backgrounded subagent is no reason to leave a spent
+                    // session sitting on a plan that will refuse its next
+                    // turn too.
                     if ended.0 == SessionStatus::HandedBack && !self.running.is_empty() {
                         self.resting = Some(ended.1);
                     } else {
@@ -806,6 +853,22 @@ async fn describe(fleet: &Fleet, db: &Db, host_id: &HostId, session_id: &Session
 /// So the event is the only way to say it, and saying it is one call. Statuses
 /// a worker reports already arrive this way — this puts the local ones on the
 /// same path rather than beside it.
+/// What a session that ran out of allowance says it is.
+///
+/// **Written once, here, and read in three places** — the inbox row, the
+/// composer, and the body a lead is handed when its child stops. The surfaces
+/// that draw structure rather than prose (the plan control, the notice above
+/// the composer) take the policy and the readings and compose their own
+/// sentences; this is the one line for the places that have only a line.
+///
+/// It names the condition and stops. What happens next is the workspace's
+/// policy — Smart moves it, Ask me waits for a person, a stopped switch waits
+/// for the notice to be cleared — and a note that promised any one of those
+/// would be wrong in the other two. The string this replaced said "Switch
+/// accounts or wait for the reset", which was advice for a product where
+/// nothing switched by itself.
+const LIMIT_NOTE: &str = "Ran out of allowance on this plan.";
+
 async fn announce_status(
     db: &Db,
     events: &broadcast::Sender<Event>,
@@ -2695,12 +2758,18 @@ impl Fleet {
                                 // not the person's: that is what delegating
                                 // meant. So is a child breaking — a lead
                                 // waiting on it has to be told why nothing is
-                                // coming. A child blocked on a permission still
-                                // reaches the person: a lead may not approve
-                                // on anybody's behalf.
+                                // coming. So is a child running out of
+                                // allowance, which is the same fact with a
+                                // cause the lead can act on: it has its own
+                                // subscription and a tool for moving a child
+                                // onto another. A child blocked on a
+                                // permission still reaches the person: a lead
+                                // may not approve on anybody's behalf.
                                 let lead = if matches!(
                                     status,
-                                    SessionStatus::HandedBack | SessionStatus::Failed
+                                    SessionStatus::HandedBack
+                                        | SessionStatus::Limited
+                                        | SessionStatus::Failed
                                 ) {
                                     db.parent_of(&session_id).await.ok().flatten()
                                 } else {

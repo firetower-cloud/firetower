@@ -271,6 +271,8 @@ const ACCOUNTS: Account[] = [
     path: "u/kevin/perso_01m4anp7",
     revision: 1,
     state: "ready",
+    canReportLimits: true,
+    switchable: true,
     limits: [
       { observedAt: "2026-11-26T09:00:00Z", scope: "five_hour", status: "allowed", usedPercent: 68, resetsAt: 1795000000 },
       { observedAt: "2026-11-26T09:00:00Z", scope: "seven_day", status: "allowed", usedPercent: 41 },
@@ -287,6 +289,8 @@ const ACCOUNTS: Account[] = [
     path: "d/ops/acct_2",
     revision: 1,
     state: "ready",
+    canReportLimits: true,
+    switchable: true,
     // Reports no percentage at all, so it gets no meter. The empty space is
     // the finding, not a gap to fill.
     limits: [{ observedAt: "2026-11-26T09:00:00Z", scope: "account", status: "allowed" }],

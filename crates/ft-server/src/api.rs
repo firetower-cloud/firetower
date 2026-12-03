@@ -114,6 +114,17 @@ pub enum ErrorCode {
     ConnectorNeedsClient,
     /// The host tried and it didn't work — nothing to commit, push rejected.
     ActionFailed,
+    /// Something else moved while a switch was being arranged.
+    ///
+    /// **Its own code because the automatic switcher reads it.** Both of the
+    /// conditions behind it — another switch already running on this session,
+    /// and the session having moved onto a different account since the target
+    /// was chosen — are races that the next sweep resolves by reading the
+    /// state again. They are not an `InvalidRequest`: nothing the caller sent
+    /// was wrong, and classifying them with the real refusals would turn a
+    /// five-second race into automatic switching disabling itself for good,
+    /// which is the exact failure this release is correcting.
+    SwitchRaced,
     /// Nobody is signed in, or the session has ended. The interface shows the
     /// sign-in screen rather than reporting a fault.
     Unauthorized,
@@ -161,6 +172,7 @@ impl ErrorCode {
             | Self::RepoInUse
             | Self::ProviderNotConnected
             | Self::RepoAccessDenied
+            | Self::SwitchRaced
             | Self::ActionFailed => StatusCode::CONFLICT,
             Self::ProviderBusy => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,

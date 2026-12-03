@@ -1,9 +1,18 @@
 # Agent accounts and quota recovery
 
-Connect multiple named Claude Code and Codex accounts from **Agents → Connect
-account**. Claude Code uses its existing setup-token flow; Codex uses device
-sign-in. A connection's name is a Firetower label. Account identity is shown only
-when the authentication response supplies one.
+Connect multiple named accounts from **Agents → Connect account**. Four engines
+are supported: Claude Code, Codex, Kimi Code and Cursor Agent. Claude Code uses
+its existing setup-token flow, Codex and Cursor Agent use browser sign-in, and
+Kimi Code takes a pasted credential. A connection's name is a Firetower label.
+Account identity is shown only when the authentication response supplies one.
+
+**Only Claude Code and Codex can report a usage limit.** Kimi Code and Cursor
+Agent are read through a protocol that emits no limit event, and Kimi's polled
+readings are hard-coded to `allowed` — so neither can ever report being
+refused, whatever percentage it shows. Each account carries
+`canReportLimits` saying so, permanently, as distinct from having no reading
+yet. A plan on one of those two is never chosen as an automatic switch target;
+it can still be selected, started on and switched to by hand.
 
 Choose a default for new tasks, or select an account when creating a workspace.
 Existing runs stay pinned to their account. Rename, reconnect, change the default,
@@ -23,13 +32,40 @@ checkouts and branches remain in place. The destination must inspect current
 changes and test results; internal reasoning is not copied. Cross-agent handoffs
 require accepting the destination's default permissions.
 
-**On usage limit → Edit** enables an ordered fallback list for this task. It is
-off by default. Only explicitly selected connections can be used. Including a
-connection authorizes its quota consumption, destination default permissions for
-a different agent, and metered charges if it is an API-key connection. The
-server performs recovery even when no browser is open, and does not wait for a
-running turn or an unanswered approval to clear first. Each target is attempted
-at most once per saved order; a switching error disables automatic recovery.
+## The workspace's limit policy
+
+**One setting, on the workspace, and nowhere else.** It holds which plans work
+may run on (the *selection*), how they are ordered (`smart`, `manual` or
+`ask`), and under `manual` the order somebody typed. A session resolves it from
+its workspace; a child resolves its lead's workspace policy rather than a copy
+of it. There is no per-session, per-team or per-profile override, and none is
+to be added — `docs/delegation.md` rules out an inherited-and-overridable
+value.
+
+**Ticking a plan is the consent.** It authorises spending that subscription,
+the destination engine's default permissions if it runs a different one, and
+metered charges if it is an API-key connection. That consent, given in advance,
+is what lets Firetower move work without asking. It is also why **nothing
+outside the selection is ever reached for, including when every plan inside it
+is spent**. An empty selection is a valid state and means work cannot start.
+
+Under `smart`, Firetower orders the plans: a plan currently refusing and a plan
+on an engine that cannot report a limit are excluded outright rather than
+ranked low; what is left is sorted by same engine first, then most room left in
+the window nearest running out, ties to the soonest reset, and a reading older
+than the window it describes below any fresh one. Under `manual` the order is
+the one somebody typed, with the same two exclusions applied to it. Under `ask`
+nothing moves on its own.
+
+The server performs recovery even when no browser is open, and does not wait
+for a running turn or an unanswered approval to clear first. Each plan is
+attempted at most once per policy; editing the policy starts the chain again.
+
+**A failed switch no longer disables recovery for good.** A transient failure —
+the machine is not answering, the fleet is full, a switch somebody started in a
+browser moved first — leaves automatic switching on and is retried by the next
+sweep. A genuine one turns it off, records which plan failed and when, and is
+reversed in one click from the notice above the composer.
 
 ## A lead moving a child
 
@@ -41,21 +77,19 @@ allowance with `list_compute` and move the child onto one with `children`'s
 `switch`, at the moment of the failure rather than from a list written in
 advance.
 
-Two profiles have to agree, and both default to today's behaviour.
+**What a lead may do is the workspace's selection, and nothing else.** It used
+to be two per-profile fields — `on_usage_limit` on the child and
+`on_child_limit` on the lead — which asked the same question from both ends of
+one event, could be set to contradict each other with nothing to resolve it,
+and defaulted to nobody-moves-anybody on every profile that existed. Both are
+gone. A lead moving a child onto a plan outside the selection is refused, and a
+plan inside it is allowed whatever the child was started as, including a child
+started with no profile at all.
 
-**The child's profile** grants the latitude, under *If it reaches usage limit*:
-*Wait for human action* (the default — nobody moves it without a person), *Let
-the lead pick another subscription* (one for the engine it already runs), or
-*Let the lead pick another subscription and engine*. The third is how the
-acknowledgement of a destination agent's default permissions gets given: by a
-person, in advance, once — a lead has read no prose and cannot give one, so
-without it a cross-agent move is refused. All three are enforced by the server,
-not only drawn.
-
-**The Manager's own profile** decides whether it spends that latitude, under
-*When a child runs out*: *Re-route it* picks one and carries on, *Ask me first*
-stops and puts the choice to the person as a question with one option per
-subscription, each carrying its limit, its reset and how old that reading is.
+A plan on a different engine in the selection is what authorises a cross-engine
+hand-off: a destination agent's default permissions are acknowledged by a
+person ticking it, in advance, which is the acknowledgement a lead cannot give
+itself.
 
 A move within one engine continues the child's own conversation, and its lead
 is told. A move to another engine starts a new conversation in the same
@@ -63,23 +97,48 @@ workspace, as a hand-off between agents always has — and that continuation is
 still the same lead's child, so the lead can steer it and is told when it hands
 back.
 
+**A child that runs out hands back saying so.** The limit is stated first and
+whatever the child managed to say follows it. The reason used to be a fallback
+for the child's last words, so a child that said anything at all reached its
+lead with no mention of having run out — and the lead, which has its own
+allowance and a tool for moving a child onto it, was never told there was
+anything to move.
+
 ## Limits
 
 Claude Code's structured `rate_limit_event` and Codex's
-`account/rateLimits/updated` events are recorded per connection and per window.
-Explicit rejection/exhaustion errors can trigger recovery. A percentage reaching
-100% is displayed but does not automatically interrupt a running agent. Generic
-429s, authentication failures, network failures and arbitrary assistant text do
-not trigger account switching. A missing remaining balance is displayed as
-unknown, and elapsed reset timestamps only make an account eligible to retry.
+`account/rateLimits/updated` events are recorded per connection and per window;
+Kimi Code's are polled from its own `/usages` endpoint. Claude Code reports a
+`utilization` per window in `unifiedWindows`, so its rows carry percentages
+like everyone else's.
+
+**Only an explicit provider refusal stops an agent.** `crates/ft-core/src/quota.rs`
+is the definition and matches `rejected` and `blocked` and nothing else. A
+window reading 100% is `reached`, which is a measurement: the session keeps
+running and is not switched. Generic 429s, throttling, authentication failures,
+network failures and arbitrary assistant text do not trigger account switching.
+A missing remaining balance is displayed as unknown, and elapsed reset
+timestamps only make an account eligible to retry.
+
+A session stopped by a refusal rests in its own status, `Limited`, distinct
+from a session that finished its turn. Nothing downstream could react to a
+limit before that existed, because there was nothing to name.
 
 An idle connection's quota may be stale, especially if it is used outside
 Firetower. There is no estimated balance based on token counts.
 
 ## Upgrade
 
-The additive migration creates a default named connection for each existing
-agent configuration and pins existing sessions to it. It retains the original
+A workspace with a saved fallback list becomes a policy over exactly those
+plans: an enabled list becomes `manual` in the order it was typed, a disabled
+one becomes `ask` over the same plans. Where several sessions in one workspace
+disagreed, the most recently updated wins. **A workspace with no saved
+fallback gets `smart` over every account already usable in it**, which turns
+automatic switching on for everybody — a deliberate behaviour change, bounded
+by the selection.
+
+The earlier additive migration creates a default named connection for each
+existing agent configuration and pins existing sessions to it. It retains the original
 vault key names and ciphertext, including host-local authentication with no
 portable credential. No reauthentication is required by the migration.
 
@@ -93,6 +152,15 @@ copied on first use; the old directory is preserved for running legacy sessions.
 Database tests exercise the previous schema with existing encrypted credentials,
 owner isolation, pinned defaults, duplicate credentials, and independent quota
 windows. Worker tests check separate credentials and preserved legacy history.
-Quota classification tests reject ambiguous errors. Provider sign-in and native
-resume across real subscriptions still require valid provider accounts to test;
-synthetic quota fixtures cannot establish provider entitlement or availability.
+Quota classification tests reject ambiguous errors.
+
+The ranking is table-driven over a set of readings and a clock
+(`crates/ft-core/src/switching.rs`), covering each rule and each tie-break.
+Migration fixtures assert the policy each pre-existing fallback shape folds
+into. The switcher itself is driven end to end against a stubbed provider
+refusal — **it had no test at all before, which is how a permanent
+self-disable on any error shipped and then survived use.**
+
+Provider sign-in and native resume across real subscriptions still require
+valid provider accounts to test; synthetic quota fixtures cannot establish
+provider entitlement or availability.

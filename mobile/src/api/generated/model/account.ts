@@ -9,6 +9,20 @@ import type { Limit } from './limit';
 import type { ResourcePath } from './resourcePath';
 
 export interface Account {
+  /**
+     * Whether this engine can ever raise a limit signal.
+     *
+     * **Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go
+     * through a reader that emits no limit event and a poll that is
+     * hard-coded to `allowed`, so neither can ever reach `blocked` whatever
+     * its percentages say. Kimi still returns real `limits` — the poll is
+     * real and deleting the figure would throw away the only information
+     * there is; what the figure cannot do is become a refusal.
+     *
+     * Sent so a client can tell *cannot* from *has not yet*, which are two
+     * different sentences to put under a plan with no bar on it.
+     */
+  canReportLimits: boolean;
   credentialSet: boolean;
   enabled: boolean;
   id: string;
@@ -38,4 +52,15 @@ export interface Account {
   path: ResourcePath;
   revision: number;
   state: string;
+  /**
+     * Whether a switch may land here: blocked right now, or on an engine
+     * that cannot report, and it is neither.
+     *
+     * **One predicate, computed here.** It is what the `Not switched to`
+     * group is drawn from, and a client re-deriving it from `status` and
+     * `kind` is the client/server drift this feature exists to end —
+     * `exhausted()` counting a full window as spent, and the desk offering a
+     * switch the server would never make.
+     */
+  switchable: boolean;
 }

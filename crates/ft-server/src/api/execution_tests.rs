@@ -13554,3 +13554,420 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
         .unwrap();
     assert_eq!(ana.email.as_deref(), Some("ana@elsewhere.test"));
 }
+
+// ─── The automatic switcher, end to end ─────────────────────────────────────
+//
+// **It had no test at all**, which is the gap that let a permanent
+// self-disable on any error ship and then survive use. These drive
+// `fallback_tick` the way the five-second sweep does, against a stubbed
+// provider refusal, and check the four things the scope contract says must be
+// true of it.
+
+/// A session of this owner's, resting on `account`, with a Claude Code
+/// workspace a switch can actually relaunch in.
+async fn a_session_on(
+    state: &AppState,
+    host: &Host,
+    owner: &str,
+    account: &str,
+) -> ft_core::SessionId {
+    let id = ft_core::SessionId::new();
+    state
+        .db
+        .insert_session(
+            &id,
+            &host.id,
+            owner,
+            None,
+            "the long conversation",
+            "carry on with the refactor",
+            None,
+            None,
+            "ClaudeCode",
+            ft_core::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &ft_core::Step::plan(false, false),
+            Some("ledger"),
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET agent_account_id=$2 WHERE id=$1")
+        .bind(id.as_str())
+        .bind(account)
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    id
+}
+
+/// What a provider refusing looks like by the time the switcher sees it: a
+/// `blocked` window on the account, written by `record_limits` from a real
+/// `rate_limit_event`, and the session resting in the state that names it.
+async fn the_provider_refuses(state: &AppState, id: &ft_core::SessionId) {
+    crate::api::accounts::record_limits(
+        &state.db,
+        id,
+        &serde_json::json!({
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "rateLimitType": "five_hour",
+                "status": "rejected",
+                "resetsAt": chrono::Utc::now().timestamp() + 3_600,
+            }
+        })
+        .to_string(),
+    )
+    .await
+    .unwrap();
+    state
+        .fleet
+        .set_status(id, ft_core::SessionStatus::Limited, None)
+        .await;
+}
+
+/// What the switcher moved this session onto, if anything.
+async fn moved_to(state: &AppState, id: &ft_core::SessionId) -> Option<String> {
+    sqlx::query_scalar("SELECT agent_account_id FROM sessions WHERE id=$1")
+        .bind(id.as_str())
+        .fetch_one(state.db.pool())
+        .await
+        .unwrap()
+}
+
+async fn the_policy(state: &AppState, workspace: &str) -> crate::limits::Policy {
+    state.limits.of_workspace(workspace).await.unwrap()
+}
+
+/// **The demo line, as a test.** A session hits a real provider refusal and
+/// moves to the next plan in its workspace selection with no human involved,
+/// and the conversation carries on where it stopped.
+#[tokio::test]
+async fn a_refused_session_moves_to_the_next_plan_in_the_selection() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let spent = a_subscription(&state, &owner, "a_spent", Agent::ClaudeCode).await;
+    let spare = a_subscription(&state, &owner, "a_spare", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &spent).await;
+    ticked(&state, &id, &[spent.as_str(), spare.as_str()]).await;
+    the_provider_refuses(&state, &id).await;
+
+    crate::api::accounts::fallback_tick(&state).await.unwrap();
+
+    assert_eq!(
+        moved_to(&state, &id).await.as_deref(),
+        Some(spare.as_str()),
+        "it moves onto the spare plan with nobody asking"
+    );
+    // The same conversation, continued in place: a switch within one engine
+    // resumes the session rather than starting one beside it.
+    let after = state.db.session(&id).await.unwrap().unwrap();
+    assert_ne!(after.status, ft_core::SessionStatus::Ended);
+    assert_eq!(after.prompt, "carry on with the refactor");
+    let switches: Vec<(String, String)> = sqlx::query_as(
+        "SELECT to_account_id, state FROM agent_account_switches WHERE session_id=$1",
+    )
+    .bind(id.as_str())
+    .fetch_all(state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(switches, vec![(spare.clone(), "continued".to_string())]);
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **The single thing the feature must never do.** A plan outside the ticked
+/// selection is not reached for, including when every plan inside it is spent.
+#[tokio::test]
+async fn nothing_outside_the_selection_is_reached_for_even_when_everything_in_it_is_spent() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let spent = a_subscription(&state, &owner, "a_spent", Agent::ClaudeCode).await;
+    // Connected, healthy, and nobody ticked it. It is the other client's.
+    let theirs = a_subscription(&state, &owner, "a_theirs", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &spent).await;
+    ticked(&state, &id, &[spent.as_str()]).await;
+    the_provider_refuses(&state, &id).await;
+
+    crate::api::accounts::fallback_tick(&state).await.unwrap();
+
+    assert_eq!(
+        moved_to(&state, &id).await.as_deref(),
+        Some(spent.as_str()),
+        "it stays where it is rather than reaching for {theirs}"
+    );
+    let switched: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM agent_account_switches WHERE session_id=$1")
+            .bind(id.as_str())
+            .fetch_one(state.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(switched, 0, "and nothing was even attempted");
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// A switch never lands on an account already known to be refusing — the
+/// exclusion `validate` used to ignore, asked of the switcher rather than of
+/// the function.
+#[tokio::test]
+async fn a_switch_steps_over_a_plan_that_is_also_refusing() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let spent = a_subscription(&state, &owner, "a_spent", Agent::ClaudeCode).await;
+    let also_spent = a_subscription(&state, &owner, "a_also", Agent::ClaudeCode).await;
+    let spare = a_subscription(&state, &owner, "a_spare", Agent::ClaudeCode).await;
+    sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) SELECT a.id,a.org_id,'five_hour','rejected',$2,100 FROM agent_accounts a WHERE a.id=$1")
+        .bind(&also_spent)
+        .bind(chrono::Utc::now().timestamp() + 3_600)
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    // The roomiest plan in the list is the one that is refusing, so a ranking
+    // that merely sorted by headroom would pick it.
+    sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) SELECT a.id,a.org_id,'five_hour','allowed',$2,80 FROM agent_accounts a WHERE a.id=$1")
+        .bind(&spare)
+        .bind(chrono::Utc::now().timestamp() + 3_600)
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    let id = a_session_on(&state, &host, &owner, &spent).await;
+    ticked(
+        &state,
+        &id,
+        &[spent.as_str(), also_spent.as_str(), spare.as_str()],
+    )
+    .await;
+    the_provider_refuses(&state, &id).await;
+
+    crate::api::accounts::fallback_tick(&state).await.unwrap();
+
+    assert_eq!(
+        moved_to(&state, &id).await.as_deref(),
+        Some(spare.as_str()),
+        "the plan with more room is the one that is refusing, and it is skipped"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **A genuine failure turns switching off, names the plan and the moment,
+/// and `resume` reverses it. A host that is not answering does neither.**
+///
+/// The correction this release makes. The old behaviour wrote
+/// `enabled = false` on any `Err` at all — a host between reconnects
+/// included — said nothing about it, and left no way back that anybody could
+/// find.
+#[tokio::test]
+async fn a_real_failure_stops_switching_and_a_machine_that_is_not_answering_does_not() {
+    let (state, principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let spent = a_subscription(&state, &owner, "a_spent", Agent::ClaudeCode).await;
+    let spare = a_subscription(&state, &owner, "a_spare", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &spent).await;
+    let workspace = state
+        .db
+        .session(&id)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id
+        .unwrap();
+    ticked(&state, &id, &[spent.as_str(), spare.as_str()]).await;
+    the_provider_refuses(&state, &id).await;
+
+    // ── the genuine one ─────────────────────────────────────────────────
+    // The engine is not installed where the work is. No amount of waiting
+    // fixes that; somebody has to install it.
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, false)]).await;
+    crate::api::accounts::fallback_tick(&state).await.unwrap();
+    let policy = the_policy(&state, workspace.as_str()).await;
+    assert!(!policy.switching_enabled, "a genuine failure turns it off");
+    let stopped = policy.stopped.expect("and records what happened");
+    assert_eq!(
+        stopped.account_id.as_deref(),
+        Some(spare.as_str()),
+        "naming the plan it was aiming at"
+    );
+    assert!(
+        (chrono::Utc::now() - stopped.at).num_seconds().abs() < 60,
+        "and when"
+    );
+
+    // ── reversible in one click ─────────────────────────────────────────
+    let resumed = crate::api::limits::resume_limit_policy(
+        axum::extract::State(state.clone()),
+        axum::Extension(principal.clone()),
+        axum::extract::Path(workspace.as_str().to_string()),
+    )
+    .await
+    .expect("resume")
+    .0;
+    assert!(resumed.switching_enabled);
+    assert!(resumed.stopped.is_none());
+
+    // ── and the blip ────────────────────────────────────────────────────
+    // Everything is in place and the machine is simply not there: no
+    // connection, and nothing reconnecting it. That is a condition the next
+    // sweep may find already cleared, so nothing is written down and nothing
+    // is turned off.
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    state.fleet.stop_supervising(&host.id).await;
+    crate::api::accounts::fallback_tick(&state).await.unwrap();
+    let policy = the_policy(&state, workspace.as_str()).await;
+    assert!(
+        policy.switching_enabled,
+        "a machine that is not answering must not disable recovery"
+    );
+    assert!(policy.stopped.is_none(), "and must write no notice");
+    assert_eq!(
+        moved_to(&state, &id).await.as_deref(),
+        Some(spent.as_str()),
+        "and nothing moved, so the next sweep tries again"
+    );
+}
+
+/// A session whose provider reports a 100%-used window but has not refused
+/// keeps running, and is not switched.
+///
+/// `quota.rs` is the definition and this is it asked of the whole path: the
+/// meter is full, the status is `reached`, and nothing happens.
+#[tokio::test]
+async fn a_full_window_is_not_a_stop_and_does_not_move_anything() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let full = a_subscription(&state, &owner, "a_full", Agent::ClaudeCode).await;
+    let spare = a_subscription(&state, &owner, "a_spare", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &full).await;
+    ticked(&state, &id, &[full.as_str(), spare.as_str()]).await;
+
+    // Verbatim from a real Claude Code reading at the top of its window.
+    crate::api::accounts::record_limits(
+        &state.db,
+        &id,
+        &serde_json::json!({
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "status": "allowed",
+                "rateLimitType": "five_hour",
+                "unifiedWindows": {
+                    "five_hour": { "utilization": 1.0, "resetsAt": 1_893_456_000_i64 }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .await
+    .unwrap();
+    state
+        .fleet
+        .set_status(&id, ft_core::SessionStatus::HandedBack, None)
+        .await;
+
+    crate::api::accounts::fallback_tick(&state).await.unwrap();
+
+    assert_eq!(
+        moved_to(&state, &id).await.as_deref(),
+        Some(full.as_str()),
+        "a meter at 100% is a measurement, not a stop"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// A 429, a throttle, a sign-in error and a server error each fail to trigger
+/// a switch.
+///
+/// The limit predicate's own tests already assert that none of them is a
+/// limit; this asserts the consequence through the whole path, which is what
+/// nobody could check before.
+#[tokio::test]
+async fn a_throttle_an_auth_error_and_a_server_error_move_nothing() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let running = a_subscription(&state, &owner, "a_running", Agent::ClaudeCode).await;
+    let spare = a_subscription(&state, &owner, "a_spare", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &running).await;
+    ticked(&state, &id, &[running.as_str(), spare.as_str()]).await;
+
+    for code in [
+        "rate_limit_exceeded",
+        "429",
+        "authentication_error",
+        "server_error",
+    ] {
+        crate::api::accounts::record_limits(
+            &state.db,
+            &id,
+            &serde_json::json!({ "type": "error", "error": { "type": code } }).to_string(),
+        )
+        .await
+        .unwrap();
+    }
+    state
+        .fleet
+        .set_status(&id, ft_core::SessionStatus::HandedBack, None)
+        .await;
+
+    crate::api::accounts::fallback_tick(&state).await.unwrap();
+
+    assert_eq!(
+        moved_to(&state, &id).await.as_deref(),
+        Some(running.as_str()),
+        "none of the four is an account running out of allowance"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// A session whose own plan has come back is not moved off it.
+///
+/// An elapsed reset makes an account eligible to retry, so the refusal that
+/// put this session in `Limited` describes a window that no longer exists.
+/// Moving it then would spend a second subscription to escape a limit that had
+/// already lifted.
+#[tokio::test]
+async fn a_refusal_whose_window_has_reset_moves_nothing() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let was_spent = a_subscription(&state, &owner, "a_was_spent", Agent::ClaudeCode).await;
+    let spare = a_subscription(&state, &owner, "a_spare", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &was_spent).await;
+    ticked(&state, &id, &[was_spent.as_str(), spare.as_str()]).await;
+
+    // Refused, with a reset that has already gone by.
+    crate::api::accounts::record_limits(
+        &state.db,
+        &id,
+        &serde_json::json!({
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "rateLimitType": "five_hour",
+                "status": "rejected",
+                "resetsAt": chrono::Utc::now().timestamp() - 60,
+            }
+        })
+        .to_string(),
+    )
+    .await
+    .unwrap();
+    state
+        .fleet
+        .set_status(&id, ft_core::SessionStatus::Limited, None)
+        .await;
+
+    crate::api::accounts::fallback_tick(&state).await.unwrap();
+
+    assert_eq!(
+        moved_to(&state, &id).await.as_deref(),
+        Some(was_spent.as_str()),
+        "its own window has turned over, so there is nothing to move away from"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}

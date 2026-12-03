@@ -8,8 +8,20 @@
 
 export interface Switch {
   afterLine: number;
+  /**
+     * When the switch was claimed, which is what the composer draws as the
+     * moment the conversation moved. Both of these were already columns and
+     * were simply not being sent.
+     */
+  createdAt: string;
   /** @nullable */
   detail?: string | null;
+  /**
+     * The plan it was on. Null for a session that was running on host-local
+     * authentication and had no named account to leave.
+     * @nullable
+     */
+  fromAccountId?: string | null;
   /** @nullable */
   nextSessionId?: string | null;
   state: string;

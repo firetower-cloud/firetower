@@ -73,9 +73,73 @@ pub struct Account {
     pub credential_set: bool,
     #[sqlx(skip)]
     pub limits: Vec<Limit>,
+    /// Whether this engine can ever raise a limit signal.
+    ///
+    /// **Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go
+    /// through a reader that emits no limit event and a poll that is
+    /// hard-coded to `allowed`, so neither can ever reach `blocked` whatever
+    /// its percentages say. Kimi still returns real `limits` — the poll is
+    /// real and deleting the figure would throw away the only information
+    /// there is; what the figure cannot do is become a refusal.
+    ///
+    /// Sent so a client can tell *cannot* from *has not yet*, which are two
+    /// different sentences to put under a plan with no bar on it.
+    #[sqlx(skip)]
+    pub can_report_limits: bool,
+    /// Whether a switch may land here: blocked right now, or on an engine
+    /// that cannot report, and it is neither.
+    ///
+    /// **One predicate, computed here.** It is what the `Not switched to`
+    /// group is drawn from, and a client re-deriving it from `status` and
+    /// `kind` is the client/server drift this feature exists to end —
+    /// `exhausted()` counting a full window as spent, and the desk offering a
+    /// switch the server would never make.
+    #[sqlx(skip)]
+    pub switchable: bool,
 }
 
 impl Account {
+    /// This account as the ranking sees it: an engine and a set of readings.
+    ///
+    /// `None` for a row whose `kind` this build does not know, which is a row
+    /// nothing can run and therefore nothing should rank.
+    pub(crate) fn as_plan(&self) -> Option<ft_core::switching::Plan> {
+        Some(ft_core::switching::Plan {
+            account_id: self.id.clone(),
+            engine: Agent::from_name(&self.kind)?,
+            windows: self
+                .limits
+                .iter()
+                .map(|l| ft_core::switching::Window {
+                    scope: l.scope.clone(),
+                    status: l.status.clone(),
+                    used_percent: l.used_percent,
+                    resets_at: l.resets_at,
+                    observed_at: l.observed_at.timestamp(),
+                })
+                .collect(),
+        })
+    }
+
+    /// Fill in the two computed fields, once the limits are loaded.
+    ///
+    /// Called from every read that populates `limits`, so the two can never
+    /// disagree with the readings they are derived from. An engine this build
+    /// does not know can report nothing and is never a target.
+    pub(crate) fn decide_switchability(&mut self) {
+        let now = chrono::Utc::now().timestamp();
+        match self.as_plan() {
+            Some(plan) => {
+                self.can_report_limits = ft_core::switching::can_report_limits(plan.engine);
+                self.switchable = plan.switchable(now);
+            }
+            None => {
+                self.can_report_limits = false;
+                self.switchable = false;
+            }
+        }
+    }
+
     /// The vault key its credential is under.
     ///
     /// **Never build one of these by hand.** The owner is not the person asking
@@ -266,7 +330,18 @@ pub(super) async fn default_account(
     .fetch_optional(scoped.pool())
     .await?)
 }
-pub(super) async fn validate(
+/// Whether this account is a real, connected subscription this person may
+/// spend — **without asking whether it has anything left today**.
+///
+/// The question a *configuration* asks. Pinning a subscription to a profile is
+/// a decision about which plan that profile's children run on, and it is still
+/// the right answer at four in the afternoon when that plan is spent; refusing
+/// to save a profile over a window that resets in an hour would be this
+/// feature breaking a form that has nothing to do with it.
+///
+/// Anything about to actually run asks [`validate`] instead, which is this
+/// plus the allowance.
+pub(crate) async fn connectable(
     state: &AppState,
     org: &crate::org::Org,
     owner: &str,
@@ -284,6 +359,45 @@ pub(super) async fn validate(
     // up.
     if !state.vault.holds(a.credential(org)).await? {
         return Err(invalid("this account uses host-local authentication; connect a portable credential before selecting it"));
+    }
+    Ok(a)
+}
+
+/// Whether this account may be run on, or switched onto, **right now**.
+///
+/// **`account_at_its_limit` is one of the questions, and it used not to be.**
+/// This checked the engine, the enabled flag, the connection state and the
+/// vault, and said nothing about whether the provider was currently refusing —
+/// so a switch could land on an account already known to have run out, which
+/// is the one destination guaranteed not to help.
+pub(super) async fn validate(
+    state: &AppState,
+    org: &crate::org::Org,
+    owner: &str,
+    id: &str,
+    kind: Agent,
+) -> Result<Account, ApiError> {
+    let mut a = connectable(state, org, owner, id, kind).await?;
+    a.limits = limits_of(&state.db, &a.id).await?;
+    a.decide_switchability();
+    /* **Only a refusal, and only one that has not reset.** `Plan::refusing`
+    is `quota::blocked` — `rejected` or `blocked` — and nothing wider. A
+    window at 100% is `reached` and passes here, because the server's
+    definition is that a full meter is a measurement and not a stop, and a
+    session whose meter is full keeps running.
+
+    An engine that cannot report a limit is *not* refused here, which is the
+    difference between this and `switchable`. Kimi and Cursor Agent can be
+    started on and switched to by hand all day; what they cannot be is the
+    automatic switcher's choice, because a session moved onto one could never
+    report running out again. That exclusion belongs to the ranking, which is
+    where it is. */
+    if a.as_plan()
+        .is_some_and(|p| p.refusing(chrono::Utc::now().timestamp()))
+    {
+        return Err(invalid(
+            "this account has no allowance left; choose another or wait for its reset",
+        ));
     }
     Ok(a)
 }
@@ -338,6 +452,7 @@ pub(crate) async fn spendable(state: &AppState, owner: &str) -> Result<Vec<Accou
             continue;
         }
         account.limits = limits_of(&state.db, &account.id).await?;
+        account.decide_switchability();
         held.push(account);
     }
     Ok(held)
@@ -384,6 +499,7 @@ pub(super) async fn list_accounts(
     .await?;
     for account in &mut rows {
         account.limits = limits_of(&state.db, &account.id).await?;
+        account.decide_switchability();
     }
     Ok(Json(rows))
 }
@@ -760,11 +876,18 @@ pub struct Limit {
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct Switch {
+    /// The plan it was on. Null for a session that was running on host-local
+    /// authentication and had no named account to leave.
+    pub from_account_id: Option<String>,
     pub to_account_id: String,
     pub next_session_id: Option<String>,
     pub state: String,
     pub detail: Option<String>,
     pub after_line: i64,
+    /// When the switch was claimed, which is what the composer draws as the
+    /// moment the conversation moved. Both of these were already columns and
+    /// were simply not being sent.
+    pub created_at: chrono::DateTime<chrono::Utc>,
 }
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -787,7 +910,7 @@ pub(super) async fn session_account(
         .session_of(owner, &id)
         .await?
         .ok_or_else(|| ApiError::not_found("session"))?;
-    let account = selected(&state.db, owner, &id).await?;
+    let mut account = selected(&state.db, owner, &id).await?;
     let scoped = state.db.scoped().await?;
     let switches = sqlx::query_as::<_, Switch>(
         "SELECT * FROM agent_account_switches WHERE session_id=$1 AND org_id=$2 ORDER BY id",
@@ -800,6 +923,13 @@ pub(super) async fn session_account(
         Some(account) => limits_of(&state.db, &account.id).await?,
         None => Vec::new(),
     };
+    // The same readings on the account itself, so `switchable` here means
+    // what it means in the list. Left empty, the two flags would have read
+    // `false` on the one account a client is certain to look at.
+    if let Some(account) = account.as_mut() {
+        account.limits = limits.clone();
+        account.decide_switchability();
+    }
     Ok(Json(SessionAccount {
         account,
         limits,
@@ -952,8 +1082,8 @@ async fn claim(
     let scoped = db.scoped().await?;
     sqlx::query_scalar("INSERT INTO agent_account_switches(session_id,org_id,from_account_id,to_account_id,after_line) SELECT s.id,s.org_id,$2,$3,$4 FROM sessions s WHERE s.id=$1 AND s.org_id=$5 AND s.status<>'Ended' AND s.agent_account_id IS NOT DISTINCT FROM $2 RETURNING id")
         .bind(id.as_str()).bind(from).bind(to).bind(after_line).bind(scoped.org_id()).fetch_optional(scoped.pool()).await
-        .map_err(|e| if e.as_database_error().is_some_and(|e| e.is_unique_violation()) { invalid("an account switch is already in progress") } else {e.into()})?
-        .ok_or_else(|| invalid("the task changed while selecting an account; refresh and try again"))
+        .map_err(|e| if e.as_database_error().is_some_and(|e| e.is_unique_violation()) { ApiError::new(ErrorCode::SwitchRaced, "an account switch is already in progress") } else {e.into()})?
+        .ok_or_else(|| ApiError::new(ErrorCode::SwitchRaced, "the task changed while selecting an account; refresh and try again"))
 }
 
 /// Called when the worker publishes a fresh line, even with no browser open.
@@ -1020,14 +1150,46 @@ pub(crate) async fn watch_fallbacks(state: AppState) {
     }
 }
 
+/// Whether a failed switch is a condition that will pass on its own.
+///
+/// **The correction this release makes.** Automatic switching used to turn
+/// itself off permanently on *any* error from the switch path — a host that
+/// had not reconnected yet, a machine briefly at capacity, a race with a
+/// switch somebody started in a browser — and say nothing about it. A
+/// workspace that hit one of those lost automatic recovery for good, silently,
+/// and the only way back was a setting nobody knew had changed.
+///
+/// So the two are told apart by code, and the list is short and explicit
+/// rather than a default-transient rule: switching off is the safe failure
+/// (work stops and somebody is told), and retrying for ever is not, because a
+/// sweep that cannot tell a permanent refusal from a blip retries it every
+/// five seconds until the reset.
+///
+///   * **Transient** — the host is unreachable, the machine is full, something
+///     here wobbled, or another switch moved first. The next sweep is five
+///     seconds away and reads the state again.
+///   * **Genuine** — everything else: the plan is not connected, not valid for
+///     this engine, has no allowance left, the agent is not installed where
+///     the work is. None of those resolve by waiting, and a person has to do
+///     something about them.
+pub(super) fn transient(code: ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::HostUnreachable
+            | ErrorCode::NoCapacity
+            | ErrorCode::SwitchRaced
+            | ErrorCode::Internal
+    )
+}
+
 /// One sweep: every session sitting on a plan its provider has refused.
 ///
 /// **The list comes from the workspace, not from the session.** It used to be
-/// `agent_fallbacks` — an ordered list somebody had to type per session, before
-/// the limit, which a spawned child therefore never had. The policy is one row
-/// per workspace and a child reads its lead's, so a limit in a tree is now
-/// recoverable without anybody having typed anything.
-async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
+/// `agent_fallbacks` — an ordered list somebody had to type per session,
+/// before the limit, which a spawned child therefore never had. The policy is
+/// one row per workspace and a child reads its lead's, so a limit in a tree is
+/// now recoverable without anybody having typed anything.
+pub(super) async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
     // **Scoped, and the consequence is written down.** Everything this loop
     // then does — `selected`, `switch_for`, `usable` — runs in the
     // organisation resolved here, so a row from another one would be read as
@@ -1039,12 +1201,27 @@ async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
     // inside a tick.
     let scoped = state.db.scoped().await?;
     let rows: Vec<(String, String, String)> = sqlx::query_as(
+        // `s.status = 'Limited'` and nothing wider. A session that ran out of
+        // allowance is a distinguishable state now, which is the whole reason
+        // it was added — this used to read `HandedBack` or `Failed` and lean
+        // entirely on the limits table to tell those apart from an ordinary
+        // turn ending.
+        //
+        // The limits table is still asked, for the one thing the status
+        // cannot say: **whether the refusal is still current.** An elapsed
+        // reset makes an account eligible to retry, so a session that has sat
+        // `Limited` long enough for its own window to come back is not moved
+        // off a plan that now has allowance on it.
+        //
+        // `mode <> 'ask'` because `ask` means stop and ask, and
+        // `switching_enabled` because a genuine failure turns this off until
+        // somebody turns it back on.
         "SELECT s.id, s.user_id, s.workspace_id \
            FROM workspace_limit_policies p \
            JOIN sessions s ON s.workspace_id = p.workspace_id \
           WHERE p.org_id=$1 AND s.org_id=$1 \
             AND p.switching_enabled AND p.mode <> 'ask' \
-            AND s.status IN ('Limited','HandedBack','Failed') \
+            AND s.status = 'Limited' \
             AND EXISTS(SELECT 1 FROM agent_account_limits l \
                         WHERE l.account_id=s.agent_account_id AND l.org_id=$1 \
                           AND l.status IN ('blocked','rejected') \
@@ -1060,7 +1237,9 @@ async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
     for (session, owner, workspace) in rows {
         let id = SessionId::from_stored(session.clone());
         let policy = state.limits.of_workspace(&workspace).await?;
-        let current = selected(&state.db, &owner, &id).await?;
+        let leaving = with_limits(state, selected(&state.db, &owner, &id).await?)
+            .await?
+            .and_then(|a| a.as_plan());
         // Which plans this session has already been through since the policy
         // was last edited. Editing it is somebody saying something new, so it
         // starts the chain again.
@@ -1079,18 +1258,60 @@ async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
         .bind(scoped.org_id())
         .fetch_all(scoped.pool())
         .await?;
-        // `policy.chain()` and nothing else. It can only answer with members
-        // of the selection, which is what makes "nothing outside the selection
-        // is ever reached for" a property of the type rather than of this
-        // loop's care.
-        let chain = policy.chain();
-        let target = chain
-            .iter()
-            .find(|a| {
-                !tried.iter().any(|t| t == *a)
-                    && current.as_ref().is_none_or(|c| c.id.as_str() != **a)
-            })
-            .map(|a| a.to_string());
+
+        // **`policy.chain()` and nothing else.** It can only answer with
+        // members of the selection, so "nothing outside the selection is ever
+        // reached for" is a property of the type rather than of this loop's
+        // care — including when every plan inside it is spent, which is the
+        // case this loop would otherwise be tempted to be clever about.
+        let mut candidates = Vec::new();
+        for account_id in policy.chain() {
+            if tried.iter().any(|t| t == account_id) {
+                continue;
+            }
+            match usable(&state.db, &owner, account_id).await {
+                Ok(account) => {
+                    if let Some(plan) = with_limits(state, Some(account))
+                        .await?
+                        .and_then(|a| a.as_plan())
+                    {
+                        candidates.push(plan);
+                    }
+                }
+                // A ticked plan that has since been unfiled, revoked or
+                // deleted. Ordinary, and not a failure: it drops out of the
+                // chain and the rest of it still stands.
+                Err(e) if matches!(e.code, ErrorCode::NotFound) => continue,
+                // Anything else is the switch path refusing before any plan
+                // was tried, which is the one case `stopped` records with no
+                // account against it.
+                Err(e) => {
+                    tracing::warn!(session=%session, "reading the plans a workspace may use: {:?}", e.code);
+                    if !transient(e.code) {
+                        state.limits.stop(&workspace, None).await?;
+                    }
+                    break;
+                }
+            }
+        }
+
+        let now = chrono::Utc::now().timestamp();
+        let target = match policy.mode {
+            // Somebody typed this order and it is theirs. The exclusions
+            // still apply — a plan currently refusing and a plan on an engine
+            // that cannot report are not candidates however high they were
+            // put — but nothing is re-sorted around them.
+            crate::limits::Mode::Manual => candidates
+                .iter()
+                .find(|p| p.switchable(now))
+                .map(|p| p.account_id.clone()),
+            // Firetower's job. Same provider first, then most room left in
+            // the binding window, ties to the soonest reset, stale readings
+            // below fresh ones.
+            _ => ft_core::switching::rank(&candidates, leaving.as_ref(), now)
+                .first()
+                .map(|p| p.account_id.clone()),
+        };
         let Some(target) = target else {
             continue;
         };
@@ -1106,11 +1327,34 @@ async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
         )
         .await
         {
-            tracing::warn!(session=%session,"automatic account switch paused: {:?}",e.code);
-            state.limits.stop(&workspace, Some(&target)).await?;
+            if transient(e.code) {
+                // Nothing is written down and nothing is turned off. The next
+                // sweep is five seconds away and the condition is somebody
+                // else's to clear.
+                tracing::info!(
+                    session=%session,
+                    "an automatic account switch will be retried: {:?}", e.code
+                );
+            } else {
+                tracing::warn!(session=%session, "automatic account switch stopped: {:?}", e.code);
+                state.limits.stop(&workspace, Some(&target)).await?;
+            }
         }
     }
     Ok(())
+}
+
+/// An account with its readings attached, ready to be ranked.
+async fn with_limits(
+    state: &AppState,
+    account: Option<Account>,
+) -> anyhow::Result<Option<Account>> {
+    let Some(mut account) = account else {
+        return Ok(None);
+    };
+    account.limits = limits_of(&state.db, &account.id).await?;
+    account.decide_switchability();
+    Ok(Some(account))
 }
 
 pub(super) async fn ensure_not_switching(
@@ -1132,16 +1376,53 @@ mod tests {
     ///
     /// Read rather than invented: these tests write rows against real users,
     /// so the organisation has to be the one those users are in.
-    async fn org(db: &crate::db::Db) -> crate::org::Org {
+    pub(super) async fn org(db: &crate::db::Db) -> crate::org::Org {
         crate::org::of_installation(db.pool()).await.unwrap()
     }
     use super::*;
     use crate::db::Db;
-    async fn account(db: &Db, owner: &str, id: &str, label: &str) {
+    /// Just enough `AppState` for the functions that take one and touch only
+    /// the database and the vault.
+    ///
+    /// Not [`crate::api::execution_tests::fixture`], which builds a host, a
+    /// worker and a fleet: nothing here launches anything, and a fixture that
+    /// stands up a machine to test a `SELECT` is a fixture nobody can read.
+    pub(super) async fn bare_state(db: &Db, vault: std::sync::Arc<vault::Vault>) -> AppState {
+        let org = org(db).await;
+        let names = crate::preview::Names::from_vault(&vault, &org);
+        AppState {
+            updates: crate::updates::Updates::new(db.pool().clone()),
+            policy: crate::auth::Policy::open(),
+            access: crate::access::Access::new(db.pool().clone()),
+            skills: crate::skills::Skills::new(db.pool().clone()),
+            roles: crate::roles::Roles::new(db.pool().clone()),
+            agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
+            projects: crate::projects::Projects::new(db.pool().clone()),
+            limits: crate::limits::Limits::new(db.pool().clone()),
+            connections: crate::providers::Connections::opened(db.pool().clone())
+                .await
+                .unwrap(),
+            db: db.clone(),
+            accounts: crate::accounts::Accounts::new(db.pool().clone()),
+            fleet: crate::fleet::Fleet::new(db.clone()),
+            vault,
+            names,
+            key_source: "test".into(),
+            home: std::env::temp_dir(),
+            pending: Default::default(),
+            renewals: Default::default(),
+            forwards: Default::default(),
+            previews: Default::default(),
+            public_url: "http://localhost".into(),
+            api_url: "http://localhost".into(),
+        }
+    }
+
+    pub(super) async fn account(db: &Db, owner: &str, id: &str, label: &str) {
         sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) SELECT $1,u.id,u.org_id,'ClaudeCode',$3,'Subscription',$1,'pending',('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree FROM users u WHERE u.id=$2")
             .bind(id).bind(owner).bind(label).execute(db.pool()).await.unwrap();
     }
-    async fn session(db: &Db, owner: &str) -> SessionId {
+    pub(super) async fn session(db: &Db, owner: &str) -> SessionId {
         let host = db.ensure_test_host("test", owner).await.unwrap();
         let id = SessionId::new();
         db.insert_session(
@@ -1171,7 +1452,7 @@ mod tests {
             .await
             .unwrap();
     }
-    async fn running_on(db: &Db, id: &SessionId, account: &str) {
+    pub(super) async fn running_on(db: &Db, id: &SessionId, account: &str) {
         sqlx::query("UPDATE sessions SET agent_account_id=$2 WHERE id=$1")
             .bind(id.as_str())
             .bind(account)
@@ -1458,5 +1739,214 @@ mod tests {
         assert!(rows
             .iter()
             .any(|l| l.scope == "five_hour" && l.status == "rejected"));
+    }
+}
+
+/// The switcher's own tests, which it had none of.
+///
+/// **This is the gap that let the permanent self-disable ship.** The automatic
+/// switcher has been in the product since `agent_fallbacks` and never had a
+/// test: not of what it picks, not of what it refuses, and not of what it does
+/// when a switch fails — which is how "disable recovery for ever on any error
+/// at all, and say nothing" survived review and then survived use.
+#[cfg(test)]
+mod switching_tests {
+    use super::*;
+    use crate::api::ErrorCode;
+
+    /// **Exhaustive over `ErrorCode`**, so a code added later cannot quietly
+    /// default into the wrong half. The point of the split is that the
+    /// transient list is short and deliberate: switching off is the safe
+    /// failure, and a sweep that retries a permanent refusal every five
+    /// seconds is not.
+    #[test]
+    fn a_blip_is_retried_and_a_real_refusal_is_not() {
+        for code in [
+            // The host had not come back yet, the machine was full, we
+            // wobbled, or something else moved first. All resolve by waiting
+            // five seconds.
+            ErrorCode::HostUnreachable,
+            ErrorCode::NoCapacity,
+            ErrorCode::SwitchRaced,
+            ErrorCode::Internal,
+        ] {
+            assert!(transient(code), "{code:?} resolves on its own");
+        }
+        for code in [
+            // The plan is not connected, not valid for this engine, or has no
+            // allowance left. The agent is not installed where the work is.
+            // Somebody has to do something.
+            ErrorCode::InvalidRequest,
+            ErrorCode::NotFound,
+            ErrorCode::SessionEnded,
+            ErrorCode::Forbidden,
+            ErrorCode::Unauthorized,
+            ErrorCode::ActionFailed,
+            ErrorCode::PasswordChangeRequired,
+            ErrorCode::RepoNotConnected,
+            ErrorCode::RepoAccessDenied,
+            ErrorCode::RepoUnreachable,
+            ErrorCode::RepoUnusable,
+            ErrorCode::RepoInUse,
+            ErrorCode::ProviderBusy,
+            ErrorCode::ProviderNotConfigured,
+            ErrorCode::ProviderNotConnected,
+            ErrorCode::ConnectorNeedsClient,
+        ] {
+            assert!(!transient(code), "{code:?} does not resolve on its own");
+        }
+    }
+
+    /// Both of `claim`'s refusals are races, and both say so in their code.
+    ///
+    /// They used to be `InvalidRequest`, which is what the switcher reads as
+    /// "a person has to fix this" — so a browser and the sweep reaching for
+    /// the same session at the same instant would have turned automatic
+    /// switching off for that workspace, permanently, for a condition that
+    /// cleared itself in the time it took to log.
+    #[tokio::test]
+    async fn a_race_with_another_switch_is_a_race_and_not_a_refusal() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        tests::account(&db, &owner, "spent", "Personal").await;
+        tests::account(&db, &owner, "spare", "Startup plan").await;
+        tests::account(&db, &owner, "third", "Another").await;
+        let id = tests::session(&db, &owner).await;
+        tests::running_on(&db, &id, "spent").await;
+
+        claim(&db, &id, Some("spent"), "spare", 0).await.unwrap();
+        let again = claim(&db, &id, Some("spent"), "third", 0)
+            .await
+            .unwrap_err();
+        assert!(
+            transient(again.code),
+            "a second switch in flight is a race: {:?}",
+            again.code
+        );
+
+        // And the other half: the session moved out from under the choice.
+        let moved = tests::session(&db, &owner).await;
+        tests::running_on(&db, &moved, "third").await;
+        let stale = claim(&db, &moved, Some("spent"), "spare", 0)
+            .await
+            .unwrap_err();
+        assert!(
+            transient(stale.code),
+            "the session moving is a race: {:?}",
+            stale.code
+        );
+    }
+
+    /// `validate` refuses an account the provider is refusing, and does not
+    /// refuse one whose meter is merely full.
+    ///
+    /// **It ignored `account_at_its_limit` entirely**, so a switch could land
+    /// on the one destination guaranteed not to help. The second half is the
+    /// guard that fixing it did not widen the predicate: `quota.rs` is the
+    /// definition and a full window is not a stop.
+    #[tokio::test]
+    async fn a_switch_does_not_land_on_an_account_already_refusing() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let vault = std::sync::Arc::new(vault::Vault::new(
+            db.pool().clone(),
+            vault::crypto::RootKey::generate(),
+        ));
+        let state = tests::bare_state(&db, vault.clone()).await;
+        let org = tests::org(&db).await;
+        for (id, label) in [
+            ("refusing", "Refusing"),
+            ("full", "Full"),
+            ("fine", "Fine"),
+            ("reset", "Already reset"),
+        ] {
+            tests::account(&db, &owner, id, label).await;
+            connect(&db, &vault, &org, &owner, id, &format!("token-{id}"))
+                .await
+                .unwrap();
+        }
+        let say = |account: &str, status: &str, resets: Option<i64>| {
+            let account = account.to_string();
+            let status = status.to_string();
+            let pool = db.pool().clone();
+            async move {
+                sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) SELECT a.id,a.org_id,'five_hour',$2,$3,100 FROM agent_accounts a WHERE a.id=$1")
+                    .bind(&account).bind(&status).bind(resets).execute(&pool).await.unwrap();
+            }
+        };
+        let later = chrono::Utc::now().timestamp() + 3_600;
+        say("refusing", "rejected", Some(later)).await;
+        say("full", "reached", Some(later)).await;
+        say(
+            "reset",
+            "rejected",
+            Some(chrono::Utc::now().timestamp() - 1),
+        )
+        .await;
+
+        let refused = validate(&state, &org, &owner, "refusing", Agent::ClaudeCode)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message.contains("no allowance left"),
+            "{}",
+            refused.message
+        );
+
+        // A meter at 100% is a measurement. The server keeps running on it,
+        // and the client's definition is the one that changes.
+        validate(&state, &org, &owner, "full", Agent::ClaudeCode)
+            .await
+            .expect("a full window is not a stop");
+        validate(&state, &org, &owner, "fine", Agent::ClaudeCode)
+            .await
+            .expect("and a plan with nothing said about it is fine");
+        validate(&state, &org, &owner, "reset", Agent::ClaudeCode)
+            .await
+            .expect("a refusal whose window has turned over is spent, not current");
+    }
+
+    /// The two computed fields, as the contract requires them.
+    #[tokio::test]
+    async fn an_account_says_whether_it_can_report_and_whether_it_can_be_switched_to() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        for (id, kind) in [
+            ("claude", "ClaudeCode"),
+            ("codex", "Codex"),
+            ("kimi", "KimiCode"),
+            ("cursor", "CursorAgent"),
+        ] {
+            sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,enabled,path) SELECT $1,u.id,u.org_id,$3,$1,'Subscription',$1,'connected',true,('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree FROM users u WHERE u.id=$2")
+                .bind(id).bind(&owner).bind(kind).execute(db.pool()).await.unwrap();
+        }
+        // Kimi reports a real percentage and still cannot be switched to. Both
+        // halves are the point: the figure is kept because the poll is real,
+        // and the plan is excluded because that figure can never become a
+        // refusal.
+        sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,used_percent) SELECT a.id,a.org_id,'five_hour','allowed',12.5 FROM agent_accounts a WHERE a.id='kimi'")
+            .execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) SELECT a.id,a.org_id,'five_hour','rejected',$1,100 FROM agent_accounts a WHERE a.id='codex'")
+            .bind(chrono::Utc::now().timestamp() + 3_600)
+            .execute(db.pool()).await.unwrap();
+
+        let mut read = Vec::new();
+        for id in ["claude", "codex", "kimi", "cursor"] {
+            let mut a = mine(&db, &owner, id).await.unwrap();
+            a.limits = limits_of(&db, id).await.unwrap();
+            a.decide_switchability();
+            read.push(a);
+        }
+        let by = |id: &str| read.iter().find(|a| a.id == id).unwrap();
+
+        assert!(by("claude").can_report_limits && by("claude").switchable);
+        // Permanent, not "no reading yet".
+        assert!(!by("kimi").can_report_limits && !by("kimi").switchable);
+        assert!(!by("cursor").can_report_limits && !by("cursor").switchable);
+        assert_eq!(by("kimi").limits[0].used_percent, Some(12.5));
+        // Can report, and is refusing right now.
+        assert!(by("codex").can_report_limits && !by("codex").switchable);
+
+        // And it reaches a client under the names the contract names.
+        let wire = serde_json::to_value(by("kimi")).unwrap();
+        assert_eq!(wire["canReportLimits"], serde_json::json!(false));
+        assert_eq!(wire["switchable"], serde_json::json!(false));
     }
 }

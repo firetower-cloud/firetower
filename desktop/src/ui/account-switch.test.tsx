@@ -154,12 +154,12 @@ describe("a switcher that has turned itself off", () => {
 
 describe("what a switch did", () => {
   it("says one is under way", () => {
-    const html = draw({ switches: [{ toAccountId: "startup", state: "switching", afterLine: 0 }] });
+    const html = draw({ switches: [{ toAccountId: "startup", state: "switching", afterLine: 0, createdAt: "2026-12-03T14:32:00Z" }] });
     expect(html).toContain("Account switch in progress…");
   });
 
   it("says where it landed", () => {
-    const html = draw({ switches: [{ toAccountId: "startup", state: "continued", afterLine: 0 }] });
+    const html = draw({ switches: [{ toAccountId: "startup", state: "continued", afterLine: 0, createdAt: "2026-12-03T14:32:00Z" }] });
     expect(html).toContain("Continued on Startup plan.");
   });
 });

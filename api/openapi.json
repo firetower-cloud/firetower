@@ -10900,9 +10900,15 @@
           "state",
           "revision",
           "credentialSet",
-          "limits"
+          "limits",
+          "canReportLimits",
+          "switchable"
         ],
         "properties": {
+          "canReportLimits": {
+            "type": "boolean",
+            "description": "Whether this engine can ever raise a limit signal.\n\n**Permanent, and not \"no reading yet\".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it."
+          },
           "credentialSet": {
             "type": "boolean"
           },
@@ -10953,6 +10959,10 @@
           },
           "state": {
             "type": "string"
+          },
+          "switchable": {
+            "type": "boolean",
+            "description": "Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make."
           }
         }
       },
@@ -13464,6 +13474,7 @@
           "RepoInUse",
           "ConnectorNeedsClient",
           "ActionFailed",
+          "SwitchRaced",
           "Unauthorized",
           "PasswordChangeRequired",
           "Forbidden",
@@ -19622,6 +19633,7 @@
           "Ready",
           "NeedsYou",
           "HandedBack",
+          "Limited",
           "Failed",
           "Ended"
         ]
@@ -20492,18 +20504,31 @@
         "required": [
           "toAccountId",
           "state",
-          "afterLine"
+          "afterLine",
+          "createdAt"
         ],
         "properties": {
           "afterLine": {
             "type": "integer",
             "format": "int64"
           },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the switch was claimed, which is what the composer draws as the\nmoment the conversation moved. Both of these were already columns and\nwere simply not being sent."
+          },
           "detail": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "fromAccountId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The plan it was on. Null for a session that was running on host-local\nauthentication and had no named account to leave."
           },
           "nextSessionId": {
             "type": [

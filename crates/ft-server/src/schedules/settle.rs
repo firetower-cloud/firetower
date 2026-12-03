@@ -37,6 +37,15 @@ use chrono::{DateTime, Utc};
 use ft_core::schedule::{Outcome, PausedReason};
 use ft_core::{ScheduleId, SessionStatus};
 
+/// How long a run that ran out of allowance is given to be rescued.
+///
+/// The automatic switcher ticks every five seconds and a relaunch on the next
+/// plan takes a few more, so this is that with room rather than a number with
+/// a reason of its own. Short enough that a run which genuinely cannot be
+/// rescued is recorded promptly; long enough that the ordinary case — a
+/// session that moves plans and carries on — never reaches this arm at all.
+const SWITCH_GRACE_SECS: i64 = 90;
+
 /// Everything the sweep still has something to do about.
 pub async fn pass(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     for run in state.db.live_runs().await? {
@@ -132,6 +141,50 @@ pub async fn pass(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
                         None,
                         // The workspace stands. Ending it is what would delete
                         // the question.
+                        true,
+                    )
+                    .await?;
+                if settled {
+                    after_terminal(state, &run.schedule_id).await?;
+                }
+            }
+
+            /* Out of allowance, which is not the same as broken.
+            **A grace, not an immediate verdict.** The switcher sweeps every
+            five seconds and moves the session onto the next plan in its
+            workspace selection, which puts it back to `Working` and this run
+            back to running — so settling the moment a provider refuses would
+            record a failure for a run that recovers a few seconds later, and
+            would do it to the scheduled runs that most need the recovery.
+            Past the grace nothing is coming: either every plan in the
+            selection is spent, or the switch failed and switching is off, or
+            the mode is `ask` and nobody is there to ask.
+            Recorded as a failure rather than as `needs_you`, because what it
+            needs is allowance rather than an answer, and the workspace is
+            kept so somebody can switch it by hand. */
+            SessionStatus::Limited => {
+                let stopped_for = now - session.updated_at;
+                if stopped_for < chrono::TimeDelta::seconds(SWITCH_GRACE_SECS) {
+                    overrun(state, &run, since_launch, max_runtime).await?;
+                    continue;
+                }
+                let settled = state
+                    .db
+                    .settle_run(
+                        &run.id,
+                        "failed",
+                        None,
+                        // The session's own note is not appended: it says
+                        // the plan ran out, which the first word here
+                        // already is. What the history line adds is that
+                        // nothing rescued it — which is true whether the
+                        // selection is spent, switching was turned off by an
+                        // earlier failure, or the mode is `ask` and nobody
+                        // was there. Naming a cause here would be guessing
+                        // at which.
+                        Some("Out of allowance. It was not moved onto another plan."),
+                        session.proposed_title.as_deref(),
+                        Some(&super::error_code(crate::api::ErrorCode::ActionFailed)),
                         true,
                     )
                     .await?;

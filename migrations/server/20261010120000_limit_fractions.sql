@@ -8,8 +8,14 @@
 --
 -- The precision already exists at the source and was being thrown away. Kimi
 -- reports a ratio — `used_ratio: 0.014` — so widening costs nothing and keeps
--- what it already said. Codex reports whole per cent and is unaffected; Claude
--- reports no percentage at all.
+-- what it already said. Codex reports whole per cent and is unaffected.
+--
+-- The line that stood here said "Claude reports no percentage at all", and it
+-- was already wrong when it was written: `rate_limit_event.rate_limit_info`
+-- carries a `unifiedWindows` map with a `utilization` per window, which is a
+-- ratio of one exactly like Kimi's. `normalise.rs` has read it since October.
+-- So Claude is the other provider this column's extra digit is for, not the
+-- exception to it.
 --
 -- Why not integer hundredths, the way money is kept in cents? Because the
 -- reason cents exist is arithmetic: money is added, split and totalled, and

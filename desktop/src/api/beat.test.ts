@@ -23,7 +23,10 @@ describe("what a status means", () => {
 
   it("spends ember on being blocked and on nothing else", () => {
     const ember = (Object.keys(TONE) as SessionStatus[]).filter((s) => TONE[s] === "text-ember");
-    expect(ember).toEqual(["NeedsYou"]);
+    // Two statuses, one colour, and the same sentence behind it: stopped
+    // mid-task and it cannot go on until you do something. A plan with
+    // allowance left is the something for the second one.
+    expect(ember).toEqual(["NeedsYou", "Limited"]);
   });
 
   it("paints every status from the one table", () => {
@@ -32,9 +35,9 @@ describe("what a status means", () => {
     }
   });
 
-  it("still calls all three of them worth your attention", () => {
+  it("still calls all four of them worth your attention", () => {
     // Attention and appearance are different questions; only the second moved.
-    expect(NEEDS_YOU).toEqual(["NeedsYou", "HandedBack", "Failed"]);
+    expect(NEEDS_YOU).toEqual(["NeedsYou", "HandedBack", "Limited", "Failed"]);
     for (const status of NEEDS_YOU) expect(beatOf({ status })).not.toBe("working");
     for (const status of IN_FLIGHT) expect(beatOf({ status })).toBe("working");
   });

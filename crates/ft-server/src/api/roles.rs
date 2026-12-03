@@ -53,7 +53,13 @@ async fn check_account(
         .as_deref()
         .and_then(ft_core::Agent::from_name)
         .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "pick an agent first"))?;
-    super::accounts::validate(state, org, owner, account, agent).await?;
+    /* `connectable`, not `validate`: this is a profile naming the plan its
+    children run on, which is a configuration and not a run. A plan that is
+    spent this afternoon is still the right answer, and refusing to save a
+    profile over a window that resets in an hour would be the limit switcher
+    breaking a form that has nothing to do with it. The allowance is asked at
+    the moment something actually starts. */
+    super::accounts::connectable(state, org, owner, account, agent).await?;
     Ok(())
 }
 
