@@ -30,7 +30,7 @@ import { useHosts } from "~/data";
 import { whereItRuns } from "~/components/WhereItRuns";
 import type { Agent, Artifact, PlanStep, Session, SessionStatus } from "~/api/generated/model";
 import { CAP, working, type Member } from "~/ui/team-tree";
-import { NO_POLICY, useLimitPolicy } from "~/api/limit-policy";
+import { NO_POLICY, ownsItsWorkspace, useLimitPolicy, workspaceOf } from "~/api/limit-policy";
 import { LimitSettingRow } from "~/ui/limits/SettingRow";
 
 /**
@@ -506,16 +506,21 @@ export const OverviewIcon = LayoutList;
 /**
  * What happens to this workspace when a plan runs out, and where that is set.
  *
- * One row, two readings. A workspace that leads — or that nothing started —
- * owns the setting and carries the only control there is. A child shows its
- * lead's workspace's value and names it, because a child resolves its lead's
- * policy rather than a copy of it.
+ * One row, two readings, and **which one is not decided by having a lead.**
+ * It is decided by whether this session *is* a workspace. A child started
+ * into its own workspace owns that workspace's policy and may set it; a child
+ * started into its lead's shares that one and may not. Both have a lead, and
+ * only the second is a row with no control on it — so `lead` picks the name
+ * to show and `ownsItsWorkspace` picks the row.
+ *
+ * The policy itself always comes from **this session**, never from the lead:
+ * `workspaceOf` resolves what the server resolves (`Limits::of_session` —
+ * *its workspace's, never its own*), so a child with its own workspace reads
+ * its own and a child sharing its lead's reads the shared one, with no
+ * special case here for either.
  */
 function LimitRow({ session, lead }: { session: Session; lead?: Session | null }) {
-  /* The child reads the lead's workspace, which is exactly what the server
-     does — there is no copy on the child to drift from it. */
-  const owner = lead ?? session;
-  const policy = useLimitPolicy(owner.id).data ?? NO_POLICY;
+  const policy = useLimitPolicy(session).data ?? NO_POLICY;
   const named = policy.selections.find(
     (s) =>
       s.accountIds.length === policy.selection.length &&
@@ -527,7 +532,7 @@ function LimitRow({ session, lead }: { session: Session; lead?: Session | null }
     plans: policy.selection.length,
   };
 
-  if (!lead) {
+  if (ownsItsWorkspace(session)) {
     return (
       <LimitSettingRow
         level="workspace"
@@ -540,11 +545,15 @@ function LimitRow({ session, lead }: { session: Session; lead?: Session | null }
       />
     );
   }
+  /* Named by the lead only when the lead is actually in this workspace. A
+     lead in a different one would be a name for somewhere the value does not
+     come from, which is the whole thing this row exists to get right. */
+  const sharing = lead && workspaceOf(lead) === workspaceOf(session) ? lead : null;
   return (
     <LimitSettingRow
       level="child"
       {...common}
-      workspace={lead.title || lead.workspaceId || "its lead"}
+      workspace={sharing?.title || workspaceOf(session)}
     />
   );
 }

@@ -50,7 +50,36 @@ export const NO_POLICY: Policy = {
 
 export const limitPolicyKey = (workspaceId: string) => getLimitPolicyQueryKey(workspaceId);
 
-export function useLimitPolicy(workspaceId: string | undefined) {
+/**
+ * Which workspace's policy a session reads — **its workspace's, never its
+ * own.**
+ *
+ * A session id and a workspace id are the same string for a workspace's own
+ * agent, because a workspace takes its first session's id. They are different
+ * for a child started into its lead's workspace, and that is exactly the case
+ * this feature exists for: a delegated agent running out of allowance. Passing
+ * a session id there reads a policy that does not exist.
+ *
+ * `workspaceId` is `not null` in the database (`20260828120000_workspaces.sql`
+ * backfilled it to `id` and then constrained it), so the fallback is for a
+ * payload that is a version behind rather than for a real state — and it falls
+ * back to exactly what that migration wrote.
+ *
+ * **The three hooks below take a session rather than an id** so this cannot be
+ * got wrong at a call site. Every caller holds a session; none holds a bare
+ * workspace id, and an entry point that accepted one would be a seventh place
+ * to pass the wrong string.
+ */
+export function workspaceOf(session: { id: string; workspaceId?: string | null }): string {
+  return session.workspaceId ?? session.id;
+}
+
+/** Whether this session *is* its workspace, and so may set the policy. */
+export const ownsItsWorkspace = (session: { id: string; workspaceId?: string | null }): boolean =>
+  workspaceOf(session) === session.id;
+
+export function useLimitPolicy(session: Workspaceish | undefined) {
+  const workspaceId = session && workspaceOf(session);
   return useGeneratedLimitPolicy(workspaceId ?? "", {
     query: {
       enabled: !!workspaceId,
@@ -62,6 +91,9 @@ export function useLimitPolicy(workspaceId: string | undefined) {
   });
 }
 
+/** Everything these hooks need of a session, which is where it lives. */
+export type Workspaceish = { id: string; workspaceId?: string | null };
+
 /**
  * Saving with no Save button.
  *
@@ -71,8 +103,9 @@ export function useLimitPolicy(workspaceId: string | undefined) {
  * cache — otherwise the menu flickers back to the old value while the
  * request is still out, on a control somebody is mid-reorder in.
  */
-export function useSaveLimitPolicy(workspaceId: string | undefined) {
+export function useSaveLimitPolicy(session: Workspaceish | undefined) {
   const cache = useQueryClient();
+  const workspaceId = session && workspaceOf(session);
   const key = limitPolicyKey(workspaceId ?? "");
   return useMutation({
     mutationFn: (data: PolicyEdit) => setLimitPolicy(workspaceId as string, data),
@@ -82,8 +115,9 @@ export function useSaveLimitPolicy(workspaceId: string | undefined) {
 }
 
 /** Switching back on after a failure. Clears `stopped` in the same breath. */
-export function useResumeSwitching(workspaceId: string | undefined) {
+export function useResumeSwitching(session: Workspaceish | undefined) {
   const cache = useQueryClient();
+  const workspaceId = session && workspaceOf(session);
   const key = limitPolicyKey(workspaceId ?? "");
   return useMutation({
     mutationFn: () => resumeLimitPolicy(workspaceId as string),

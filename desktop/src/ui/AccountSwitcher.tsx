@@ -247,8 +247,8 @@ export function AccountNotice({ onChoosePlans }: { onChoosePlans?: () => void } 
 function LimitNotices({ shared, onChoosePlans }: { shared: Shared; onChoosePlans?: () => void }) {
   const { session, blocked, last, account } = shared;
   const now = useNow();
-  const policy = useLimitPolicy(session.id).data ?? NO_POLICY;
-  const resume = useResumeSwitching(session.id);
+  const policy = useLimitPolicy(session).data ?? NO_POLICY;
+  const resume = useResumeSwitching(session);
   const accounts = (useAccounts().data ?? []) as Plan[];
   const pool = accounts.filter((a) => usable(a) && policy.selection.includes(a.id));
   const said = shared.error ? why(shared.error) : null;

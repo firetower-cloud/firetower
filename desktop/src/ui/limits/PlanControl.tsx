@@ -38,7 +38,7 @@ export function usePlanState(session: Session) {
   const agents = useAgents();
   /* A workspace *is* the session here, and the policy is the workspace's.
      There is no per-session override and none is to be added. */
-  const policy = useLimitPolicy(session.id).data ?? NO_POLICY;
+  const policy = useLimitPolicy(session).data ?? NO_POLICY;
 
   const account = (current.data?.account ?? null) as Plan | null;
   const all = (accounts.data ?? []) as Plan[];
@@ -98,7 +98,7 @@ export function PlanControl({
      one click, and stays open while the order is changed. */
   const [limitOpen, setLimitOpen] = useState(false);
   const { now, account, pool, policy, state, last, loaded, engineLabel } = usePlanState(session);
-  const save = useSaveLimitPolicy(session.id);
+  const save = useSaveLimitPolicy(session);
   const switcher = useAccountSwitch();
 
   /* Nothing to say until the answer arrives. A control drawn before it would
@@ -251,8 +251,8 @@ function switchSaid(
  */
 export function PlanSelectionSheet({ session, onClose }: { session: Session; onClose: () => void }) {
   const accounts = useAccounts();
-  const policy = useLimitPolicy(session.id).data ?? NO_POLICY;
-  const save = useSaveLimitPolicy(session.id);
+  const policy = useLimitPolicy(session).data ?? NO_POLICY;
+  const save = useSaveLimitPolicy(session);
   /* Everything connected and runnable, not only what is already ticked: this
      is the surface where the boundary is widened as well as narrowed. */
   const all = ((accounts.data ?? []) as Plan[]).filter(usable);
