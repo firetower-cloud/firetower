@@ -172,9 +172,18 @@ impl Db {
     /// [`crate::forward::testing::worker`], or one of the fakes in
     /// `fleet.rs` — rather than connecting to anything. So one helper, and the
     /// address is the name, which keeps two fixtures in the same test distinct.
+    ///
+    /// **The organisation is in the address**, because two organisations each
+    /// having a machine called `fire-01` is a collision the schema permits —
+    /// `unique (org_id, name)` — while two organisations reaching the same
+    /// *box* is the thing [`Db::machine_held_elsewhere`] refuses. A fixture
+    /// that planted one address in two organisations would be asking for the
+    /// refusal rather than for the name collision it means to set up.
     #[cfg(test)]
     pub async fn ensure_test_host(&self, name: &str, added_by: &str) -> Result<Host> {
-        self.ensure_host(name, test_compute(name), added_by).await
+        let address = format!("{}.{name}", self.org().await?);
+        self.ensure_host(name, test_compute(&address), added_by)
+            .await
     }
 
     /// A test database with an organization and an administrator in it.
@@ -297,9 +306,19 @@ impl Db {
     ///
     /// `added_by` is a person's id. Every machine is added by somebody signed
     /// in — nothing registers one at boot any more.
+    ///
+    /// **A machine belongs to exactly one organisation, and this is where that
+    /// is enforced.** See [`Db::machine_held_elsewhere`] for what it costs to
+    /// let two have the same one.
     pub async fn ensure_host(&self, name: &str, compute: Compute, added_by: &str) -> Result<Host> {
         if let Some(existing) = self.host_by_name(name).await? {
             return Ok(existing);
+        }
+        if let Some(address) = self.machine_held_elsewhere(&compute).await? {
+            anyhow::bail!(
+                "adding {name}: {address} is already a machine in another organisation here. \
+                 A machine belongs to exactly one organisation."
+            );
         }
         let id = HostId::new();
         let scoped = self.scoped().await?;
@@ -1137,6 +1156,75 @@ impl Db {
         .fetch_optional(scoped.pool())
         .await?;
         row.map(host_from_row).transpose()
+    }
+
+    /// Where this machine is reached, if another organisation already reaches
+    /// it.
+    ///
+    /// **A machine belongs to exactly one organisation.** That is a decision
+    /// rather than a consequence of the schema, and until now it was enforced
+    /// nowhere: `hosts` is `unique (org_id, name)`, which says two
+    /// organisations may each have a machine *called* `build-server` — and
+    /// they may, because a name is a label. It says nothing about two
+    /// organisations pointing at the same box.
+    ///
+    /// What that costs is in `20260825000001_init.sql`, on the table itself:
+    /// *sessions on one host share a worker container, so an agent can read
+    /// another session's worktree.* One worker, one state directory, one set
+    /// of workspaces, shared by everything that runs there. Two organisations
+    /// on one machine is therefore one organisation's agent with a path to
+    /// the other's checkouts, and no `WHERE org_id` in the control plane
+    /// reaches it — the leak is on the far side of the ssh connection.
+    ///
+    /// It is also what makes `crates/ft-worker` right to have no organisation
+    /// in it at all. The worker is told a session, not a tenant, and that is
+    /// correct for exactly as long as this holds.
+    ///
+    /// **The address and the port, not the whole [`Compute`].** The account
+    /// work runs as and the key it is reached with are how you get in, not
+    /// which box you arrive at, so a second organisation adding the same
+    /// server as a different user is the case this is most needed for. The
+    /// port is in, because two ssh daemons on one address are two containers
+    /// with two filesystems, which is two machines by the only measure that
+    /// matters here.
+    ///
+    /// **What it does not catch**, said rather than implied: `fire-01`,
+    /// `fire-01.internal` and `10.0.0.5` are one box under three names, and
+    /// this compares strings. Resolving names would mean a DNS lookup inside
+    /// a write path, and an answer that changes under you. This catches the
+    /// case that happens — the same destination typed twice — and claims
+    /// nothing more.
+    ///
+    /// Deliberately **unscoped**, which is the one query in this file that
+    /// looks across organisations on purpose: the question *is* "does anybody
+    /// else have this", and it cannot be asked from inside one organisation.
+    /// Nothing crosses the boundary. It returns the address the caller
+    /// already handed in, so the only thing a caller learns is the answer to
+    /// the question the invariant exists to ask.
+    pub async fn machine_held_elsewhere(&self, compute: &Compute) -> Result<Option<String>> {
+        let Some((address, port)) = machine_address(compute) else {
+            return Ok(None);
+        };
+        let scoped = self.scoped().await?;
+        let taken: Option<String> = sqlx::query_scalar(
+            "SELECT h.id FROM hosts h
+              WHERE h.org_id <> $1
+                AND h.compute->>'type' = 'Server'
+                AND lower(btrim(h.compute->>'host')) = $2
+                AND coalesce((h.compute->>'port')::int, 22) = $3
+              LIMIT 1",
+        )
+        .bind(scoped.org_id())
+        .bind(&address)
+        .bind(i32::from(port))
+        .fetch_optional(scoped.pool())
+        .await
+        .context("checking whether a machine is already somebody else's")?;
+
+        Ok(taken.map(|_| match port {
+            22 => address,
+            other => format!("{address}:{other}"),
+        }))
     }
 
     pub async fn host_by_id(&self, id: &HostId) -> Result<Option<Host>> {
@@ -4598,6 +4686,30 @@ fn test_compute(host: &str) -> Compute {
         port: None,
         key: ft_core::SshKey::Default,
         host_key: None,
+    }
+}
+
+/// Which box this is, as two comparable values.
+///
+/// `None` for anything that is not reached over a network — `Compute::Local`
+/// is retired and nothing can be started on one, so there is no shared worker
+/// to be shared wrongly. See [`Db::machine_held_elsewhere`] for why the user
+/// and the key are left out.
+///
+/// Lowercased because a hostname is case-insensitive and `Fire-01` typed in
+/// one organisation must not read as a different machine from `fire-01` in
+/// another. The default port is filled in here rather than left null, so that
+/// `fire-01` and `fire-01:22` are one machine.
+fn machine_address(compute: &Compute) -> Option<(String, u16)> {
+    match compute {
+        Compute::Server { host, port, .. } => {
+            let address = host.trim().to_lowercase();
+            match address.is_empty() {
+                true => None,
+                false => Some((address, port.unwrap_or(22))),
+            }
+        }
+        Compute::Local => None,
     }
 }
 
@@ -10623,6 +10735,125 @@ mod two_organisations {
             place.host_id, next.id,
             "work started next door runs on the machine next door"
         );
+    }
+
+    /// **A machine belongs to exactly one organisation**, and a second one
+    /// cannot adopt a machine the first already has.
+    ///
+    /// The pair above and this one are the two halves of the same decision,
+    /// and they point opposite ways, which is why they are next to each
+    /// other:
+    ///
+    /// - two organisations may each have a machine **called** `build-server`,
+    ///   because `hosts` is `unique (org_id, name)` and a name is a label;
+    /// - they may not both reach the **same box**, because everything running
+    ///   on it shares one worker, one state directory and one tmux server.
+    ///
+    /// The second was an assumption until now. `crates/ft-worker` has no idea
+    /// what an organisation is — it is handed a session and a workspace — and
+    /// that is only correct while this holds. If it stops holding, the leak
+    /// is on the far side of the ssh connection where no `org_id` filter can
+    /// reach it.
+    #[tokio::test]
+    async fn a_machine_belongs_to_exactly_one_organisation() {
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let (theirs, them) = next_door(&db, "admin").await;
+
+        // One box, named the same way twice, which is the only way to say
+        // "the same machine" to something that takes an ssh destination.
+        let box_at = |port| Compute::Server {
+            host: "build-01.internal".to_string(),
+            user: Some("deploy".to_string()),
+            port,
+            key: ft_core::SshKey::Default,
+            host_key: None,
+        };
+
+        let ours = db
+            .ensure_host("builder", box_at(None), &mine)
+            .await
+            .unwrap();
+
+        let refused = theirs
+            .ensure_host("their-builder", box_at(None), &them)
+            .await
+            .expect_err("the organisation next door must not adopt our machine");
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("build-01.internal"),
+            "the refusal has to name the machine: {said}"
+        );
+        assert!(
+            said.contains("one organisation"),
+            "and say why, because the person reading it can see only half \
+             the picture: {said}"
+        );
+
+        // Nothing was written. A refusal that left a row behind would be the
+        // same leak with an error message in front of it.
+        assert!(
+            theirs
+                .host_by_name("their-builder")
+                .await
+                .unwrap()
+                .is_none(),
+            "a refused machine is not a machine that was added anyway"
+        );
+        assert_eq!(
+            unscoped_host_count(&db, "build-01.internal").await,
+            1,
+            "counted straight at the pool: exactly one row names that box, \
+             in either organisation"
+        );
+
+        // The *user* is not the machine. Arriving as somebody else on the
+        // same box reaches the same worker and the same state directory, so
+        // it is the same refusal.
+        let as_someone_else = Compute::Server {
+            host: "build-01.internal".to_string(),
+            user: Some("ci".to_string()),
+            port: None,
+            key: ft_core::SshKey::Default,
+            host_key: None,
+        };
+        assert!(
+            theirs
+                .ensure_host("their-builder", as_someone_else, &them)
+                .await
+                .is_err(),
+            "a different login on the same box is still that box"
+        );
+
+        // And the port *is* the machine: a second ssh daemon on that address
+        // is a second container with a filesystem of its own, so this one is
+        // allowed.
+        let elsewhere = theirs
+            .ensure_host("their-builder", box_at(Some(2222)), &them)
+            .await
+            .expect("a different port is a different machine");
+        assert_ne!(elsewhere.id, ours.id);
+
+        // The first organisation is untouched by any of it, and still has
+        // the machine it added.
+        assert_eq!(
+            db.host_by_name("builder").await.unwrap().unwrap().id,
+            ours.id
+        );
+    }
+
+    /// How many `hosts` rows name this address, asked of the pool with no
+    /// organisation on it.
+    ///
+    /// The isolation suite's rule, applied here: a negative assertion that
+    /// counts through a scoped read can pass against a table that is simply
+    /// empty. This one cannot.
+    #[cfg(test)]
+    async fn unscoped_host_count(db: &Db, address: &str) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM hosts WHERE compute->>'host' = $1")
+            .bind(address)
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
     }
 
     /// An agent account is the other table C3 widened, and the one holding a
