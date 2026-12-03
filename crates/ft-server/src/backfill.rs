@@ -24,6 +24,15 @@
 //! unusable for that hour is worse than one that takes a week unnoticed.
 //! Nothing waits on it: release 2 is what finally requires it to be done, and
 //! release 2 ships months later.
+//!
+//! **Release 2 has landed, and this is now a loop with nothing to do.** The
+//! column is `not null`, so an unscoped row can no longer be written and
+//! every pass finds none: two lookups per table every half hour, against a
+//! predicate the constraint makes impossible. It is left in rather than
+//! deleted because this is the migration's release and deleting the thing
+//! that fills the column in the same change that requires it is one more
+//! thing to be wrong about at once. Nothing depends on it, and removing it is
+//! a tidy-up with no deadline.
 
 use std::time::Duration;
 
@@ -91,9 +100,24 @@ const EVENTS: Table = Table {
                  ) IS NOT NULL",
 };
 
-/// `agent_lines` reaches one through its session's owner. Two hops, because
-/// `sessions` does not carry `org_id` yet — ticket C1 adds it, at which point
-/// this loses a level.
+/// `agent_lines` reaches one through its session. One hop.
+///
+/// **It was two, and the level it lost is C1's.** This used to go
+/// `sessions → users`, because `sessions` carried no `org_id` when release 1
+/// was written. Ticket C1 denormalised it on, and
+/// `20261204120000_sessions_org.sql` filled it in with exactly this join —
+/// `update sessions s set org_id = u.org_id from users u where u.id =
+/// s.user_id` — so `s.org_id` and `u.org_id` are the same value by
+/// construction, arrived at the same way. Dropping the hop is a
+/// simplification and not a change of answer.
+///
+/// `sessions.org_id` is `not null` since C1, and `agent_lines.session_id` is
+/// `not null` with a foreign key to `sessions`, so this can no more come back
+/// empty than the two-hop version could — see
+/// [`an_organisation_is_always_reachable_from_a_row`], which asserts both
+/// against the live catalogue.
+///
+/// [`an_organisation_is_always_reachable_from_a_row`]: tests::an_organisation_is_always_reachable_from_a_row
 const AGENT_LINES: Table = Table {
     name: "agent_lines",
     sql: "WITH batch AS (
@@ -104,14 +128,11 @@ const AGENT_LINES: Table = Table {
                FOR UPDATE SKIP LOCKED
           )
           UPDATE agent_lines a
-             SET org_id = (SELECT u.org_id FROM sessions s
-                             JOIN users u ON u.id = s.user_id
-                            WHERE s.id = a.session_id)
+             SET org_id = (SELECT s.org_id FROM sessions s WHERE s.id = a.session_id)
             FROM batch
            WHERE a.session_id = batch.session_id
              AND a.line_no = batch.line_no
-             AND (SELECT u.org_id FROM sessions s
-                    JOIN users u ON u.id = s.user_id
+             AND (SELECT s.org_id FROM sessions s
                    WHERE s.id = a.session_id) IS NOT NULL",
 };
 
@@ -194,9 +215,21 @@ async fn mark_complete(pool: &Pool, table: &str) -> Result<()> {
 
 /// Whether both tables are full, counted rather than taken on trust.
 ///
-/// This is what release 2 asks before `SET NOT NULL`. It is a count, not a
-/// flag, because the flag is a claim made by a previous process and the
-/// migration is the thing that cannot be taken back.
+/// A count, not a flag: `org_backfill_progress.completed_at` is a claim made
+/// by a previous process — "a pass found nothing left when it last looked" —
+/// and `SET NOT NULL` is the thing that cannot be taken back.
+///
+/// **Release 2 asks the same two questions, and asks them in SQL.**
+/// `20261205130000_high_volume_org_release_2.sql` opens with a `DO` block
+/// counting both tables and raising by name and number if either owes
+/// anything. It is there rather than here so that the check and the `ALTER`
+/// are one statement — no instant between them in which a row could arrive —
+/// and so that nothing applying migrations can go round it, whether that is
+/// the control plane at start-up, `sqlx migrate run`, or an operator with
+/// psql.
+///
+/// This is what an operator watching the backfill asks, and what the tests
+/// for that migration use to establish the state they are testing.
 pub async fn rows_without_an_organisation(pool: &Pool) -> Result<(i64, i64)> {
     let events: i64 = sqlx::query_scalar("SELECT count(*) FROM events WHERE org_id IS NULL")
         .fetch_one(pool)
@@ -210,6 +243,336 @@ pub async fn rows_without_an_organisation(pool: &Pool) -> Result<(i64, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Release 2, as the file an operator actually applies.
+    ///
+    /// The migration text itself, not a copy of it: a test against a
+    /// paraphrase proves something about the paraphrase. Every test below
+    /// runs this exact string.
+    const RELEASE_2: &str =
+        include_str!("../../../migrations/server/20261205130000_high_volume_org_release_2.sql");
+
+    /// Put the schema back to where C2 release 1 left it, so release 2 can be
+    /// applied to the state it was written for.
+    ///
+    /// `Db::open_for_test` runs every migration, release 2 included, so a
+    /// test about release 2 has to undo it first. Both halves are undone —
+    /// the constraint and the two partial indexes — because the second run
+    /// has to be able to drop them for real.
+    async fn back_to_release_1(pool: &Pool) {
+        sqlx::raw_sql(
+            "alter table events      alter column org_id drop not null;
+             alter table agent_lines alter column org_id drop not null;
+             drop index if exists events_unscoped;
+             drop index if exists agent_lines_unscoped;
+             create index events_unscoped      on events      (id)                  where org_id is null;
+             create index agent_lines_unscoped on agent_lines (session_id, line_no) where org_id is null;",
+        )
+        .execute(pool)
+        .await
+        .expect("undoing release 2");
+    }
+
+    /// Whether this column refuses a null, asked of the live catalogue.
+    async fn required(pool: &Pool, table: &str) -> bool {
+        let nullable: String = sqlx::query_scalar(
+            "SELECT is_nullable FROM information_schema.columns
+              WHERE table_schema = current_schema()
+                AND table_name = $1 AND column_name = 'org_id'",
+        )
+        .bind(table)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        nullable == "NO"
+    }
+
+    /// Whether an index is still there.
+    async fn indexed(pool: &Pool, name: &str) -> bool {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pg_indexes
+              WHERE schemaname = current_schema() AND indexname = $1",
+        )
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+            > 0
+    }
+
+    /// A session with one event and one agent line in it, and both of them
+    /// put back to how release 1 would have left them: unscoped.
+    ///
+    /// Written through the product — `record_local_event` and
+    /// `record_agent_line` resolve the organisation themselves — and then
+    /// nulled, because that is the only way to reach the state this is about
+    /// now that the inserts fill the column in.
+    async fn one_unscoped_row_in_each(db: &crate::db::Db, owner: &str) {
+        let host = db.ensure_test_host("fire-01", owner).await.unwrap();
+        let session = ft_core::SessionId::new();
+        db.insert_session(
+            &session,
+            &host.id,
+            owner,
+            Some("acme/web"),
+            "Weighing the log",
+            "do it",
+            Some("ledger"),
+            Some("main"),
+            "ClaudeCode",
+            ft_core::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &[],
+            Some("Weighing the log"),
+        )
+        .await
+        .unwrap();
+
+        db.record_local_event(
+            &session,
+            &ft_core::EventKind::StatusChanged {
+                status: ft_core::SessionStatus::Working,
+                note: None,
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        db.record_agent_line(&session, 1, "a line of output")
+            .await
+            .unwrap();
+
+        sqlx::raw_sql(
+            "update events      set org_id = null;
+             update agent_lines set org_id = null;",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    /// **Release 2 refuses while a single row has no organisation, and says
+    /// which table and how many.**
+    ///
+    /// The gate is a count taken at the moment of the `ALTER` rather than a
+    /// read of `org_backfill_progress.completed_at`, and this is the
+    /// difference: the flag below says the backfill finished — it is set,
+    /// truthfully, by the pass that found nothing before these rows were
+    /// unscoped — and the migration refuses anyway, because the rows are
+    /// there. A claim made by a previous process is not evidence for
+    /// something that cannot be taken back.
+    #[tokio::test]
+    async fn release_2_refuses_while_a_row_has_no_organisation() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let pool = db.pool();
+
+        back_to_release_1(pool).await;
+        one_unscoped_row_in_each(&db, &owner).await;
+
+        // The flag says yes. This is the thing the gate must not believe.
+        mark_complete(pool, "events").await.unwrap();
+        mark_complete(pool, "agent_lines").await.unwrap();
+        let claimed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM org_backfill_progress WHERE completed_at IS NOT NULL",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(claimed, 2, "both rows claim to be finished");
+
+        // The count says no.
+        assert_eq!(
+            rows_without_an_organisation(pool).await.unwrap(),
+            (1, 1),
+            "one row in each table still has no organisation"
+        );
+
+        let refused = sqlx::raw_sql(RELEASE_2)
+            .execute(pool)
+            .await
+            .expect_err("release 2 must refuse while anything is unscoped");
+        let said = refused.to_string();
+        for naming in ["events", "agent_lines", "backfill"] {
+            assert!(
+                said.contains(naming),
+                "the refusal has to name what is owed — {naming:?} is not in {said:?}"
+            );
+        }
+        assert!(
+            said.contains('1'),
+            "and how much is owed, which is the number an operator waits on: {said:?}"
+        );
+
+        // Nothing was applied. The refusal and the `ALTER` are one statement,
+        // so a migration that stopped halfway would leave one table required
+        // and the other not — which is the state nobody could reason about
+        // afterwards.
+        assert!(!required(pool, "events").await, "events is still nullable");
+        assert!(
+            !required(pool, "agent_lines").await,
+            "agent_lines is still nullable"
+        );
+        assert!(
+            indexed(pool, "events_unscoped").await,
+            "and release 1's partial index is still there to serve the \
+             backfill that still has work to do"
+        );
+    }
+
+    /// And when the backfill really has finished, it goes through.
+    ///
+    /// The same file, the same database, the only difference being that the
+    /// rows now have an organisation — put there by the backfill itself
+    /// rather than by the test, so what this proves is that the two halves of
+    /// C2 fit together.
+    #[tokio::test]
+    async fn release_2_requires_an_organisation_once_the_backfill_has_finished() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let pool = db.pool();
+
+        back_to_release_1(pool).await;
+        one_unscoped_row_in_each(&db, &owner).await;
+
+        // The backfill, doing the job release 2 is waiting on.
+        assert_eq!(one_batch(pool, &EVENTS).await.unwrap(), 1);
+        assert_eq!(one_batch(pool, &AGENT_LINES).await.unwrap(), 1);
+        assert_eq!(
+            rows_without_an_organisation(pool).await.unwrap(),
+            (0, 0),
+            "nothing is owed now"
+        );
+
+        sqlx::raw_sql(RELEASE_2)
+            .execute(pool)
+            .await
+            .expect("release 2 applies once nothing is unscoped");
+
+        assert!(required(pool, "events").await);
+        assert!(required(pool, "agent_lines").await);
+        assert!(
+            !indexed(pool, "events_unscoped").await,
+            "the partial index release 1 created for `where org_id is null` \
+             can no longer match anything and is gone"
+        );
+        assert!(!indexed(pool, "agent_lines_unscoped").await);
+        assert!(
+            indexed(pool, "events_by_org").await && indexed(pool, "agent_lines_by_org").await,
+            "and the indexes the org-filtered reads use are untouched"
+        );
+
+        // The rows the backfill scoped are the organisation's, read back
+        // through the filter release 2 makes possible.
+        let scoped: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_lines WHERE org_id = $1")
+            .bind(db.org().await.unwrap())
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(scoped, 1);
+    }
+
+    /// **The shortened `agent_lines` statement still gives each organisation
+    /// its own rows**, which is the thing dropping a join level could have
+    /// broken.
+    ///
+    /// C1 filled `sessions.org_id` in with `from users u where u.id =
+    /// s.user_id`, which is the join this statement used to do itself — so
+    /// the shorter route is the same value arrived at the same way. That is
+    /// an argument, and an argument is not a test. This is the test: two
+    /// organisations, an unscoped line in each, and each one ends up with its
+    /// own. A statement that reached for any single organisation — the
+    /// installation's, the first row's, a constant — passes every
+    /// single-tenant assertion and fails here.
+    ///
+    /// Both halves of the pair are asserted: the line next door is not ours,
+    /// and ours is not theirs. Counted straight at the pool with no
+    /// organisation on the query, so neither can pass against an empty table.
+    #[tokio::test]
+    async fn the_backfill_gives_each_organisation_its_own_lines() {
+        use crate::db::Db;
+
+        let (db, mine) = Db::open_for_test_owned().await.unwrap();
+        let pool = db.pool();
+        back_to_release_1(pool).await;
+
+        // The second organisation goes in with raw SQL: nothing can create
+        // one through a supported path, and building that path is slice E's
+        // job.
+        let next_door = "org_second";
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Second')")
+            .bind(next_door)
+            .execute(pool)
+            .await
+            .unwrap();
+        let accounts = crate::accounts::Accounts::new(pool.clone());
+        let them = accounts
+            .create_user(
+                &ft_core::OrgId::from_stored(next_door.to_string()),
+                "admin",
+                "admin@second.test",
+                "admin",
+            )
+            .await
+            .unwrap()
+            .0
+            .id;
+        // `Db::as_org` is the one seam this crate has for being a second
+        // tenant, and deliberately the one production will use.
+        let theirs = db.as_org(crate::org::Org::resolved(next_door));
+
+        one_unscoped_row_in_each(&db, &mine).await;
+        one_unscoped_row_in_each(&theirs, them.as_str()).await;
+
+        assert_eq!(
+            rows_without_an_organisation(pool).await.unwrap(),
+            (2, 2),
+            "one of each, in each organisation, waiting to be scoped"
+        );
+
+        assert_eq!(one_batch(pool, &AGENT_LINES).await.unwrap(), 2);
+        assert_eq!(one_batch(pool, &EVENTS).await.unwrap(), 2);
+
+        let here = db.org().await.unwrap();
+        let lines_in = |org: &str| {
+            let org = org.to_string();
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agent_lines WHERE org_id = $1")
+                    .bind(org)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(
+            lines_in(&here).await,
+            1,
+            "this organisation's line, and only its own"
+        );
+        assert_eq!(
+            lines_in(next_door).await,
+            1,
+            "and the organisation next door keeps its own line rather than \
+             having it filed under ours"
+        );
+
+        // The same fact asked the other way, so that two lines both landing
+        // in one organisation cannot slip past a pair of counts that happen
+        // to add up.
+        let misfiled: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_lines a
+               JOIN sessions s ON s.id = a.session_id
+              WHERE a.org_id <> s.org_id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            misfiled, 0,
+            "no line is filed under an organisation that is not its \
+             session's — this is the whole of what the dropped join level \
+             used to establish"
+        );
+    }
 
     /// The backfill fills in what the inserts could not, and stops.
     #[tokio::test]
