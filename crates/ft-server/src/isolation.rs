@@ -51,6 +51,17 @@
 
 mod surfaces;
 
+/// **What the suite covers, against what the schema has.**
+///
+/// `surfaces.rs` is a list of the surfaces somebody wrote a block for, and
+/// for three slices it was also, by default, the only statement of which
+/// tables this programme's claims covered. It declared 23 while the schema
+/// carried 37 with an `org_id` on them. `inventory` is the file whose job is
+/// the whole set, and it takes that set from the catalogue rather than from a
+/// list — so a table that gains an organisation later and gets neither a
+/// surface nor a written exception is a failing test on the day it lands.
+mod inventory;
+
 /// The layer underneath, and the only tests in the crate that are about it.
 ///
 /// Everything in `surfaces.rs` would pass with every policy dropped, because

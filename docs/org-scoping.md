@@ -501,6 +501,84 @@ reason: with them on, the database would answer every negative assertion in
 that file whether or not the query filtered, and the suite would go green on a
 build with slices B and C reverted. One layer each.
 
+## The inventory, and why it is derived rather than written
+
+Everything above is about *a query*. This is about *the set of tables*, which
+is a different question and went unasked for three slices.
+
+`crates/ft-server/src/isolation/surfaces.rs` is the suite that proves one
+organisation cannot reach another's rows, and it was also, by default, the
+only statement of which tables that claim covered. It is a list of surfaces
+somebody wrote a block for. Nothing made it a list of the surfaces that
+*exist* — and it declared **23** tables while the schema carried **37** with
+an `org_id` on them. Every isolation claim this programme had made was scoped
+to about 62% of its surface, `schedules` among the missing, which this
+document already recorded as unscoped end to end. No file was wrong. There
+was no file whose job was the whole set.
+
+`isolation::inventory` is that file, and it works the way the
+row-level-security migration already works: **the set comes from the
+catalogue, and what is written down is only the judgement on each member.**
+
+> every table that carries `org_id` is planted in by a surface, or is named
+> as an exception with the reason written beside it
+
+`inventory::every_org_bearing_table_is_covered_or_excused` asks `pg_attribute`
+rather than a list, so a table that gains an organisation in a later migration
+and gets neither is a failing test on the day it lands.
+`a_table_that_gains_an_organisation_is_noticed` creates one inside a test's
+own schema and checks the inventory sees it — because a coverage test built on
+a hand-written list passes for ever, and this programme has shipped more than
+ten checks that could not fail.
+
+### Scoped and proven are not the same thing
+
+Most of the excused tables *do* filter on `org_id` in every statement that
+touches them. What they have not got is anything that would notice if one
+stopped. Flattening those two into "covered" is how a gap comes to read as a
+decision, so the exceptions are typed:
+
+| | means |
+|---|---|
+| `ByUniqueKey` | every read is by a key that cannot collide, and the organisation is read off the row |
+| `Carried` | it is only reached from a covered table, whose assertions answer for it |
+| `Elsewhere` | a cross-organisation test exists and is named |
+| `Unproven` | **a gap.** Nothing asserts about it and something should |
+
+`Unproven` is the honest answer for nine of the fourteen. It is also the
+cheapest way to make the file go green, so the count has a ceiling, and
+raising it takes a pull request that says which table and why.
+
+### The tables that carry no organisation
+
+Twenty-seven of them, and until now nothing had looked at them at all.
+`inventory` holds them with the same catalogue-derived check, in both
+directions:
+
+- **nineteen inherit one through a foreign key.** Each is assessed on the
+  question that decides what the parent's filter is actually worth: *does
+  anything read it without joining the org-bearing parent?* A child whose
+  every read goes through a filtered parent is held by that filter. One read
+  directly by its parent's id is held only by the id being unguessable. One
+  read with no key at all is held by nothing — `connectors` was that one,
+  which is the defect the ticket beside this fixed.
+- **eight reach none**, each with a reason: `blobs` is content-addressed and
+  shared between organisations on purpose; `settings` is the operator's and is
+  the deliberate twin of `org_settings`; `git_connections`,
+  `telemetry_digests`, `update_checks` and `org_backfill_progress` are the
+  deployment's; `organizations` is keyed by `id`; `_sqlx_migrations` is
+  sqlx's.
+- and the inherited list records two shapes this document already flagged:
+  `grants` references `directories(id)` and `principals(id)` separately, and
+  `team_members` references `teams(id)` and `users(id)` separately, with
+  nothing in the schema tying either pair to one organisation.
+
+**No policies were added to the inherited tables.** Enumerating them and
+deciding what to do about them are two decisions, and the second is worth
+making with the list in front of you —
+`cargo test -p ft-server --lib inventory::tests::the_inventory -- --nocapture`
+prints it.
+
 ## One code path
 
 There is no single-tenant fast path, and there will not be one. Every
