@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { http } from "~/client/http";
 import type { Agent, AgentMode } from "./generated/model";
 
-import type { Account, Limit, SessionAccount as AccountState, Fallback } from "./generated/model";
+import type { Account, Limit, SessionAccount as AccountState } from "./generated/model";
 export type { Account, Limit, Fallback } from "./generated/model";
 export type { SessionAccount as AccountState } from "./generated/model";
 
@@ -74,10 +74,10 @@ export function quota(account: Account): string {
   return said.length ? said.join(" · ") : "Within limits";
 }
 
-export const fallbackKey = (id: string) => ["account-fallback", id];
-export function useFallback(id: string) {
-  return useQuery({ queryKey: fallbackKey(id), queryFn: () => http<Fallback>(`/api/v1/sessions/${id}/fallback`), refetchInterval: 5000 });
-}
-export function saveFallback(id: string, value: Fallback) {
-  return http<Fallback>(`/api/v1/sessions/${id}/fallback`, { method: "PUT", body: JSON.stringify(value) });
-}
+/* **The per-session fallback is gone**, and with it `useFallback`,
+   `saveFallback` and `AccountFallback.tsx`. It was an ordered account list
+   typed by hand per session, before the limit was hit, defaulting off, and a
+   spawned child never had one. The workspace's limit policy replaces it —
+   one setting, one owner, see `~/api/limit-policy`. `Fallback` is still
+   re-exported above while the migration that folds the old rows into the new
+   setting is in flight. */

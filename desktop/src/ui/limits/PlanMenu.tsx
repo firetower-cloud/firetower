@@ -6,8 +6,9 @@
  * policy. It is the app's own `Pop` card with its `.mi` rows, at 400px rather
  * than the default.
  */
-import { AlertTriangle } from "lucide-react";
-import { Badge, Review } from "~/components/ui";
+import { AlertTriangle, ChevronLeft, ChevronRight } from "lucide-react";
+import { Badge, Review, Segmented } from "~/components/ui";
+import { ExcludedGroup, PlanRow } from "./PlanRow";
 import { Gauge, GaugeLine } from "./Gauge";
 import { COPY } from "./copy";
 import {
@@ -15,11 +16,18 @@ import {
   ageText,
   binding,
   canReportLimits,
+  canTarget,
+  cannotTarget,
   checkedAt,
+  manualOrder,
+  modeSaid,
   others,
+  rankOrder,
+  smartOrder,
   staleAccount,
   staleWindow,
   windowShort,
+  type LimitMode,
   type Plan,
 } from "./rules";
 
@@ -130,5 +138,209 @@ export function LimitNotice({
       <p className="mt-0">{title}</p>
       {sub && <p className="text-meta text-dim">{sub}</p>}
     </Review>
+  );
+}
+
+/**
+ * The on-limit half, which is collapsed by default.
+ *
+ * The common reason to open this card is *how much have I got left*, and the
+ * policy is a standing setting somebody set once. So the second half is one
+ * row that answers both questions a glance asks — what happens on a limit,
+ * and which plan is next — and opens for the rest.
+ */
+export function OnLimit({
+  account,
+  pool,
+  mode,
+  order,
+  stopped,
+  open,
+  now,
+  onToggle,
+  onMode,
+  onOrder,
+}: {
+  account: Plan;
+  /** Only what is ticked. Nothing outside the selection is listed. */
+  pool: Plan[];
+  mode: LimitMode;
+  order: string[];
+  stopped?: boolean;
+  open: boolean;
+  now: number;
+  onToggle: () => void;
+  onMode: (mode: LimitMode) => void;
+  onOrder: (order: string[]) => void;
+}) {
+  /* The plan in use is **not** in this list. The card's own heading is that
+     plan, three lines up, and repeating it cost a 46px row to say something
+     the reader had just read. */
+  const rest = pool.filter((a) => a.id !== account.id);
+  const ranked =
+    mode === "manual" ? manualOrder(rest, order, account.kind, now) : smartOrder(rest, account.kind, now);
+  /* Manual sorts what it can reach; it cannot promote a plan that is refusing
+     or an engine that can never report, so those drop out of the numbering in
+     both modes. The order you set is kept — it is simply not consulted for a
+     plan nothing could switch to. */
+  const chain = canTarget(ranked);
+  const out = cannotTarget(ranked);
+  const shown = chain.slice(0, 3);
+  const more = chain.length - shown.length;
+  const nextId = chain[0]?.id;
+
+  const move = (id: string, to: "up" | "down") => {
+    /* The saved order may be shorter than the chain — a plan ticked after it
+       was set has never been in it — so the move is applied to the list as
+       drawn and the whole thing is written back. */
+    const ids = ranked.map((a) => a.id);
+    const from = ids.indexOf(id);
+    const at = to === "up" ? from - 1 : from + 1;
+    if (from < 0 || at < 0 || at >= ids.length) return;
+    [ids[from], ids[at]] = [ids[at], ids[from]];
+    onOrder(ids);
+  };
+
+  return (
+    <>
+      <div className="mline" />
+      <button
+        type="button"
+        className="mi"
+        onClick={onToggle}
+        aria-expanded={open}
+        data-testid="limit-summary"
+        title={COPY.menu.onLimitTitle}
+      >
+        <span className="tx">
+          <b>{COPY.menu.onLimit}</b>
+          {!open && (
+            <s>
+              {/* The only one of the four readings with a mark on it. */}
+              {stopped && <span className="st mr-1.5 align-[1px]" data-s="warn" />}
+              {stopped ? COPY.mode.stopped : modeSaid(mode)}
+            </s>
+          )}
+        </span>
+        <span className="ic" style={{ transform: open ? "rotate(90deg)" : undefined }}>
+          <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
+        </span>
+      </button>
+
+      {open && (
+        <>
+          <div className="flex items-center gap-2.5 px-2.5 pt-1 pb-1.5">
+            <Segmented
+              testId="limit-order"
+              label={COPY.menu.orderLabel}
+              value={mode}
+              onChange={onMode}
+              options={[
+                ["smart", COPY.mode.smart, COPY.menu.smartHint],
+                ["manual", COPY.mode.manual, COPY.menu.manualHint],
+                ["ask", COPY.mode.ask, COPY.menu.askHint],
+              ] as const}
+            />
+          </div>
+
+          {/* Ask me orders nothing in advance, so the list loses its numbers
+              and says what it is instead. */}
+          {mode === "ask" && <div className="gsub pt-0">{COPY.menu.askList}</div>}
+
+          {chain.length > 0 && (
+            <div className="px-[3px]" data-testid="limit-order-list">
+              {shown.map((a, i) => (
+                <PlanRow
+                  key={a.id}
+                  account={a}
+                  now={now}
+                  position={mode === "ask" ? undefined : i + 1}
+                  dimmed={mode === "ask"}
+                  move={mode === "manual"}
+                  first={i === 0}
+                  last={i === shown.length - 1}
+                  next={a.id === nextId && mode !== "ask"}
+                  onMove={(to) => move(a.id, to)}
+                />
+              ))}
+              {more > 0 && (
+                <div className="gsub pt-0.5" data-testid="limit-order-more">
+                  {COPY.menu.more(more)}
+                </div>
+              )}
+            </div>
+          )}
+
+          <ExcludedGroup plans={out} now={now} numbered={mode !== "ask"} />
+        </>
+      )}
+    </>
+  );
+}
+
+/**
+ * The account pane, which replaces the card rather than opening a second one.
+ *
+ * Same split as the ordered list, and the rows below the rule stay clickable:
+ * the pane says what Smart *would* do, and picking one of these is a thing a
+ * person may do and Smart may not.
+ */
+export function AccountPane({
+  pool,
+  agent,
+  currentId,
+  now,
+  onBack,
+  onPick,
+  onChoosePlans,
+}: {
+  pool: Plan[];
+  agent: string;
+  currentId?: string;
+  now: number;
+  onBack: () => void;
+  onPick: (account: Plan) => void;
+  onChoosePlans?: () => void;
+}) {
+  const list = rankOrder(canTarget(pool), agent, now);
+  const out = rankOrder(cannotTarget(pool), agent, now);
+  const row = (a: Plan) => (
+    <PlanRow
+      key={a.id}
+      account={a}
+      now={now}
+      testPrefix="account-row"
+      inUse={a.id === currentId}
+      tick={a.id === currentId}
+      tag={a.isDefault ? COPY.menu.isDefault : undefined}
+      onPick={() => onPick(a)}
+    />
+  );
+
+  return (
+    <div data-testid="account-menu">
+      <button type="button" className="mi gap-1.5" onClick={onBack}>
+        <span className="ic">
+          <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2} />
+        </span>
+        <span className="tx text-ui text-dim">{COPY.accounts.back}</span>
+      </button>
+      <div className="px-[3px]">{list.map(row)}</div>
+      <ExcludedGroup plans={out} now={now} testPrefix="account-row" onPick={onPick} />
+      <div className="mline" />
+      <div className="px-2.5 pb-1.5 text-meta text-mute" data-testid="account-outside-note">
+        {COPY.accounts.outsideNote}
+      </div>
+      {onChoosePlans && (
+        <button type="button" className="mi" onClick={onChoosePlans}>
+          <span className="tx">
+            <b>{COPY.menu.choosePlans}</b>
+          </span>
+          <span className="ic">
+            <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
+          </span>
+        </button>
+      )}
+    </div>
   );
 }

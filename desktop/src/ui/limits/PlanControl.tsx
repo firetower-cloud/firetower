@@ -1,21 +1,27 @@
 /**
- * The plan control in a conversation's composer, and the menu it opens.
+ * The plan control in a conversation's composer, and the one menu it opens.
  *
  * It is one control where there were three — the plan readout, the on-limit
  * rule and the `Switch` link — because they are one subject: how much is
  * left, and what happens when it is gone. `composer-on-limit` is gone and its
  * contents are on `composer-plan`, whose qualifier now carries the policy.
+ *
+ * `Switch now` **replaces the card** with the account pane rather than
+ * opening a second floating card over the first. One card at a time, with a
+ * way back, is how every other nested menu in this product behaves.
  */
 import { useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { useAccounts, usable, useSessionAccount } from "~/api/accounts";
-import { useLimitPolicy, NO_POLICY } from "~/api/limit-policy";
+import { NO_POLICY, useLimitPolicy, useSaveLimitPolicy } from "~/api/limit-policy";
 import type { Session } from "~/api/generated/model";
-import { useAgents } from "~/data";
+import { useAgents, why } from "~/data";
 import { Pop } from "~/ui/Pop";
 import { useNow } from "~/ui/clock";
+import { useAccountSwitch } from "~/ui/AccountSwitcher";
 import { NoPlanFace, PlanFace } from "./PlanChip";
-import { PlanHeadroom } from "./PlanMenu";
-import { COPY } from "./copy";
+import { AccountPane, OnLimit, PlanHeadroom } from "./PlanMenu";
+import { COPY, clockSaid } from "./copy";
 import { planTitle, readout, windowShort, type ChipState, type Plan } from "./rules";
 
 /**
@@ -36,19 +42,27 @@ export function usePlanState(session: Session) {
   const account = (current.data?.account ?? null) as Plan | null;
   const all = (accounts.data ?? []) as Plan[];
   /* The boundary. Nothing outside the ticks is offered, ranked or reached
-     for, including when everything inside them is spent. A policy with an
-     empty selection has not been read yet or has been emptied on purpose;
-     both mean the same thing here, which is that there is nothing to offer. */
+     for, including when everything inside them is spent. */
   const pool = all.filter((a) => usable(a) && policy.selection.includes(a.id));
   const switches = Array.isArray(current.data?.switches) ? current.data.switches : [];
   const last = switches.at(-1);
+
+  /* The saved selection whose plans are exactly the ones in force, if there
+     is one. It is in the tooltip and the menu and never on the chip: removed
+     at review, and recorded in the prototype as the one requirement the
+     drawing no longer meets. */
+  const named = policy.selections.find(
+    (s) =>
+      s.accountIds.length === policy.selection.length &&
+      s.accountIds.every((id) => policy.selection.includes(id)),
+  );
 
   const state: ChipState = {
     mode: policy.mode,
     stopped: !policy.switchingEnabled,
     switching: last?.state === "switching",
     switched: last?.state === "continued" || last?.state === "switched",
-    selectionLabel: policy.selections.find((s) => s.accountIds.length === policy.selection.length && s.accountIds.every((id) => policy.selection.includes(id)))?.name ?? null,
+    selectionLabel: named?.name ?? null,
   };
 
   return {
@@ -64,10 +78,27 @@ export function usePlanState(session: Session) {
   };
 }
 
-export function PlanControl({ session, compact = 0 }: { session: Session; compact?: number }) {
+export function PlanControl({
+  session,
+  compact = 0,
+  onChoosePlans,
+}: {
+  session: Session;
+  compact?: number;
+  /** Opens the selection sheet. The one place the boundary is changed. */
+  onChoosePlans?: () => void;
+}) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  /* Which half of the card is showing. `null` is the menu; `account` is the
+     pane `Switch now` swaps to. */
+  const [pane, setPane] = useState<"account" | null>(null);
+  /* Closed is the default and is the headroom answer. The on-limit half is
+     one click, and stays open while the order is changed. */
+  const [limitOpen, setLimitOpen] = useState(false);
   const { now, account, pool, policy, state, last, loaded, engineLabel } = usePlanState(session);
+  const save = useSaveLimitPolicy(session.id);
+  const switcher = useAccountSwitch();
 
   /* Nothing to say until the answer arrives. A control drawn before it would
      report headroom for an account that may not be the one in use. */
@@ -75,18 +106,21 @@ export function PlanControl({ session, compact = 0 }: { session: Session; compac
 
   const empty = policy.selection.length === 0;
   const label = account ? engineLabel(account.kind) : "";
-  const tone = account && !empty ? readout(account, now).tone : "none";
+  const shut = () => {
+    setOpen(false);
+    setPane(null);
+  };
 
   return (
     <>
       <button
         ref={button}
         type="button"
-        onClick={() => setOpen((was) => !was)}
+        onClick={() => (open ? shut() : setOpen(true))}
         aria-haspopup="menu"
         aria-expanded={open}
         data-open={open || undefined}
-        data-tone={tone}
+        data-tone={account && !empty ? readout(account, now).tone : "none"}
         data-testid="composer-plan"
         title={account && !empty ? planTitle(account, state, label, now) : undefined}
         className="control plan min-w-0 shrink overflow-hidden text-mute hover:bg-raise hover:text-bone"
@@ -99,15 +133,88 @@ export function PlanControl({ session, compact = 0 }: { session: Session; compac
       </button>
 
       {open && button.current && account && (
-        <Pop anchor={button.current} onClose={() => setOpen(false)} width={400} align="left">
-          <div data-testid="plan-menu">
-            <PlanHeadroom
-              account={account}
-              engineLabel={label}
-              history={switchSaid(last, pool, account, now)}
+        <Pop anchor={button.current} onClose={shut} width={400} align="left">
+          {pane === "account" ? (
+            <AccountPane
+              pool={pool}
+              agent={session.agent}
+              currentId={account.id}
               now={now}
+              onBack={() => setPane(null)}
+              onPick={(a) => {
+                shut();
+                /* The existing switch confirmation, unchanged. It is where
+                   the cross-engine permission acknowledgement lives. */
+                switcher?.pick(a.id);
+              }}
+              onChoosePlans={
+                onChoosePlans &&
+                (() => {
+                  shut();
+                  onChoosePlans();
+                })
+              }
             />
-          </div>
+          ) : (
+            <div data-testid="plan-menu">
+              <PlanHeadroom
+                account={account}
+                engineLabel={label}
+                history={switchSaid(last, pool, account)}
+                now={now}
+              />
+
+              <OnLimit
+                account={account}
+                pool={pool}
+                mode={policy.mode}
+                order={policy.order}
+                stopped={!policy.switchingEnabled}
+                open={limitOpen}
+                now={now}
+                onToggle={() => setLimitOpen((was) => !was)}
+                /* Saved on the spot, no Save button, and the menu stays
+                   open. The setting is one value and this is the control
+                   for it; a staged edit would be a second state to be
+                   wrong about. */
+                onMode={(mode) => save.mutate({ mode })}
+                onOrder={(order) => save.mutate({ order })}
+              />
+
+              {save.error && <p className="px-2.5 pb-1 text-meta text-brick">{why(save.error)}</p>}
+
+              <div className="mline" />
+              <button
+                type="button"
+                className="mi"
+                data-testid="plan-switch-now"
+                onClick={() => setPane("account")}
+              >
+                <span className="tx">
+                  <b>{COPY.menu.switchNow}</b>
+                </span>
+                <span className="ic">
+                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
+                </span>
+              </button>
+              <button
+                type="button"
+                className="mi"
+                data-testid="limit-choose-plans"
+                onClick={() => {
+                  shut();
+                  onChoosePlans?.();
+                }}
+              >
+                <span className="tx">
+                  <b>{COPY.menu.choosePlans}</b>
+                </span>
+                <span className="ic">
+                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
+                </span>
+              </button>
+            </div>
+          )}
         </Pop>
       )}
     </>
@@ -125,13 +232,11 @@ function switchSaid(
   last: { state: string; toAccountId: string; detail?: string | null } | undefined,
   pool: Plan[],
   account: Plan,
-  now: number,
 ): string | undefined {
   if (!last || (last.state !== "continued" && last.state !== "switched")) return undefined;
   const from = pool.find((a) => a.id !== account.id && a.id === last.toAccountId);
   const reason = (last as { reason?: string }).reason;
-  const at = (last as { at?: string }).at;
-  const time = at ? new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "";
-  if (!from || !reason || !time) return last.detail ?? undefined;
-  return COPY.menu.history(from.name, `at ${time}`, windowShort(reason).toLowerCase());
+  const at = clockSaid((last as { at?: string }).at);
+  if (!from || !reason || !at) return last.detail ?? undefined;
+  return COPY.menu.history(from.name, at, windowShort(reason).toLowerCase());
 }

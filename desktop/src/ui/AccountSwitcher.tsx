@@ -50,6 +50,8 @@ type Shared = {
   accounts: Account[];
   open: () => void;
   continueWith: (id: string) => void;
+  /** Offer this one, with the confirmation the list offers. */
+  pickFrom: (id: string) => void;
 };
 
 const Ctx = createContext<Shared | null>(null);
@@ -128,6 +130,11 @@ export function AccountSwitcher({ session, working, children }: { session: Sessi
           error: switcher.error,
           accounts: accounts.data ?? [],
           open: () => setChoosing(true),
+          pickFrom: (id) => {
+            setSelected(id);
+            setPermissionChange(false);
+            setChoosing(true);
+          },
           continueWith: (id) => {
             setSelected(id);
             switcher.mutate(id);
@@ -217,6 +224,20 @@ export function AccountSwitcher({ session, working, children }: { session: Sessi
  * thing here is the one that was always drawn — what a switch did, or why it
  * would not.
  */
+/**
+ * The switch confirmation, for whoever offers the plan to switch to.
+ *
+ * The account pane in the plan menu is that surface now. `pick` opens the
+ * same confirmation the list in this file opens, with the cross-engine
+ * permission acknowledgement on it, because changing engine changes what the
+ * agent is allowed to do without asking. Null outside a session that has an
+ * account at all.
+ */
+export function useAccountSwitch(): { pick: (accountId: string) => void } | null {
+  const s = useContext(Ctx);
+  return s ? { pick: s.pickFrom } : null;
+}
+
 export function AccountNotice() {
   const s = useContext(Ctx);
   if (!s) return null;

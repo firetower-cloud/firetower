@@ -1,0 +1,316 @@
+/**
+ * The one menu, state by state and test id by test id.
+ *
+ * Two menus became one, ordered by why anybody opens it: people come here
+ * worried about running out, not to audit a policy. So closed is the default
+ * and closed is the headroom answer, and this is mostly a check that the
+ * second half stays behind one row until it is asked for.
+ *
+ * Rendered with `renderToStaticMarkup`, which is what the rest of this
+ * codebase asserts markup with. The pieces are rendered directly rather than
+ * through the composer: the control's own wiring is a click away from every
+ * one of these, and what the contract names are the ids and the strings.
+ */
+import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { Limit } from "~/api/generated/model";
+import { AccountPane, OnLimit, PlanHeadroom } from "./PlanMenu";
+import type { Plan } from "./rules";
+
+const NOW = Date.parse("2026-12-03T12:00:00Z");
+const minutes = (n: number) => new Date(NOW - n * 60_000).toISOString();
+const inMinutes = (n: number) => Math.round((NOW + n * 60_000) / 1000);
+
+const limit = (over: Partial<Limit> & { scope: string }): Limit => ({
+  status: "allowed",
+  resetsAt: inMinutes(72),
+  usedPercent: null,
+  observedAt: minutes(4),
+  ...over,
+});
+
+const plan = (id: string, name: string, kind: string, limits: Limit[], over: Partial<Plan> = {}): Plan =>
+  ({
+    id,
+    name,
+    kind,
+    mode: "Subscription",
+    enabled: true,
+    state: "connected",
+    credentialSet: true,
+    isDefault: false,
+    revision: 1,
+    limits,
+    ...over,
+  }) as unknown as Plan;
+
+const kevin = plan("kevin", "Startup plan (Kevin)", "ClaudeCode", [
+  limit({ scope: "five_hour", usedPercent: 63 }),
+  limit({ scope: "seven_day", usedPercent: 21, resetsAt: inMinutes(6126) }),
+], { isDefault: true });
+const damien = plan("damien", "Startup plan (Damien)", "ClaudeCode", [
+  limit({ scope: "five_hour", usedPercent: 59, resetsAt: inMinutes(84) }),
+]);
+const personal = plan("personal", "Personal", "ClaudeCode", [
+  limit({ scope: "five_hour", usedPercent: 8, resetsAt: inMinutes(95) }),
+]);
+const alexBlocked = plan("alex", "Startup plan (Alex)", "ClaudeCode", [
+  limit({ scope: "five_hour", usedPercent: 100, status: "blocked" }),
+]);
+const kimi = plan("kimi", "Northwind — Kimi", "KimiCode", [
+  limit({ scope: "five_hour", usedPercent: 47, resetsAt: inMinutes(130) }),
+]);
+const cursor = plan("cursor", "Northwind — Cursor", "CursorAgent", []);
+
+const noop = () => {};
+const onLimit = (over: Partial<Parameters<typeof OnLimit>[0]> = {}) =>
+  renderToStaticMarkup(
+    <OnLimit
+      account={kevin}
+      pool={[kevin, damien, personal]}
+      mode="smart"
+      order={[]}
+      open
+      now={NOW}
+      onToggle={noop}
+      onMode={noop}
+      onOrder={noop}
+      {...over}
+    />,
+  );
+
+describe("closed, the card is the headroom answer and nothing else", () => {
+  it("says what is left in every window the provider reports", () => {
+    const html = renderToStaticMarkup(
+      <PlanHeadroom account={kevin} engineLabel="Claude Code" now={NOW} />,
+    );
+    expect(html).toContain('data-testid="plan-window-five_hour"');
+    expect(html).toContain('data-testid="plan-window-seven_day"');
+    expect(html).toContain("37% left");
+    expect(html).toContain("79% left");
+    // The binding one — the fullest — is the subject and keeps its bar.
+    expect(html).toContain('data-bind="true"');
+  });
+
+  it("puts the reading's age in the heading", () => {
+    const html = renderToStaticMarkup(
+      <PlanHeadroom account={kevin} engineLabel="Claude Code" now={NOW} />,
+    );
+    expect(html).toContain("checked 4m ago");
+  });
+
+  it("says when a reading has outlived the window it describes", () => {
+    const old = plan("old", "Personal", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 44, observedAt: minutes(60 * 9) }),
+    ]);
+    const html = renderToStaticMarkup(<PlanHeadroom account={old} engineLabel="Claude Code" now={NOW} />);
+    expect(html).toContain('data-testid="plan-observed"');
+    expect(html).toContain("Checked 9 hours ago, longer ago than its 5-hour window");
+  });
+
+  /* The dangerous case: a healthy gauge and a mode that says Smart, neither
+     of them false, and the inference between them wrong. */
+  it("says nothing will move when the engine can never raise a limit", () => {
+    const html = renderToStaticMarkup(<PlanHeadroom account={kimi} engineLabel="Kimi Code" now={NOW} />);
+    expect(html).toContain('data-testid="plan-no-signal"');
+    expect(html).toContain("Nothing moves on a limit here. Kimi Code never reports running out.");
+    // And it keeps its real figure: the poll is real, it simply cannot refuse.
+    expect(html).toContain("53% left");
+  });
+
+  it("holds the record of a switch that has happened", () => {
+    const html = renderToStaticMarkup(
+      <PlanHeadroom
+        account={damien}
+        engineLabel="Claude Code"
+        history="Moved here from Startup plan (Kevin) at 14:32, when its 5-hour window filled."
+        now={NOW}
+      />,
+    );
+    expect(html).toContain('data-testid="plan-history"');
+    expect(html).toContain("when its 5-hour window filled.");
+  });
+});
+
+describe("the on-limit half, behind one row", () => {
+  it("is one row with the mode on it when closed", () => {
+    const html = onLimit({ open: false });
+    expect(html).toContain('data-testid="limit-summary"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain("On limit");
+    expect(html).toContain("Smart");
+    // The order control and the chain are not rendered at all.
+    expect(html).not.toContain('data-testid="limit-order"');
+    expect(html).not.toContain('data-testid="limit-order-list"');
+  });
+
+  it("is the only one of the four readings with a mark on it", () => {
+    expect(onLimit({ open: false })).not.toContain('class="st');
+    const off = onLimit({ open: false, stopped: true });
+    expect(off).toContain('data-s="warn"');
+    expect(off).toContain("Switching off");
+  });
+
+  it("shows the order control and the chain one click further", () => {
+    const html = onLimit();
+    expect(html).toContain('data-testid="limit-order"');
+    expect(html).toContain('data-testid="limit-order-smart"');
+    expect(html).toContain('data-testid="limit-order-manual"');
+    expect(html).toContain('data-testid="limit-order-ask"');
+    expect(html).toContain('data-testid="limit-order-list"');
+  });
+
+  /* No ranking rule is written on screen. The list in Smart's order *is* the
+     statement, and a sentence restating it would be the design narrating
+     itself at somebody who can already see it. */
+  it("writes no ranking rule on screen", () => {
+    const html = onLimit();
+    expect(html).not.toContain("Most room left first, same provider first.</");
+  });
+
+  it("does not list the plan in use, because the heading is that plan", () => {
+    const html = onLimit();
+    expect(html).not.toContain('data-testid="limit-plan-kevin"');
+    expect(html).toContain('data-testid="limit-plan-personal"');
+  });
+
+  it("marks the plan a limit would move to, rather than restating it above", () => {
+    const html = onLimit();
+    // Personal has the most room left, so it is next.
+    expect(html).toMatch(/data-testid="limit-plan-personal"[^>]*data-next="true"/);
+    expect(html).not.toContain('data-testid="plan-next"');
+  });
+
+  it("caps the chain at three and counts the rest", () => {
+    const many = ["a", "b", "c", "d", "e"].map((id, i) =>
+      plan(id, `Plan ${id}`, "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 10 + i })]),
+    );
+    const html = onLimit({ account: kevin, pool: [kevin, ...many] });
+    expect(html).toContain('data-testid="limit-order-more"');
+    expect(html).toContain("2 more");
+  });
+});
+
+describe("Manual", () => {
+  it("gives each row up and down buttons, in place", () => {
+    const html = onLimit({ mode: "manual", order: ["damien", "personal"] });
+    expect(html).toContain('data-testid="limit-plan-up-damien"');
+    expect(html).toContain('data-testid="limit-plan-down-damien"');
+    // The first row cannot go up and the last cannot go down.
+    expect(html).toMatch(/disabled=""[^>]*data-testid="limit-plan-up-damien"/);
+    expect(html).toMatch(/disabled=""[^>]*data-testid="limit-plan-down-personal"/);
+  });
+
+  /* There is no drag anywhere in this product and none was introduced. */
+  it("introduces no drag", () => {
+    const html = onLimit({ mode: "manual", order: ["damien", "personal"] });
+    expect(html).not.toContain("draggable");
+    expect(html).not.toContain("dragstart");
+  });
+
+  it("runs the order that was set, whatever the figures say", () => {
+    const html = onLimit({ mode: "manual", order: ["damien", "personal"] });
+    expect(html.indexOf("limit-plan-damien")).toBeLessThan(html.indexOf("limit-plan-personal"));
+  });
+});
+
+describe("Ask me", () => {
+  it("keeps the list and loses its numbers", () => {
+    const html = onLimit({ mode: "ask" });
+    expect(html).toContain("Stops and asks you. These are what it would offer.");
+    expect(html).toContain('data-testid="limit-plan-personal"');
+    expect(html).not.toContain('data-next="true"');
+    expect(html).not.toContain('class="pos">1<');
+  });
+});
+
+describe("what is out of the running", () => {
+  const mixed = { account: kevin, pool: [kevin, damien, alexBlocked, kimi, cursor] };
+
+  it("puts it below a rule rather than last in the ranking", () => {
+    const html = onLimit(mixed);
+    expect(html).toContain('data-testid="limit-excluded-list"');
+    expect(html).toContain("Not switched to");
+    expect(html.indexOf("limit-order-list")).toBeLessThan(html.indexOf("limit-excluded-list"));
+  });
+
+  it("names which of the two causes each row is", () => {
+    const html = onLimit(mixed);
+    expect(html).toMatch(/data-testid="limit-plan-alex"[^>]*data-excluded="blocked"/);
+    expect(html).toMatch(/data-testid="limit-plan-kimi"[^>]*data-excluded="no-signal"/);
+    expect(html).toMatch(/data-testid="limit-plan-cursor"[^>]*data-excluded="no-signal"/);
+  });
+
+  it("says Nothing left on a refusing plan, not 0% left", () => {
+    const html = onLimit(mixed);
+    expect(html).toContain("Nothing left");
+    expect(html).not.toContain("0% left");
+  });
+
+  it("says why on a row that can never report, and keeps it in the title", () => {
+    const html = onLimit(mixed);
+    expect(html).toContain("Kimi Code never reports running out");
+    expect(html).toContain("Cursor Agent never reports running out");
+    expect(html).toContain('title="Northwind — Cursor. Cursor Agent never reports running out"');
+  });
+
+  it("gives an excluded row no move buttons in Manual", () => {
+    const html = onLimit({ ...mixed, mode: "manual", order: ["damien", "alex", "kimi"] });
+    expect(html).not.toContain('data-testid="limit-plan-up-alex"');
+    expect(html).not.toContain('data-testid="limit-plan-up-kimi"');
+    expect(html).toContain('data-testid="limit-plan-up-damien"');
+  });
+
+  /* Assert its absence for the ordinary case: a group that is drawn empty is
+     a rule with nothing under it. */
+  it("is absent entirely when there is nothing to exclude", () => {
+    expect(onLimit()).not.toContain('data-testid="limit-excluded-list"');
+  });
+
+  it("is never in the ordered list", () => {
+    const html = onLimit(mixed);
+    const list = html.slice(html.indexOf("limit-order-list"), html.indexOf("limit-excluded-list"));
+    expect(list).not.toContain("limit-plan-alex");
+    expect(list).not.toContain("limit-plan-kimi");
+  });
+});
+
+describe("the account pane Switch now swaps to", () => {
+  const pane = (pool: Plan[]) =>
+    renderToStaticMarkup(
+      <AccountPane
+        pool={pool}
+        agent="ClaudeCode"
+        currentId="kevin"
+        now={NOW}
+        onBack={noop}
+        onPick={noop}
+      />,
+    );
+
+  it("is a pane and not a second floating card", () => {
+    const html = pane([kevin, damien, personal]);
+    expect(html).toContain('data-testid="account-menu"');
+    // Its own way back, which is what makes it a replacement rather than a
+    // second card over the first.
+    expect(html).toContain("Account");
+  });
+
+  it("uses the same row shape as the chain, so a plan reads the same", () => {
+    const html = pane([kevin, damien]);
+    expect(html).toContain('data-testid="account-row-damien"');
+    expect(html).toContain('class="prow2"');
+  });
+
+  it("says that only ticked plans are offered", () => {
+    expect(pane([kevin])).toContain("Only the plans you ticked are offered.");
+  });
+
+  /* The pane says what Smart *would* do; picking one of these is a thing a
+     person may do and Smart may not. */
+  it("keeps the rows below the rule clickable", () => {
+    const html = pane([kevin, alexBlocked, kimi]);
+    expect(html).toContain('data-testid="limit-excluded-list"');
+    expect(html).toMatch(/role="button"[^>]*data-testid="account-row-kimi"/);
+  });
+});
