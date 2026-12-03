@@ -3615,6 +3615,10 @@ async fn an_open_engine_carries_neither_its_subscription_nor_its_run_settings() 
         .await
         .unwrap();
     }
+    // Written by hand rather than through `a_subscription`, so the fixture
+    // bookkeeping that helper does has to be done here too: a plan connected
+    // before work starts is a plan the launch path would have ticked.
+    ticked_everywhere(&state, &owner).await;
 
     let profile = saved_profile(
         &state,
@@ -5194,7 +5198,37 @@ async fn a_subscription(state: &AppState, owner: &str, id: &str, kind: Agent) ->
         )
         .await
         .unwrap();
+    ticked_everywhere(state, owner).await;
     id.to_string()
+}
+
+/// Every plan this person has, ticked into every workspace they own.
+///
+/// **Fixture bookkeeping, and it is here because the fixtures run backwards
+/// from production.** A person connects a subscription and *then* starts work,
+/// so `create_session_as` seeds the new workspace with what was spendable at
+/// that moment. These tests make the lead first and the accounts after, which
+/// would leave every workspace with an empty selection — and since the
+/// boundary is now enforced on every execution path, an empty selection means
+/// nothing can start. That is correct behaviour against an unrepresentative
+/// fixture.
+///
+/// So this puts the fixture back into the state the launch path would have
+/// produced. A test that cares about the boundary calls `ticked` afterwards
+/// and says exactly what is in force.
+async fn ticked_everywhere(state: &AppState, owner: &str) {
+    sqlx::query(
+        "INSERT INTO workspace_limit_policies (workspace_id, org_id, mode, selection) \
+         SELECT w.id, w.org_id, 'smart', \
+                (SELECT coalesce(jsonb_agg(a.id), '[]'::jsonb) FROM agent_accounts a \
+                  WHERE a.user_id=$1 AND a.org_id=w.org_id) \
+           FROM workspaces w WHERE w.created_by=$1 \
+         ON CONFLICT (workspace_id) DO UPDATE SET selection=excluded.selection",
+    )
+    .bind(owner)
+    .execute(state.db.pool())
+    .await
+    .unwrap();
 }
 
 /// A child of `lead`, started as a profile by name, sitting where a spent one
@@ -5413,6 +5447,10 @@ async fn a_child_started_as_no_profile_is_moved_on_the_workspaces_say_so() {
     let child = child_of(&state, &lead, "sp3").await;
 
     // Unticked first, so the refusal that remains is the only one there is.
+    // `a_subscription` ticks every plan into every workspace this person owns,
+    // which is the state a launch produces; this test is about what happens
+    // when they have deliberately not ticked one.
+    ticked(&state, &lead, &[]).await;
     let refused = crate::delegate::handle(
         &state,
         &asks(
@@ -5523,11 +5561,10 @@ async fn a_cross_engine_continuation_stays_the_child_it_was() {
     )
     .await;
     let child = a_child_that_ran_out(&state, &host, &lead, "spx", "Engineer").await;
-    // A selection that spans providers: the person acknowledged in advance
-    // that another engine brings its own default permissions by ticking a
-    // plan on it.
-    ticked(&state, &lead, &[codex.as_str()]).await;
-    ticked(&state, &child.id, &[codex.as_str()]).await;
+    // A selection that spans providers is what authorises a hand-off across
+    // engines, and `a_subscription` has put every plan this person has into
+    // every workspace they own — which is the state the launch path produces
+    // for somebody who connected both before starting work.
 
     let said = crate::delegate::handle(
         &state,
@@ -5576,6 +5613,13 @@ async fn a_cross_engine_continuation_stays_the_child_it_was() {
         .execute(state.db.pool())
         .await
         .unwrap();
+    /* And give that workspace a boundary of its own, which is what being a
+    root means. A child's workspace deliberately has none — it resolves its
+    lead's — so a session promoted to a root this way has nothing governing
+    it until somebody ticks a plan there. Fail-closed, and recoverable from
+    the workspace's own setting; here it is fixture bookkeeping for a
+    promotion no product path performs. */
+    ticked_everywhere(&state, &owner).await;
     let detached = state.db.session(&plain.id).await.unwrap().unwrap();
     let next = crate::api::sessions::continue_with_account(
         &state,
@@ -13967,6 +14011,245 @@ async fn a_refusal_whose_window_has_reset_moves_nothing() {
         moved_to(&state, &id).await.as_deref(),
         Some(was_spent.as_str()),
         "its own window has turned over, so there is nothing to move away from"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+// ─── The selection boundary, asked of every execution path ──────────────────
+//
+// **The gap the security review found, and the shape of the test that let it
+// through.** `nothing_outside_the_selection_is_reached_for…` exercises the
+// sweep's candidate list and nothing else, so it passed while `switch_for`,
+// `pin`, session creation, adding an agent, relaunch and the credential helper
+// all omitted the check. A test that proves one path is bounded proves nothing
+// about the others, and these are the ones that would have caught it.
+
+/// **A workspace writer cannot switch onto a plan the workspace never ticked**,
+/// even though they may spend it elsewhere.
+#[tokio::test]
+async fn a_switch_is_refused_onto_a_plan_outside_the_selection() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
+    // Spendable by this very person — the account ACL is satisfied. Only the
+    // workspace's boundary says no.
+    let northwind = a_subscription(&state, &owner, "a_northwind", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &acme).await;
+    ticked(&state, &id, &[acme.as_str()]).await;
+
+    let refused = crate::api::accounts::switch_for(
+        &state,
+        &org_of(&state).await,
+        &owner,
+        id.clone(),
+        crate::api::accounts::SwitchAccount {
+            account_id: northwind.clone(),
+            accept_permission_change: true,
+        },
+    )
+    .await
+    .expect_err("a plan outside the selection is not switchable onto");
+    assert!(
+        refused.message.contains("not set up to use that plan"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(
+        moved_to(&state, &id).await.as_deref(),
+        Some(acme.as_str()),
+        "and nothing moved"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **And neither can pinning it**, which is the same bypass one function along.
+#[tokio::test]
+async fn pinning_is_refused_onto_a_plan_outside_the_selection() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
+    let northwind = a_subscription(&state, &owner, "a_northwind", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &acme).await;
+    ticked(&state, &id, &[acme.as_str()]).await;
+
+    assert!(
+        crate::api::accounts::pin(
+            &state,
+            &org_of(&state).await,
+            &owner,
+            &id,
+            &northwind,
+            Agent::ClaudeCode,
+        )
+        .await
+        .is_err(),
+        "pin has to ask the policy too"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **The credential is the backstop.** Whatever pinned an unticked plan — a
+/// stale default, the trigger, a path somebody adds later and forgets to gate
+/// — the run is not handed its credential.
+#[tokio::test]
+async fn an_unticked_plan_is_not_handed_its_credential() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
+    let northwind = a_subscription(&state, &owner, "a_northwind", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &northwind).await;
+    // Written straight to the column, which is exactly what an ungated path
+    // would have done.
+    ticked(&state, &id, &[acme.as_str()]).await;
+
+    let refused = crate::api::agents::agent_credential(
+        &state.db,
+        &state.vault,
+        &org_of(&state).await,
+        Agent::ClaudeCode,
+        &owner,
+        &id,
+        "test",
+    )
+    .await
+    .expect_err("a plan outside the selection gets no credential");
+    assert!(
+        refused.to_string().contains("not one of the plans"),
+        "{refused}"
+    );
+
+    // And the ticked one is handed its credential perfectly normally.
+    sqlx::query("UPDATE sessions SET agent_account_id=$2 WHERE id=$1")
+        .bind(id.as_str())
+        .bind(&acme)
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    assert!(!crate::api::agents::agent_credential(
+        &state.db,
+        &state.vault,
+        &org_of(&state).await,
+        Agent::ClaudeCode,
+        &owner,
+        &id,
+        "test",
+    )
+    .await
+    .unwrap()
+    .is_empty());
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **Unticking the plan a task is running on stops it taking new work.**
+///
+/// The question the review asked us to answer rather than leave open. Nothing
+/// is killed mid-turn; the next turn is refused.
+#[tokio::test]
+async fn unticking_the_plan_in_use_refuses_the_next_turn() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &acme).await;
+    ticked(&state, &id, &[acme.as_str()]).await;
+    crate::api::accounts::still_authorised(&state, &owner, &id)
+        .await
+        .expect("while it is ticked, work carries on");
+
+    // The person changes their mind about this plan.
+    ticked(&state, &id, &[]).await;
+    let refused = crate::api::accounts::still_authorised(&state, &owner, &id)
+        .await
+        .expect_err("an unticked plan takes no new work");
+    assert!(
+        refused.message.contains("no longer one of the plans"),
+        "{}",
+        refused.message
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **A child in a workspace of its own is governed by its lead's selection.**
+///
+/// The reviewer's second finding, and the one that needed no crafted request:
+/// `placement: "new"` gave the child a workspace, the workspace got a policy
+/// seeded from the owner's remembered default, and the sweep then asked the
+/// child's workspace rather than the lead's.
+#[tokio::test]
+async fn a_child_in_its_own_workspace_cannot_widen_its_leads_selection() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
+    let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
+    let northwind = a_subscription(&state, &owner, "a_northwind", Agent::ClaudeCode).await;
+    // The lead is restricted to one client. The owner can spend both.
+    ticked(&state, &lead, &[acme.as_str()]).await;
+    saved_profile(
+        &state,
+        &owner,
+        serde_json::json!({
+            "name": "Prospector",
+            "does": "Goes off and looks at something",
+            "placement": "new",
+            "agent": "ClaudeCode",
+        }),
+    )
+    .await;
+    let child = a_child_that_ran_out(&state, &host, &lead, "wide", "Prospector").await;
+
+    // Its own workspace, and no boundary of its own in it.
+    let its_own = child.workspace_id.clone().expect("a workspace of its own");
+    assert_ne!(
+        its_own.as_str(),
+        state
+            .db
+            .session(&lead)
+            .await
+            .unwrap()
+            .unwrap()
+            .workspace_id
+            .unwrap()
+            .as_str(),
+        "placement: new is the case this is about"
+    );
+
+    let governing = state
+        .limits
+        .of_session(child.id.as_str())
+        .await
+        .expect("a governing policy");
+    assert_eq!(
+        governing.selection,
+        vec![acme.clone()],
+        "the child answers with its lead's selection, not its own workspace's"
+    );
+    assert!(
+        !governing.authorises(&northwind),
+        "so the wider plan is not authorised for it"
+    );
+
+    // And the sweep agrees with the lead-driven path, which is the half that
+    // used to disagree.
+    let refused = crate::api::accounts::switch_for(
+        &state,
+        &org_of(&state).await,
+        &owner,
+        child.id.clone(),
+        crate::api::accounts::SwitchAccount {
+            account_id: northwind.clone(),
+            accept_permission_change: true,
+        },
+    )
+    .await
+    .expect_err("the child cannot be moved outside its lead's boundary");
+    assert!(
+        refused.message.contains("not set up to use that plan"),
+        "{}",
+        refused.message
     );
 
     state.fleet.stop_supervising(&host.id).await;

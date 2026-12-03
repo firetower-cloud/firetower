@@ -401,6 +401,136 @@ pub(super) async fn validate(
     }
     Ok(a)
 }
+/// **The one execution gate: may this run spend this plan, right now.**
+///
+/// Three questions, and every path that starts, pins, restarts, switches or
+/// hands out a credential asks all three through here:
+///
+///   1. is this plan **authorised by the governing policy** — the selection,
+///      which is the boundary somebody ticked;
+///   2. may this principal spend it at all — the account ACL, the engine, the
+///      connection state and a portable credential ([`connectable`]);
+///   3. does it have allowance left ([`validate`]).
+///
+/// Only the second and third were ever asked. The first — the promise the
+/// whole feature is built on, *work never runs on a plan outside the
+/// selection* — was enforced in exactly one place, the sweep's candidate list,
+/// which is why a test that only exercised the sweep could pass while every
+/// other way of starting work stayed open.
+///
+/// **Fail closed.** `Policy::default` is an empty selection, so a workspace
+/// with no policy row authorises nothing rather than everything. A launch that
+/// cannot resolve a boundary is refused, not permitted.
+pub(crate) async fn authorised_by(
+    state: &AppState,
+    org: &crate::org::Org,
+    owner: &str,
+    policy: &crate::limits::Policy,
+    id: &str,
+    kind: Agent,
+) -> Result<Account, ApiError> {
+    if !policy.authorises(id) {
+        // Named rather than described: the person reading this has a list in
+        // front of them and needs to know this plan is not on it, as against
+        // being disconnected or spent.
+        return Err(invalid(
+            "this workspace is not set up to use that plan; tick it in the workspace's limit \
+             setting first",
+        ));
+    }
+    validate(state, org, owner, id, kind).await
+}
+
+/// The same gate, resolving the policy from the session that is running.
+///
+/// Through [`crate::limits::Limits::governing_workspace`], so a child reads
+/// the boundary of the tree it belongs to rather than of whatever workspace it
+/// happens to sit in.
+pub(crate) async fn authorised_for(
+    state: &AppState,
+    org: &crate::org::Org,
+    owner: &str,
+    session: &SessionId,
+    id: &str,
+    kind: Agent,
+) -> Result<Account, ApiError> {
+    let policy = state.limits.of_session(session.as_str()).await?;
+    authorised_by(state, org, owner, &policy, id, kind).await
+}
+
+/// Whether the plan a session is pinned to is still one it may spend.
+///
+/// **The answer to "what happens to an account that gets unticked."** Nothing
+/// is killed mid-turn — stopping a running agent to enforce a setting change
+/// would lose work somebody has not seen — but the plan stops taking *new*
+/// work the moment it leaves the selection: the next turn is refused, a
+/// relaunch is refused, and `agent_credential` will not reissue its
+/// credential. The sweep moves the session onto a plan that is still ticked if
+/// there is one.
+pub(crate) async fn still_authorised(
+    state: &AppState,
+    owner: &str,
+    session: &SessionId,
+) -> Result<(), ApiError> {
+    let Some(account) = selected(&state.db, owner, session).await? else {
+        // Host-local authentication, which names no account and spends
+        // nobody's subscription. There is no selection question to ask.
+        return Ok(());
+    };
+    let policy = state.limits.of_session(session.as_str()).await?;
+    if !policy.authorises(&account.id) {
+        return Err(invalid(format!(
+            "\"{}\" is no longer one of the plans this workspace may use. Tick it again, or \
+             switch this task to a plan that is.",
+            account.name
+        )));
+    }
+    Ok(())
+}
+
+/// Which ticked plan this person would start on, for an engine.
+///
+/// **Resolved inside the selection, which is the whole point.** The insert
+/// trigger picks `is_default` for the engine and knows nothing about any
+/// policy, so a workspace that selects only one client's plan would start on
+/// whichever plan this person usually uses. This asks the same question the
+/// trigger asks and then asks it *of the selection*: their default if it is
+/// ticked, otherwise the first ticked plan that can run this engine at all.
+///
+/// `None` when no ticked plan can run it — which the caller refuses rather
+/// than falls back from, because a fallback outside the selection is the bug.
+pub(crate) async fn preferred_within(
+    state: &AppState,
+    org: &crate::org::Org,
+    owner: &str,
+    policy: &crate::limits::Policy,
+    kind: Agent,
+) -> Result<Option<String>, ApiError> {
+    let their_default = default_account(&state.db, owner, kind)
+        .await?
+        .map(|a| a.id)
+        .filter(|id| policy.authorises(id));
+    if let Some(id) = their_default {
+        // Still has to pass the rest of the gate: a default that is spent or
+        // has lost its credential is not where work should start.
+        if authorised_by(state, org, owner, policy, &id, kind)
+            .await
+            .is_ok()
+        {
+            return Ok(Some(id));
+        }
+    }
+    for id in policy.chain() {
+        if authorised_by(state, org, owner, policy, id, kind)
+            .await
+            .is_ok()
+        {
+            return Ok(Some(id.to_string()));
+        }
+    }
+    Ok(None)
+}
+
 /// What is known of one subscription's allowance, oldest window first.
 pub(crate) async fn limits_of(db: &crate::db::Db, id: &str) -> Result<Vec<Limit>, sqlx::Error> {
     let scoped = db
@@ -466,7 +596,7 @@ pub(super) async fn pin(
     id: &str,
     kind: Agent,
 ) -> Result<(), ApiError> {
-    validate(state, org, owner, id, kind).await?;
+    authorised_for(state, org, owner, session, id, kind).await?;
     let scoped = state.db.scoped().await?;
     sqlx::query("UPDATE sessions SET agent_account_id=$1 WHERE id=$2 AND user_id=$3 AND org_id=$4")
         .bind(id)
@@ -944,7 +1074,7 @@ pub struct SwitchAccount {
     #[serde(default)]
     pub accept_permission_change: bool,
 }
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchedAccount {
     pub session_id: String,
@@ -993,7 +1123,10 @@ pub(crate) async fn switch_for(
     }
     let target = usable(&state.db, owner, &req.account_id).await?;
     let kind = Agent::from_name(&target.kind).ok_or_else(|| invalid("unknown agent"))?;
-    validate(state, org, owner, &target.id, kind).await?;
+    // The governing selection, not merely "can this person spend it". A
+    // workspace writer who happens to be able to spend two clients' plans
+    // could switch onto the one this workspace never authorised.
+    authorised_for(state, org, owner, &id, &target.id, kind).await?;
     if kind != session.agent && !req.accept_permission_change {
         return Err(invalid(
             "confirm the destination agent’s default permissions before handing off",
@@ -1418,9 +1551,38 @@ mod tests {
         }
     }
 
+    /// Every plan this person has, ticked into every workspace they own.
+    ///
+    /// **Fixture bookkeeping.** These helpers insert sessions directly, where
+    /// production goes through `create_session_as` and seeds the workspace
+    /// with what was spendable at the time. Without that the selection is
+    /// empty, and since the boundary is now enforced on every execution path
+    /// an empty selection means nothing can start — correct behaviour against
+    /// an unrepresentative fixture. Called from both helpers because a test
+    /// may make either first.
+    pub(super) async fn ticked_everywhere(db: &Db, owner: &str) {
+        sqlx::query(
+            "INSERT INTO workspace_limit_policies (workspace_id, org_id, mode, selection) \
+             SELECT w.id, w.org_id, 'smart', \
+                    (SELECT coalesce(jsonb_agg(a.id), '[]'::jsonb) FROM agent_accounts a \
+                      WHERE a.user_id=$1 AND a.org_id=w.org_id) \
+               FROM workspaces w WHERE w.created_by=$1 \
+             ON CONFLICT (workspace_id) DO UPDATE SET selection=excluded.selection",
+        )
+        .bind(owner)
+        .execute(db.pool())
+        // Ignored rather than unwrapped: `migration_preserves_credentials…`
+        // deliberately reconstructs the schema as it was three releases before
+        // this table existed, and fixture bookkeeping must not be the thing
+        // that stops it.
+        .await
+        .ok();
+    }
+
     pub(super) async fn account(db: &Db, owner: &str, id: &str, label: &str) {
         sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) SELECT $1,u.id,u.org_id,'ClaudeCode',$3,'Subscription',$1,'pending',('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree FROM users u WHERE u.id=$2")
             .bind(id).bind(owner).bind(label).execute(db.pool()).await.unwrap();
+        ticked_everywhere(db, owner).await;
     }
     pub(super) async fn session(db: &Db, owner: &str) -> SessionId {
         let host = db.ensure_test_host("test", owner).await.unwrap();
@@ -1442,6 +1604,7 @@ mod tests {
         )
         .await
         .unwrap();
+        ticked_everywhere(db, owner).await;
         id
     }
     async fn status(db: &Db, id: &SessionId, status: &str) {

@@ -220,17 +220,98 @@ impl Limits {
     /// session to drift. There is deliberately no `of_session` that reads a
     /// per-session column, because there is no such column.
     pub async fn of_session(&self, session_id: &str) -> Result<Policy> {
-        let scoped = self.scoped().await?;
-        let workspace: Option<String> =
-            sqlx::query_scalar("SELECT workspace_id FROM sessions WHERE id=$1 AND org_id=$2")
-                .bind(session_id)
-                .bind(scoped.org_id())
-                .fetch_optional(scoped.pool())
-                .await?;
-        match workspace {
+        match self.governing_workspace(session_id).await? {
             Some(id) => self.of_workspace(&id).await,
+            // **Fail closed.** A session we cannot place has authorised
+            // nothing, and `Policy::default` is an empty selection, so every
+            // gate that asks `authorises` refuses. An unplaceable session that
+            // could spend anything is the failure this whole review is about.
             None => Ok(Policy::default()),
         }
+    }
+
+    /// The workspace whose policy governs this session.
+    ///
+    /// **The root of the delegation tree, not the session's own workspace.**
+    /// A child spawned with `placement: "new"` lives in a workspace of its
+    /// own, and that workspace having a policy of its own was a second
+    /// boundary seeded from its owner's remembered default — so a lead
+    /// restricted to one client's plan could spawn a child that, on a refusal,
+    /// moved itself onto another client's. There is one governing policy per
+    /// delegation tree and it belongs to the session nobody delegated.
+    ///
+    /// Resolved by walking rather than copied down, for the reason the whole
+    /// setting is resolved rather than inherited: a copy drifts the moment
+    /// somebody edits one end of it.
+    ///
+    /// The depth cap is a cycle guard. `parent_id` is a self-reference and
+    /// nothing in the schema forbids a loop; a sweep that spun here would take
+    /// the control plane with it.
+    pub async fn governing_workspace(&self, session_id: &str) -> Result<Option<String>> {
+        let scoped = self.scoped().await?;
+        Ok(sqlx::query_scalar(
+            "WITH RECURSIVE up(id, parent_id, workspace_id, depth) AS ( \
+                 SELECT s.id, s.parent_id, s.workspace_id, 0 \
+                   FROM sessions s WHERE s.id=$1 AND s.org_id=$2 \
+                 UNION ALL \
+                 SELECT p.id, p.parent_id, p.workspace_id, up.depth + 1 \
+                   FROM sessions p JOIN up ON p.id = up.parent_id \
+                  WHERE p.org_id=$2 AND up.depth < 64 \
+             ) \
+             SELECT workspace_id FROM up ORDER BY depth DESC LIMIT 1",
+        )
+        .bind(session_id)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
+        .await?
+        .flatten())
+    }
+
+    /// The policy governing work started **in a place**, rather than by a
+    /// session.
+    ///
+    /// Same rule, asked the other way round: a second agent added to a
+    /// workspace is held to whatever governs that workspace, and for a
+    /// subordinate workspace — one holding only delegated sessions — that is
+    /// the root of the tree, not the workspace itself. Reading the workspace's
+    /// own row here was how a cross-engine continuation of a `placement:
+    /// "new"` child found an empty boundary and refused itself.
+    ///
+    /// A workspace with no sessions at all is its own governor: there is
+    /// nothing to be subordinate to, and the first session started in it is
+    /// what the boundary will be read from.
+    pub async fn of_place(&self, workspace_id: &str) -> Result<Policy> {
+        let scoped = self.scoped().await?;
+        let governing: Option<String> = sqlx::query_scalar(
+            "WITH RECURSIVE seed AS ( \
+                 SELECT s.id, s.parent_id, s.workspace_id FROM sessions s \
+                  WHERE s.workspace_id=$1 AND s.org_id=$2 ORDER BY s.id LIMIT 1 \
+             ), up(id, parent_id, workspace_id, depth) AS ( \
+                 SELECT id, parent_id, workspace_id, 0 FROM seed \
+                 UNION ALL \
+                 SELECT p.id, p.parent_id, p.workspace_id, up.depth + 1 \
+                   FROM sessions p JOIN up ON p.id = up.parent_id \
+                  WHERE p.org_id=$2 AND up.depth < 64 \
+             ) \
+             SELECT workspace_id FROM up ORDER BY depth DESC LIMIT 1",
+        )
+        .bind(workspace_id)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
+        .await?
+        .flatten();
+        self.of_workspace(governing.as_deref().unwrap_or(workspace_id))
+            .await
+    }
+
+    /// The governing workspace for something about to be *started* under a
+    /// lead, before it has a row of its own.
+    ///
+    /// Same answer as [`Limits::governing_workspace`] would give the child
+    /// once it exists, asked of its parent — which is what lets a launch
+    /// resolve the boundary before it has anything to resolve it from.
+    pub async fn governing_workspace_under(&self, parent: &str) -> Result<Option<String>> {
+        self.governing_workspace(parent).await
     }
 
     /// One workspace's policy, whoever is asking.

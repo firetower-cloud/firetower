@@ -85,6 +85,28 @@ pub(crate) async fn agent_credential(
     let Some(account) = super::accounts::selected(db, owner, session).await? else {
         return Ok(Vec::new());
     };
+    /* **The backstop, and the narrowest place the boundary can be held.**
+    Every way of running one of these agents comes through here for its
+    credential, so a plan outside the governing selection is refused here even
+    if something upstream pinned it — a stale default, a trigger, a path
+    somebody adds next spring and forgets to gate. The explicit checks at the
+    switch, the pin and the launch exist to give a person a sentence they can
+    act on; this exists so that being wrong about any of them costs nothing.
+
+    Resolved through the delegation root, so a child reads the boundary of the
+    tree it belongs to. Fail closed: a session whose governing policy cannot
+    be found authorises nothing. */
+    let policy = crate::limits::Limits::new(db.pool().clone())
+        .of_session(session.as_str())
+        .await?;
+    if !policy.authorises(&account.id) {
+        anyhow::bail!(
+            "\"{}\" is not one of the plans this workspace may use, so this run was not given \
+             its credential. Tick it in the workspace's limit setting, or move the task to a \
+             plan that is ticked.",
+            account.name
+        );
+    }
     let mode = if account.mode == "ApiKey" {
         AgentMode::ApiKey
     } else {

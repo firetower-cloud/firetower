@@ -2181,6 +2181,34 @@ impl Db {
     }
 
     /// The session that asked for this one, if one did.
+    /// Pin the plan a run was resolved onto.
+    ///
+    /// Written by the launch path once the boundary has decided which plan it
+    /// may use, so the `pin_agent_account` trigger — which picks the owner's
+    /// default and knows nothing about any policy — never gets to choose.
+    /// `api::accounts::pin` is the other, person-facing one; it checks the
+    /// policy itself, where this is called with a plan that has already been
+    /// through the gate.
+    pub async fn pin_account(
+        &self,
+        session_id: &SessionId,
+        owner: &str,
+        account_id: &str,
+    ) -> Result<()> {
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "UPDATE sessions SET agent_account_id=$1 \
+              WHERE id=$2 AND user_id=$3 AND org_id=$4",
+        )
+        .bind(account_id)
+        .bind(session_id.as_str())
+        .bind(owner)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await?;
+        Ok(())
+    }
+
     pub async fn parent_of(&self, session_id: &SessionId) -> Result<Option<SessionId>> {
         let scoped = self.scoped().await?;
         let stored: Option<Option<String>> =
