@@ -21,11 +21,7 @@
 import { useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { usable, useAccounts } from "~/api/accounts";
-import {
-  seededDefault,
-  useDefaultLimitPolicy,
-  useSaveDefaultLimitPolicy,
-} from "~/api/limit-policy";
+import { NO_POLICY, useNewWorkspaceLimitPolicy, useSaveDefaultLimitPolicy } from "~/api/limit-policy";
 import type { Agent } from "~/api/generated/model";
 import { AGENT_LABEL } from "~/components/AgentMark";
 import { Pop } from "~/ui/Pop";
@@ -52,12 +48,14 @@ export function NewPlanControl({
   const now = useNow();
 
   const all = ((useAccounts().data ?? []) as Plan[]).filter(usable);
-  const remembered = useDefaultLimitPolicy().data ?? null;
   const save = useSaveDefaultLimitPolicy();
-  /* With nothing remembered the server will seed Smart over everything this
-     person can spend, and the bar has to be able to say so before the
-     workspace exists to be asked. */
-  const policy = seededDefault(remembered, all.map((a) => a.id));
+  /* **What a workspace created right now would be started with**, which is a
+     different question from what has been remembered: the two differ exactly
+     when nothing has been, and that is the case this bar exists for. The
+     server answers it from the same call workspace creation makes, so what
+     is shown here and what the workspace gets cannot drift. */
+  const resolved = useNewWorkspaceLimitPolicy();
+  const policy = resolved.data ?? NO_POLICY;
 
   const account = all.find((a) => a.id === accountId);
   const pool = all.filter((a) => policy.selection.includes(a.id));
@@ -65,9 +63,11 @@ export function NewPlanControl({
   const label = AGENT_LABEL[agent] ?? agent;
   const state: ChipState = { mode: policy.mode, selectionLabel: null };
 
-  /* Nothing to report on until there is an account to report on. The New
-     page already has its own answer for having none at all. */
-  if (!account) return null;
+  /* Nothing to report on until there is an account to report on, and
+     nothing to say until the answer arrives — a bar drawn before it would
+     report `No plan ticked` for a person who has ticked plenty. The New page
+     already has its own answer for having no account at all. */
+  if (!account || !resolved.data) return null;
 
   const shut = () => setOpen(false);
 

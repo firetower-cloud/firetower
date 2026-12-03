@@ -14,7 +14,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { NewPlanControl, NewPlanMenu } from "./NewPlanControl";
 import { accountsKey } from "~/api/accounts";
-import { defaultLimitPolicyKey, NO_POLICY, seededDefault, type LimitPolicy } from "~/api/limit-policy";
+import { newWorkspaceLimitPolicyKey, NO_POLICY, type LimitPolicy } from "~/api/limit-policy";
 import { makePlan, makeLimit } from "./plans.fixture";
 import type { Account } from "~/api/generated/model";
 
@@ -29,12 +29,18 @@ const alex = makePlan("alex", "ClaudeCode", [
   limit({ scope: "five_hour", usedPercent: 8, resetsAt: inMinutes(95) }),
 ], { name: "Startup plan (Alex)" });
 
-function draw(remembered: LimitPolicy | null, accounts = [kevin, alex]) {
+/**
+ * `resolved` is what `/limit-policy/new-workspace` answers — **what a
+ * workspace created right now would be started with**, which is a different
+ * question from what has been remembered. `undefined` stands for the answer
+ * not having arrived.
+ */
+function draw(resolved: LimitPolicy | undefined, accounts = [kevin, alex]) {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false } },
   });
   cache.setQueryData(accountsKey, accounts as Account[]);
-  cache.setQueryData(defaultLimitPolicyKey(), remembered);
+  if (resolved) cache.setQueryData(newWorkspaceLimitPolicyKey(), resolved);
   return renderToStaticMarkup(
     <QueryClientProvider client={cache}>
       <NewPlanControl agent="ClaudeCode" accountId="kevin" />
@@ -60,14 +66,24 @@ describe("the bar before anything starts", () => {
   /**
    * Nothing remembered is a real state — this person has never said — and
    * the bar still has to show what the workspace will actually get, which is
-   * Smart over every plan they can spend. There is no endpoint that answers
-   * that, so it is computed from the accounts already in hand.
+   * Smart over every plan they can spend.
+   *
+   * **The bar reads the resolved endpoint, not the remembered one**, which
+   * is the whole of why this case works: the two differ exactly here, and
+   * the server resolves it with the same call workspace creation makes.
    */
   it("shows what a new workspace will get when nothing is remembered", () => {
-    const html = draw(null);
+    const html = draw({ ...NO_POLICY, selection: ["kevin", "alex"] });
     expect(html).toContain('data-testid="new-on-limit"');
     expect(html).toContain("Smart");
     expect(html).not.toContain("No plan ticked");
+  });
+
+  /* A bar drawn before the answer arrives would report `No plan ticked` to
+     somebody who has ticked plenty — which is a sentence that says work
+     cannot start. */
+  it("says nothing until the answer arrives", () => {
+    expect(draw(undefined)).toBe("");
   });
 
   it("says nothing is ticked when the remembered answer is empty", () => {
@@ -76,28 +92,29 @@ describe("the bar before anything starts", () => {
   });
 
   it("draws nothing at all before there is an account to report on", () => {
-    expect(draw(null, [])).toBe("");
+    expect(draw({ ...NO_POLICY, selection: [] }, [])).toBe("");
   });
 });
 
-describe("what the seeded default resolves to", () => {
-  it("is the remembered answer when there is one, verbatim", () => {
-    const remembered = { ...NO_POLICY, mode: "manual" as const, selection: ["kevin"] };
-    expect(seededDefault(remembered, ["kevin", "alex"])).toBe(remembered);
-  });
-
-  it("is Smart over everything spendable when there is not", () => {
-    expect(seededDefault(null, ["kevin", "alex"])).toEqual({
-      ...NO_POLICY,
-      selection: ["kevin", "alex"],
-    });
-  });
-
-  /* An empty selection is an answer and not an absence: it means work cannot
-     start, and widening it back out here would undo somebody's decision. */
-  it("keeps a remembered empty selection empty", () => {
-    const ticked = { ...NO_POLICY, selection: [] };
-    expect(seededDefault(ticked, ["kevin", "alex"]).selection).toEqual([]);
+/**
+ * **The client no longer works out what a new workspace would get.**
+ *
+ * It did, for one commit, from the accounts it had in hand — a client-side
+ * mirror of a server rule, which is the exact shape of the bug this feature
+ * was written to remove. `Limits::seed_for` answers it now, and it is the
+ * same call workspace creation makes, so the bar and the workspace cannot
+ * disagree. This is the guard against the mirror coming back.
+ */
+describe("where the answer comes from", () => {
+  it("is read, never recomputed", async () => {
+    const { readFileSync } = await import("node:fs");
+    const control = readFileSync(new URL("./NewPlanControl.tsx", import.meta.url), "utf8");
+    const api = readFileSync(new URL("../../api/limit-policy.ts", import.meta.url), "utf8");
+    expect(control).toContain("useNewWorkspaceLimitPolicy");
+    expect(api).not.toContain("seededDefault");
+    // And the bar reads the resolved endpoint rather than the nullable
+    // remembered one, which is the only difference that matters.
+    expect(control).not.toContain("useDefaultLimitPolicy");
   });
 });
 
