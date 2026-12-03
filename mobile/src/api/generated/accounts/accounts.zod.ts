@@ -148,26 +148,3 @@ export const SwitchAccountResponse = zod.object({
   "sessionId": zod.string()
 })
 
-export const GetFallbackParams = zod.object({
-  "id": zod.string()
-})
-
-export const GetFallbackResponse = zod.object({
-  "accountIds": zod.array(zod.string()),
-  "enabled": zod.boolean()
-})
-
-export const SetFallbackParams = zod.object({
-  "id": zod.string()
-})
-
-export const SetFallbackBody = zod.object({
-  "accountIds": zod.array(zod.string()),
-  "enabled": zod.boolean()
-})
-
-export const SetFallbackResponse = zod.object({
-  "accountIds": zod.array(zod.string()),
-  "enabled": zod.boolean()
-})
-

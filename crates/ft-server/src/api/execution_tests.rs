@@ -442,6 +442,7 @@ async fn frames_fixture() -> (
         roles: crate::roles::Roles::new(db.pool().clone()),
         agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
         projects: crate::projects::Projects::new(db.pool().clone()),
+        limits: crate::limits::Limits::new(db.pool().clone()),
         connections,
         db,
         accounts,
@@ -568,6 +569,7 @@ async fn watched_fixture() -> (
         roles: crate::roles::Roles::new(db.pool().clone()),
         agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
         projects: crate::projects::Projects::new(db.pool().clone()),
+        limits: crate::limits::Limits::new(db.pool().clone()),
         connections,
         db,
         accounts,
@@ -5228,19 +5230,47 @@ async fn a_child_that_ran_out(
     child
 }
 
-/// What a lead may do to a spent child is its **profile's** decision, and it
-/// is checked here rather than drawn.
+/// The plans a session's workspace may use, set directly.
 ///
-/// `wait` is what every profile is until somebody says otherwise, so this is
-/// also the regression guard on the whole feature arriving switched on. A
-/// field only the editor enforced would be advice, and the point of it is that
-/// it is a grant.
+/// Writes the policy rather than going through the endpoint, because what
+/// these tests are about is what the switch does with it — and the endpoint
+/// has its own tests.
+async fn ticked(state: &AppState, session: &ft_core::SessionId, plans: &[&str]) {
+    let workspace = state
+        .db
+        .session(session)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id
+        .expect("a run always belongs to a workspace");
+    sqlx::query(
+        "INSERT INTO workspace_limit_policies (workspace_id, org_id, mode, selection) \
+         SELECT w.id, w.org_id, 'smart', $2 FROM workspaces w WHERE w.id=$1 \
+         ON CONFLICT (workspace_id) DO UPDATE SET selection=excluded.selection, \
+            mode=excluded.mode, updated_at=now()",
+    )
+    .bind(workspace.as_str())
+    .bind(serde_json::json!(plans))
+    .execute(state.db.pool())
+    .await
+    .unwrap();
+}
+
+/// **Nothing outside the selection is reached for, and a lead is no
+/// exception.**
+///
+/// The party most likely to try is the one with a tool for it. The grant used
+/// to be the child's profile — a field defaulting to "wait" — and it
+/// is the workspace's selection now, so this is the same guard asked of the
+/// setting that replaced it: a plan nobody ticked is not the lead's to move
+/// anybody onto.
 #[tokio::test]
-async fn a_child_whose_profile_says_to_wait_is_not_the_leads_to_move() {
+async fn a_plan_outside_the_selection_is_not_the_leads_to_move_a_child_onto() {
     let (state, _principal, host, ready, owner) = fixture().await;
     let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
     let account = a_subscription(&state, &owner, "a_other", Agent::ClaudeCode).await;
-    let waits = saved_profile(
+    saved_profile(
         &state,
         &owner,
         serde_json::json!({
@@ -5251,19 +5281,11 @@ async fn a_child_whose_profile_says_to_wait_is_not_the_leads_to_move() {
         }),
     )
     .await;
-    // Not stated, so it is the column default — the shape every profile that
-    // exists today already has.
-    assert_eq!(
-        state
-            .roles
-            .one(&owner, &waits, crate::access::Level::Viewer)
-            .await
-            .unwrap()
-            .unwrap()
-            .on_usage_limit,
-        "wait"
-    );
     let child = a_child_that_ran_out(&state, &host, &lead, "sp1", "Engineer").await;
+    // Everything else ticked, so what is being tested is the boundary and not
+    // an empty list.
+    let other = a_subscription(&state, &owner, "a_third", Agent::ClaudeCode).await;
+    ticked(&state, &lead, &[other.as_str()]).await;
 
     let refused = crate::delegate::handle(
         &state,
@@ -5279,8 +5301,8 @@ async fn a_child_whose_profile_says_to_wait_is_not_the_leads_to_move() {
     .unwrap_err()
     .to_string();
     assert!(
-        refused.contains("wait for human action"),
-        "it says what the profile decided: {refused}"
+        refused.contains("not one of the plans this workspace may use"),
+        "it says what the selection decided: {refused}"
     );
     assert!(
         refused.contains(child.name.as_str()),
@@ -5290,18 +5312,21 @@ async fn a_child_whose_profile_says_to_wait_is_not_the_leads_to_move() {
     state.fleet.stop_supervising(&host.id).await;
 }
 
-/// The second rung allows a subscription change and not an engine change, and
-/// the refusal names the engine the account belongs to.
+/// **The tick is what authorises crossing engines, and only the tick.**
 ///
 /// This is the gate that keeps `accept_permission_change` honest. The flag is
-/// an acknowledgement a person gives in advance by choosing the third rung; a
-/// lead cannot give one, so an account on another engine has to be refused
-/// here rather than quietly accepted with the flag set.
+/// an acknowledgement that the destination engine brings its own default
+/// permissions, given by a person in advance; a lead cannot give one. It used
+/// to be the third rung of a per-profile ladder and it is a Codex plan in the
+/// workspace's selection now, which is exactly what the selection sheet says
+/// ticking means. Untciked, the move is refused rather than quietly accepted
+/// with the flag set.
 #[tokio::test]
-async fn an_account_on_another_engine_is_refused_unless_the_profile_allows_it() {
+async fn an_account_on_another_engine_is_refused_unless_it_is_in_the_selection() {
     let (state, _principal, host, ready, owner) = fixture().await;
     let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
     let codex = a_subscription(&state, &owner, "a_codex", Agent::Codex).await;
+    let claude = a_subscription(&state, &owner, "a_claude", Agent::ClaudeCode).await;
     saved_profile(
         &state,
         &owner,
@@ -5310,11 +5335,13 @@ async fn an_account_on_another_engine_is_refused_unless_the_profile_allows_it() 
             "does": "Writes the change and the tests",
             "placement": "here",
             "agent": "ClaudeCode",
-            "onUsageLimit": "same",
         }),
     )
     .await;
     let child = a_child_that_ran_out(&state, &host, &lead, "sp2", "Engineer").await;
+    // A selection that does not span providers. The Codex plan exists and is
+    // connected; what it is not is authorised.
+    ticked(&state, &lead, &[claude.as_str()]).await;
 
     let refused = crate::delegate::handle(
         &state,
@@ -5330,17 +5357,44 @@ async fn an_account_on_another_engine_is_refused_unless_the_profile_allows_it() 
     .unwrap_err()
     .to_string();
     assert!(
-        refused.contains("Codex") && refused.contains("Claude Code"),
-        "it names the engine it belongs to and the one the child runs: {refused}"
+        refused.contains("not one of the plans this workspace may use"),
+        "an unticked plan is refused whatever engine it is on: {refused}"
+    );
+
+    // Ticked, and the selection question is answered. Whatever the switch
+    // itself then makes of the engine change is another test's.
+    ticked(&state, &lead, &[claude.as_str(), codex.as_str()]).await;
+    let said = crate::delegate::handle(
+        &state,
+        &asks(
+            &host,
+            &lead,
+            "sw2b",
+            "children",
+            serde_json::json!({ "action": "switch", "id": child.id.as_str(), "account": codex }),
+        ),
+    )
+    .await;
+    let told = match &said {
+        Ok(ok) => ok.clone(),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        !told.contains("not one of the plans this workspace may use"),
+        "a ticked plan is not refused by the selection: {told}"
     );
 
     state.fleet.stop_supervising(&host.id).await;
 }
 
-/// A child started as no profile granted nothing, because there was nothing
-/// to grant it with — and the refusal says that rather than reading as a bug.
+/// **A child started as no profile is still movable**, which is the change.
+///
+/// It used to be refused outright: the grant was the child's profile, and an
+/// ad-hoc child had none to grant with. The grant is the workspace's now, and
+/// an ad-hoc child is in a workspace like any other — so what decides is
+/// whether the plan is ticked, and nothing about how the child was started.
 #[tokio::test]
-async fn a_child_started_as_no_profile_cannot_be_moved() {
+async fn a_child_started_as_no_profile_is_moved_on_the_workspaces_say_so() {
     let (state, _principal, host, ready, owner) = fixture().await;
     let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
     let account = a_subscription(&state, &owner, "a_other", Agent::ClaudeCode).await;
@@ -5358,6 +5412,7 @@ async fn a_child_started_as_no_profile_cannot_be_moved() {
     .expect("an ad-hoc child starts");
     let child = child_of(&state, &lead, "sp3").await;
 
+    // Unticked first, so the refusal that remains is the only one there is.
     let refused = crate::delegate::handle(
         &state,
         &asks(
@@ -5371,7 +5426,32 @@ async fn a_child_started_as_no_profile_cannot_be_moved() {
     .await
     .unwrap_err()
     .to_string();
-    assert!(refused.contains("not started as a profile"), "{refused}");
+    assert!(
+        refused.contains("not one of the plans this workspace may use"),
+        "the selection is what refuses it, not the missing profile: {refused}"
+    );
+
+    ticked(&state, &lead, &[account.as_str()]).await;
+    let said = crate::delegate::handle(
+        &state,
+        &asks(
+            &host,
+            &lead,
+            "sw3b",
+            "children",
+            serde_json::json!({ "action": "switch", "id": child.id.as_str(), "account": account }),
+        ),
+    )
+    .await;
+    let told = match &said {
+        Ok(ok) => ok.clone(),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        !told.contains("not one of the plans this workspace may use")
+            && !told.contains("not started as a profile"),
+        "having no profile is no longer a reason to refuse: {told}"
+    );
 
     state.fleet.stop_supervising(&host.id).await;
 }
@@ -5439,13 +5519,15 @@ async fn a_cross_engine_continuation_stays_the_child_it_was() {
             "does": "Writes the change and the tests",
             "placement": "new",
             "agent": "ClaudeCode",
-            // The third rung: the person acknowledged in advance that another
-            // engine brings its own default permissions.
-            "onUsageLimit": "engine",
         }),
     )
     .await;
     let child = a_child_that_ran_out(&state, &host, &lead, "spx", "Engineer").await;
+    // A selection that spans providers: the person acknowledged in advance
+    // that another engine brings its own default permissions by ticking a
+    // plan on it.
+    ticked(&state, &lead, &[codex.as_str()]).await;
+    ticked(&state, &child.id, &[codex.as_str()]).await;
 
     let said = crate::delegate::handle(
         &state,
@@ -5458,7 +5540,7 @@ async fn a_cross_engine_continuation_stays_the_child_it_was() {
         ),
     )
     .await
-    .expect("the third rung allows it");
+    .expect("a Codex plan in the selection is what allows it");
 
     // A session of its own, because the engine changed — and still this
     // lead's child, which is the whole point.
@@ -5518,11 +5600,9 @@ async fn a_cross_engine_continuation_stays_the_child_it_was() {
 /// **A spawned child carries the profile it was started as.**
 ///
 /// Asserted on its own, because nothing read `Session::profile_id` on a child
-/// until this feature and so nothing noticed it was never written. A profile
-/// now says what a lead may do about a child of its that runs out, and that
-/// grant is read off the *child* at the moment it is spent — so a null here
-/// is a feature that passes every unit test above and refuses every switch in
-/// the product.
+/// until this feature and so nothing noticed it was never written. It is what
+/// the interface names a child by and what an agent reading a team sees, and
+/// a null here is invisible until somebody looks for it.
 ///
 /// Both placements, because they build two different `NewSession` bodies and
 /// only one of them was ever going to be the one somebody checked.
@@ -5538,7 +5618,6 @@ async fn a_spawned_child_carries_the_profile_it_was_started_as() {
             "does": "Writes the change and the tests",
             "placement": "here",
             "agent": "ClaudeCode",
-            "onUsageLimit": "same",
         }),
     )
     .await;
@@ -5575,10 +5654,10 @@ async fn a_spawned_child_carries_the_profile_it_was_started_as() {
         );
     }
 
-    // And the grant is reachable through it, which is the only reason the id
-    // matters: a lead asking what it may do reads the child's profile.
+    // And the profile is reachable through it, which is the reason the id
+    // matters at all.
     let child = child_of(&state, &lead, "c1").await;
-    let grant = state
+    state
         .roles
         .one(
             &owner,
@@ -5588,7 +5667,6 @@ async fn a_spawned_child_carries_the_profile_it_was_started_as() {
         .await
         .unwrap()
         .expect("the profile a child names is one its owner can read");
-    assert_eq!(grant.on_usage_limit, "same");
 
     // An ad-hoc child names no profile and carries none, which is a real
     // answer rather than a gap — there was nothing to grant it with.
@@ -5609,128 +5687,71 @@ async fn a_spawned_child_carries_the_profile_it_was_started_as() {
     state.fleet.stop_supervising(&host.id).await;
 }
 
-/// A Manager told to re-route still cannot move a child told to wait.
+/// **A child resolves its lead's workspace policy, and it is not copied onto
+/// it.**
 ///
-/// **It is refused by construction today, and that is exactly why this is
-/// here.** `reroute` never reads the lead's `on_child_limit`, because that
-/// setting says whether a Manager asks the person first and asking ends in
-/// the same call once they have answered — so there is nothing to check. A
-/// property that holds because nobody wrote the branch is stronger than a
-/// test today and weaker than one tomorrow: this fails the moment somebody
-/// adds a lead-side branch that reads the Manager's own setting as
-/// permission, which is the plausible mistake.
-///
-/// The grant is the child's and only the child's. Both halves are asserted:
-/// the `wait` child is refused however the Manager is set, and the `same`
-/// child is not refused *for this reason* — the engine check beyond it is a
-/// different test.
+/// The acceptance criterion the whole collapse rests on. The two per-profile
+/// fields that used to decide this could be set to contradict each other and
+/// nothing resolved it; one row on the workspace cannot. So this asserts the
+/// two halves that make it true: the child reads the same answer as its lead,
+/// and editing the lead's workspace moves the child's answer with it, because
+/// there is nothing of its own to go stale.
 #[tokio::test]
-async fn a_manager_set_to_reroute_still_cannot_move_a_child_told_to_wait() {
+async fn a_child_reads_its_leads_workspace_policy_rather_than_a_copy() {
     let (state, _principal, host, ready, owner) = fixture().await;
-    ready.store(true, Ordering::SeqCst);
-    state
-        .db
-        .mark_host_online(
-            &host.id,
-            "test",
-            4,
-            8192,
-            &ft_core::DockerState::running("27.0.3"),
-        )
-        .await
-        .unwrap();
-    // A Manager that re-routes on its own, rather than the fixture's default.
-    let manager = saved_profile(
+    let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
+    let first = a_subscription(&state, &owner, "a_first", Agent::ClaudeCode).await;
+    let second = a_subscription(&state, &owner, "a_second", Agent::ClaudeCode).await;
+    saved_profile(
         &state,
         &owner,
         serde_json::json!({
-            "name": "Ada, the lead",
-            "does": "Breaks work up and hands it out",
+            "name": "Prospector",
+            "does": "Goes off and looks at something",
             "placement": "here",
-            "canDelegate": true,
-            "onChildLimit": "reroute",
+            "agent": "ClaudeCode",
         }),
     )
     .await;
-    let lead = lead_running(&state, &host, &owner, Agent::ClaudeCode, &manager).await;
+    let child = a_child_that_ran_out(&state, &host, &lead, "pol1", "Prospector").await;
+    ticked(&state, &lead, &[first.as_str()]).await;
+
     assert_eq!(
         state
-            .roles
-            .one(&owner, &manager, crate::access::Level::Viewer)
+            .limits
+            .of_session(child.id.as_str())
             .await
             .unwrap()
+            .selection,
+        vec![first.clone()],
+        "the child answers with its lead's selection"
+    );
+
+    // Edited once, in the one place it lives.
+    ticked(&state, &lead, &[first.as_str(), second.as_str()]).await;
+    assert_eq!(
+        state
+            .limits
+            .of_session(child.id.as_str())
+            .await
             .unwrap()
-            .on_child_limit,
-        "reroute",
-        "the lead really is set to the permissive answer"
+            .selection,
+        vec![first.clone(), second.clone()],
+        "and the edit reaches it without anything being pushed down"
     );
-    let account = a_subscription(&state, &owner, "a_other", Agent::ClaudeCode).await;
 
-    saved_profile(
-        &state,
-        &owner,
-        serde_json::json!({
-            "name": "Careful",
-            "does": "Does work nobody may move",
-            "placement": "here",
-            "agent": "ClaudeCode",
-            "onUsageLimit": "wait",
-        }),
+    // And there is nowhere for a copy to be: no per-session column, anywhere.
+    let per_session: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns \
+          WHERE table_schema = current_schema() AND table_name = 'sessions' \
+            AND column_name LIKE '%limit%'",
     )
-    .await;
-    let waits = a_child_that_ran_out(&state, &host, &lead, "r1", "Careful").await;
-
-    let refused = crate::delegate::handle(
-        &state,
-        &asks(
-            &host,
-            &lead,
-            "rw",
-            "children",
-            serde_json::json!({ "action": "switch", "id": waits.id.as_str(), "account": account }),
-        ),
-    )
+    .fetch_one(state.db.pool())
     .await
-    .unwrap_err()
-    .to_string();
-    assert!(
-        refused.contains("wait for human action"),
-        "the Manager's own setting does not widen the child's grant: {refused}"
-    );
-
-    // And the other half: the same Manager against a child that does allow
-    // it gets past this gate. Whatever happens after is another test's.
-    saved_profile(
-        &state,
-        &owner,
-        serde_json::json!({
-            "name": "Movable",
-            "does": "Does work a lead may move",
-            "placement": "here",
-            "agent": "ClaudeCode",
-            "onUsageLimit": "same",
-        }),
-    )
-    .await;
-    let movable = a_child_that_ran_out(&state, &host, &lead, "r2", "Movable").await;
-    let said = crate::delegate::handle(
-        &state,
-        &asks(
-            &host,
-            &lead,
-            "rm",
-            "children",
-            serde_json::json!({ "action": "switch", "id": movable.id.as_str(), "account": account }),
-        ),
-    )
-    .await;
-    let told = match &said {
-        Ok(ok) => ok.clone(),
-        Err(e) => e.to_string(),
-    };
-    assert!(
-        !told.contains("wait for human action"),
-        "a child that allows it is not refused by the grant: {told}"
+    .unwrap();
+    assert_eq!(
+        per_session, 0,
+        "a session carries no limit policy of its own"
     );
 
     state.fleet.stop_supervising(&host.id).await;
@@ -6843,8 +6864,6 @@ async fn an_agent_can_read_a_whole_profile_and_copy_it() {
             "machine": host.id.as_str(),
             "account": account,
             "instructions": "# Engineer\n\nWrite the change. Do not review it.",
-            "onUsageLimit": "engine",
-            "onChildLimit": "reroute",
             "skillScope": [],
             "includeAlwaysOn": false,
             "includeRepoDefaults": false,
@@ -6895,10 +6914,6 @@ async fn an_agent_can_read_a_whole_profile_and_copy_it() {
         "its own workspace",
         "Write the change. Do not review it.",
         "changelog",
-        // The two grants, by the words the editor uses rather than by their
-        // stored codes — an agent reads prose, and `engine` alone says nothing.
-        "another subscription and engine",
-        "Re-route",
         // Where it stands, which is what replaced "Manager". A profile with
         // no team hands work to nobody, and a copy has to be told so.
         "In teams",
@@ -6933,8 +6948,6 @@ async fn an_agent_can_read_a_whole_profile_and_copy_it() {
                 "agent": "ClaudeCode",
                 "machine": host.id.as_str(),
                 "instructions": "# Engineer\n\nWrite the change. Do not review it.",
-                "on_usage_limit": "engine",
-                "on_child_limit": "reroute",
                 "skill_scope": ["changelog"],
                 "include_always_on": false,
                 "include_repo_defaults": false,
@@ -6964,8 +6977,6 @@ async fn an_agent_can_read_a_whole_profile_and_copy_it() {
     assert_eq!(after.agent, before.agent);
     assert_eq!(after.machine, before.machine);
     assert_eq!(after.instructions, before.instructions);
-    assert_eq!(after.on_usage_limit, before.on_usage_limit);
-    assert_eq!(after.on_child_limit, before.on_child_limit);
     assert_eq!(after.skill_scope, before.skill_scope);
     assert_eq!(after.include_always_on, before.include_always_on);
     assert_eq!(after.include_repo_defaults, before.include_repo_defaults);
@@ -7028,14 +7039,9 @@ async fn a_value_no_profile_can_hold_is_refused_by_name() {
             "gpt-9",
         ),
         (
-            "a rung that is not one",
-            serde_json::json!({ "on_usage_limit": "whenever" }),
+            "a placement that is not one",
+            serde_json::json!({ "placement": "whenever" }),
             "whenever",
-        ),
-        (
-            "a Manager answer that is not one",
-            serde_json::json!({ "on_child_limit": "sometimes" }),
-            "sometimes",
         ),
     ] {
         let refused = crate::delegate::handle(
@@ -7099,8 +7105,6 @@ async fn an_update_changes_only_what_it_names() {
             "does": "Writes the change",
             "placement": "new",
             "agent": "ClaudeCode",
-            "onUsageLimit": "same",
-            "onChildLimit": "reroute",
             "includeAlwaysOn": false,
             "settings": { "model": "opus[1m]" },
         }),
@@ -7127,8 +7131,6 @@ async fn an_update_changes_only_what_it_names() {
         .unwrap();
     assert_eq!(after.skill_scope.len(), 1, "the one it named");
     // And everything it did not name is exactly as it was.
-    assert_eq!(after.on_usage_limit, "same");
-    assert_eq!(after.on_child_limit, "reroute");
     assert!(!after.include_always_on);
     assert_eq!(after.settings.model.as_deref(), Some("opus[1m]"));
     assert_eq!(after.placement, "new");
@@ -7155,7 +7157,11 @@ async fn an_update_changes_only_what_it_names() {
         .unwrap()
         .unwrap();
     assert!(after.skill_scope.is_empty(), "cleared");
-    assert_eq!(after.on_usage_limit, "same", "and the rest left alone");
+    assert_eq!(
+        after.settings.model.as_deref(),
+        Some("opus[1m]"),
+        "and the rest left alone"
+    );
 
     state.fleet.stop_supervising(&host.id).await;
 }

@@ -1148,6 +1148,36 @@ pub(crate) async fn create_session_as(
         )
         .await?;
 
+    // A workspace gets a limit policy the moment it exists, and it is the same
+    // answer the migration gave every workspace that already existed: Smart
+    // over the plans this person can already spend. Without it a workspace made
+    // after the upgrade would authorise nothing and its first limit would stop
+    // the work, which is the behaviour this feature exists to end.
+    //
+    // `ON CONFLICT DO NOTHING` inside `ensure`, so a child joining its lead's
+    // workspace reads the policy that is already there rather than replacing
+    // it — a child never writes one.
+    //
+    // Best effort, and after the place exists, for `bind_task`'s reason below:
+    // a policy that does not land leaves the workspace authorising nothing
+    // until somebody ticks a plan, which is a visible, recoverable state and
+    // not a reason to fail a launch.
+    if let Some(workspace) = state.db.session(&id).await?.and_then(|s| s.workspace_id) {
+        match super::accounts::spendable(&state, &owner).await {
+            Ok(usable) => {
+                let ids: Vec<String> = usable.into_iter().map(|a| a.id).collect();
+                if let Err(e) = state.limits.ensure(workspace.as_str(), &ids).await {
+                    tracing::warn!(workspace = %workspace, "giving a workspace a limit policy: {e:#}");
+                }
+            }
+            Err(e) => tracing::warn!(
+                workspace = %workspace,
+                "reading which plans a new workspace may use: {}",
+                e.message
+            ),
+        }
+    }
+
     // What this worktree is for, when it was started from a task. Recorded
     // after the place exists rather than inside its insert: a failure here
     // costs the `#5138` on its row and nothing else, which is not worth
@@ -1778,21 +1808,6 @@ pub(super) async fn persona_for(
     if let Some((team, here)) = standing {
         text.push('\n');
         text.push_str(ft_core::DELEGATION_GUIDANCE);
-        text.push_str(match profile.on_child_limit.as_str() {
-            "reroute" => {
-                "\n\n**When a child runs out, re-route it yourself.** Read `list_compute`, \
-                 pick a subscription with allowance left, and `switch` the child onto it \
-                 without stopping to ask. Say in your next note which child you moved and \
-                 onto what — moving somebody's allowance and not mentioning it is the thing \
-                 this is here to avoid."
-            }
-            _ => {
-                "\n\n**When a child runs out, ask before you move it.** Put the choice to the \
-                 person as a question with one option per subscription, and carry each one's \
-                 limit, when it resets and how old the reading is into that option's \
-                 description. Then `switch` the child onto the one they pick."
-            }
-        });
         /* **The same sentence a child gets.** `delegate::reports_of` writes
         it for both, because a lead and a position three levels down are
         the same situation — somebody standing somewhere with things under
@@ -1807,18 +1822,6 @@ pub(super) async fn persona_for(
         half of this, and both go when the columns do. */
         text.push('\n');
         text.push_str(ft_core::DELEGATION_GUIDANCE);
-        text.push_str(match profile.on_child_limit.as_str() {
-            "reroute" => {
-                "\n\n**When a child runs out, re-route it yourself.** Read `list_compute`, \
-                 pick a subscription with allowance left, and `switch` the child onto it \
-                 without stopping to ask."
-            }
-            _ => {
-                "\n\n**When a child runs out, ask before you move it.** Put the choice to the \
-                 person as a question with one option per subscription, then `switch` the child \
-                 onto the one they pick."
-            }
-        });
         let scoped = !profile.delegate_scope.is_empty();
         let mut others: Vec<_> = state
             .roles
@@ -5312,8 +5315,6 @@ mod tests {
             account: None,
             settings: Default::default(),
             instructions: String::new(),
-            on_usage_limit: "wait".into(),
-            on_child_limit: "ask".into(),
             can_delegate: false,
             delegate_scope: vec![],
             include_always_on: true,

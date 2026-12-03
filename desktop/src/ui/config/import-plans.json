@@ -370,7 +370,7 @@
           "warnings": []
         },
         {
-          "digest": "f9d5f634ec11f03cca435caacae376e63951ab008dd31fdf5375476bd1a2ee7c",
+          "digest": "24cded6af153c46160f242933f21c15c525b18329477917ee84b360d936dfc12",
           "key": "designer",
           "name": "Designer",
           "outcome": {
@@ -450,18 +450,6 @@
                 "field": "skills"
               },
               {
-                "after": "wait",
-                "before": "wait",
-                "change": "unchanged",
-                "field": "on_usage_limit"
-              },
-              {
-                "after": "ask",
-                "before": "ask",
-                "change": "unchanged",
-                "field": "on_child_limit"
-              },
-              {
                 "after": "model Opus (opus[1m]) (the default) · effort Extra high (xhigh) (the default) · mode Auto (auto) (the default) · sandbox Claude Code decides when it starts",
                 "before": "model Haiku (haiku) · effort Extra high (xhigh) (the default) · mode Auto (auto) (the default) · sandbox Claude Code decides when it starts",
                 "change": "reset",
@@ -531,7 +519,7 @@
           "warnings": []
         },
         {
-          "digest": "87cd42acc6f207d065f171d1ff9cbbacec1c52aecf3f0e6df33cbe3050b55a56",
+          "digest": "7ae6d218b623250f850c35aaae2a48092b7928c836a597cb09c0983433375598",
           "key": "engineer",
           "name": "Engineer",
           "outcome": {
@@ -611,18 +599,6 @@
                 "field": "skills"
               },
               {
-                "after": "wait",
-                "before": "wait",
-                "change": "unchanged",
-                "field": "on_usage_limit"
-              },
-              {
-                "after": "ask",
-                "before": "ask",
-                "change": "unchanged",
-                "field": "on_child_limit"
-              },
-              {
                 "after": "model whichever engine the lead picks decides · effort whichever engine the lead picks decides · mode whichever engine the lead picks decides · sandbox whichever engine the lead picks decides",
                 "before": "model whichever engine the lead picks decides · effort whichever engine the lead picks decides · mode whichever engine the lead picks decides · sandbox whichever engine the lead picks decides",
                 "change": "unchanged",
@@ -680,7 +656,7 @@
           "warnings": []
         },
         {
-          "digest": "403bea4716d60675a4c040c70005f09f74ee1c70b69c6cacd8399d181deef27f",
+          "digest": "670667290af6faf37844204e9e20e104ce9873c08aa1f1bddd85d0b2de8003f2",
           "key": "engineering-manager",
           "name": "Engineering Manager",
           "outcome": {
@@ -758,18 +734,6 @@
                 "before": "none of its own",
                 "change": "unchanged",
                 "field": "skills"
-              },
-              {
-                "after": "wait",
-                "before": "wait",
-                "change": "unchanged",
-                "field": "on_usage_limit"
-              },
-              {
-                "after": "ask",
-                "before": "ask",
-                "change": "unchanged",
-                "field": "on_child_limit"
               },
               {
                 "after": "model whichever engine the lead picks decides · effort whichever engine the lead picks decides · mode whichever engine the lead picks decides · sandbox whichever engine the lead picks decides",
@@ -926,7 +890,7 @@
           "warnings": []
         },
         {
-          "digest": "7f6779a1eb53725f9c94b315f4d5656597e0187272dacd09e2c182b9f61d2c11",
+          "digest": "f1c103f502f2cb03c96b65ac7b4ae83fb3a74f9db3d40a1c289ba507fa789614",
           "key": "qa",
           "name": "QA",
           "outcome": {
@@ -1004,18 +968,6 @@
                 "before": "none of its own",
                 "change": "unchanged",
                 "field": "skills"
-              },
-              {
-                "after": "wait",
-                "before": "wait",
-                "change": "unchanged",
-                "field": "on_usage_limit"
-              },
-              {
-                "after": "ask",
-                "before": "ask",
-                "change": "unchanged",
-                "field": "on_child_limit"
               },
               {
                 "after": "model whichever engine the lead picks decides · effort whichever engine the lead picks decides · mode whichever engine the lead picks decides · sandbox whichever engine the lead picks decides",
@@ -1155,7 +1107,7 @@
       "appliable": false,
       "entries": [
         {
-          "digest": "274a24b18461fb72de92bf45d710ae6523ba8ee173e3383a621852211e9d3cf9",
+          "digest": "0330ded4d6b07254623ea80d1c60e5ee572d13cb89088c59170d3ea6810c4287",
           "key": "designer",
           "name": "Designer",
           "outcome": {
@@ -1235,18 +1187,6 @@
                 "field": "skills"
               },
               {
-                "after": "wait",
-                "before": "wait",
-                "change": "unchanged",
-                "field": "on_usage_limit"
-              },
-              {
-                "after": "ask",
-                "before": "ask",
-                "change": "unchanged",
-                "field": "on_child_limit"
-              },
-              {
                 "after": "model Opus (opus[1m]) (the default) · effort Extra high (xhigh) (the default) · mode Auto (auto) (the default) · sandbox Claude Code decides when it starts",
                 "before": "model Haiku (haiku) · effort Extra high (xhigh) (the default) · mode Auto (auto) (the default) · sandbox Claude Code decides when it starts",
                 "change": "reset",
@@ -1304,7 +1244,7 @@
           "warnings": []
         },
         {
-          "digest": "d3d8922e819c1663494d939bd145b9e909072b5df80e1ad870838e5aff907442",
+          "digest": "3146bd33f988a95170d9cbde6202c27495b8c45cd0d82b8ac60a09005a37d062",
           "key": "engineer",
           "name": "Engineer",
           "outcome": {
@@ -1384,18 +1324,6 @@
                 "field": "skills"
               },
               {
-                "after": "wait",
-                "before": "wait",
-                "change": "unchanged",
-                "field": "on_usage_limit"
-              },
-              {
-                "after": "ask",
-                "before": "ask",
-                "change": "unchanged",
-                "field": "on_child_limit"
-              },
-              {
                 "after": "model whichever engine the lead picks decides · effort whichever engine the lead picks decides · mode whichever engine the lead picks decides · sandbox whichever engine the lead picks decides",
                 "before": "model whichever engine the lead picks decides · effort whichever engine the lead picks decides · mode whichever engine the lead picks decides · sandbox whichever engine the lead picks decides",
                 "change": "unchanged",
@@ -1453,7 +1381,7 @@
           "warnings": []
         },
         {
-          "digest": "403bea4716d60675a4c040c70005f09f74ee1c70b69c6cacd8399d181deef27f",
+          "digest": "670667290af6faf37844204e9e20e104ce9873c08aa1f1bddd85d0b2de8003f2",
           "key": "engineering-manager",
           "name": "Engineering Manager",
           "outcome": {
@@ -1531,18 +1459,6 @@
                 "before": "none of its own",
                 "change": "unchanged",
                 "field": "skills"
-              },
-              {
-                "after": "wait",
-                "before": "wait",
-                "change": "unchanged",
-                "field": "on_usage_limit"
-              },
-              {
-                "after": "ask",
-                "before": "ask",
-                "change": "unchanged",
-                "field": "on_child_limit"
               },
               {
                 "after": "model whichever engine the lead picks decides · effort whichever engine the lead picks decides · mode whichever engine the lead picks decides · sandbox whichever engine the lead picks decides",
@@ -1846,7 +1762,7 @@
       "appliable": true,
       "entries": [
         {
-          "digest": "eac7792c190ba046f7a5d6cf53cbb83c39b29e3c30077ca41a719a3dac4e96e7",
+          "digest": "1fb2aadff5211631c3950e24a1b0eb7f7c4ebd9820d3c24a448632d1bee70d18",
           "key": "designer",
           "name": "designer",
           "outcome": {
@@ -1924,18 +1840,6 @@
                 "before": "none of its own",
                 "change": "unchanged",
                 "field": "skills"
-              },
-              {
-                "after": "wait",
-                "before": "wait",
-                "change": "unchanged",
-                "field": "on_usage_limit"
-              },
-              {
-                "after": "ask",
-                "before": "ask",
-                "change": "unchanged",
-                "field": "on_child_limit"
               },
               {
                 "after": "model whichever engine the lead picks decides · effort whichever engine the lead picks decides · mode whichever engine the lead picks decides · sandbox whichever engine the lead picks decides",
@@ -2026,7 +1930,7 @@
       "appliable": true,
       "entries": [
         {
-          "digest": "22b339a67410f28015868c098300a65f38092151c0dcfcb5d1783986480f1732",
+          "digest": "a57560d8b5d2c5ed246b34f2ca34fc646f7a1659226b0652a0a25fbdde4ad99a",
           "key": "designer",
           "name": "Product Designer",
           "outcome": {
@@ -2104,18 +2008,6 @@
                 "before": "none of its own",
                 "change": "unchanged",
                 "field": "skills"
-              },
-              {
-                "after": "wait",
-                "before": "wait",
-                "change": "unchanged",
-                "field": "on_usage_limit"
-              },
-              {
-                "after": "ask",
-                "before": "ask",
-                "change": "unchanged",
-                "field": "on_child_limit"
               },
               {
                 "after": "model whichever engine the lead picks decides · effort whichever engine the lead picks decides · mode whichever engine the lead picks decides · sandbox whichever engine the lead picks decides",

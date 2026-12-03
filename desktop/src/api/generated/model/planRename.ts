@@ -19,11 +19,11 @@ export interface PlanRename {
   adoptsKey: boolean;
   answered: boolean;
   /**
-     * Every one of the sixteen fields, the same as an overwrite's.
+     * Every one of the fourteen fields, the same as an overwrite's.
      *
      * A rename is an overwrite whose `name` happens to differ, and the write
      * behind it is the same whole-object update — so a rename row carrying no
-     * diff would hide the other fifteen fields changing underneath it, which
+     * diff would hide the other thirteen fields changing underneath it, which
      * is the silent failure this whole feature exists to remove. The `name`
      * row in here is the rename, said once more where the diff can be read
      * field by field.

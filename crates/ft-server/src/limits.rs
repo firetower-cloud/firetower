@@ -1,0 +1,956 @@
+//! The one place a limit policy is set: which plans work may run on, and who
+//! orders them.
+//!
+//! A policy is a **set of plans and a way of ordering them**, and both halves
+//! belong to the workspace. There is no per-session, per-team or per-profile
+//! override, and a child resolves its lead's workspace policy rather than
+//! carrying a copy — `docs/delegation.md` is why: *"A field is a commitment or
+//! a question, never a default that something else may quietly outrank."*
+//!
+//! **The selection is a boundary, not a preference.** Ticking a plan
+//! authorises spending it, which is what lets Smart move without asking. It is
+//! also why nothing outside the selection is ever reached for, including when
+//! every plan inside it is spent — [`Policy::chain`] is the only thing that
+//! answers "what next", and it can only return members of `selection`.
+//!
+//! Attached, not Placed (`docs/paths-and-ownership.md` §2): a policy has no
+//! path and moves with its workspace, so "may I read this" is already answered
+//! by `filed_where` on `workspaces`.
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::access::{filed_where, Level};
+
+/// How many plans a selection may hold.
+///
+/// The ceiling the per-session fallback list carried, kept: a selection is a
+/// list somebody ticks and reads back, and past a certain length it is neither.
+pub const SELECTION_LIMIT: usize = 20;
+
+/// Who sorts the authorised plans.
+///
+/// `Smart` and `Manual` run the same list and differ only in who put it in that
+/// order. `Ask` stops and asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Smart,
+    Manual,
+    Ask,
+}
+
+impl Mode {
+    pub fn stored(&self) -> &'static str {
+        match self {
+            Mode::Smart => "smart",
+            Mode::Manual => "manual",
+            Mode::Ask => "ask",
+        }
+    }
+
+    pub fn parse(stored: &str) -> Option<Mode> {
+        match stored {
+            "smart" => Some(Mode::Smart),
+            "manual" => Some(Mode::Manual),
+            "ask" => Some(Mode::Ask),
+            _ => None,
+        }
+    }
+}
+
+/// Why automatic switching is off, for a notice somebody can act on.
+///
+/// Only ever written after a **genuine** switch failure. A transient one — an
+/// unreachable host, a worker between reconnects — leaves switching enabled and
+/// writes nothing, which is the correction this ticket makes to the behaviour
+/// that disabled recovery permanently on any error at all.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Stopped {
+    /// Which plan the switch was aiming at. Null where it failed before any
+    /// plan was tried.
+    pub account_id: Option<String>,
+    pub at: chrono::DateTime<chrono::Utc>,
+}
+
+/// A named set of plans, saved so somebody with three clients can switch
+/// between them rather than re-ticking twelve boxes.
+///
+/// The name is optional: somebody with one selection never meets the concept
+/// and is not made to name anything.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSelection {
+    /// Absent on the way in means *make a new one*.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Null rather than absent when nobody named it, so a client reads one
+    /// shape whether or not the name was given.
+    #[serde(default)]
+    pub name: Option<String>,
+    pub account_ids: Vec<String>,
+}
+
+/// One workspace's limit policy, whole.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Policy {
+    pub mode: Mode,
+    /// The authorised accounts. The boundary; order is irrelevant here.
+    pub selection: Vec<String>,
+    /// Meaningful only under [`Mode::Manual`]; always a subset of `selection`.
+    pub order: Vec<String>,
+    pub switching_enabled: bool,
+    pub stopped: Option<Stopped>,
+    pub selections: Vec<SavedSelection>,
+}
+
+impl Default for Policy {
+    /// What a workspace with no row of its own answers.
+    ///
+    /// **Empty, not everything.** A workspace that somehow has no policy has
+    /// authorised nothing, and the honest reading of an empty selection is
+    /// "work cannot start" rather than "anything goes". The migration is what
+    /// gives every existing workspace a real one; `ensure` is what gives a new
+    /// one its own.
+    fn default() -> Self {
+        Self {
+            mode: Mode::Smart,
+            selection: Vec::new(),
+            order: Vec::new(),
+            switching_enabled: true,
+            stopped: None,
+            selections: Vec::new(),
+        }
+    }
+}
+
+impl Policy {
+    /// Whether this plan is authorised at all.
+    ///
+    /// The single question in front of every switch. Nothing outside the
+    /// selection is ever reached for.
+    pub fn authorises(&self, account_id: &str) -> bool {
+        self.selection.iter().any(|a| a == account_id)
+    }
+
+    /// The order the plans would be tried in, under this mode.
+    ///
+    /// Under `Manual`, the saved order first — then anything ticked since that
+    /// order was written, so a plan added to the selection is reachable without
+    /// somebody having to re-sort the list. Under `Smart` and `Ask`, the
+    /// selection as it stands; ranking it is [`crate::api::accounts`]'s job,
+    /// because it needs readings this type does not hold.
+    ///
+    /// Every element is a member of `selection`, by construction. That is the
+    /// one property this function exists to guarantee.
+    pub fn chain(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        if self.mode == Mode::Manual {
+            for id in &self.order {
+                if self.authorises(id) && !out.contains(&id.as_str()) {
+                    out.push(id);
+                }
+            }
+        }
+        for id in &self.selection {
+            if !out.contains(&id.as_str()) {
+                out.push(id);
+            }
+        }
+        out
+    }
+}
+
+/// A partial write. Absent means *leave it alone*.
+///
+/// `Option` on every field for the reason `NewRole` has them: this is a
+/// whole-object write, and a client that has never heard of a field must not be
+/// able to revoke what somebody set by omitting it.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyEdit {
+    pub mode: Option<Mode>,
+    pub selection: Option<Vec<String>>,
+    pub order: Option<Vec<String>>,
+    /// The whole saved set, replacing what is there. An entry with no `id` is
+    /// a new one.
+    pub selections: Option<Vec<SavedSelection>>,
+}
+
+/// Why a write was refused, in the words the form puts under the field.
+#[derive(Debug, thiserror::Error)]
+pub enum Refused {
+    #[error("choose up to {SELECTION_LIMIT} plans")]
+    TooMany,
+    #[error("each plan can only appear once")]
+    Repeated,
+    #[error("order only the plans that are ticked")]
+    OrderOutsideSelection,
+    #[error("choose a selection name between 1 and 80 characters, or leave it unnamed")]
+    BadName,
+}
+
+/// Reading and writing one workspace's policy.
+#[derive(Clone)]
+pub struct Limits {
+    pool: crate::db::Pool,
+    home: crate::org::Home,
+}
+
+impl Limits {
+    pub fn new(pool: crate::db::Pool) -> Self {
+        Self {
+            pool,
+            home: crate::org::Home::default(),
+        }
+    }
+
+    async fn scoped(&self) -> Result<crate::org::Scoped> {
+        self.home.scoped(&self.pool).await
+    }
+
+    /// The policy in force for a session — its workspace's, never its own.
+    ///
+    /// **This is the whole of how a child resolves its lead's policy.** A child
+    /// shares its lead's workspace, or was started into one; either way the
+    /// answer comes from the workspace row and there is nothing copied onto the
+    /// session to drift. There is deliberately no `of_session` that reads a
+    /// per-session column, because there is no such column.
+    pub async fn of_session(&self, session_id: &str) -> Result<Policy> {
+        let scoped = self.scoped().await?;
+        let workspace: Option<String> =
+            sqlx::query_scalar("SELECT workspace_id FROM sessions WHERE id=$1 AND org_id=$2")
+                .bind(session_id)
+                .bind(scoped.org_id())
+                .fetch_optional(scoped.pool())
+                .await?;
+        match workspace {
+            Some(id) => self.of_workspace(&id).await,
+            None => Ok(Policy::default()),
+        }
+    }
+
+    /// One workspace's policy, whoever is asking.
+    ///
+    /// For the parts of the control plane that act on their own — the switcher,
+    /// a lead moving a child — where there is no request and so nobody to check
+    /// against. An API handler reaches [`Limits::readable`] instead.
+    pub async fn of_workspace(&self, workspace_id: &str) -> Result<Policy> {
+        let scoped = self.scoped().await?;
+        let row: Option<Stored> = sqlx::query_as(
+            "SELECT mode, selection, \"order\", switching_enabled, \
+                    stopped_account_id, stopped_at \
+               FROM workspace_limit_policies WHERE workspace_id=$1 AND org_id=$2",
+        )
+        .bind(workspace_id)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
+        .await?;
+        let Some(row) = row else {
+            return Ok(Policy::default());
+        };
+        let selections = sqlx::query_as::<_, StoredSelection>(
+            "SELECT id, name, account_ids FROM workspace_limit_selections \
+              WHERE workspace_id=$1 AND org_id=$2 ORDER BY created_at, id",
+        )
+        .bind(workspace_id)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
+        .await?;
+        Ok(row.into_policy(selections))
+    }
+
+    /// One workspace's policy, if this person may *see* the workspace.
+    ///
+    /// Absent rather than refused when they may not, for `session_of`'s reason:
+    /// a 403 and a 404 differ only in confirming the workspace exists.
+    pub async fn readable(&self, person: &str, workspace_id: &str) -> Result<Option<Policy>> {
+        if !self.may(person, workspace_id, Level::Viewer).await? {
+            return Ok(None);
+        }
+        Ok(Some(self.of_workspace(workspace_id).await?))
+    }
+
+    /// Whether this person reaches the workspace at `at_least`.
+    async fn may(&self, person: &str, workspace_id: &str, at_least: Level) -> Result<bool> {
+        let scoped = self.scoped().await?;
+        Ok(sqlx::query_scalar::<_, bool>(&format!(
+            "SELECT EXISTS(SELECT 1 FROM workspaces w \
+              WHERE w.id=$1 AND w.org_id=$3 AND {visible})",
+            visible = filed_where("w", 2, at_least)
+        ))
+        .bind(workspace_id)
+        .bind(person)
+        .bind(scoped.org_id())
+        .fetch_one(scoped.pool())
+        .await?)
+    }
+
+    /// Give a workspace a policy of its own if it has none.
+    ///
+    /// A workspace made after the migration gets the same answer the migration
+    /// gave every workspace before it: `smart` over the accounts handed in. The
+    /// caller resolves those, because "usable" needs the vault.
+    pub async fn ensure(&self, workspace_id: &str, usable: &[String]) -> Result<()> {
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "INSERT INTO workspace_limit_policies \
+                 (workspace_id, org_id, mode, selection) \
+             SELECT w.id, w.org_id, 'smart', $2 FROM workspaces w \
+              WHERE w.id=$1 AND w.org_id=$3 \
+             ON CONFLICT (workspace_id) DO NOTHING",
+        )
+        .bind(workspace_id)
+        .bind(serde_json::json!(usable))
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Change a workspace's policy, if this person may work in it.
+    ///
+    /// Writer, not Viewer — the second of the five mistakes in
+    /// `docs/paths-and-ownership.md` is a mutation that went through a read.
+    pub async fn change(
+        &self,
+        person: &str,
+        workspace_id: &str,
+        edit: &PolicyEdit,
+    ) -> Result<Option<Policy>> {
+        if !self.may(person, workspace_id, Level::Writer).await? {
+            return Ok(None);
+        }
+        let now = self.of_workspace(workspace_id).await?;
+        let selection = edit.selection.clone().unwrap_or(now.selection);
+        let order = edit.order.clone().unwrap_or(now.order);
+        check(&selection, &order)?;
+        if let Some(saved) = &edit.selections {
+            for one in saved {
+                if one.account_ids.len() > SELECTION_LIMIT {
+                    return Err(Refused::TooMany.into());
+                }
+                if let Some(name) = &one.name {
+                    let trimmed = name.trim();
+                    if trimmed.is_empty() || trimmed.chars().count() > 80 {
+                        return Err(Refused::BadName.into());
+                    }
+                }
+            }
+        }
+        let mode = edit.mode.unwrap_or(now.mode);
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
+        sqlx::query(
+            "INSERT INTO workspace_limit_policies \
+                 (workspace_id, org_id, mode, selection, \"order\") \
+             SELECT w.id, w.org_id, $2, $3, $4 FROM workspaces w \
+              WHERE w.id=$1 AND w.org_id=$5 \
+             ON CONFLICT (workspace_id) DO UPDATE SET \
+                mode=excluded.mode, selection=excluded.selection, \
+                \"order\"=excluded.\"order\", updated_at=now()",
+        )
+        .bind(workspace_id)
+        .bind(mode.stored())
+        .bind(serde_json::json!(selection))
+        .bind(serde_json::json!(order))
+        .bind(scoped.org_id())
+        .execute(&mut *tx)
+        .await?;
+        if let Some(saved) = &edit.selections {
+            // The whole set, replaced. A saved selection is a small named list
+            // and the sheet writes all of them together; reconciling row by row
+            // would be a merge nobody asked for.
+            let keep: Vec<String> = saved.iter().filter_map(|s| s.id.clone()).collect();
+            sqlx::query(
+                "DELETE FROM workspace_limit_selections \
+                  WHERE workspace_id=$1 AND org_id=$2 AND NOT (id = ANY($3))",
+            )
+            .bind(workspace_id)
+            .bind(scoped.org_id())
+            .bind(&keep)
+            .execute(&mut *tx)
+            .await?;
+            for one in saved {
+                let id = one
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| format!("sel_{}", ulid::Ulid::new()));
+                sqlx::query(
+                    "INSERT INTO workspace_limit_selections \
+                         (id, workspace_id, org_id, name, account_ids) \
+                     SELECT $1, w.id, w.org_id, $3, $4 FROM workspaces w \
+                      WHERE w.id=$2 AND w.org_id=$5 \
+                     ON CONFLICT (id) DO UPDATE SET \
+                        name=excluded.name, account_ids=excluded.account_ids",
+                )
+                .bind(&id)
+                .bind(workspace_id)
+                .bind(one.name.as_deref().map(str::trim))
+                .bind(serde_json::json!(one.account_ids))
+                .bind(scoped.org_id())
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(Some(self.of_workspace(workspace_id).await?))
+    }
+
+    /// Turn automatic switching off, naming the plan that failed and when.
+    ///
+    /// **Only for a genuine failure.** A transient one never reaches here —
+    /// see `accounts::fallback_tick`, which is the one caller and where the two
+    /// are told apart.
+    pub async fn stop(&self, workspace_id: &str, account_id: Option<&str>) -> Result<()> {
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "INSERT INTO workspace_limit_policies \
+                 (workspace_id, org_id, switching_enabled, \
+                  stopped_account_id, stopped_at) \
+             SELECT w.id, w.org_id, false, $2, now() FROM workspaces w \
+              WHERE w.id=$1 AND w.org_id=$3 \
+             ON CONFLICT (workspace_id) DO UPDATE SET \
+                switching_enabled=false, stopped_account_id=excluded.stopped_account_id, \
+                stopped_at=now(), updated_at=now()",
+        )
+        .bind(workspace_id)
+        .bind(account_id)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Switching back on, and the notice cleared with it.
+    pub async fn resume(&self, person: &str, workspace_id: &str) -> Result<Option<Policy>> {
+        if !self.may(person, workspace_id, Level::Writer).await? {
+            return Ok(None);
+        }
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "UPDATE workspace_limit_policies \
+                SET switching_enabled=true, stopped_account_id=NULL, \
+                    stopped_at=NULL, updated_at=now() \
+              WHERE workspace_id=$1 AND org_id=$2",
+        )
+        .bind(workspace_id)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await?;
+        Ok(Some(self.of_workspace(workspace_id).await?))
+    }
+}
+
+/// What a selection and an order have to be true of each other.
+fn check(selection: &[String], order: &[String]) -> Result<()> {
+    if selection.len() > SELECTION_LIMIT {
+        return Err(Refused::TooMany.into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for id in selection {
+        if !seen.insert(id) {
+            return Err(Refused::Repeated.into());
+        }
+    }
+    let mut ordered = std::collections::HashSet::new();
+    for id in order {
+        if !ordered.insert(id) {
+            return Err(Refused::Repeated.into());
+        }
+        // The order is a way of sorting the boundary, never a way past it.
+        if !selection.contains(id) {
+            return Err(Refused::OrderOutsideSelection.into());
+        }
+    }
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct Stored {
+    mode: String,
+    selection: serde_json::Value,
+    order: serde_json::Value,
+    switching_enabled: bool,
+    stopped_account_id: Option<String>,
+    stopped_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredSelection {
+    id: String,
+    name: Option<String>,
+    account_ids: serde_json::Value,
+}
+
+impl Stored {
+    fn into_policy(self, saved: Vec<StoredSelection>) -> Policy {
+        Policy {
+            // An unreadable mode is `smart` rather than an error: the column
+            // has a check constraint, so this is unreachable short of a direct
+            // write, and a policy that will not decode would take the whole
+            // workspace with it.
+            mode: Mode::parse(&self.mode).unwrap_or(Mode::Smart),
+            selection: serde_json::from_value(self.selection).unwrap_or_default(),
+            order: serde_json::from_value(self.order).unwrap_or_default(),
+            switching_enabled: self.switching_enabled,
+            stopped: self.stopped_at.map(|at| Stopped {
+                account_id: self.stopped_account_id,
+                at,
+            }),
+            selections: saved
+                .into_iter()
+                .map(|s| SavedSelection {
+                    id: Some(s.id),
+                    name: s.name,
+                    account_ids: serde_json::from_value(s.account_ids).unwrap_or_default(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(of: &[&str]) -> Vec<String> {
+        of.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// **The single thing the feature must never do.** Whatever the mode and
+    /// whatever is in the order, the chain is a subset of the selection.
+    #[test]
+    fn nothing_outside_the_selection_is_ever_in_the_chain() {
+        for mode in [Mode::Smart, Mode::Manual, Mode::Ask] {
+            let policy = Policy {
+                mode,
+                selection: ids(&["a", "b"]),
+                // A stale order naming a plan that has since been unticked.
+                order: ids(&["c", "b", "a"]),
+                ..Policy::default()
+            };
+            let chain = policy.chain();
+            assert!(
+                chain.iter().all(|id| policy.authorises(id)),
+                "{mode:?}: {chain:?} reached outside the selection"
+            );
+            assert!(!chain.contains(&"c"), "{mode:?} reached an unticked plan");
+        }
+    }
+
+    #[test]
+    fn manual_runs_the_saved_order_first_and_then_whatever_was_ticked_since() {
+        let policy = Policy {
+            mode: Mode::Manual,
+            selection: ids(&["a", "b", "c"]),
+            order: ids(&["c", "a"]),
+            ..Policy::default()
+        };
+        assert_eq!(policy.chain(), vec!["c", "a", "b"]);
+    }
+
+    /// An empty selection is a valid state and means work cannot start. It is
+    /// not "anything goes".
+    #[test]
+    fn an_empty_selection_authorises_nothing() {
+        let policy = Policy::default();
+        assert!(policy.chain().is_empty());
+        assert!(!policy.authorises("a"));
+    }
+
+    #[test]
+    fn an_order_may_only_sort_what_is_ticked() {
+        assert!(check(&ids(&["a", "b"]), &ids(&["b", "a"])).is_ok());
+        assert!(check(&ids(&["a"]), &ids(&["b"])).is_err());
+        assert!(check(&ids(&["a", "a"]), &[]).is_err());
+        assert!(check(&ids(&["a"]), &ids(&["a", "a"])).is_err());
+    }
+}
+
+/// **Does the migration keep what people already saved?**
+///
+/// The one question a migration that folds two systems into one has to answer,
+/// and the one an empty database cannot be asked. Every other test here starts
+/// from a database with every migration applied, so the rows it sees were
+/// written by this ticket's own code — and a fold that quietly dropped an
+/// order somebody typed would pass all of them.
+///
+/// So these apply the real migrations in order, stop **before** this ticket's,
+/// seed `agent_fallbacks` the way an existing installation holds it, and then
+/// apply that file as it ships — `m.sql`, straight out of `migrations/server/`,
+/// never a hand-written equivalent that could drift from it.
+///
+/// One fixture per pre-existing shape: enabled with an order, disabled with a
+/// list, and absent.
+#[cfg(test)]
+mod across_the_migration {
+    use sqlx::Executor;
+
+    /// The migration this ticket ships.
+    ///
+    /// Named once and asserted to exist: a file renamed without this being
+    /// changed would leave the test applying everything and seeding nothing,
+    /// which passes.
+    const THIS_ONE: i64 = 20261206120000;
+
+    /// A schema with every migration *before* this ticket's applied to it.
+    async fn as_it_was() -> sqlx::PgPool {
+        let schema = format!("test_{}", ulid::Ulid::new().to_string().to_lowercase());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .after_connect(move |conn, _| {
+                let schema = schema.clone();
+                Box::pin(async move {
+                    conn.execute(format!("CREATE SCHEMA IF NOT EXISTS {schema}").as_str())
+                        .await?;
+                    conn.execute(format!("SET search_path TO {schema}, public").as_str())
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&crate::db::pool::test_url())
+            .await
+            .expect("these tests need Postgres. Start it with `just db`, or set DATABASE_URL");
+        let mut applied = 0;
+        for m in sqlx::migrate!("../../migrations/server").iter() {
+            if m.version >= THIS_ONE {
+                break;
+            }
+            sqlx::raw_sql(&m.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("applying {}: {e}", m.version));
+            applied += 1;
+        }
+        assert!(
+            applied > 0,
+            "nothing ran before {THIS_ONE} — the version in this test does not match any file"
+        );
+        pool
+    }
+
+    /// The migration under test, as it ships.
+    async fn and_then_this_ticket(pool: &sqlx::PgPool) {
+        let this = sqlx::migrate!("../../migrations/server")
+            .iter()
+            .find(|m| m.version == THIS_ONE)
+            .unwrap_or_else(|| {
+                panic!("no migration {THIS_ONE} — it was renamed and this test was not")
+            })
+            .clone();
+        sqlx::raw_sql(&this.sql)
+            .execute(pool)
+            .await
+            .expect("the migration this ticket ships");
+    }
+
+    /// An organisation with a person, a machine and two connected
+    /// subscriptions, filed in that person's own space.
+    ///
+    /// Written out rather than reached through `Db`, because `Db` runs every
+    /// migration including the one under test.
+    async fn an_installation(pool: &sqlx::PgPool) {
+        for sql in [
+            "INSERT INTO organizations (id, name) VALUES ('org', 'org')",
+            "INSERT INTO principals (id, org_id, kind, slug, name) \
+             VALUES ('p_kevin', 'org', 'user', 'kevin', 'kevin')",
+            "INSERT INTO users (id, org_id, username, password_hash) \
+             VALUES ('p_kevin', 'org', 'kevin', 'x')",
+            "INSERT INTO hosts (id, org_id, name, state, compute, path, created_by) \
+             VALUES ('h', 'org', 'fire-01', 'Online', '{}'::jsonb, 'u.kevin'::ltree, 'p_kevin')",
+            "INSERT INTO agent_accounts \
+                 (id, user_id, org_id, kind, name, mode, credential_key, state, enabled, path) \
+             VALUES ('acct_a', 'p_kevin', 'org', 'ClaudeCode', 'Personal', 'Subscription', \
+                     'acct_a', 'connected', true, 'u.kevin.acct_a'::ltree), \
+                    ('acct_b', 'p_kevin', 'org', 'ClaudeCode', 'Startup', 'Subscription', \
+                     'acct_b', 'connected', true, 'u.kevin.acct_b'::ltree), \
+                    ('acct_c', 'p_kevin', 'org', 'Codex', 'Work', 'Subscription', \
+                     'acct_c', 'connected', true, 'u.kevin.acct_c'::ltree)",
+        ] {
+            sqlx::query(sql)
+                .execute(pool)
+                .await
+                .unwrap_or_else(|e| panic!("seeding: {e}"));
+        }
+    }
+
+    /// A workspace with one session in it.
+    async fn a_workspace(pool: &sqlx::PgPool, id: &str) {
+        sqlx::query(
+            "INSERT INTO workspaces (id, org_id, host_id, created_by, name, path) \
+             VALUES ($1, 'org', 'h', 'p_kevin', $1, ('u.kevin.' || $1)::ltree)",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap_or_else(|e| panic!("seeding workspace {id}: {e}"));
+    }
+
+    /// A session in that workspace, with the fallback row it saved.
+    async fn a_session_with(
+        pool: &sqlx::PgPool,
+        workspace: &str,
+        id: &str,
+        fallback: Option<(bool, &[&str], &str)>,
+    ) {
+        // `number` is claimed by the application from a per-organisation
+        // counter since `20261204120000`, so the column has no default to fall
+        // back on and a seed has to name one. Derived from the id's length so
+        // two sessions in one fixture never collide.
+        sqlx::query(
+            "INSERT INTO sessions \
+                 (id, user_id, org_id, workspace_id, title, prompt, agent, status, number) \
+             VALUES ($1, 'p_kevin', 'org', $2, $1, 'do it', 'ClaudeCode', 'HandedBack', \
+                     (SELECT coalesce(max(number), 0) + 1 FROM sessions))",
+        )
+        .bind(id)
+        .bind(workspace)
+        .execute(pool)
+        .await
+        .unwrap_or_else(|e| panic!("seeding session {id}: {e}"));
+        if let Some((enabled, ids, at)) = fallback {
+            sqlx::query(
+                "INSERT INTO agent_fallbacks (session_id, org_id, enabled, account_ids, updated_at) \
+                 VALUES ($1, 'org', $2, $3, $4::timestamptz)",
+            )
+            .bind(id)
+            .bind(enabled)
+            .bind(serde_json::json!(ids))
+            .bind(at)
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("seeding a fallback on {id}: {e}"));
+        }
+    }
+
+    async fn policy(pool: &sqlx::PgPool, workspace: &str) -> (String, Vec<String>, Vec<String>) {
+        let row: (String, serde_json::Value, serde_json::Value) = sqlx::query_as(
+            "SELECT mode, selection, \"order\" FROM workspace_limit_policies WHERE workspace_id=$1",
+        )
+        .bind(workspace)
+        .fetch_one(pool)
+        .await
+        .unwrap_or_else(|e| panic!("every workspace gets exactly one policy ({workspace}): {e}"));
+        (
+            row.0,
+            serde_json::from_value(row.1).unwrap(),
+            serde_json::from_value(row.2).unwrap(),
+        )
+    }
+
+    /// **The headline.** Each pre-existing shape folds into the policy the
+    /// scope contract names, and the order somebody typed survives it exactly.
+    #[tokio::test]
+    async fn every_saved_fallback_shape_folds_into_the_policy_it_should() {
+        let pool = as_it_was().await;
+        an_installation(&pool).await;
+
+        // Enabled, with an order somebody typed. The order was deliberate.
+        a_workspace(&pool, "w_on").await;
+        a_session_with(
+            &pool,
+            "w_on",
+            "s_on",
+            Some((true, &["acct_b", "acct_a"], "2026-11-01T10:00:00Z")),
+        )
+        .await;
+
+        // Drawn up and left off. The list exists; the consent to move without
+        // being asked was never given.
+        a_workspace(&pool, "w_off").await;
+        a_session_with(
+            &pool,
+            "w_off",
+            "s_off",
+            Some((false, &["acct_a", "acct_c"], "2026-11-01T10:00:00Z")),
+        )
+        .await;
+
+        // Nothing saved at all, which is almost every workspace there is.
+        a_workspace(&pool, "w_none").await;
+        a_session_with(&pool, "w_none", "s_none", None).await;
+
+        and_then_this_ticket(&pool).await;
+
+        assert_eq!(
+            policy(&pool, "w_on").await,
+            (
+                "manual".to_string(),
+                vec!["acct_b".to_string(), "acct_a".to_string()],
+                vec!["acct_b".to_string(), "acct_a".to_string()],
+            ),
+            "an enabled fallback is a Manual policy over exactly that order"
+        );
+        assert_eq!(
+            policy(&pool, "w_off").await,
+            (
+                "ask".to_string(),
+                vec!["acct_a".to_string(), "acct_c".to_string()],
+                Vec::<String>::new(),
+            ),
+            "a disabled one contributes its list and nothing else"
+        );
+
+        // D4, which is the behaviour change: Smart over everything that person
+        // could already spend.
+        let (mode, selection, order) = policy(&pool, "w_none").await;
+        assert_eq!(mode, "smart");
+        assert!(
+            order.is_empty(),
+            "Smart sorts the list; it does not store one"
+        );
+        let mut found = selection.clone();
+        found.sort();
+        assert_eq!(
+            found,
+            vec![
+                "acct_a".to_string(),
+                "acct_b".to_string(),
+                "acct_c".to_string()
+            ],
+            "every account already usable in that workspace"
+        );
+    }
+
+    /// Several sessions in one workspace disagreeing: the most recently
+    /// updated row wins and the rest are discarded.
+    #[tokio::test]
+    async fn the_most_recently_updated_row_wins_and_the_others_are_discarded() {
+        let pool = as_it_was().await;
+        an_installation(&pool).await;
+        a_workspace(&pool, "w").await;
+        a_session_with(
+            &pool,
+            "w",
+            "s_old",
+            Some((true, &["acct_a"], "2026-10-01T09:00:00Z")),
+        )
+        .await;
+        a_session_with(
+            &pool,
+            "w",
+            "s_new",
+            Some((false, &["acct_b", "acct_c"], "2026-11-20T09:00:00Z")),
+        )
+        .await;
+        a_session_with(
+            &pool,
+            "w",
+            "s_middle",
+            Some((true, &["acct_c"], "2026-10-15T09:00:00Z")),
+        )
+        .await;
+
+        and_then_this_ticket(&pool).await;
+
+        assert_eq!(
+            policy(&pool, "w").await,
+            (
+                "ask".to_string(),
+                vec!["acct_b".to_string(), "acct_c".to_string()],
+                Vec::<String>::new(),
+            ),
+            "the newest row decides both the mode and the selection"
+        );
+        let how_many: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM workspace_limit_policies WHERE workspace_id='w'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(how_many, 1, "one workspace, one policy");
+    }
+
+    /// An account somebody cannot reach is not ticked for them.
+    ///
+    /// The bound on D4: turning the feature on for everybody must not hand
+    /// anybody a colleague's subscription. A plan filed in a directory this
+    /// person holds no grant in is not theirs to spend, so it is not in the
+    /// selection the migration writes.
+    #[tokio::test]
+    async fn turning_smart_on_does_not_tick_somebody_elses_plan() {
+        let pool = as_it_was().await;
+        an_installation(&pool).await;
+        for sql in [
+            "INSERT INTO principals (id, org_id, kind, slug, name) \
+             VALUES ('p_ana', 'org', 'user', 'ana', 'ana')",
+            "INSERT INTO users (id, org_id, username, password_hash) \
+             VALUES ('p_ana', 'org', 'ana', 'x')",
+            "INSERT INTO agent_accounts \
+                 (id, user_id, org_id, kind, name, mode, credential_key, state, enabled, path) \
+             VALUES ('acct_ana', 'p_ana', 'org', 'ClaudeCode', 'Ana', 'Subscription', \
+                     'acct_ana', 'connected', true, 'u.ana.acct_ana'::ltree)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        a_workspace(&pool, "w").await;
+        a_session_with(&pool, "w", "s", None).await;
+
+        and_then_this_ticket(&pool).await;
+
+        let (_, selection, _) = policy(&pool, "w").await;
+        assert!(
+            !selection.contains(&"acct_ana".to_string()),
+            "a colleague's plan is not ticked by a migration: {selection:?}"
+        );
+    }
+
+    /// A disabled or half-connected account is not ticked either — the
+    /// migration asks the question `spendable` asks, not "every row there is".
+    #[tokio::test]
+    async fn turning_smart_on_skips_a_plan_that_is_not_connected() {
+        let pool = as_it_was().await;
+        an_installation(&pool).await;
+        sqlx::query("UPDATE agent_accounts SET enabled=false WHERE id='acct_b'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE agent_accounts SET state='pending' WHERE id='acct_c'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        a_workspace(&pool, "w").await;
+        a_session_with(&pool, "w", "s", None).await;
+
+        and_then_this_ticket(&pool).await;
+
+        assert_eq!(
+            policy(&pool, "w").await.1,
+            vec!["acct_a".to_string()],
+            "only the one that is enabled and connected"
+        );
+    }
+
+    /// The two profile columns are gone, and the table they were on is
+    /// otherwise untouched.
+    #[tokio::test]
+    async fn the_profile_limit_columns_are_dropped() {
+        let pool = as_it_was().await;
+        an_installation(&pool).await;
+        let before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.columns \
+              WHERE table_schema = current_schema() AND table_name='roles' \
+                AND column_name IN ('on_usage_limit','on_child_limit')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(before, 2, "they were there to drop");
+
+        and_then_this_ticket(&pool).await;
+
+        let after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.columns \
+              WHERE table_schema = current_schema() AND table_name='roles' \
+                AND column_name IN ('on_usage_limit','on_child_limit')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(after, 0, "and they are gone");
+    }
+}

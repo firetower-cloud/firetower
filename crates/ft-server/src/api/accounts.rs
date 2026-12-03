@@ -1002,76 +1002,9 @@ pub(crate) async fn record_limits(
     Ok(())
 }
 
-#[derive(Serialize, Deserialize, ToSchema, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct Fallback {
-    pub enabled: bool,
-    pub account_ids: Vec<String>,
-}
-#[utoipa::path(get, path="/api/v1/sessions/{id}/fallback", tag="accounts", params(("id"=String,Path)), responses((status=200,body=Fallback)))]
-pub(super) async fn get_fallback(
-    State(state): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<Fallback>> {
-    state
-        .db
-        .session_of(owner(&p)?, &SessionId::from_stored(id.clone()))
-        .await?
-        .ok_or_else(|| ApiError::not_found("session"))?;
-    let scoped = state.db.scoped().await?;
-    let row: Option<(bool, serde_json::Value)> = sqlx::query_as(
-        "SELECT enabled,account_ids FROM agent_fallbacks WHERE session_id=$1 AND org_id=$2",
-    )
-    .bind(id)
-    .bind(scoped.org_id())
-    .fetch_optional(scoped.pool())
-    .await?;
-    Ok(Json(match row {
-        Some((enabled, ids)) => Fallback {
-            enabled,
-            account_ids: serde_json::from_value(ids).unwrap_or_default(),
-        },
-        None => Fallback::default(),
-    }))
-}
-#[utoipa::path(put, path="/api/v1/sessions/{id}/fallback", tag="accounts", params(("id"=String,Path)), request_body=Fallback, responses((status=200,body=Fallback)))]
-pub(super) async fn set_fallback(
-    State(state): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Path(id): Path<String>,
-    Json(req): Json<Fallback>,
-) -> ApiResult<Json<Fallback>> {
-    let owner = owner(&p)?;
-    state
-        .db
-        .session_to_work_in(owner, &SessionId::from_stored(id.clone()))
-        .await?
-        .ok_or_else(|| ApiError::not_found("session"))?;
-    if req.account_ids.len() > 10 || (req.enabled && req.account_ids.is_empty()) {
-        return Err(invalid("choose between one and ten fallback accounts"));
-    }
-    let mut seen = std::collections::HashSet::new();
-    for account in &req.account_ids {
-        if !seen.insert(account) {
-            return Err(invalid("each fallback account can only appear once"));
-        }
-        let a = usable(&state.db, owner, account).await?;
-        let kind = Agent::from_name(&a.kind).ok_or_else(|| invalid("unknown agent"))?;
-        if req.enabled {
-            validate(&state, acting_in(&p)?, owner, account, kind).await?;
-        }
-    }
-    let scoped = state.db.scoped().await?;
-    // One hop, for `claim`'s reason: `sessions` carries the organisation now,
-    // so the join through `users` that this used to need is gone.
-    sqlx::query("INSERT INTO agent_fallbacks(session_id,org_id,enabled,account_ids) SELECT s.id,s.org_id,$2,$3 FROM sessions s WHERE s.id=$1 AND s.org_id=$4 ON CONFLICT(session_id) DO UPDATE SET enabled=excluded.enabled,account_ids=excluded.account_ids,updated_at=now()")
-        .bind(id).bind(req.enabled).bind(serde_json::json!(req.account_ids)).bind(scoped.org_id()).execute(scoped.pool()).await?;
-    Ok(Json(req))
-}
-
-/// Runs without a browser. Only explicit quota rejection can spend an explicitly
-/// selected fallback; percentages, auth failures and throttling never trigger it.
+/// Runs without a browser. Only explicit quota rejection spends a plan from the
+/// workspace selection; percentages, auth failures and throttling never trigger
+/// it.
 ///
 /// An unanswered question does not hold this up either — it used to, which left
 /// the sessions that most needed recovering as the ones it skipped. The agent
@@ -1086,32 +1019,82 @@ pub(crate) async fn watch_fallbacks(state: AppState) {
         }
     }
 }
+
+/// One sweep: every session sitting on a plan its provider has refused.
+///
+/// **The list comes from the workspace, not from the session.** It used to be
+/// `agent_fallbacks` — an ordered list somebody had to type per session, before
+/// the limit, which a spawned child therefore never had. The policy is one row
+/// per workspace and a child reads its lead's, so a limit in a tree is now
+/// recoverable without anybody having typed anything.
 async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
     // **Scoped, and the consequence is written down.** Everything this loop
     // then does — `selected`, `switch_for`, `usable` — runs in the
     // organisation resolved here, so a row from another one would be read as
-    // absent and the sweep would respond by switching that tenant's fallback
+    // absent and the sweep would respond by switching that tenant's policy
     // off. Taking only this organisation's rows is the honest version of the
     // same limit: today the installation has one organisation and this is
     // every row, and a sweep that visits each organisation in turn is a
     // change that belongs with the rest of the background work, not hidden
     // inside a tick.
     let scoped = state.db.scoped().await?;
-    let rows: Vec<(String,String,serde_json::Value)> = sqlx::query_as("SELECT s.id,s.user_id,f.account_ids FROM agent_fallbacks f JOIN sessions s ON s.id=f.session_id WHERE f.org_id=$1 AND s.org_id=$1 AND f.enabled AND s.status IN ('HandedBack','Failed') AND EXISTS(SELECT 1 FROM agent_account_limits l WHERE l.account_id=s.agent_account_id AND l.org_id=$1 AND l.status IN ('blocked','rejected') AND (l.resets_at IS NULL OR l.resets_at > extract(epoch from now()))) AND NOT EXISTS(SELECT 1 FROM agent_account_switches x WHERE x.session_id=s.id AND x.org_id=$1 AND (x.state='switching' OR x.next_session_id IS NOT NULL))")
-        .bind(scoped.org_id()).fetch_all(scoped.pool()).await?;
-    for (session, owner, ids) in rows {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT s.id, s.user_id, s.workspace_id \
+           FROM workspace_limit_policies p \
+           JOIN sessions s ON s.workspace_id = p.workspace_id \
+          WHERE p.org_id=$1 AND s.org_id=$1 \
+            AND p.switching_enabled AND p.mode <> 'ask' \
+            AND s.status IN ('Limited','HandedBack','Failed') \
+            AND EXISTS(SELECT 1 FROM agent_account_limits l \
+                        WHERE l.account_id=s.agent_account_id AND l.org_id=$1 \
+                          AND l.status IN ('blocked','rejected') \
+                          AND (l.resets_at IS NULL \
+                               OR l.resets_at > extract(epoch from now()))) \
+            AND NOT EXISTS(SELECT 1 FROM agent_account_switches x \
+                            WHERE x.session_id=s.id AND x.org_id=$1 \
+                              AND (x.state='switching' OR x.next_session_id IS NOT NULL))",
+    )
+    .bind(scoped.org_id())
+    .fetch_all(scoped.pool())
+    .await?;
+    for (session, owner, workspace) in rows {
         let id = SessionId::from_stored(session.clone());
+        let policy = state.limits.of_workspace(&workspace).await?;
         let current = selected(&state.db, &owner, &id).await?;
-        let ids: Vec<String> = serde_json::from_value(ids)?;
-        let tried: Vec<String> = sqlx::query_scalar("SELECT DISTINCT used.account_id FROM agent_account_switches x JOIN agent_fallbacks f ON f.session_id=x.session_id AND f.org_id=x.org_id CROSS JOIN LATERAL unnest(ARRAY[x.from_account_id,x.to_account_id]) AS used(account_id) WHERE x.session_id=$1 AND x.org_id=$2 AND x.created_at>=f.updated_at AND used.account_id IS NOT NULL")
-            .bind(&session).bind(scoped.org_id()).fetch_all(scoped.pool()).await?;
-        let target = ids
+        // Which plans this session has already been through since the policy
+        // was last edited. Editing it is somebody saying something new, so it
+        // starts the chain again.
+        let tried: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT used.account_id \
+               FROM agent_account_switches x \
+               JOIN sessions s ON s.id = x.session_id \
+               JOIN workspace_limit_policies p \
+                 ON p.workspace_id = s.workspace_id AND p.org_id = x.org_id \
+              CROSS JOIN LATERAL unnest(ARRAY[x.from_account_id,x.to_account_id]) \
+                 AS used(account_id) \
+              WHERE x.session_id=$1 AND x.org_id=$2 AND x.created_at >= p.updated_at \
+                AND used.account_id IS NOT NULL",
+        )
+        .bind(&session)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
+        .await?;
+        // `policy.chain()` and nothing else. It can only answer with members
+        // of the selection, which is what makes "nothing outside the selection
+        // is ever reached for" a property of the type rather than of this
+        // loop's care.
+        let chain = policy.chain();
+        let target = chain
             .iter()
-            .find(|a| !tried.contains(a) && current.as_ref().is_none_or(|c| &c.id != *a));
+            .find(|a| {
+                !tried.iter().any(|t| t == *a)
+                    && current.as_ref().is_none_or(|c| c.id.as_str() != **a)
+            })
+            .map(|a| a.to_string());
         let Some(target) = target else {
             continue;
         };
-        match switch_for(
+        if let Err(e) = switch_for(
             state,
             scoped.org(),
             &owner,
@@ -1123,37 +1106,8 @@ async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
         )
         .await
         {
-            Ok(Json(next)) if next.session_id != session => {
-                // Carry only the untried remainder across an agent handoff.
-                let remainder: Vec<_> = ids
-                    .iter()
-                    .filter(|a| {
-                        *a != target
-                            && !tried.contains(a)
-                            && current.as_ref().is_none_or(|c| &c.id != *a)
-                    })
-                    .collect();
-                sqlx::query("INSERT INTO agent_fallbacks(session_id,org_id,enabled,account_ids) SELECT s.id,s.org_id,$2,$3 FROM sessions s WHERE s.id=$1 AND s.org_id=$4 ON CONFLICT(session_id) DO NOTHING")
-                    .bind(next.session_id).bind(!remainder.is_empty()).bind(serde_json::json!(remainder)).bind(scoped.org_id()).execute(scoped.pool()).await?;
-                sqlx::query(
-                    "UPDATE agent_fallbacks SET enabled=false WHERE session_id=$1 AND org_id=$2",
-                )
-                .bind(&session)
-                .bind(scoped.org_id())
-                .execute(scoped.pool())
-                .await?;
-            }
-            Ok(_) => (),
-            Err(e) => {
-                tracing::warn!(session=%session,"automatic account switch paused: {:?}",e.code);
-                sqlx::query(
-                    "UPDATE agent_fallbacks SET enabled=false WHERE session_id=$1 AND org_id=$2",
-                )
-                .bind(&session)
-                .bind(scoped.org_id())
-                .execute(scoped.pool())
-                .await?;
-            }
+            tracing::warn!(session=%session,"automatic account switch paused: {:?}",e.code);
+            state.limits.stop(&workspace, Some(&target)).await?;
         }
     }
     Ok(())
@@ -1383,7 +1337,11 @@ mod tests {
         let (db, owner) = Db::open_for_test_owned().await.unwrap();
         // Reconstruct the immediately preceding schema, then apply the exact
         // upgrade SQL to real existing users, encrypted secrets and sessions.
-        sqlx::raw_sql("DROP TABLE agent_fallbacks; DROP TABLE agent_account_limits; DROP TABLE agent_account_switches; DROP TRIGGER pin_agent_account ON sessions; DROP FUNCTION pin_agent_account(); ALTER TABLE sessions DROP COLUMN agent_account_id; ALTER TABLE roles DROP COLUMN agent_account_id; DROP TABLE agent_accounts;")
+        // `workspace_limit_policies` points at `agent_accounts`, so it goes
+        // first or the drop below is refused. It is this ticket's table and
+        // this test is about the one three releases earlier; recreating it
+        // afterwards would be rebuilding scenery nothing here looks at.
+        sqlx::raw_sql("DROP TABLE IF EXISTS workspace_limit_selections; DROP TABLE IF EXISTS workspace_limit_policies; DROP TABLE IF EXISTS agent_fallbacks; DROP TABLE agent_account_limits; DROP TABLE agent_account_switches; DROP TRIGGER pin_agent_account ON sessions; DROP FUNCTION pin_agent_account(); ALTER TABLE sessions DROP COLUMN agent_account_id; ALTER TABLE roles DROP COLUMN agent_account_id; DROP TABLE agent_accounts;")
             .execute(db.pool()).await.unwrap();
         db.set_agent_mode(&owner, Agent::ClaudeCode, AgentMode::Subscription, true)
             .await

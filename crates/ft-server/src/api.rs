@@ -23,6 +23,7 @@ mod events;
 mod forwards;
 pub(crate) mod hosts;
 mod library;
+pub(crate) mod limits;
 mod marketplaces;
 mod projects;
 mod providers;
@@ -842,7 +843,8 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(accounts::update_account))
         .routes(routes!(accounts::session_account))
         .routes(routes!(accounts::switch_account))
-        .routes(routes!(accounts::get_fallback, accounts::set_fallback))
+        .routes(routes!(limits::limit_policy, limits::set_limit_policy))
+        .routes(routes!(limits::resume_limit_policy))
         .routes(routes!(agents::list_agents))
         .routes(routes!(agents::agent_controls))
         .routes(routes!(agents::configure_agent, agents::forget_agent))

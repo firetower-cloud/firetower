@@ -25,6 +25,7 @@ pub mod fleet;
 pub mod forward;
 pub mod install;
 pub mod library;
+pub mod limits;
 pub mod marketplace;
 pub mod notify;
 pub mod oauth;
@@ -103,6 +104,12 @@ pub struct AppState {
     /// What a workspace belongs *with*, as against who can reach it. Orthogonal
     /// to `access` by design, and Placed so that it reuses the same predicate.
     pub projects: projects::Projects,
+    /// Which plans work in a workspace may run on, and who orders them.
+    ///
+    /// The one place limit policy is set. A session resolves it from its
+    /// workspace and a child from its lead's, with nothing copied onto either
+    /// — see [`limits`] for why that is a rule rather than a convenience.
+    pub limits: limits::Limits,
     /// What this deployment will accept, so `/bootstrap` can say so.
     ///
     /// A copy rather than a reference to the gate's: the gate enforces it and
@@ -320,6 +327,7 @@ pub async fn run(config: Config) -> Result<()> {
         roles: roles::Roles::new(db_pool.clone()),
         agent_teams: agent_teams::AgentTeams::new(db_pool.clone()),
         projects: projects::Projects::new(db_pool.clone()),
+        limits: limits::Limits::new(db_pool.clone()),
         forwards: Default::default(),
         previews: Default::default(),
         names,

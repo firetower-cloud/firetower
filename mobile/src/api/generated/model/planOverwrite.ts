@@ -23,7 +23,7 @@ export interface PlanOverwrite {
   adoptsKey: boolean;
   /** Whether this is an overwrite because somebody answered a candidate. */
   answered: boolean;
-  /** All sixteen fields, with a reset marked as its own kind of change. */
+  /** All fourteen fields, with a reset marked as its own kind of change. */
   diff: FieldDiff[];
   profile: PlanTarget;
 }
