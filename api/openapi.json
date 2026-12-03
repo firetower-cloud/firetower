@@ -2877,7 +2877,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Policy"
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Policy"
+                    }
+                  ]
                 }
               }
             }
@@ -2923,6 +2930,38 @@
             }
           },
           "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/limit-policy/new-workspace": {
+      "get": {
+        "tags": [
+          "limits"
+        ],
+        "summary": "**What a workspace created right now would be started with.**",
+        "description": "The new-workspace bar has to show somebody the policy before the workspace\nexists, and until this existed the only way to answer that was for the\nclient to recompute it from the accounts it had in hand. That is a\nclient-side mirror of a server rule, which is the thing this whole feature\nwas written to remove — `exhausted()` in `accounts.ts` disagreeing with\n`quota.rs` is the same mistake one year older, and it is why the desk has\nbeen offering switches the server would never make. Deleting one mirror and\nadding another in the same change is not a trade worth making.\n\nSo the server answers it, from [`crate::limits::Limits::seed_for`] — the\nsame call `ensure` makes when the workspace is actually created. The two\ncannot drift.\n\nNever null, unlike the remembered default beside it: there is always an\nanswer to *what would this be*, even when nobody has chosen one. Same shape\nas a workspace's own policy, so the bar draws it with the code it already\nhas.",
+        "operationId": "new_workspace_limit_policy",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Policy"
+                }
+              }
+            }
+          },
+          "401": {
             "description": "",
             "content": {
               "application/json": {

@@ -1,6 +1,6 @@
 //! The workspace limit policy, over HTTP.
 //!
-//! Three endpoints for a workspace's policy, and two for the one thing that
+//! Three endpoints for a workspace's policy, and three for the one thing that
 //! is not a workspace's: what the *next* workspace will be started with. In
 //! particular there is **no per-session, per-team or per-profile policy
 //! endpoint**: a session resolves this from its workspace, and a child
@@ -9,7 +9,9 @@
 //!
 //! The remembered default is read at one moment — when a workspace is created
 //! without a policy — and never again, so it cannot become a second answer
-//! that disagrees with a workspace's own.
+//! that disagrees with a workspace's own. `new-workspace` reads what that
+//! moment *would* produce, from the same function that produces it, so that
+//! showing somebody the policy in advance costs no second definition of it.
 //!
 //! Reads pass at `Viewer` and writes at `Writer`, and a workspace somebody
 //! holds no grant on is **absent rather than refused** — the same rule every
@@ -98,7 +100,11 @@ pub(super) async fn set_limit_policy(
 /// answer: they ticked nothing, and work cannot start.
 #[utoipa::path(
     get, path = "/api/v1/limit-policy/default", tag = "limits",
-    responses((status = 200, body = Policy), (status = 401, body = ApiError)),
+    // `Option<Policy>`, because `null` is one of the two answers and the
+    // generated client has to say so. Typed as `Policy` it read as a promise
+    // the server does not make, and the desk handled the null anyway —
+    // correctly, and against its own types.
+    responses((status = 200, body = Option<Policy>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn default_limit_policy(
     State(state): State<AppState>,
@@ -139,6 +145,46 @@ pub(super) async fn set_default_limit_policy(
             .await
             .map_err(wrote)?,
     ))
+}
+
+/// **What a workspace created right now would be started with.**
+///
+/// The new-workspace bar has to show somebody the policy before the workspace
+/// exists, and until this existed the only way to answer that was for the
+/// client to recompute it from the accounts it had in hand. That is a
+/// client-side mirror of a server rule, which is the thing this whole feature
+/// was written to remove — `exhausted()` in `accounts.ts` disagreeing with
+/// `quota.rs` is the same mistake one year older, and it is why the desk has
+/// been offering switches the server would never make. Deleting one mirror and
+/// adding another in the same change is not a trade worth making.
+///
+/// So the server answers it, from [`crate::limits::Limits::seed_for`] — the
+/// same call `ensure` makes when the workspace is actually created. The two
+/// cannot drift.
+///
+/// Never null, unlike the remembered default beside it: there is always an
+/// answer to *what would this be*, even when nobody has chosen one. Same shape
+/// as a workspace's own policy, so the bar draws it with the code it already
+/// has.
+#[utoipa::path(
+    get, path = "/api/v1/limit-policy/new-workspace", tag = "limits",
+    responses((status = 200, body = Policy), (status = 401, body = ApiError)),
+)]
+pub(super) async fn new_workspace_limit_policy(
+    State(state): State<AppState>,
+    Extension(p): Extension<Principal>,
+) -> ApiResult<Json<Policy>> {
+    let me = whoever(&p)?;
+    // `spendable` is the one definition of "a plan this person could actually
+    // run on", and it is what `create_session_as` hands `ensure`. Asked here
+    // for the same reason and in the same words, so the figure the bar shows
+    // is the figure the workspace gets.
+    let usable: Vec<String> = super::accounts::spendable(&state, me.id.as_str())
+        .await?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    Ok(Json(state.limits.seed_for(me.id.as_str(), &usable).await?))
 }
 
 /// Automatic switching back on, and the notice cleared with it.

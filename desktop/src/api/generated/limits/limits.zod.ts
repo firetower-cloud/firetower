@@ -20,7 +20,7 @@ import * as zod from 'zod';
  * answer: they ticked nothing, and work cannot start.
  * @summary What a new workspace will be started with.
  */
-export const DefaultLimitPolicyResponse = zod.object({
+export const DefaultLimitPolicyResponse = zod.union([zod.null(),zod.object({
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
   "selection": zod.array(zod.string()).describe('The authorised accounts. The boundary; order is irrelevant here.'),
@@ -34,7 +34,7 @@ export const DefaultLimitPolicyResponse = zod.object({
   "at": zod.iso.datetime({"offset":true})
 }).describe('Why automatic switching is off, for a notice somebody can act on.\n\nOnly ever written after a **genuine** switch failure. A transient one — an\nunreachable host, a worker between reconnects — leaves switching enabled and\nwrites nothing, which is the correction this ticket makes to the behaviour\nthat disabled recovery permanently on any error at all.')]).optional(),
   "switchingEnabled": zod.boolean()
-}).describe('One workspace\'s limit policy, whole.')
+}).describe('One workspace\'s limit policy, whole.')])
 
 /**
  * **Only the new-workspace bar writes this.** Setting a policy on a workspace
@@ -55,6 +55,42 @@ export const SetDefaultLimitPolicyBody = zod.object({
 }).describe('A partial write. Absent means *leave it alone*.\n\n`Option` on every field for the reason `NewRole` has them: this is a\nwhole-object write, and a client that has never heard of a field must not be\nable to revoke what somebody set by omitting it.')
 
 export const SetDefaultLimitPolicyResponse = zod.object({
+  "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
+  "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
+  "selection": zod.array(zod.string()).describe('The authorised accounts. The boundary; order is irrelevant here.'),
+  "selections": zod.array(zod.object({
+  "accountIds": zod.array(zod.string()),
+  "id": zod.string().nullish().describe('Absent on the way in means *make a new one*.'),
+  "name": zod.string().nullish().describe('Null rather than absent when nobody named it, so a client reads one\nshape whether or not the name was given.')
+}).describe('A named set of plans, saved so somebody with three clients can switch\nbetween them rather than re-ticking twelve boxes.\n\nThe name is optional: somebody with one selection never meets the concept\nand is not made to name anything.')),
+  "stopped": zod.union([zod.null(),zod.object({
+  "accountId": zod.string().nullish().describe('Which plan the switch was aiming at. Null where it failed before any\nplan was tried.'),
+  "at": zod.iso.datetime({"offset":true})
+}).describe('Why automatic switching is off, for a notice somebody can act on.\n\nOnly ever written after a **genuine** switch failure. A transient one — an\nunreachable host, a worker between reconnects — leaves switching enabled and\nwrites nothing, which is the correction this ticket makes to the behaviour\nthat disabled recovery permanently on any error at all.')]).optional(),
+  "switchingEnabled": zod.boolean()
+}).describe('One workspace\'s limit policy, whole.')
+
+/**
+ * The new-workspace bar has to show somebody the policy before the workspace
+ * exists, and until this existed the only way to answer that was for the
+ * client to recompute it from the accounts it had in hand. That is a
+ * client-side mirror of a server rule, which is the thing this whole feature
+ * was written to remove — `exhausted()` in `accounts.ts` disagreeing with
+ * `quota.rs` is the same mistake one year older, and it is why the desk has
+ * been offering switches the server would never make. Deleting one mirror and
+ * adding another in the same change is not a trade worth making.
+ *
+ * So the server answers it, from [`crate::limits::Limits::seed_for`] — the
+ * same call `ensure` makes when the workspace is actually created. The two
+ * cannot drift.
+ *
+ * Never null, unlike the remembered default beside it: there is always an
+ * answer to *what would this be*, even when nobody has chosen one. Same shape
+ * as a workspace's own policy, so the bar draws it with the code it already
+ * has.
+ * @summary **What a workspace created right now would be started with.**
+ */
+export const NewWorkspaceLimitPolicyResponse = zod.object({
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
   "selection": zod.array(zod.string()).describe('The authorised accounts. The boundary; order is irrelevant here.'),

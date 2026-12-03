@@ -73,9 +73,9 @@ export const getDefaultLimitPolicyUrl = () => {
  * answer: they ticked nothing, and work cannot start.
  * @summary What a new workspace will be started with.
  */
-export const defaultLimitPolicy = async ( options?: Parameters<typeof http>[1]): Promise<Policy> => {
+export const defaultLimitPolicy = async ( options?: Parameters<typeof http>[1]): Promise<null | Policy> => {
 
-  return http<Policy>(getDefaultLimitPolicyUrl(),
+  return http<null | Policy>(getDefaultLimitPolicyUrl(),
   {
     ...options,
     method: 'GET'
@@ -270,7 +270,141 @@ export const useSetDefaultLimitPolicy = <TError = ApiError,
       > => {
       return useMutation(getSetDefaultLimitPolicyMutationOptions(options), queryClient);
     }
-    export const getLimitPolicyUrl = (workspaceId: string,) => {
+    export const getNewWorkspaceLimitPolicyUrl = () => {
+
+
+
+
+  return `/api/v1/limit-policy/new-workspace`
+}
+
+/**
+ * The new-workspace bar has to show somebody the policy before the workspace
+ * exists, and until this existed the only way to answer that was for the
+ * client to recompute it from the accounts it had in hand. That is a
+ * client-side mirror of a server rule, which is the thing this whole feature
+ * was written to remove — `exhausted()` in `accounts.ts` disagreeing with
+ * `quota.rs` is the same mistake one year older, and it is why the desk has
+ * been offering switches the server would never make. Deleting one mirror and
+ * adding another in the same change is not a trade worth making.
+ *
+ * So the server answers it, from [`crate::limits::Limits::seed_for`] — the
+ * same call `ensure` makes when the workspace is actually created. The two
+ * cannot drift.
+ *
+ * Never null, unlike the remembered default beside it: there is always an
+ * answer to *what would this be*, even when nobody has chosen one. Same shape
+ * as a workspace's own policy, so the bar draws it with the code it already
+ * has.
+ * @summary **What a workspace created right now would be started with.**
+ */
+export const newWorkspaceLimitPolicy = async ( options?: Parameters<typeof http>[1]): Promise<Policy> => {
+
+  return http<Policy>(getNewWorkspaceLimitPolicyUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getNewWorkspaceLimitPolicyQueryKey = () => {
+    return [
+    `/api/v1/limit-policy/new-workspace`
+    ] as const;
+    }
+
+
+export const getNewWorkspaceLimitPolicyQueryOptions = <TData = Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>, TError = ApiError>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>, TError, TData>>, request?: SecondParameter<typeof http>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getNewWorkspaceLimitPolicyQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>> = ({ signal }) => newWorkspaceLimitPolicy({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type NewWorkspaceLimitPolicyQueryResult = NonNullable<Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>>
+export type NewWorkspaceLimitPolicyQueryError = ApiError
+
+
+export function useNewWorkspaceLimitPolicy<TData = Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>, TError = ApiError>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>,
+          TError,
+          Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useNewWorkspaceLimitPolicy<TData = Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>, TError = ApiError>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>,
+          TError,
+          Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useNewWorkspaceLimitPolicy<TData = Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>, TError = ApiError>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary **What a workspace created right now would be started with.**
+ */
+
+export function useNewWorkspaceLimitPolicy<TData = Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>, TError = ApiError>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getNewWorkspaceLimitPolicyQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+/**
+ * @summary **What a workspace created right now would be started with.**
+ */
+export const useSetNewWorkspaceLimitPolicyQueryData = () => {
+  const queryClient = useQueryClient();
+  return (updater: Awaited<ReturnType<typeof newWorkspaceLimitPolicy>> | undefined | ((old: Awaited<ReturnType<typeof newWorkspaceLimitPolicy>> | undefined) => Awaited<ReturnType<typeof newWorkspaceLimitPolicy>> | undefined), $exactMatch: boolean = true) => {
+    queryClient.setQueriesData<Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>>({ exact: $exactMatch, queryKey: getNewWorkspaceLimitPolicyQueryKey() }, updater);
+  };
+}
+
+/**
+ * @summary **What a workspace created right now would be started with.**
+ */
+export const useGetNewWorkspaceLimitPolicyQueryData = () => {
+  const queryClient = useQueryClient();
+  return () =>
+    queryClient.getQueryData<Awaited<ReturnType<typeof newWorkspaceLimitPolicy>>>(getNewWorkspaceLimitPolicyQueryKey());
+}
+
+
+export const getLimitPolicyUrl = (workspaceId: string,) => {
 
 
 

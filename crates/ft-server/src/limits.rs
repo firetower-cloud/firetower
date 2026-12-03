@@ -354,34 +354,54 @@ impl Limits {
         Ok(self.default_for(person).await?.unwrap_or_default())
     }
 
+    /// **What a workspace created right now would be seeded with.**
+    ///
+    /// The one definition, and it exists because there were about to be two.
+    /// The new-workspace bar has to show somebody the policy *before* the
+    /// workspace exists, and the only other way to answer that is for a client
+    /// to recompute it — which is a client-side mirror of a server rule, which
+    /// is precisely what this feature was written to delete. `exhausted()`
+    /// disagreeing with `quota.rs` is what that drift looks like a year later.
+    ///
+    /// So [`Limits::ensure`] and the endpoint behind the bar both call this,
+    /// and there is nothing left for them to disagree about.
+    ///
+    ///   1. What this person last chose for a new workspace, if they have ever
+    ///      said; otherwise
+    ///   2. `smart` over the accounts handed in, which is the same answer the
+    ///      T1 migration gave every workspace that already existed.
+    ///
+    /// The remembered selection is returned **verbatim**, not intersected with
+    /// what is spendable today. A plan that has since been disconnected drops
+    /// out when the chain is resolved, which costs nothing; quietly narrowing
+    /// it here would mean a plan that happened to be reconnecting disappeared
+    /// from somebody's default without anybody deciding that — and the bar that
+    /// showed them the policy would have been showing them something else.
+    ///
+    /// `usable` is the caller's, because deciding it needs the vault and this
+    /// type holds a pool. Both callers ask `accounts::spendable`, which is the
+    /// one definition of that.
+    pub async fn seed_for(&self, person: &str, usable: &[String]) -> Result<Policy> {
+        Ok(match self.default_for(person).await? {
+            Some(remembered) => remembered,
+            None => Policy {
+                selection: usable.to_vec(),
+                ..Policy::default()
+            },
+        })
+    }
+
     /// Give a workspace a policy of its own if it has none.
     ///
     /// **Seed-once.** `ON CONFLICT DO NOTHING`, so a child joining its lead's
     /// workspace reads the policy that is already there rather than replacing
     /// it, and nothing re-seeds a workspace that has one.
     ///
-    /// What it seeds with, in order:
-    ///
-    ///   1. what this person last chose for a new workspace, if they have
-    ///      ever said; otherwise
-    ///   2. `smart` over the accounts handed in, which is the same answer the
-    ///      migration gave every workspace that already existed.
-    ///
-    /// The remembered selection is seeded **verbatim**, not intersected with
-    /// what is spendable today. A plan that has since been disconnected drops
-    /// out when the chain is resolved, which costs nothing; quietly narrowing
-    /// the selection here would mean a plan that happened to be reconnecting
-    /// disappeared from somebody's default without anybody deciding that, and
-    /// the bar that showed them the policy would have been showing them
-    /// something else.
+    /// What it seeds with is [`Limits::seed_for`]'s answer, which is also what
+    /// the new-workspace bar was shown. The two cannot drift, because they are
+    /// the same call.
     pub async fn ensure(&self, workspace_id: &str, person: &str, usable: &[String]) -> Result<()> {
-        let seed = match self.default_for(person).await? {
-            Some(remembered) => remembered,
-            None => Policy {
-                selection: usable.to_vec(),
-                ..Policy::default()
-            },
-        };
+        let seed = self.seed_for(person, usable).await?;
         let scoped = self.scoped().await?;
         sqlx::query(
             "INSERT INTO workspace_limit_policies \
@@ -1182,6 +1202,55 @@ mod the_remembered_default {
             "the default is untouched by a change to one workspace"
         );
         assert_eq!(remembered.mode, Mode::Smart);
+    }
+
+    /// **What the bar was shown is what the workspace gets.**
+    ///
+    /// The property the `new-workspace` endpoint exists to make true. It and
+    /// `ensure` are the same call, so this is really a guard against somebody
+    /// later re-deriving the seed in one of the two places — which is exactly
+    /// how the client-side mirror this replaced came to exist.
+    #[tokio::test]
+    async fn the_policy_shown_before_a_workspace_exists_is_the_one_it_gets() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let limits = Limits::new(db.pool().clone());
+        let spendable = ["acme".to_string(), "beta".to_string()];
+
+        // Nothing remembered: the answer is Smart over everything spendable,
+        // and it is an answer rather than a null.
+        let shown = limits.seed_for(&owner, &spendable).await.unwrap();
+        assert_eq!(shown.mode, Mode::Smart);
+        assert_eq!(shown.selection, spendable.to_vec());
+        a_workspace(&db, &owner, "w_one").await;
+        limits.ensure("w_one", &owner, &spendable).await.unwrap();
+        let got = limits.of_workspace("w_one").await.unwrap();
+        assert_eq!(
+            (got.mode, got.selection, got.order),
+            (shown.mode, shown.selection, shown.order)
+        );
+
+        // And with something remembered, still the same on both sides.
+        limits
+            .remember_default(
+                &owner,
+                &PolicyEdit {
+                    mode: Some(Mode::Manual),
+                    selection: Some(vec!["beta".into()]),
+                    order: Some(vec!["beta".into()]),
+                    ..PolicyEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        let shown = limits.seed_for(&owner, &spendable).await.unwrap();
+        a_workspace(&db, &owner, "w_two").await;
+        limits.ensure("w_two", &owner, &spendable).await.unwrap();
+        let got = limits.of_workspace("w_two").await.unwrap();
+        assert_eq!(shown.mode, Mode::Manual);
+        assert_eq!(
+            (got.mode, got.selection, got.order),
+            (shown.mode, shown.selection, shown.order)
+        );
     }
 
     /// An empty remembered selection is an answer, and a different one from
