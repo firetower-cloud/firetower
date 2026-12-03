@@ -1007,19 +1007,23 @@ impl Db {
     /// log file rather than only in a disk graph.
     pub async fn workspace_weight(&self, workspace_id: &WorkspaceId) -> Result<i64> {
         let scoped = self.scoped().await?;
-        // Filtered on `sessions`, not on `agent_lines`. `agent_lines.org_id`
-        // is C2 release 1's column and is still being backfilled in the
-        // background, so a row of it may legitimately be null — filtering on
-        // it would under-report a workspace's weight for as long as that
-        // takes. The session is this workspace's and carries the organisation
-        // now, which is the same answer without the race. C2 release 2 is
-        // where `agent_lines` becomes filterable, and this is a place to look
-        // again then.
+        // **Both, now.** This used to filter on `sessions` alone and say so:
+        // `agent_lines.org_id` was C2 release 1's column, still being
+        // backfilled, so a row of it could legitimately be null and filtering
+        // on it would have under-reported a workspace's weight for as long as
+        // that took. C2 release 2 made the column `not null`, so the
+        // tolerance is gone and `agent_lines` is filterable in its own right.
+        //
+        // The two cannot disagree: `agent_lines.org_id` is its session's, and
+        // `sessions.org_id` is the same value — both were filled in through
+        // `users.org_id` by the same join. Asking for both is defence in
+        // depth rather than arithmetic, and it costs one bound parameter
+        // already in scope.
         sqlx::query_scalar::<_, Option<i64>>(
             "SELECT sum(pg_column_size(al.line))::bigint
                FROM agent_lines al
                JOIN sessions s ON s.id = al.session_id
-              WHERE s.workspace_id = $1 AND s.org_id = $2",
+              WHERE s.workspace_id = $1 AND s.org_id = $2 AND al.org_id = $2",
         )
         .bind(workspace_id.as_str())
         .bind(scoped.org_id())
@@ -3082,10 +3086,24 @@ impl Db {
         //
         // The host first, which is one hop and the common case. A local event
         // has no host at all — `from` is `None` — so it falls through to the
-        // session's owner. If neither resolves the row is written with a null
-        // organisation and the backfill picks it up; that is the whole point
-        // of release 1 tolerating nulls, and an event that failed to write
-        // because its host had been deleted mid-flight would be worse.
+        // session's owner.
+        //
+        // **The second arm cannot come back empty, and since C2 release 2 it
+        // is not allowed to.** It used to be fine for it to: the column was
+        // nullable, a row that resolved nothing was written unscoped and the
+        // backfill picked it up later. Release 2 made it `not null`, so a
+        // `COALESCE` returning null now fails the insert.
+        //
+        // That is safe because the chain is `not null` end to end —
+        // `events.session_id` to `sessions`, `sessions.user_id` to `users`,
+        // `users.org_id` — and the foreign key means the session this row
+        // names exists. `backfill::tests::an_organisation_is_always_reachable_from_a_row`
+        // asserts every link of it against the live catalogue, and is the
+        // test that fails if somebody makes one of them optional.
+        //
+        // A deleted host still resolves: that is what the fall-through is
+        // for, and it is why the host arm is a `COALESCE` and not the only
+        // answer.
         let written: Option<i64> = sqlx::query_scalar(
             "INSERT INTO events (host_id, seq, session_id, payload, created_at, org_id)
              VALUES ($1, $2, $3, $4, $5, COALESCE(
