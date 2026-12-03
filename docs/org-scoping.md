@@ -256,6 +256,53 @@ instead of once per row for the consumption reads, carries the same equality
 for the same reason. There are two forms of this predicate and there must
 never be a third.
 
+## A name a credential is filed under, which is a tenant's too
+
+The third kind after a number and a key, and it reached no query at all —
+`connectors::credential_key` is a name, and the thing that was wrong was the
+set it was chosen from.
+
+A connector's credential is **deliberately shared between the bundles naming
+one address**. Anthropic's own catalogue has a `slack` plugin and a `business`
+plugin both pointing at `mcp.slack.com`, and keying the vault on the bundle
+made that two authorizations, two registered OAuth clients and two tokens for
+one account — adding the second one showed "Connect" on a server you had just
+connected. So everything that reads or writes one resolves through the lowest
+skill id among the connectors at that address. `connectors` carried no
+`org_id`, so that `min()` ranged over every organisation's.
+
+**The sharp end is data loss, not disclosure, and the distinction is worth
+holding.** `secrets` carries `org_id` and is under a policy, so no stored
+credential ever crossed. What crossed is the name. Two organisations with a
+connector at one address file their tokens under whichever skill id is lower
+across both; the one holding the lower id removing its plugin moves the
+`min()`, and the other's token — still in the vault, still theirs — is looked
+for under a name nothing ever wrote. Nothing announces it, and nothing short
+of knowing the old key gets it back.
+
+**The property that made it safe to change is that it does not change
+anything.** With one organisation every `connectors` row has the same
+`org_id`, so `o.org_id = c.org_id` holds for exactly the pairs `o.url = c.url`
+already matched and the `min()` is over the same set — the key is identical,
+every stored credential stays reachable and no secret is moved. That is a
+claim about two queries agreeing, so it is measured rather than argued:
+`connectors::key_tests::the_key_is_unchanged_for_a_single_organisation` runs
+the statement that was replaced beside the one that replaced it, over a
+fixture where two bundles really do share an address, and holds them to the
+same answer. The control beside it is that the sharing actually happened —
+without it the two statements would agree about a question neither had to
+answer.
+
+`library.rs` asked the same `min()` of the whole table to decide which
+connectors read as connected, and carries the same equality now. The two have
+to agree or a connector somebody has authorized reads as unconnected on the
+one screen that offers to connect it.
+
+The general form, after the signing key and the filing name:
+**anything a tenant's data is addressed by is a tenant's, whether or not a
+`WHERE` clause is involved.** Ask of the next one what this asked — whose is
+it, and what moves if somebody else's row goes away?
+
 ## The clock, which is also the deployment's
 
 Three queries in `db.rs` touch `sessions` and do not filter: `schedules_due`,

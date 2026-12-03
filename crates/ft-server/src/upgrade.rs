@@ -59,14 +59,14 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// again** — not even their comments, because sqlx checksums the bytes. See
 /// [`a_published_migration_is_never_edited`].
 ///
-/// **Ten of the eighteen do one table's worth of work each**, which is the
+/// **Eleven of the nineteen do one table's worth of work each**, which is the
 /// shape of the fix rather than an accident of taste. Two of them hold a
 /// single statement because a procedure may only commit part-way through
 /// when the `CALL` that reached it is outside a transaction block — see
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one of the two large
 /// tables while waiting for a lock on the other.
-const THE_PROGRAMME: [i64; 18] = [
+const THE_PROGRAMME: [i64; 19] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -110,6 +110,35 @@ const THE_PROGRAMME: [i64; 18] = [
     // in it is a catalogue write and the gate at the end has to see the
     // grants the rest of it made.
     20261206120000,
+    // connectors_org. The same three questions:
+    //
+    // **Can it refuse?** No, and that is a property it was given rather than
+    // one it happened to have. The backfill joins `skills` on
+    // `connectors.skill_id`, which is `primary key references skills(id) on
+    // delete cascade`, and `skills.org_id` has been `not null` since that
+    // table was created — so no row can be left null for `set not null` to
+    // trip over. The `delete from connectors where org_id is null` in front
+    // of it holds even if that chain is ever relaxed, which is the shape
+    // `20261205120000_connector_pending_org.sql` took for the same reason.
+    // The foreign key it adds validates values that all came out of
+    // `skills.org_id`, which already carries the identical foreign key, so it
+    // cannot find one `organizations` does not have. The policy is created
+    // under an `if not exists` on `pg_policy`.
+    //
+    // **What does it lock?** ACCESS EXCLUSIVE on `connectors` alone, plus
+    // SHARE ROW EXCLUSIVE on `organizations` while the foreign key is added.
+    // `add column` with no default is a catalogue write; the `update`, the
+    // `set not null` and the foreign key each read the table once. That is
+    // one row per imported plugin that declares a server — tens on a large
+    // installation, bounded by what somebody has imported rather than by
+    // anything that grows with use — which is why this is one transaction
+    // and not the staged shape `events` and `agent_lines` needed. Measured
+    // on PostgreSQL 17 against a migrated schema holding 200 connectors —
+    // far more than any installation has — at 15 ms for the whole file.
+    //
+    // **May it share a transaction?** Yes, and it must: `set not null` has to
+    // see the backfill, and the policy has to see the column.
+    20261207120000,
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -195,8 +224,8 @@ async fn and_then_the_upgrade(pool: &sqlx::PgPool) {
 ///
 /// **Every table the programme puts `org_id` on is represented**, and that is
 /// the point rather than thoroughness for its own sake: `SET NOT NULL` over
-/// an empty table proves nothing, and there are twenty-six of them across the
-/// eight files. The paths differ per organisation because the pre-programme
+/// an empty table proves nothing, and there are twenty-seven of them across
+/// the nine files. The paths differ per organisation because the pre-programme
 /// indexes this seeds under are `unique (path)` with no organisation in them
 /// — which is the bug three of these migrations fix, and not one a seed may
 /// walk into while setting up.
@@ -255,6 +284,14 @@ const AN_INSTALLATION_IN_USE: &[&str] = &[
     "INSERT INTO owed_teardowns (host_id, session_id) VALUES ($1 || '_h', $1 || '_s_gone')",
     "INSERT INTO connector_pending (state, skill_id, owner, verifier) \
      VALUES ($1 || '_state', $1 || '_sk', $1 || '_p', 'v')",
+    // The server that bundle declares. The address is the same in both
+    // organisations on purpose: it is what makes
+    // `connectors::credential_key` resolve across them before
+    // `20261207120000_connectors_org.sql` scopes the `min()`, so a seed with
+    // two distinct addresses would leave that migration applying over rows
+    // that never collided.
+    "INSERT INTO connectors (skill_id, server, url, auth) \
+     VALUES ($1 || '_sk', 'ledger', 'https://mcp.ledger.test/mcp', 'oauth')",
     // This person's git token, sealed before organisations existed, and the
     // line the audit chain kept when it was written.
     //
@@ -382,6 +419,7 @@ async fn an_installation_with_history_upgrades_unattended() {
         "deliveries",
         "owed_teardowns",
         "connector_pending",
+        "connectors",
     ] {
         let rows = count(&pool, &format!("SELECT count(*) FROM {table}")).await;
         assert!(
@@ -488,6 +526,76 @@ async fn release_2_gives_each_organisation_its_own_rows() {
         .await,
         0,
         "and nothing is misfiled in either direction"
+    );
+}
+
+/// **The connector backfill files each row under its own bundle's
+/// organisation**, and the policy lands on the table it just gave one to.
+///
+/// Two claims an installation with one organisation cannot make. `update
+/// connectors c set org_id = k.org_id from skills k where k.id = c.skill_id`
+/// is one join away from reading the organisation off `installation`, and
+/// against a single tenant the two are indistinguishable. The second claim is
+/// the one that is easy to forget rather than easy to get wrong:
+/// `20261206120000_row_level_security.sql` finds its tables in the catalogue
+/// *at the moment it runs*, so a table that gains an `org_id` afterwards is
+/// covered only because the migration that gave it one says so.
+#[tokio::test]
+async fn connectors_are_filed_under_the_bundle_they_hang_off() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_in_use(&pool, "org_two", "ana").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // Both organisations' bundles name the identical address, which is what
+    // made the shared credential key cross them in the first place.
+    assert_eq!(
+        count(&pool, "SELECT count(DISTINCT url) FROM connectors").await,
+        1,
+        "the two organisations have to be at one address or this proves \
+         nothing about the key that is shared between them"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM connectors c JOIN skills k ON k.id = c.skill_id
+              WHERE c.org_id <> k.org_id",
+        )
+        .await,
+        0,
+        "a connector is filed under an organisation that is not its bundle's"
+    );
+    for org in ["org_one", "org_two"] {
+        assert_eq!(
+            count(
+                &pool,
+                &format!("SELECT count(*) FROM connectors WHERE org_id = '{org}'")
+            )
+            .await,
+            1,
+            "{org} keeps its own connector rather than having it filed next door"
+        );
+    }
+
+    // And the backstop is on it, which the catalogue loop in the
+    // row-level-security migration could not have done — it ran first.
+    let guarded: i64 = count(
+        &pool,
+        "SELECT count(*) FROM pg_class c
+           JOIN pg_policy p ON p.polrelid = c.oid
+          WHERE c.relname = 'connectors'
+            AND c.relnamespace = current_schema()::regnamespace
+            AND p.polname = 'org_isolation' AND c.relrowsecurity",
+    )
+    .await;
+    assert_eq!(
+        guarded, 1,
+        "`connectors` gained an organisation and no policy came with it. \
+         Every migration that adds an `org_id` from here on has to enable row \
+         level security and create the policy itself"
     );
 }
 
