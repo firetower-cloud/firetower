@@ -16,6 +16,13 @@ use sqlx::Row;
 pub mod pool;
 pub use pool::Pool;
 
+/// What a transaction wrapper and a row-level-security policy cost, measured.
+///
+/// Benchmarks rather than assertions, so every one of them is `#[ignore]`d and
+/// run deliberately. Ticket D0, the gate on slice D.
+#[cfg(test)]
+mod tx_overhead;
+
 /// What every read of a host selects.
 ///
 /// Written once, and a `const` rather than a literal repeated in four queries —
