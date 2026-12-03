@@ -13,7 +13,7 @@
 import { useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useAccounts, usable, useSessionAccount } from "~/api/accounts";
-import { NO_POLICY, useLimitPolicy, useSaveLimitPolicy } from "~/api/limit-policy";
+import { consistent, NO_POLICY, useLimitPolicy, useSaveLimitPolicy } from "~/api/limit-policy";
 import type { Session } from "~/api/generated/model";
 import { useAgents, why } from "~/data";
 import { Pop } from "~/ui/Pop";
@@ -178,9 +178,15 @@ export function PlanControl({
                 /* Saved on the spot, no Save button, and the menu stays
                    open. The setting is one value and this is the control
                    for it; a staged edit would be a second state to be
-                   wrong about. */
-                onMode={(mode) => save.mutate({ mode })}
-                onOrder={(order) => save.mutate({ order })}
+                   wrong about.
+
+                   `consistent` because the order has to stay inside the
+                   selection whatever else moved — see its own note. Here the
+                   merge base *is* what is on screen, unlike the
+                   new-workspace bar, so this is belt and braces rather than
+                   the fix for a witnessed bug. */
+                onMode={(mode) => save.mutate(consistent(policy, { mode }))}
+                onOrder={(order) => save.mutate(consistent(policy, { order }))}
               />
 
               {save.error && <p className="px-2.5 pb-1 text-meta text-brick">{why(save.error)}</p>}
@@ -264,20 +270,24 @@ export function PlanSelectionSheet({ session, onClose }: { session: Session; onC
       selection={policy.selection}
       selections={policy.selections}
       onClose={onClose}
-      /* In force the moment it is ticked. No Save step for the ticks. */
-      onTick={(selection) => save.mutate({ selection })}
-      onUseSaved={(accountIds) => save.mutate({ selection: accountIds })}
+      /* In force the moment it is ticked. No Save step for the ticks — and
+         the order narrows with the selection, because unticking a plan that
+         is in the order would otherwise be refused outright. */
+      onTick={(selection) => save.mutate(consistent(policy, { selection }))}
+      onUseSaved={(accountIds) => save.mutate(consistent(policy, { selection: accountIds }))}
       /* The whole saved set, replacing what is there — an entry with no
          `id` is a new one, which is how the server reads it. Saving the same
          name twice replaces that one rather than leaving two sets a person
          cannot tell apart. */
       onSave={(name) =>
-        save.mutate({
-          selections: [
-            ...policy.selections.filter((s) => !name || s.name !== name),
-            { name: name || null, accountIds: policy.selection },
-          ],
-        })
+        save.mutate(
+          consistent(policy, {
+            selections: [
+              ...policy.selections.filter((s) => !name || s.name !== name),
+              { name: name || null, accountIds: policy.selection },
+            ],
+          }),
+        )
       }
     />
   );

@@ -21,7 +21,12 @@
 import { useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { usable, useAccounts } from "~/api/accounts";
-import { NO_POLICY, useNewWorkspaceLimitPolicy, useSaveDefaultLimitPolicy } from "~/api/limit-policy";
+import {
+  consistent,
+  NO_POLICY,
+  useNewWorkspaceLimitPolicy,
+  useSaveDefaultLimitPolicy,
+} from "~/api/limit-policy";
 import type { Agent } from "~/api/generated/model";
 import { AGENT_LABEL } from "~/components/AgentMark";
 import { Pop } from "~/ui/Pop";
@@ -101,8 +106,13 @@ export function NewPlanControl({
             now={now}
             trouble={save.error ? why(save.error) : null}
             onToggleLimit={() => setLimitOpen((was) => !was)}
-            onMode={(mode) => save.mutate({ mode })}
-            onOrder={(order) => save.mutate({ order })}
+            /* **Whole, never a fragment.** This bar reads what a workspace
+               would *get* and writes what is *remembered*, and the server
+               merges an absent field from the second — which, before anybody
+               has remembered anything, is an empty selection. A bare
+               `{ mode }` therefore stored the plans on screen as none. */
+            onMode={(mode) => save.mutate(consistent(policy, { mode }))}
+            onOrder={(order) => save.mutate(consistent(policy, { order }))}
             onChoosePlans={() => {
               shut();
               setChoosing(true);
@@ -119,8 +129,8 @@ export function NewPlanControl({
              a default has none and the sheet offers none to pick from. */
           selections={[]}
           onClose={() => setChoosing(false)}
-          onTick={(selection) => save.mutate({ selection })}
-          onUseSaved={(accountIds) => save.mutate({ selection: accountIds })}
+          onTick={(selection) => save.mutate(consistent(policy, { selection }))}
+          onUseSaved={(accountIds) => save.mutate(consistent(policy, { selection: accountIds }))}
           /* Nothing to name. The set being edited *is* the remembered one,
              and a second name for it would be a saved selection, which is a
              workspace's thing and not a person's default. */

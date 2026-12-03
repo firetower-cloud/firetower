@@ -128,6 +128,47 @@ export function useResumeSwitching(session: Workspaceish | undefined) {
   });
 }
 
+/**
+ * An edit that states what it means, rather than the one field that moved.
+ *
+ * ## A surface must not write back less than it showed
+ *
+ * Two things make a fragment dangerous, and this feature has met both.
+ *
+ * **The merge base may not be what is on screen.** The new-workspace bar
+ * reads `/limit-policy/new-workspace` — what a workspace would *get* — and
+ * writes to `/limit-policy/default` — what has been *remembered*. The server
+ * merges an absent field from the second, and with nothing remembered that is
+ * an empty selection. So a bare `{ mode }` from a bar showing four ticked
+ * plans stored four ticked plans as none, and the next workspace could not
+ * run work at all.
+ *
+ * **The fields are not independent.** The order sorts the boundary and is
+ * never a way past it, so the server refuses a write whose order names a plan
+ * outside the selection. Unticking a plan that is in the order therefore has
+ * to narrow the order in the same breath, or the untick is refused.
+ *
+ * So the selection and the order always travel together, taken from what is
+ * on screen, with the order kept inside the selection. `mode` rides along
+ * only when it is what changed, because it is genuinely independent and a
+ * surface should not revert somebody else's selection to change a mode.
+ *
+ * This is the same rule the selection sheet already followed by accident of
+ * shape — `toggled()` derives from the stored array rather than from the
+ * rendered rows — written down so the next surface follows it on purpose.
+ */
+export function consistent(
+  showing: Pick<Policy, "mode" | "selection" | "order">,
+  change: PolicyEdit,
+): PolicyEdit {
+  const selection = change.selection ?? showing.selection;
+  return {
+    ...change,
+    selection,
+    order: (change.order ?? showing.order).filter((id) => selection.includes(id)),
+  };
+}
+
 /** A saved set's name, for a set that was saved without one. */
 export const selectionName = (s: SavedSelection, n: number): string =>
   s.name?.trim() || `${n === 1 ? "1 plan" : `${n} plans`}`;
