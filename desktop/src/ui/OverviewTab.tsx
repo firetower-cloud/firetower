@@ -17,7 +17,7 @@
  * (`consumption_events`) but not yet exposed per session, so it isn't drawn.
  */
 import { useMemo } from "react";
-import { Check, ExternalLink, FileText, GitBranch, GitPullRequest, LayoutList, Link2, TriangleAlert } from "lucide-react";
+import { Check, ExternalLink, FileText, Gauge, GitBranch, GitPullRequest, LayoutList, Link2, TriangleAlert } from "lucide-react";
 import { navigate } from "~/shims/next-navigation";
 import { AgentMark } from "~/components/AgentMark";
 import { StatusMark } from "~/components/BeatMark";
@@ -30,6 +30,8 @@ import { useHosts } from "~/data";
 import { whereItRuns } from "~/components/WhereItRuns";
 import type { Agent, Artifact, PlanStep, Session, SessionStatus } from "~/api/generated/model";
 import { CAP, working, type Member } from "~/ui/team-tree";
+import { NO_POLICY, useLimitPolicy } from "~/api/limit-policy";
+import { LimitSettingRow } from "~/ui/limits/SettingRow";
 
 /**
  * There is no token bar here, and that is deliberate.
@@ -336,6 +338,20 @@ export function OverviewTab({
           {where?.quiet && <span className="text-mute"> · not answering</span>}
           {where?.draining && <span className="text-mute"> · draining</span>}
         </p>
+
+        {/* ── On limit ──
+            Which plans this may run on, and who orders them. A fact about
+            the workspace, beside the other two.
+
+            **The workspace is the only level that can change it.** A child
+            shows its lead's and says where that is: `docs/delegation.md`
+            rules out an inherited-and-overridable value, so there is nothing
+            here to diverge and nothing to reconcile — which is also why
+            there is no tree view of this. A tree would draw the same answer
+            at every node. */}
+        <div className="lrows">
+          <LimitRow session={session} lead={lead} />
+        </div>
       </section>
 
       {/* ── Team ── The local tree around this workspace: the manager at the
@@ -486,3 +502,49 @@ export function OverviewTab({
 
 /** The tab's icon, exported so the Inspector's TABS can name it. */
 export const OverviewIcon = LayoutList;
+
+/**
+ * What happens to this workspace when a plan runs out, and where that is set.
+ *
+ * One row, two readings. A workspace that leads — or that nothing started —
+ * owns the setting and carries the only control there is. A child shows its
+ * lead's workspace's value and names it, because a child resolves its lead's
+ * policy rather than a copy of it.
+ */
+function LimitRow({ session, lead }: { session: Session; lead?: Session | null }) {
+  /* The child reads the lead's workspace, which is exactly what the server
+     does — there is no copy on the child to drift from it. */
+  const owner = lead ?? session;
+  const policy = useLimitPolicy(owner.id).data ?? NO_POLICY;
+  const named = policy.selections.find(
+    (s) =>
+      s.accountIds.length === policy.selection.length &&
+      s.accountIds.every((id) => policy.selection.includes(id)),
+  );
+  const common = {
+    mode: policy.mode,
+    selectionName: named?.name ?? null,
+    plans: policy.selection.length,
+  };
+
+  if (!lead) {
+    return (
+      <LimitSettingRow
+        level="workspace"
+        {...common}
+        glyph={<Gauge className="h-4 w-4" strokeWidth={1.5} />}
+        /* The control is the plan menu in the composer, which is where the
+           headroom it governs is already being read. A second editor over
+           one value is two designs that agree until one of them changes. */
+        onChange={() => document.querySelector<HTMLButtonElement>('[data-testid="composer-plan"]')?.click()}
+      />
+    );
+  }
+  return (
+    <LimitSettingRow
+      level="child"
+      {...common}
+      workspace={lead.title || lead.workspaceId || "its lead"}
+    />
+  );
+}

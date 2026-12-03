@@ -38,16 +38,13 @@ import {
   Check,
   ChevronDown,
   CircleDashed,
-  Clock,
   Cpu,
   FolderGit2,
   Gauge,
   GitBranch,
   GitBranchPlus,
   KeyRound,
-  MessageSquare,
   Plus,
-  RefreshCw,
   Server,
   ShieldCheck,
   TriangleAlert,
@@ -60,6 +57,7 @@ import { AgentMark, AGENT_LABEL } from "~/components/AgentMark";
 import { Icon, IconButton } from "~/components/ui";
 import { Pop } from "~/ui/Pop";
 import { WhereTo } from "~/ui/config/bits";
+import { LimitSettingRow } from "~/ui/limits/SettingRow";
 import { WhoCanAccess } from "~/ui/Sharing";
 import { ProfilePlugins } from "~/ui/config/profile/ProfilePlugins";
 import { BigText } from "~/ui/config/profile/BigText";
@@ -127,44 +125,6 @@ const PLACEMENTS: { value: string; icon: LucideIcon; label: string; note: string
   { value: "lead", icon: CircleDashed, label: OPEN, note: OPEN_FALLBACK.placement },
   { value: "here", icon: GitBranch, label: "Same workspace", note: "shares the lead's branch" },
   { value: "new", icon: GitBranchPlus, label: "Its own workspace", note: "a fresh branch" },
-];
-
-/**
- * What a lead may do about a child of this profile that has run out, in order
- * of how much latitude each grants.
- *
- * **Three rungs and no dashed ring.** The two-state rule governs one axis —
- * who decides a value, the profile or the lead — and on that axis a middle is
- * a lie. This field is not on it: none of the three means "not decided", so
- * none of them is *Let the lead choose*. A profile that says to wait has
- * decided, firmly. *How it runs* two fields above already grades three ways
- * for the same reason, and the strings are the owner's own.
- */
-const ON_LIMIT: { value: string; icon: LucideIcon; label: string; note?: string }[] = [
-  { value: "wait", icon: Clock, label: "Wait for human action" },
-  {
-    value: "same",
-    icon: KeyRound,
-    label: "Let the lead pick another subscription",
-    note: "If the agent runs on Claude Code, it won't pick a subscription on Codex",
-  },
-  {
-    value: "engine",
-    icon: RefreshCw,
-    label: "Let the lead pick another subscription and engine",
-    note: "For example, allow to switch from Codex to Claude Code",
-  },
-];
-
-/** And the Manager's own half: whether it spends that latitude or asks first. */
-const ON_CHILD_LIMIT: { value: string; icon: LucideIcon; label: string; note: string }[] = [
-  { value: "reroute", icon: RefreshCw, label: "Re-route it", note: "picks one and carries on" },
-  {
-    value: "ask",
-    icon: MessageSquare,
-    label: "Ask me first",
-    note: "stops and puts the choice to you",
-  },
 ];
 
 /** A mark for each run control, so its picker reads like the others. */
@@ -754,71 +714,27 @@ export function ProfileForm({
           </div>
         )}
 
-        {/* **This one does not leave when the engine does**, and that is the
-            property the whole field turns on. Subscription and How it runs go
-            because they are *values belonging to an engine* — an account is
-            for one engine and a model name is one engine's. A grant of
-            latitude is not a value: "its lead may move it to another
-            subscription" is as true of a child running whatever its lead runs
-            as of one pinned to Claude Code. */}
-        <Group label="If it reaches usage limit">
-          {/* A ladder of three, so the order in the menu is the order of how
-              much latitude each grants. */}
-          <Select
-            ariaLabel="If it reaches usage limit"
-            value={draft.onUsageLimit ?? "wait"}
-            options={ON_LIMIT.map((o) => ({
-              value: o.value,
-              icon: <o.icon className="h-4 w-4" strokeWidth={1.75} />,
-              label: o.label,
-              note: o.note,
-            }))}
-            onChange={(v) => set("onUsageLimit", v ?? "wait")}
-          />
-          {/* The consequence where it is being chosen, and only for the two
-              rungs that have one. Waiting is what everything does today and
-              needs no explaining. */}
-          {draft.onUsageLimit === "same" && (
-            <WhereTo className="aside">
-              Nothing about what the child may <i>do</i> changes — same engine, same permissions.
-              Only whose allowance pays for the rest of it.
-            </WhereTo>
-          )}
-          {draft.onUsageLimit === "engine" && (
-            <WhereTo className="aside">
-              Choosing this <b>is</b> the acknowledgement that a different engine brings its own
-              default permissions. Given here, once, instead of at the moment somebody is waiting.
-            </WhereTo>
-          )}
-        </Group>
+        {/* **One setting, and it is not here.** `on_usage_limit` and
+            `on_child_limit` were one event — an agent runs out of allowance —
+            configured from both ends of the same form, because every agent is
+            both a child and a lead. They could be set to contradict each
+            other and nothing resolved it: a profile reading *let the lead
+            pick another subscription* and *ask me first* says **move me
+            without asking** and **I will not move anyone without asking** at
+            once. Chain three agents on that profile and one limit walks up
+            the tree asking a human at every level.
 
-
-        {/* **No delegation controls, and that is the change.** Who hands work
-            to whom is a team — `/configuration/agent-teams` — so a profile
-            carries none of it. What is left here is a notice, and only for a
-            profile that still holds the old reach: it is read until the
-            compatibility window closes, nothing writes it any more, and
-            somebody looking at this profile has to be able to find out why it
-            still delegates. */}
-        {/* **Drawn for every profile now**, because any profile can lead a
-            team — there is no Manager flag left to hide it behind, and a
-            profile that is bare here and leads in another team would otherwise
-            have nowhere to answer this. Meaningless where it leads nothing,
-            and that costs one row; hiding it behind a flag that no longer
-            exists would cost the answer. */}
-        <Group label="When a child reaches usage limit">
-          <Select
-            ariaLabel="When a child runs out"
-            value={draft.onChildLimit ?? "ask"}
-            options={ON_CHILD_LIMIT.map((o) => ({
-              value: o.value,
-              icon: <o.icon className="h-4 w-4" strokeWidth={1.75} />,
-              label: o.label,
-              note: o.note,
-            }))}
-            onChange={(v) => set("onChildLimit", v ?? "ask")}
-          />
-        </Group>
+            `docs/delegation.md` is the principled reason — a field is a
+            commitment or a question, never a default that something else may
+            quietly outrank — and the pair being incoherent on its face is the
+            observable one. Both are gone. The workspace an agent runs in
+            governs everything under it, children included, and this row is
+            what is left: where the value lives, and no control. */}
+        {/* A statement, not a field — so it is drawn as a row and not as a
+            `Group`, which would put the words *On limit* on screen twice. */}
+        <div className="lrows">
+          <LimitSettingRow level="profile" mode="smart" plans={0} />
+        </div>
 
         <ProfilePlugins
           scope={draft.skillScope ?? []}
@@ -956,8 +872,6 @@ function OldReach({
       machine: role.machine,
       account: role.account,
       settings: role.settings,
-      onUsageLimit: role.onUsageLimit,
-      onChildLimit: role.onChildLimit,
       includeAlwaysOn: role.includeAlwaysOn,
       includeRepoDefaults: role.includeRepoDefaults,
       skillScope: role.skillScope ?? [],

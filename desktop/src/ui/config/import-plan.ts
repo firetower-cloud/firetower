@@ -357,7 +357,12 @@ export const FIELD_GROUPS: { group: string; fields: string[] }[] = [
   },
   { group: "Delegation", fields: ["can_delegate", "delegates_to"] },
   { group: "Skills", fields: ["skills", "include_always_on", "include_repo_defaults"] },
-  { group: "When a child runs out of allowance", fields: ["on_usage_limit", "on_child_limit"] },
+  /* **No group for running out of allowance.** `on_usage_limit` and
+     `on_child_limit` are gone from the schema — one event configured from
+     both ends of one form, which could be set to contradict itself — and the
+     workspace an agent runs in decides now. A bundle carrying the old keys
+     still imports: an unrecognised field is drawn in its own group below
+     rather than dropped, which is what that rule is for. */
   { group: "How it runs its agent", fields: ["settings"] },
 ];
 

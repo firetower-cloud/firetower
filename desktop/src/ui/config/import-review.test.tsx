@@ -173,10 +173,10 @@ describe("colour discipline", () => {
 /* ── Structure ──────────────────────────────────────────────────────────── */
 
 describe("the field panel", () => {
-  it("draws all sixteen fields, unchanged ones included", () => {
+  it("draws all fourteen fields, unchanged ones included", () => {
     const html = draw(MIXED);
-    expect(times(html, 'data-c="')).toBe(20); // 15 leaves + settings + its 4
-    expect(times(html, 'data-c="unchanged"')).toBeGreaterThan(13);
+    expect(times(html, 'data-c="')).toBe(18); // 13 leaves + settings + its 4
+    expect(times(html, 'data-c="unchanged"')).toBeGreaterThan(11);
   });
 
   /* `PlanBlocked` carries no diff, so there is nothing to show — the
@@ -281,8 +281,8 @@ describe("a rename", () => {
     expect(html).not.toContain("Creates <b");
   });
 
-  it("still draws all sixteen fields underneath it", () => {
-    expect(times(draw(RENAME), 'data-c="')).toBe(20);
+  it("still draws all fourteen fields underneath it", () => {
+    expect(times(draw(RENAME), 'data-c="')).toBe(18);
   });
 });
 

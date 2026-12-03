@@ -36,6 +36,8 @@ import { WhoCanAccess } from "~/ui/Sharing";
 import { CreateMenu } from "~/ui/config/CreateMenu";
 import { useStart } from "~/start";
 import { AgentMark, AGENT_LABEL } from "~/components/AgentMark";
+import { ReachLine } from "~/ui/limits/Reach";
+import { LimitSettingRow } from "~/ui/limits/SettingRow";
 import { Badge, Icon, IconButton } from "~/components/ui";
 import { Pop } from "~/ui/Pop";
 import { useConfirm } from "~/ui/Confirm";
@@ -1533,6 +1535,17 @@ function Drawer({
                   disabled={!writable}
                 />
               </label>
+
+              {/* **A team has no limit policy of its own.** It is the level
+                  somebody would ask the question at — what happens to this
+                  agent when it runs out — so it is the level that has to
+                  answer it, and the answer is that the workspace it runs in
+                  decides. A control here would be a fifth place one value
+                  could be set from, which is the thing
+                  `docs/delegation.md` rules out. */}
+              <div className="lrows">
+                <LimitSettingRow level="team" mode="smart" plans={0} />
+              </div>
             </div>
           </div>
           {/* **`.sh-foot`, not `.formfoot`.** A page's foot sticks to the
@@ -1545,7 +1558,7 @@ function Drawer({
           </div>
         </>
       ) : (
-        <ProfileTab profile={position.profile} alsoIn={alsoIn} team={team} />
+        <ProfileTab profile={position.profile} alsoIn={alsoIn} />
       )}
     </aside>
   );
@@ -1566,15 +1579,7 @@ function Drawer({
  * the page saves and closes. The map is still behind it and the position you
  * pressed is still the subject.
  */
-function ProfileTab({
-  profile,
-  alsoIn,
-  team,
-}: {
-  profile: string;
-  alsoIn: string[];
-  team: AgentTeam;
-}) {
+function ProfileTab({ profile, alsoIn }: { profile: string; alsoIn: string[] }) {
   const roles = useListRoles();
   const role = (roles.data ?? []).find((r) => r.id === profile);
   const [draft, setDraft] = useState<NewRole | null>(null);
@@ -1633,11 +1638,16 @@ function ProfileTab({
     }
   };
 
-  const others = alsoIn.filter((n) => n !== team.name);
-
   return (
     <>
       <div className="dbody scroll-slim">
+        {/* **A profile opened from a team's drawer is still the profile.**
+            This renders the same `ProfileForm` the Profiles page renders, so
+            editing it here changes it in every team that holds it. That was
+            said in one grey line at the foot, below the fold on a long form;
+            it is said at the top now, where somebody reads it before typing
+            rather than after saving. */}
+        <ReachLine profile={role.name} teams={alsoIn} />
         <ProfileForm
           draft={draft}
           setDraft={setDraft as React.Dispatch<React.SetStateAction<NewRole>>}
@@ -1651,12 +1661,11 @@ function ProfileTab({
       </div>
 
       <div className="sh-foot">
+        {/* The reach is on the line at the top now, which names the
+            profile and counts the teams. What is left here is the one thing
+            that line cannot say: whether you may write at all. */}
         <span className="where">
-          {!role.mayWrite
-            ? "Read-only. An administrator of its directory can change it."
-            : others.length > 0
-              ? `Changes it in ${others.join(", ")} too.`
-              : "Changes every team."}
+          {role.mayWrite ? "" : "Read-only. An administrator of its directory can change it."}
         </span>
         {role.mayWrite && (
           /* **Its own Save.** The map's Save writes the team and must not

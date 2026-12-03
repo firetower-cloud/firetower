@@ -270,11 +270,16 @@ describe("the bounds an import takes", () => {
 });
 
 describe("the diff", () => {
-  it("has sixteen fields and six groups", () => {
-    expect(FIELD_COUNT).toBe(16);
+  /* Fourteen, not sixteen: `on_usage_limit` and `on_child_limit` are gone
+     from the schema. They were one event — an agent runs out of allowance —
+     asked from both ends of one form, and the workspace an agent runs in
+     answers it now. */
+  it("has fourteen fields and five groups", () => {
+    expect(FIELD_COUNT).toBe(14);
+    expect(FIELD_GROUPS).toHaveLength(5);
     const diff = diffOf(entry(MIXED, "designer"))!;
-    expect(diff).toHaveLength(16);
-    expect(grouped(diff).flatMap((g) => g.rows)).toHaveLength(16);
+    expect(diff).toHaveLength(14);
+    expect(grouped(diff).flatMap((g) => g.rows)).toHaveLength(14);
   });
 
   /* The screen's grouping has to cover what the planner actually emits. A

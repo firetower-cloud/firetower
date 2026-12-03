@@ -209,6 +209,14 @@ export const COPY = {
     /** INVENTED: numerals where the prototype's fixture spells the count. */
     value: (mode: string, where: string) => `${mode}, across ${where}`,
     plans: (n: number) => (n === 1 ? "1 plan" : `${n} plans`),
+    /**
+     * The whole answer, on the one row that can change it.
+     *
+     * The count follows the name because the name alone does not say how big
+     * the boundary is, and an unnamed selection has already said it.
+     */
+    sub: (mode: string, where: string, named: boolean, n: number) =>
+      named ? `${mode}, across ${where}. ${n === 1 ? "1 plan" : `${n} plans`}.` : `${mode}, across ${where}.`,
     from: (workspace: string) => `from ${workspace}`,
     /** On a profile there is no one workspace, which is why this is not `from`. */
     onProfile: "Set on the workspace the agent runs in",
