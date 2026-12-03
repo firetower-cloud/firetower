@@ -374,26 +374,33 @@ impl Db {
     /// Both are optional and both are answered: `Some(None)` clears one,
     /// `None` leaves it as it was. A form that only edits the setup command
     /// must not silently drop the file path.
+    ///
+    /// Both scoped for the reason [`Db::delete_repo`] gives, and a setup
+    /// command is the sharpest of the writes by id: it is a shell command run
+    /// on a machine before an agent starts.
     pub async fn update_repo(
         &self,
         id: &RepoId,
         setup: Option<Option<&str>>,
         env_file: Option<Option<&str>>,
     ) -> Result<()> {
+        let scoped = self.scoped().await?;
         if let Some(setup) = setup {
-            sqlx::query("UPDATE repos SET setup = $1 WHERE id = $2")
+            sqlx::query("UPDATE repos SET setup = $1 WHERE id = $2 AND org_id = $3")
                 .bind(setup)
                 .bind(id.as_str())
-                .execute(&self.pool)
+                .bind(scoped.org_id())
+                .execute(scoped.pool())
                 .await
                 .context("saving a setup command")?;
         }
 
         if let Some(env_file) = env_file {
-            sqlx::query("UPDATE repos SET env_file = $1 WHERE id = $2")
+            sqlx::query("UPDATE repos SET env_file = $1 WHERE id = $2 AND org_id = $3")
                 .bind(env_file)
                 .bind(id.as_str())
-                .execute(&self.pool)
+                .bind(scoped.org_id())
+                .execute(scoped.pool())
                 .await
                 .context("saving an environment file path")?;
         }
@@ -1423,6 +1430,7 @@ impl Db {
         if let Some(existing) = self.repo_of_remote(remote, added_by).await? {
             return Ok(existing);
         }
+        let scoped = self.scoped().await?;
         sqlx::query(
             "INSERT INTO repos (id, org_id, added_by, path, slug, remote, default_branch, setup, created_at, connection_id)
              VALUES ($1, $2, $3,
@@ -1433,7 +1441,11 @@ impl Db {
         // Theirs, and filed under their own name. The path is built from the
         // same id that is recorded beside it, in one statement, so the two can
         // never disagree about whose this is.
-        .bind(self.org().await?)
+        //
+        // Through the same `Scoped` every read of this table now goes through,
+        // rather than `Db::org` beside it: one resolver means a row cannot be
+        // written under one organisation and read back under another.
+        .bind(scoped.org_id())
         .bind(added_by)
         .bind(slug)
         .bind(remote)
@@ -1441,7 +1453,7 @@ impl Db {
         .bind(setup)
         .bind(chrono::Utc::now())
         .bind(connection)
-        .execute(&self.pool)
+        .execute(scoped.pool())
         .await?;
 
         self.repo_of_remote(remote, added_by)
@@ -1664,15 +1676,21 @@ impl Db {
     }
 
     /// One person's row for a remote.
+    ///
+    /// Scoped, and see [`Db::repos_of`] for why every read here is: the
+    /// predicate is a path built from a slug, and a slug is a tenant's.
     pub async fn repo_of_remote(&self, remote: &str, person: &str) -> Result<Option<Repo>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&format!(
             "SELECT {REPO_COLUMNS} FROM repos r
-              WHERE r.remote = $1
+              WHERE r.org_id = $3
+                AND r.remote = $1
                 AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE id = $2))::ltree"
         ))
         .bind(remote)
         .bind(person)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?;
         Ok(row.map(repo_from_row))
     }
@@ -1700,10 +1718,20 @@ impl Db {
     /// wanted: a session can outlive the row it was cut from, and another
     /// person's row for the same slug carries the same remote in every case
     /// but this one.
+    ///
+    /// **The fallback is why this one is the sharpest of the five.** Every
+    /// other read here narrows by the path and returns nothing when it misses.
+    /// This one orders by the path and takes the first row whatever happens,
+    /// so with no organisation on it a slug nobody here has connected fell
+    /// through to *any* installation row of that name — another tenant's
+    /// remote, their `connection_id` and their setup script, handed to a
+    /// session as the repository it is working in.
     pub async fn repo_for(&self, slug: &str, person: &str) -> Result<Option<Repo>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&format!(
             "SELECT {REPO_COLUMNS} FROM repos r
-              WHERE r.slug = $1
+              WHERE r.org_id = $3
+                AND r.slug = $1
               ORDER BY (r.path <@ ('u.' || (SELECT slug FROM principals WHERE id = $2))::ltree)
                            DESC,
                        r.created_at
@@ -1711,7 +1739,8 @@ impl Db {
         ))
         .bind(slug)
         .bind(person)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?;
         Ok(row.map(repo_from_row))
     }
@@ -1737,24 +1766,35 @@ impl Db {
         Ok(rows.iter().map(|r| r.get::<String, _>("title")).collect())
     }
 
+    /// Disconnect a repository.
+    ///
+    /// Keyed by a ULID, so the filter is defence in depth rather than the
+    /// thing stopping anybody — an id that leaks in a log, a screenshot or a
+    /// support ticket should not by itself be enough to delete another
+    /// tenant's row. One bound parameter, and the id is still the key.
     pub async fn delete_repo(&self, id: &RepoId) -> Result<()> {
-        sqlx::query("DELETE FROM repos WHERE id = $1")
+        let scoped = self.scoped().await?;
+        sqlx::query("DELETE FROM repos WHERE id = $1 AND org_id = $2")
             .bind(id.as_str())
-            .execute(&self.pool)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
             .await?;
         Ok(())
     }
 
     /// One person's row for a slug.
     pub async fn repo_of_slug(&self, slug: &str, person: &str) -> Result<Option<Repo>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&format!(
             "SELECT {REPO_COLUMNS} FROM repos r
-              WHERE r.slug = $1
+              WHERE r.org_id = $3
+                AND r.slug = $1
                 AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE id = $2))::ltree"
         ))
         .bind(slug)
         .bind(person)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?;
         Ok(row.map(repo_from_row))
     }
@@ -1763,11 +1803,16 @@ impl Db {
     ///
     /// A repository connected while nothing could answer has none, and the
     /// first session to clone it finds out.
+    ///
+    /// Scoped for the reason [`Db::delete_repo`] gives — the id is the key and
+    /// the organisation is depth behind it.
     pub async fn set_default_branch(&self, id: &RepoId, branch: &str) -> Result<()> {
-        sqlx::query("UPDATE repos SET default_branch = $1 WHERE id = $2")
+        let scoped = self.scoped().await?;
+        sqlx::query("UPDATE repos SET default_branch = $1 WHERE id = $2 AND org_id = $3")
             .bind(branch)
             .bind(id.as_str())
-            .execute(&self.pool)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
             .await?;
         Ok(())
     }
@@ -1776,15 +1821,22 @@ impl Db {
     ///
     /// For the paths that legitimately have no person: the id came from a row
     /// we wrote rather than from a request. Anything handed an id by somebody
-    /// wants [`Db::repo_of`] — this one answers for any id in the
-    /// installation, which is the whole of what made three handlers reachable
-    /// with somebody else's.
+    /// wants [`Db::repo_of`] — this one answers for any id **in this
+    /// organisation**, and answering for any id in the installation is the
+    /// whole of what made three handlers reachable with somebody else's.
+    ///
+    /// *With nobody asking* is about a person, not about an organisation.
+    /// There is always an organisation: [`crate::org::Home`] is exactly the
+    /// answer for a sweep, a worker callback or a schedule, which is where
+    /// this one is reached from.
     pub async fn repo(&self, id: &RepoId) -> Result<Option<Repo>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&format!(
-            "SELECT {REPO_COLUMNS} FROM repos r WHERE r.id = $1"
+            "SELECT {REPO_COLUMNS} FROM repos r WHERE r.id = $1 AND r.org_id = $2"
         ))
         .bind(id.as_str())
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?;
         Ok(row.map(repo_from_row))
     }
@@ -1809,14 +1861,17 @@ impl Db {
     /// `Principal` and not every caller has one: a scheduled run has an owner
     /// id and nobody present.
     pub async fn repo_of(&self, person: &str, id: &RepoId) -> Result<Option<Repo>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&format!(
             "SELECT {REPO_COLUMNS} FROM repos r
-              WHERE r.id = $1
+              WHERE r.org_id = $3
+                AND r.id = $1
                 AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE id = $2))::ltree"
         ))
         .bind(id.as_str())
         .bind(person)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?;
         Ok(row.map(repo_from_row))
     }
@@ -1828,14 +1883,34 @@ impl Db {
     /// personal and stays personal, so the question collapses to "is it mine"
     /// and the predicate should say exactly that much. Anything more would
     /// imply there is a way to be given one, and there is not.
+    ///
+    /// **And that is why `repos` needed scoping separately.** `filed_where`
+    /// gained the organisation in one place and closed around sixty query
+    /// sites with it; these five were outside that predicate — a raw
+    /// `path <@ 'u.<slug>'` with no organisation anywhere. A slug is unique
+    /// only within one (`principals_by_slug` is `(org_id, slug)`), so "is it
+    /// mine" was answered by two organisations' `kevin` alike, and
+    /// `repos_org_id_remote_path_key` is `(org_id, remote, path)` — it leads
+    /// with the organisation, so the schema permits both rows to exist.
+    /// There was nothing waiting on a second organisation except a second
+    /// organisation.
+    ///
+    /// The organisation comes from [`crate::org::Home`] through
+    /// [`Db::scoped`], the way `workspace_for` and `live_sessions_for_repo`
+    /// already take it here — the same resolver that wrote `repos.org_id` in
+    /// [`Db::ensure_repo`], so a row can only be read back as the
+    /// organisation it was filed under.
     pub async fn repos_of(&self, person: &str) -> Result<Vec<Repo>> {
+        let scoped = self.scoped().await?;
         Ok(sqlx::query(&format!(
             "SELECT {REPO_COLUMNS} FROM repos r
-              WHERE r.path <@ ('u.' || (SELECT slug FROM principals WHERE id = $1))::ltree
+              WHERE r.org_id = $2
+                AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE id = $1))::ltree
               ORDER BY r.slug"
         ))
         .bind(person)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?
         .into_iter()
         .map(repo_from_row)
