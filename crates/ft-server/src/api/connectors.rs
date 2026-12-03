@@ -189,6 +189,11 @@ pub(super) async fn connect(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Opened>> {
     let me = whoever(&principal)?;
+    // **Read here and nowhere else on this flow.** The callback that finishes
+    // this authorization is a redirect from somebody else's server and has no
+    // principal at all, so this request is the last moment anything knows
+    // which organisation the connection is for. It goes on the row.
+    let org = acting_in(&principal)?.clone();
     let row = one(&state, &id).await?;
     if row.auth != "oauth" {
         return Err(ApiError::new(
@@ -208,14 +213,14 @@ pub(super) async fn connect(
         ft_proto::encode(&raw).replace(['+', '/', '='], "")
     };
 
-    sqlx::query(
-        "INSERT INTO connector_pending (state, skill_id, owner, verifier) VALUES ($1,$2,$3,$4)",
+    remember_pending(
+        state.skills.pool(),
+        &handle,
+        &id,
+        me.id.as_str(),
+        &org,
+        &pkce.verifier,
     )
-    .bind(&handle)
-    .bind(&id)
-    .bind(me.id.as_str())
-    .bind(&pkce.verifier)
-    .execute(state.skills.pool())
     .await
     .map_err(|e| ApiError::new(ErrorCode::ActionFailed, format!("starting it: {e}")))?;
 
@@ -251,6 +256,84 @@ pub(super) async fn connector_callback(
     }
 }
 
+/// An authorization that left for a browser, taken back off its row.
+///
+/// Everything the callback knows. It arrives with an authorization code and a
+/// random handle and nothing else — no session, no principal, no
+/// organisation — so every one of these fields is something the request that
+/// *started* the authorization wrote down for it.
+struct Pending {
+    skill_id: String,
+    owner: String,
+    verifier: String,
+    /// Which organisation this connection is being made for.
+    ///
+    /// An [`crate::org::Org`] rather than a `String`, so that what comes off
+    /// the row is the same entitlement type every other scoped call site
+    /// takes, and the vault key built from it cannot be built from anything
+    /// looser. [`crate::org::Org::resolved`] is crate-visible for exactly
+    /// this: the resolution paths and what reads their answer back.
+    org: crate::org::Org,
+}
+
+/// Write down an authorization that is about to leave for a browser.
+///
+/// Its own function so that the organisation cannot be left off by the next
+/// caller, and so a test can plant one without standing up an OAuth server.
+async fn remember_pending(
+    pool: &crate::db::Pool,
+    handle: &str,
+    skill_id: &str,
+    owner: &str,
+    org: &crate::org::Org,
+    verifier: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO connector_pending (state, skill_id, owner, org_id, verifier) \
+         VALUES ($1,$2,$3,$4,$5)",
+    )
+    .bind(handle)
+    .bind(skill_id)
+    .bind(owner)
+    .bind(org.as_str())
+    .bind(verifier)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Take an authorization back, once.
+///
+/// **Deliberately not filtered by organisation, and this is the one query in
+/// the module that needs saying so.** `state` is a 192-bit random handle and
+/// `connector_pending`'s primary key — globally unique by construction, which
+/// `docs/global-uniques.md` records and which it has to stay, because it is
+/// matched on the way back from a provider that knows nothing about
+/// organisations. There is nothing to narrow to: the row *is* where the
+/// organisation comes from.
+///
+/// The delete is the match, so a replayed callback finds nothing.
+async fn claim_pending(
+    pool: &crate::db::Pool,
+    handle: &str,
+) -> Result<Option<Pending>, sqlx::Error> {
+    use sqlx::Row as _;
+    let row = sqlx::query(
+        "DELETE FROM connector_pending WHERE state = $1 \
+         RETURNING skill_id, owner, org_id, verifier",
+    )
+    .bind(handle)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|row| Pending {
+        skill_id: row.get("skill_id"),
+        owner: row.get("owner"),
+        verifier: row.get("verifier"),
+        org: crate::org::Org::resolved(row.get::<String, _>("org_id")),
+    }))
+}
+
 async fn finish(state: &AppState, back: Returned) -> Result<String, String> {
     if let Some(e) = back.error {
         // The server's own words, which say more than ours would: a declined
@@ -262,37 +345,29 @@ async fn finish(state: &AppState, back: Returned) -> Result<String, String> {
         _ => return Err("that callback carried no authorization code".into()),
     };
 
-    let row = sqlx::query(
-        "DELETE FROM connector_pending WHERE state = $1 \
-         RETURNING skill_id, owner, verifier",
-    )
-    .bind(&handle)
-    .fetch_optional(state.skills.pool())
-    .await
-    .map_err(|e| e.to_string())?
-    // Consumed on use, so a replayed callback finds nothing — which is the
-    // same answer as one the control plane restarted out from under.
-    .ok_or("that authorization has already been used, or this Firetower restarted during it")?;
-
-    use sqlx::Row as _;
-    let skill_id: String = row.get("skill_id");
-    let owner: String = row.get("owner");
-    let verifier: String = row.get("verifier");
-
-    // **The one vault call site on this path with no principal to ask.** This
-    // is a redirect from somebody else's authorization server, so it is
-    // unauthenticated by construction and there is no request context here at
-    // all. The installation's organisation is the B1 answer, and it is right
-    // for exactly as long as an installation holds one.
-    //
-    // What it would take to do better: `connector_pending` already records
-    // who started the authorization, in a row written by a request that *did*
-    // have a principal. Adding `org_id` beside `owner` there, and reading it
-    // back here, resolves this properly and is one column and two lines. It
-    // is not this ticket's migration to write.
-    let org = state.installation_org().await.map_err(|e| {
-        format!("this Firetower could not say which organisation to connect this to: {e:#}")
-    })?;
+    let Pending {
+        skill_id,
+        owner,
+        verifier,
+        // **This is why the column exists.** The callback is a redirect from
+        // somebody else's authorization server: unauthenticated by
+        // construction, with no principal and no request context to ask. It
+        // used to resolve the installation's organisation, which is right for
+        // exactly as long as an installation holds one and silently wrong the
+        // moment it holds two — a customer's GitHub credential sealed into
+        // another organisation's vault.
+        //
+        // Not a second resolver. `docs/org-scoping.md` is explicit that there
+        // is one, and this is the answer it already gave on the request that
+        // started the authorization, carried across the gap the browser
+        // opens.
+        org,
+    } = claim_pending(state.skills.pool(), &handle)
+        .await
+        .map_err(|e| e.to_string())?
+        // Consumed on use, so a replayed callback finds nothing — which is the
+        // same answer as one the control plane restarted out from under.
+        .ok_or("that authorization has already been used, or this Firetower restarted during it")?;
 
     let connector = one(state, &skill_id).await.map_err(|e| e.message.clone())?;
     let (found, client_id) = client_for(state, &skill_id, &connector.url)
@@ -864,7 +939,172 @@ pub(super) async fn add_from_url(
 
 #[cfg(test)]
 mod tests {
-    use super::{as_name, brand_origins, name_from};
+    use super::{as_name, brand_origins, claim_pending, name_from, remember_pending};
+
+    /// **The callback connects a plugin to the organisation that started the
+    /// authorization, not to the installation's.**
+    ///
+    /// This is the one route in the product with no principal: a browser
+    /// lands on it having been at GitHub, carrying an authorization code and
+    /// a random handle. It used to ask `installation_org()`, which is the
+    /// right answer for exactly as long as an installation holds one
+    /// organisation. With two, the second organisation's GitHub credential
+    /// was sealed into the first organisation's vault — under the first
+    /// organisation's key, readable by its people, and the customer who
+    /// pressed Connect never got theirs.
+    ///
+    /// Asserted the isolation suite's way: the interesting assertion is
+    /// negative — what comes back is **not** the installation's organisation
+    /// — and the row it rests on is counted with unscoped SQL straight at the
+    /// pool, so it cannot pass against a table that is simply empty.
+    #[tokio::test]
+    async fn a_callback_connects_to_the_organisation_that_started_it() {
+        use crate::accounts::Accounts;
+        use crate::db::Db;
+        use crate::org::Org;
+        use crate::skills::{NewSkill, Skills};
+
+        let (db, _admin) = Db::open_for_test_owned().await.unwrap();
+        let pool = db.pool().clone();
+        let skills = Skills::new(pool.clone());
+        let accounts = Accounts::new(pool.clone());
+
+        let here = db.org().await.unwrap();
+
+        // The second organisation goes in with raw SQL. Nothing can create
+        // one through a supported path — `create_first_admin` refuses once
+        // any user exists — and building that path is slice E's job.
+        let next_door = "org_second";
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Second')")
+            .bind(next_door)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let plugin = |name: &str| NewSkill {
+            display_name: None,
+            kind: Some("plugin".into()),
+            name: name.into(),
+            description: "Talks to a server.".into(),
+            frontmatter: serde_json::json!({"name": name, "description": "Talks to a server."}),
+            body: "# Connector\n".into(),
+            files: vec![],
+            notes: None,
+        };
+
+        let mine = |org: &str, username: &str| {
+            let accounts = accounts.clone();
+            let (org, username) = (org.to_string(), username.to_string());
+            async move {
+                accounts
+                    .create_user(
+                        &ft_core::OrgId::from_stored(org),
+                        &username,
+                        &format!("{username}@example.test"),
+                        "admin",
+                    )
+                    .await
+                    .unwrap()
+                    .0
+                    .id
+            }
+        };
+
+        let ana = mine(&here, "ana").await;
+        let bo = mine(next_door, "bo").await;
+
+        let ours = skills
+            .create(&here, ana.as_str(), "ana", &plugin("linear"), false)
+            .await
+            .unwrap();
+        let theirs = skills
+            .create(next_door, bo.as_str(), "bo", &plugin("linear"), false)
+            .await
+            .unwrap();
+
+        // Two presses of Connect, one in each organisation. This is what the
+        // `connect` handler writes, with the organisation it read off the
+        // principal it had.
+        remember_pending(
+            &pool,
+            "handle-a",
+            ours.as_str(),
+            ana.as_str(),
+            &Org::resolved(here.clone()),
+            "verifier-a",
+        )
+        .await
+        .unwrap();
+        remember_pending(
+            &pool,
+            "handle-b",
+            theirs.as_str(),
+            bo.as_str(),
+            &Org::resolved(next_door),
+            "verifier-b",
+        )
+        .await
+        .unwrap();
+
+        let planted: i64 = sqlx::query_scalar("SELECT count(*) FROM connector_pending")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(planted, 2, "both authorizations are waiting");
+
+        // The callback for the organisation next door. Nothing about this
+        // call says which organisation it is — a handle is all a browser
+        // carries.
+        let back = claim_pending(&pool, "handle-b")
+            .await
+            .unwrap()
+            .expect("the handle matches a waiting authorization");
+
+        assert_ne!(
+            back.org.as_str(),
+            here,
+            "a callback must not connect a plugin to the installation's \
+             organisation when somebody else started the authorization — \
+             this is the credential landing in the wrong vault"
+        );
+        assert_eq!(back.org, Org::resolved(next_door));
+        assert_eq!(back.owner, bo.as_str());
+        assert_eq!(back.verifier, "verifier-b");
+
+        // Consumed on use, so a replayed callback finds nothing.
+        assert!(
+            claim_pending(&pool, "handle-b").await.unwrap().is_none(),
+            "an authorization is spent the first time it comes back"
+        );
+
+        // And the other organisation's is untouched and still its own.
+        let ours_back = claim_pending(&pool, "handle-a")
+            .await
+            .unwrap()
+            .expect("the first organisation's authorization is still waiting");
+        assert_eq!(ours_back.org, Org::resolved(here));
+    }
+
+    /// The column is required, so nothing can write an authorization with no
+    /// organisation on it and leave the callback guessing again.
+    #[tokio::test]
+    async fn an_authorization_cannot_be_recorded_without_an_organisation() {
+        let (db, _admin) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let nullable: String = sqlx::query_scalar(
+            "SELECT is_nullable FROM information_schema.columns
+              WHERE table_schema = current_schema()
+                AND table_name = 'connector_pending' AND column_name = 'org_id'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            nullable, "NO",
+            "connector_pending.org_id must stay NOT NULL — a null here is a \
+             callback with nothing to resolve, which is the state this \
+             column was added to end"
+        );
+    }
 
     /// A name from a hostname, and the two prefixes that are noise.
     #[test]
