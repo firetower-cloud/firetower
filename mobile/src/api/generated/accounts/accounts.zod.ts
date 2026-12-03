@@ -165,3 +165,26 @@ export const SwitchAccountResponse = zod.object({
   "sessionId": zod.string()
 })
 
+export const GetFallbackParams = zod.object({
+  "id": zod.string()
+})
+
+export const GetFallbackResponse = zod.object({
+  "accountIds": zod.array(zod.string()),
+  "enabled": zod.boolean()
+}).describe('The per-session fallback list, which no longer exists.\n\n**Deprecated and inert, kept for one release.** `additive-only.mjs` is\nright that a path which disappears is a 404 an older client has nothing to\ncatch, and Firetower ships desktop and mobile apps that can be older than\nthe control plane. Limit policy belongs to the workspace now and there is\nno per-session override anywhere — so these answer the truth about that,\nwhich is that no session has a fallback list.\n\nThe answer is fixed rather than echoed. An old client that writes one and\nis told `enabled: false` redraws it as off, which is accurate; echoing the\nrequest back would tell it something was saved that was not. Both go from\nthe contract once clients have rolled.')
+
+export const SetFallbackParams = zod.object({
+  "id": zod.string()
+})
+
+export const SetFallbackBody = zod.object({
+  "accountIds": zod.array(zod.string()),
+  "enabled": zod.boolean()
+}).describe('The per-session fallback list, which no longer exists.\n\n**Deprecated and inert, kept for one release.** `additive-only.mjs` is\nright that a path which disappears is a 404 an older client has nothing to\ncatch, and Firetower ships desktop and mobile apps that can be older than\nthe control plane. Limit policy belongs to the workspace now and there is\nno per-session override anywhere — so these answer the truth about that,\nwhich is that no session has a fallback list.\n\nThe answer is fixed rather than echoed. An old client that writes one and\nis told `enabled: false` redraws it as off, which is accurate; echoing the\nrequest back would tell it something was saved that was not. Both go from\nthe contract once clients have rolled.')
+
+export const SetFallbackResponse = zod.object({
+  "accountIds": zod.array(zod.string()),
+  "enabled": zod.boolean()
+}).describe('The per-session fallback list, which no longer exists.\n\n**Deprecated and inert, kept for one release.** `additive-only.mjs` is\nright that a path which disappears is a 404 an older client has nothing to\ncatch, and Firetower ships desktop and mobile apps that can be older than\nthe control plane. Limit policy belongs to the workspace now and there is\nno per-session override anywhere — so these answer the truth about that,\nwhich is that no session has a fallback list.\n\nThe answer is fixed rather than echoed. An old client that writes one and\nis told `enabled: false` redraws it as off, which is accurate; echoing the\nrequest back would tell it something was saved that was not. Both go from\nthe contract once clients have rolled.')
+

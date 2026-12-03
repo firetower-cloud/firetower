@@ -112,6 +112,7 @@ export * from './envVariable.ts';
 export * from './errorCode.ts';
 export * from './event.ts';
 export * from './eventKind.ts';
+export * from './fallback.ts';
 export * from './fieldChange.ts';
 export * from './fieldDiff.ts';
 export * from './fileAt.ts';

@@ -85,6 +85,22 @@ pub struct Role {
     pub settings: ft_core::controls::Preferred,
     /// Composed into the child's instructions.
     pub instructions: String,
+    /// **Deprecated, and read by nothing.** Kept on the wire for one release
+    /// because `additive-only.mjs` is right: Firetower ships desktop and
+    /// mobile apps that can be older than the control plane, and a field that
+    /// vanishes reads as `undefined` in a client that still expects a string.
+    ///
+    /// What limit policy a profile's children run under is the workspace's and
+    /// nothing else now — the columns are dropped, the form is gone, the
+    /// validators are gone, and no code branches on either of these. They are
+    /// a fixed value so an older client draws what it drew before, which is
+    /// the behaviour it had: today's default on every profile in existence.
+    /// Both go from the contract once clients have rolled.
+    #[serde(default = "waits_for_a_person")]
+    pub on_usage_limit: String,
+    /// Deprecated, and read by nothing. See [`Role::on_usage_limit`].
+    #[serde(default = "asks_the_person")]
+    pub on_child_limit: String,
     /// A Manager (true) gets the spawn tool and may hand work to any profile it
     /// can see; an Operator (false) does the work and reports back.
     pub can_delegate: bool,
@@ -183,6 +199,15 @@ pub struct NewRole {
 /// set rather than nothing is the whole of that migration's compatibility
 /// story, and this is the one place the server repeats it.
 const INHERITS: bool = true;
+
+/// What the two deprecated limit fields always answer now. See
+/// [`Role::on_usage_limit`] for why they are still answered at all.
+fn waits_for_a_person() -> String {
+    "wait".into()
+}
+fn asks_the_person() -> String {
+    "ask".into()
+}
 
 /// Why a role was refused, in a sentence somebody can act on.
 #[derive(Debug)]
@@ -526,6 +551,10 @@ fn read(row: sqlx::postgres::PgRow) -> Result<Role> {
             sandbox: row.get("pref_sandbox"),
         },
         instructions: row.get("instructions"),
+        // The two deprecated fields, as the value every profile carried when
+        // the columns existed. Not read from the row: there is no column.
+        on_usage_limit: waits_for_a_person(),
+        on_child_limit: asks_the_person(),
         can_delegate: row.get("can_delegate"),
         delegate_scope: row.get("delegate_scope"),
         include_always_on: row.get("include_always_on"),
@@ -1034,6 +1063,8 @@ mod tests {
     /// exists today, and what `BLANK` and `create_profile` still mint.
     fn profile() -> Role {
         Role {
+            on_usage_limit: "wait".into(),
+            on_child_limit: "ask".into(),
             id: "role_x".into(),
             path: "u/kevin/reviewer".into(),
             name: "reviewer".into(),

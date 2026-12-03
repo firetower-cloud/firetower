@@ -20,7 +20,12 @@ import * as zod from 'zod';
  * answer: they ticked nothing, and work cannot start.
  * @summary What a new workspace will be started with.
  */
+export const defaultLimitPolicyResponseTwoHiddenMin = 0;
+
+
+
 export const DefaultLimitPolicyResponse = zod.union([zod.null(),zod.object({
+  "hidden": zod.int().min(defaultLimitPolicyResponseTwoHiddenMin).optional().describe('How many plans in this policy the person reading it may not be told\nabout.\n\n**A count, never the ids.** A workspace shared with a colleague can\nhold plans filed in somebody\'s own space, and D4 seeded those\nselections for everybody on upgrade — so a Viewer who could read the\npolicy verbatim learned the ids of private subscriptions, and their\nassociation with whatever a saved selection is named after. Nought for\nsomebody who can see all of them, which is the ordinary case.\n\nThe authoritative list stays on the server, so a partial write from a\nclient that was shown less cannot erase what it could not see.'),
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
   "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),
@@ -55,7 +60,12 @@ export const SetDefaultLimitPolicyBody = zod.object({
 }).describe('A named set of plans, saved so somebody with three clients can switch\nbetween them rather than re-ticking twelve boxes.\n\nThe name is optional: somebody with one selection never meets the concept\nand is not made to name anything.')).nullish().describe('The whole saved set, replacing what is there. An entry with no `id` is\na new one.')
 }).describe('A partial write. Absent means *leave it alone*.\n\n`Option` on every field for the reason `NewRole` has them: this is a\nwhole-object write, and a client that has never heard of a field must not be\nable to revoke what somebody set by omitting it.')
 
+export const setDefaultLimitPolicyResponseHiddenMin = 0;
+
+
+
 export const SetDefaultLimitPolicyResponse = zod.object({
+  "hidden": zod.int().min(setDefaultLimitPolicyResponseHiddenMin).optional().describe('How many plans in this policy the person reading it may not be told\nabout.\n\n**A count, never the ids.** A workspace shared with a colleague can\nhold plans filed in somebody\'s own space, and D4 seeded those\nselections for everybody on upgrade — so a Viewer who could read the\npolicy verbatim learned the ids of private subscriptions, and their\nassociation with whatever a saved selection is named after. Nought for\nsomebody who can see all of them, which is the ordinary case.\n\nThe authoritative list stays on the server, so a partial write from a\nclient that was shown less cannot erase what it could not see.'),
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
   "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),
@@ -92,7 +102,12 @@ export const SetDefaultLimitPolicyResponse = zod.object({
  * has.
  * @summary **What a workspace created right now would be started with.**
  */
+export const newWorkspaceLimitPolicyResponseHiddenMin = 0;
+
+
+
 export const NewWorkspaceLimitPolicyResponse = zod.object({
+  "hidden": zod.int().min(newWorkspaceLimitPolicyResponseHiddenMin).optional().describe('How many plans in this policy the person reading it may not be told\nabout.\n\n**A count, never the ids.** A workspace shared with a colleague can\nhold plans filed in somebody\'s own space, and D4 seeded those\nselections for everybody on upgrade — so a Viewer who could read the\npolicy verbatim learned the ids of private subscriptions, and their\nassociation with whatever a saved selection is named after. Nought for\nsomebody who can see all of them, which is the ordinary case.\n\nThe authoritative list stays on the server, so a partial write from a\nclient that was shown less cannot erase what it could not see.'),
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
   "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),
@@ -113,7 +128,12 @@ export const LimitPolicyParams = zod.object({
   "workspace_id": zod.string().describe('Workspace id')
 })
 
+export const limitPolicyResponseHiddenMin = 0;
+
+
+
 export const LimitPolicyResponse = zod.object({
+  "hidden": zod.int().min(limitPolicyResponseHiddenMin).optional().describe('How many plans in this policy the person reading it may not be told\nabout.\n\n**A count, never the ids.** A workspace shared with a colleague can\nhold plans filed in somebody\'s own space, and D4 seeded those\nselections for everybody on upgrade — so a Viewer who could read the\npolicy verbatim learned the ids of private subscriptions, and their\nassociation with whatever a saved selection is named after. Nought for\nsomebody who can see all of them, which is the ordinary case.\n\nThe authoritative list stays on the server, so a partial write from a\nclient that was shown less cannot erase what it could not see.'),
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
   "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),
@@ -145,7 +165,12 @@ export const SetLimitPolicyBody = zod.object({
 }).describe('A named set of plans, saved so somebody with three clients can switch\nbetween them rather than re-ticking twelve boxes.\n\nThe name is optional: somebody with one selection never meets the concept\nand is not made to name anything.')).nullish().describe('The whole saved set, replacing what is there. An entry with no `id` is\na new one.')
 }).describe('A partial write. Absent means *leave it alone*.\n\n`Option` on every field for the reason `NewRole` has them: this is a\nwhole-object write, and a client that has never heard of a field must not be\nable to revoke what somebody set by omitting it.')
 
+export const setLimitPolicyResponseHiddenMin = 0;
+
+
+
 export const SetLimitPolicyResponse = zod.object({
+  "hidden": zod.int().min(setLimitPolicyResponseHiddenMin).optional().describe('How many plans in this policy the person reading it may not be told\nabout.\n\n**A count, never the ids.** A workspace shared with a colleague can\nhold plans filed in somebody\'s own space, and D4 seeded those\nselections for everybody on upgrade — so a Viewer who could read the\npolicy verbatim learned the ids of private subscriptions, and their\nassociation with whatever a saved selection is named after. Nought for\nsomebody who can see all of them, which is the ordinary case.\n\nThe authoritative list stays on the server, so a partial write from a\nclient that was shown less cannot erase what it could not see.'),
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
   "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),
@@ -172,7 +197,12 @@ export const ResumeLimitPolicyParams = zod.object({
   "workspace_id": zod.string().describe('Workspace id')
 })
 
+export const resumeLimitPolicyResponseHiddenMin = 0;
+
+
+
 export const ResumeLimitPolicyResponse = zod.object({
+  "hidden": zod.int().min(resumeLimitPolicyResponseHiddenMin).optional().describe('How many plans in this policy the person reading it may not be told\nabout.\n\n**A count, never the ids.** A workspace shared with a colleague can\nhold plans filed in somebody\'s own space, and D4 seeded those\nselections for everybody on upgrade — so a Viewer who could read the\npolicy verbatim learned the ids of private subscriptions, and their\nassociation with whatever a saved selection is named after. Nought for\nsomebody who can see all of them, which is the ordinary case.\n\nThe authoritative list stays on the server, so a partial write from a\nclient that was shown less cannot erase what it could not see.'),
   "mode": zod.enum(['smart', 'manual', 'ask']).describe('Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.'),
   "order": zod.array(zod.string()).describe('Meaningful only under [`Mode::Manual`]; always a subset of `selection`.'),
   "revision": zod.int().describe('Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then.'),

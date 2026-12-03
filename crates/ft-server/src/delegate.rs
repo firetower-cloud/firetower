@@ -2118,6 +2118,9 @@ async fn reroute(
             // An autonomous request, so it carries the revision it decided
             // against — the same protection the sweep gets.
             ranked_against: Some(policy.revision),
+            // A lead is an agent, so this is an unattended decision whatever
+            // it reasoned its way to.
+            automatic: true,
         },
     )
     .await
@@ -4746,6 +4749,9 @@ mod tests {
             machine: None,
             account: None,
             instructions: "Report findings as path:line.".into(),
+            // The two deprecated fields, kept on the wire for one release.
+            on_usage_limit: "wait".into(),
+            on_child_limit: "ask".into(),
             can_delegate: false,
             delegate_scope: vec![],
             include_always_on: true,

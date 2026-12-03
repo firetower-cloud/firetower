@@ -25,6 +25,8 @@ export const ListRolesResponseItem = zod.object({
   "mayShare": zod.boolean().describe('Whether they may move it into a directory, or out of one.'),
   "mayWrite": zod.boolean().describe('Whether the person asking may edit or delete it.'),
   "name": zod.string(),
+  "onChildLimit": zod.string().optional().describe('Deprecated, and read by nothing. See [`Role::on_usage_limit`].'),
+  "onUsageLimit": zod.string().optional().describe('**Deprecated, and read by nothing.** Kept on the wire for one release\nbecause `additive-only.mjs` is right: Firetower ships desktop and\nmobile apps that can be older than the control plane, and a field that\nvanishes reads as `undefined` in a client that still expects a string.\n\nWhat limit policy a profile\'s children run under is the workspace\'s and\nnothing else now — the columns are dropped, the form is gone, the\nvalidators are gone, and no code branches on either of these. They are\na fixed value so an older client draws what it drew before, which is\nthe behaviour it had: today\'s default on every profile in existence.\nBoth go from the contract once clients have rolled.'),
   "path": zod.string(),
   "placement": zod.string().describe('`lead` (let the lead choose) | `here` | `new`.'),
   "settings": zod.object({
@@ -77,6 +79,8 @@ export const CreateRoleResponse = zod.object({
   "mayShare": zod.boolean().describe('Whether they may move it into a directory, or out of one.'),
   "mayWrite": zod.boolean().describe('Whether the person asking may edit or delete it.'),
   "name": zod.string(),
+  "onChildLimit": zod.string().optional().describe('Deprecated, and read by nothing. See [`Role::on_usage_limit`].'),
+  "onUsageLimit": zod.string().optional().describe('**Deprecated, and read by nothing.** Kept on the wire for one release\nbecause `additive-only.mjs` is right: Firetower ships desktop and\nmobile apps that can be older than the control plane, and a field that\nvanishes reads as `undefined` in a client that still expects a string.\n\nWhat limit policy a profile\'s children run under is the workspace\'s and\nnothing else now — the columns are dropped, the form is gone, the\nvalidators are gone, and no code branches on either of these. They are\na fixed value so an older client draws what it drew before, which is\nthe behaviour it had: today\'s default on every profile in existence.\nBoth go from the contract once clients have rolled.'),
   "path": zod.string(),
   "placement": zod.string().describe('`lead` (let the lead choose) | `here` | `new`.'),
   "settings": zod.object({
@@ -382,6 +386,8 @@ export const UpdateRoleResponse = zod.object({
   "mayShare": zod.boolean().describe('Whether they may move it into a directory, or out of one.'),
   "mayWrite": zod.boolean().describe('Whether the person asking may edit or delete it.'),
   "name": zod.string(),
+  "onChildLimit": zod.string().optional().describe('Deprecated, and read by nothing. See [`Role::on_usage_limit`].'),
+  "onUsageLimit": zod.string().optional().describe('**Deprecated, and read by nothing.** Kept on the wire for one release\nbecause `additive-only.mjs` is right: Firetower ships desktop and\nmobile apps that can be older than the control plane, and a field that\nvanishes reads as `undefined` in a client that still expects a string.\n\nWhat limit policy a profile\'s children run under is the workspace\'s and\nnothing else now — the columns are dropped, the form is gone, the\nvalidators are gone, and no code branches on either of these. They are\na fixed value so an older client draws what it drew before, which is\nthe behaviour it had: today\'s default on every profile in existence.\nBoth go from the contract once clients have rolled.'),
   "path": zod.string(),
   "placement": zod.string().describe('`lead` (let the lead choose) | `here` | `new`.'),
   "settings": zod.object({

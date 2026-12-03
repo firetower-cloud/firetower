@@ -112,6 +112,20 @@ pub struct Policy {
     /// work. A mismatch abandons that attempt; the next sweep ranks against
     /// what the policy says then.
     pub revision: i64,
+    /// How many plans in this policy the person reading it may not be told
+    /// about.
+    ///
+    /// **A count, never the ids.** A workspace shared with a colleague can
+    /// hold plans filed in somebody's own space, and D4 seeded those
+    /// selections for everybody on upgrade — so a Viewer who could read the
+    /// policy verbatim learned the ids of private subscriptions, and their
+    /// association with whatever a saved selection is named after. Nought for
+    /// somebody who can see all of them, which is the ordinary case.
+    ///
+    /// The authoritative list stays on the server, so a partial write from a
+    /// client that was shown less cannot erase what it could not see.
+    #[serde(default)]
+    pub hidden: usize,
 }
 
 impl Default for Policy {
@@ -131,6 +145,7 @@ impl Default for Policy {
             stopped: None,
             selections: Vec::new(),
             revision: 0,
+            hidden: 0,
         }
     }
 }
@@ -362,7 +377,80 @@ impl Limits {
         if !self.may(person, workspace_id, Level::Viewer).await? {
             return Ok(None);
         }
-        Ok(Some(self.of_workspace(workspace_id).await?))
+        let mut policy = self.of_workspace(workspace_id).await?;
+        self.hide_what_they_cannot_see(person, &mut policy).await?;
+        Ok(Some(policy))
+    }
+
+    /// Take out the plans this person may not be told exist, and say how many.
+    ///
+    /// **A workspace grant is not an account grant.** `readable` checked the
+    /// workspace ACL and returned the selection, the order, the failed plan
+    /// and every saved set verbatim — so a colleague given a look at a shared
+    /// workspace learned the ids of subscriptions filed in somebody's own
+    /// space, which `GET /agent-accounts` would never have shown them. D4
+    /// seeded exactly those into every workspace on upgrade, so this was not a
+    /// corner case.
+    ///
+    /// `Viewer`, which is the bar `list_accounts` sets: being told a
+    /// subscription exists is a different act from being allowed to spend it,
+    /// and this is the first of the two.
+    ///
+    /// The count is what is left in its place. Drawing nothing would make a
+    /// four-plan selection look like a two-plan one, and somebody would untick
+    /// the two they could see believing they had emptied it.
+    /// Which of these accounts this person may not even be told exist.
+    ///
+    /// `Viewer`, the bar `list_accounts` sets: being told a subscription
+    /// exists is a different act from being allowed to spend it.
+    async fn invisible_to(&self, person: &str, ids: &[String]) -> Result<Vec<String>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let scoped = self.scoped().await?;
+        let visible: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT a.id FROM agent_accounts a \
+              WHERE a.id = ANY($3) AND a.org_id=$2 AND {visible}",
+            visible = filed_where("a", 1, Level::Viewer)
+        ))
+        .bind(person)
+        .bind(scoped.org_id())
+        .bind(ids)
+        .fetch_all(scoped.pool())
+        .await?;
+        Ok(ids
+            .iter()
+            .filter(|id| !visible.contains(id))
+            .cloned()
+            .collect())
+    }
+
+    async fn hide_what_they_cannot_see(&self, person: &str, policy: &mut Policy) -> Result<()> {
+        let named: Vec<String> = policy
+            .selection
+            .iter()
+            .chain(policy.order.iter())
+            .chain(policy.selections.iter().flat_map(|s| &s.account_ids))
+            .chain(policy.stopped.iter().filter_map(|s| s.account_id.as_ref()))
+            .cloned()
+            .collect();
+        let hidden = self.invisible_to(person, &named).await?;
+        let may_see = |id: &String| !hidden.contains(id);
+
+        policy.hidden = policy.selection.iter().filter(|id| !may_see(id)).count();
+        policy.selection.retain(may_see);
+        policy.order.retain(may_see);
+        for saved in &mut policy.selections {
+            saved.account_ids.retain(may_see);
+        }
+        if let Some(stopped) = policy.stopped.as_mut() {
+            if stopped.account_id.as_ref().is_some_and(|id| !may_see(id)) {
+                // The notice still says a switch failed and when; which plan
+                // it was aiming at is the part they may not be told.
+                stopped.account_id = None;
+            }
+        }
+        Ok(())
     }
 
     /// Whether this person reaches the workspace at `at_least`.
@@ -607,7 +695,20 @@ impl Limits {
         the mode is a mode change; it is not an instruction to empty the
         selection. Emptying it is a thing somebody can ask for — an explicit
         `[]` — and it is a different request from not mentioning the field. */
-        let selection = edit.selection.clone().unwrap_or(now.selection);
+        let mut selection = edit.selection.clone().unwrap_or(now.selection.clone());
+        /* **A write cannot erase a plan it was never shown.** The read hides
+        plans this person may not be told exist, so a client editing the
+        selection is editing a shorter list than the one stored — and sending
+        it back verbatim would untick somebody's private subscription on their
+        behalf, invisibly, as a side effect of ticking something else. The
+        authoritative list is here; what they could not see is put back. */
+        if edit.selection.is_some() {
+            for id in self.invisible_to(person, &now.selection).await? {
+                if !selection.contains(&id) {
+                    selection.push(id);
+                }
+            }
+        }
         let mut order = edit.order.clone().unwrap_or(now.order);
 
         /* **The server narrows the order; the client does not have to.** The
@@ -810,6 +911,7 @@ impl Stored {
             selection: serde_json::from_value(self.selection).unwrap_or_default(),
             order: serde_json::from_value(self.order).unwrap_or_default(),
             revision: self.revision,
+            hidden: 0,
             switching_enabled: self.switching_enabled,
             stopped: self.stopped_at.map(|at| Stopped {
                 account_id: self.stopped_account_id,

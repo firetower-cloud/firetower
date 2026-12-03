@@ -112,6 +112,7 @@ export * from './envVariable';
 export * from './errorCode';
 export * from './event';
 export * from './eventKind';
+export * from './fallback';
 export * from './fieldChange';
 export * from './fieldDiff';
 export * from './fileAt';

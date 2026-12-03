@@ -14084,6 +14084,7 @@ async fn a_switch_is_refused_onto_a_plan_outside_the_selection() {
             account_id: northwind.clone(),
             accept_permission_change: true,
             ranked_against: None,
+            automatic: false,
         },
     )
     .await
@@ -14280,6 +14281,7 @@ async fn a_child_in_its_own_workspace_cannot_widen_its_leads_selection() {
             account_id: northwind.clone(),
             accept_permission_change: true,
             ranked_against: None,
+            automatic: false,
         },
     )
     .await
@@ -14656,4 +14658,192 @@ async fn the_chain_the_menu_reads_is_the_one_the_sweep_takes() {
     );
 
     state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **A limit must not widen what the work is allowed to do.**
+///
+/// A cross-engine continuation starts a new agent and fills its unset controls
+/// from what this person last used on *that* engine — so a task that ran out
+/// on Claude Code could come back as Codex with a sandbox of Everything,
+/// because of a choice made in an unrelated session. Ticking a plan is consent
+/// to spend it, not to run under different execution permissions, and there is
+/// no honest mapping between two engines' permission vocabularies. So an
+/// unattended cross-engine switch is refused and a person is asked.
+#[tokio::test]
+async fn an_unattended_switch_will_not_change_which_engine_the_work_runs_under() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(
+        &state,
+        &host,
+        &[(Agent::ClaudeCode, true), (Agent::Codex, true)],
+    )
+    .await;
+    let spent = a_subscription(&state, &owner, "a_spent", Agent::ClaudeCode).await;
+    let codex = a_subscription(&state, &owner, "a_codex", Agent::Codex).await;
+    let id = a_session_on(&state, &host, &owner, &spent).await;
+    ticked(&state, &id, &[spent.as_str(), codex.as_str()]).await;
+    the_provider_refuses(&state, &id).await;
+
+    // The sweep has a Codex plan with every bit of its allowance and will not
+    // take it.
+    crate::api::accounts::fallback_tick(&state).await.unwrap();
+    assert_eq!(
+        moved_to(&state, &id).await.as_deref(),
+        Some(spent.as_str()),
+        "a plan on another engine is not an unattended target"
+    );
+
+    // And it is drawn as excluded rather than quietly left out, so the menu
+    // can say why nothing moved.
+    let drawn = crate::api::accounts::session_account(
+        axum::extract::State(state.clone()),
+        axum::Extension(_principal.clone()),
+        axum::extract::Path(id.as_str().to_string()),
+    )
+    .await
+    .expect("its own session")
+    .0;
+    let row = drawn
+        .chain
+        .iter()
+        .find(|p| p.account_id == codex)
+        .expect("it is listed");
+    assert_eq!(row.excluded.as_deref(), Some("other-engine"));
+
+    // Asked for directly by something unattended, it is refused in words.
+    let refused = crate::api::accounts::switch_for(
+        &state,
+        &org_of(&state).await,
+        &owner,
+        id.clone(),
+        crate::api::accounts::SwitchAccount {
+            account_id: codex.clone(),
+            accept_permission_change: true,
+            ranked_against: None,
+            automatic: true,
+        },
+    )
+    .await
+    .expect_err("an unattended cross-engine switch is refused");
+    assert!(
+        refused.message.contains("nobody has approved"),
+        "{}",
+        refused.message
+    );
+
+    // A person switching by hand is a different act and is still allowed.
+    assert!(
+        !crate::api::accounts::switch_for(
+            &state,
+            &org_of(&state).await,
+            &owner,
+            id.clone(),
+            crate::api::accounts::SwitchAccount {
+                account_id: codex.clone(),
+                accept_permission_change: true,
+                ranked_against: None,
+                automatic: false,
+            },
+        )
+        .await
+        .is_err_and(|e| e.message.contains("nobody has approved")),
+        "a person acknowledging the change is what the flag is for"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **A workspace grant is not an account grant.**
+///
+/// D4 seeded every workspace's selection with its owner's plans, so a
+/// workspace shared with a colleague carried the ids of subscriptions filed in
+/// somebody's own space — which `GET /agent-accounts` would never have shown
+/// them. A policy read returned all of it verbatim.
+#[tokio::test]
+async fn a_viewer_is_not_told_about_plans_they_cannot_see() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let shared = a_subscription(&state, &owner, "a_shared", Agent::ClaudeCode).await;
+    let private = a_subscription(&state, &owner, "a_private", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &shared).await;
+    let workspace = state
+        .db
+        .session(&id)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id
+        .unwrap();
+    ticked(&state, &id, &[shared.as_str(), private.as_str()]).await;
+
+    // A colleague let into the workspace, and into one of the two plans.
+    let them = colleague(&state, "ana").await;
+    let ana = them.user.as_ref().unwrap().id.as_str().to_string();
+    for (kind, what) in [
+        ("workspaces", workspace.as_str()),
+        ("agent_accounts", shared.as_str()),
+    ] {
+        sqlx::query(&format!(
+            "UPDATE {kind} SET extra_perms = extra_perms || \
+             jsonb_build_object('u/' || (SELECT slug FROM principals WHERE id=$2), 'viewer') \
+             WHERE id=$1"
+        ))
+        .bind(what)
+        .bind(&ana)
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    }
+
+    let theirs = state
+        .limits
+        .readable(&ana, workspace.as_str())
+        .await
+        .unwrap()
+        .expect("they may read the workspace");
+    assert_eq!(
+        theirs.selection,
+        vec![shared.clone()],
+        "only the plan they are allowed to know about"
+    );
+    assert_eq!(theirs.hidden, 1, "and a count standing for the other");
+
+    // And a write from somebody who was shown less does not erase the rest.
+    state
+        .limits
+        .change(
+            &ana,
+            workspace.as_str(),
+            &crate::limits::PolicyEdit {
+                selection: Some(vec![]),
+                ..Default::default()
+            },
+        )
+        .await
+        .ok();
+    let whole = state.limits.of_workspace(workspace.as_str()).await.unwrap();
+    assert!(
+        whole.selection.contains(&private),
+        "a partial write cannot untick a plan it was never shown: {:?}",
+        whole.selection
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// Somebody else in the same organisation, for the disclosure tests.
+async fn colleague(state: &AppState, name: &str) -> crate::auth::Principal {
+    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let (user, _) = state
+        .accounts
+        .create_user(&org, name, &format!("{name}@example.test"), "member")
+        .await
+        .unwrap();
+    crate::auth::Principal {
+        subject: name.into(),
+        via: crate::auth::Via::Session,
+        user: Some(user),
+        org: Some(crate::org::Org::resolved(org.as_str())),
+    }
 }

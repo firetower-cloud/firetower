@@ -7147,6 +7147,74 @@
         }
       }
     },
+    "/api/v1/sessions/{id}/fallback": {
+      "get": {
+        "tags": [
+          "accounts"
+        ],
+        "operationId": "get_fallback",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Fallback"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "accounts"
+        ],
+        "operationId": "set_fallback",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Fallback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Fallback"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sessions/{id}/file": {
       "get": {
         "tags": [
@@ -13878,6 +13946,25 @@
           }
         ]
       },
+      "Fallback": {
+        "type": "object",
+        "description": "The per-session fallback list, which no longer exists.\n\n**Deprecated and inert, kept for one release.** `additive-only.mjs` is\nright that a path which disappears is a 404 an older client has nothing to\ncatch, and Firetower ships desktop and mobile apps that can be older than\nthe control plane. Limit policy belongs to the workspace now and there is\nno per-session override anywhere — so these answer the truth about that,\nwhich is that no session has a fallback list.\n\nThe answer is fixed rather than echoed. An old client that writes one and\nis told `enabled: false` redraws it as off, which is accurate; echoing the\nrequest back would tell it something was saved that was not. Both go from\nthe contract once clients have rolled.",
+        "required": [
+          "enabled",
+          "accountIds"
+        ],
+        "properties": {
+          "accountIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
       "FieldChange": {
         "type": "string",
         "description": "Which kind of change a field is.\n\n**A reset is not an ordinary change and the screen draws it differently.**\nIt is stated here rather than left for a client to re-derive by comparing\nagainst the defaults — that would be the server's knowledge of what an\nabsent key means leaking into every client that has to draw it.",
@@ -17262,6 +17349,11 @@
           "revision"
         ],
         "properties": {
+          "hidden": {
+            "type": "integer",
+            "description": "How many plans in this policy the person reading it may not be told\nabout.\n\n**A count, never the ids.** A workspace shared with a colleague can\nhold plans filed in somebody's own space, and D4 seeded those\nselections for everybody on upgrade — so a Viewer who could read the\npolicy verbatim learned the ids of private subscriptions, and their\nassociation with whatever a saved selection is named after. Nought for\nsomebody who can see all of them, which is the ordinary case.\n\nThe authoritative list stays on the server, so a partial write from a\nclient that was shown less cannot erase what it could not see.",
+            "minimum": 0
+          },
           "mode": {
             "$ref": "#/components/schemas/Mode"
           },
@@ -18797,6 +18889,14 @@
           },
           "name": {
             "type": "string"
+          },
+          "onChildLimit": {
+            "type": "string",
+            "description": "Deprecated, and read by nothing. See [`Role::on_usage_limit`]."
+          },
+          "onUsageLimit": {
+            "type": "string",
+            "description": "**Deprecated, and read by nothing.** Kept on the wire for one release\nbecause `additive-only.mjs` is right: Firetower ships desktop and\nmobile apps that can be older than the control plane, and a field that\nvanishes reads as `undefined` in a client that still expects a string.\n\nWhat limit policy a profile's children run under is the workspace's and\nnothing else now — the columns are dropped, the form is gone, the\nvalidators are gone, and no code branches on either of these. They are\na fixed value so an older client draws what it drew before, which is\nthe behaviour it had: today's default on every profile in existence.\nBoth go from the contract once clients have rolled."
           },
           "path": {
             "type": "string"

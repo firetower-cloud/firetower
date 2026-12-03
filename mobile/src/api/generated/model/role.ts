@@ -77,6 +77,22 @@ export interface Role {
   /** Whether the person asking may edit or delete it. */
   mayWrite: boolean;
   name: string;
+  /** Deprecated, and read by nothing. See [`Role::on_usage_limit`]. */
+  onChildLimit?: string;
+  /**
+     * **Deprecated, and read by nothing.** Kept on the wire for one release
+     * because `additive-only.mjs` is right: Firetower ships desktop and
+     * mobile apps that can be older than the control plane, and a field that
+     * vanishes reads as `undefined` in a client that still expects a string.
+     *
+     * What limit policy a profile's children run under is the workspace's and
+     * nothing else now — the columns are dropped, the form is gone, the
+     * validators are gone, and no code branches on either of these. They are
+     * a fixed value so an older client draws what it drew before, which is
+     * the behaviour it had: today's default on every profile in existence.
+     * Both go from the contract once clients have rolled.
+     */
+  onUsageLimit?: string;
   path: string;
   /** `lead` (let the lead choose) | `here` | `new`. */
   placement: string;

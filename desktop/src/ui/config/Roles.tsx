@@ -649,6 +649,13 @@ export const SERVER_OWNED = [
   "mayWrite",
   "mayShare",
   "isDefault",
+  /* Deprecated and read by nothing. The columns are dropped, the form is
+     gone, and nothing branches on either — they are answered with a fixed
+     value for one release because a field that vanishes reads as `undefined`
+     in a client older than the server. The editor must not carry them, so
+     they belong here with the rest of what is not a draft's to send. */
+  "onUsageLimit",
+  "onChildLimit",
 ] as const satisfies readonly (keyof Role)[];
 
 /** One role in the list: its name, what it does, and the shape of it as chips. */

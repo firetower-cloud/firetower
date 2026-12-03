@@ -28,6 +28,7 @@ import type {
 import type {
   Account,
   CreateAccount,
+  Fallback,
   SessionAccount,
   SwitchAccount,
   SwitchedAccount,
@@ -510,4 +511,191 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
         TContext
       > => {
       return useMutation(getSwitchAccountMutationOptions(options), queryClient);
+    }
+    export const getGetFallbackUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/sessions/${id}/fallback`
+}
+
+export const getFallback = async (id: string, options?: Parameters<typeof http>[1]): Promise<Fallback> => {
+
+  return http<Fallback>(getGetFallbackUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetFallbackQueryKey = (id: string,) => {
+    return [
+    `/api/v1/sessions/${id}/fallback`
+    ] as const;
+    }
+
+
+export const getGetFallbackQueryOptions = <TData = Awaited<ReturnType<typeof getFallback>>, TError = unknown>(id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getFallback>>, TError, TData>>, request?: SecondParameter<typeof http>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetFallbackQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getFallback>>> = ({ signal }) => getFallback(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getFallback>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetFallbackQueryResult = NonNullable<Awaited<ReturnType<typeof getFallback>>>
+export type GetFallbackQueryError = unknown
+
+
+export function useGetFallback<TData = Awaited<ReturnType<typeof getFallback>>, TError = unknown>(
+ id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getFallback>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getFallback>>,
+          TError,
+          Awaited<ReturnType<typeof getFallback>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetFallback<TData = Awaited<ReturnType<typeof getFallback>>, TError = unknown>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getFallback>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getFallback>>,
+          TError,
+          Awaited<ReturnType<typeof getFallback>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetFallback<TData = Awaited<ReturnType<typeof getFallback>>, TError = unknown>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getFallback>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+
+export function useGetFallback<TData = Awaited<ReturnType<typeof getFallback>>, TError = unknown>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getFallback>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetFallbackQueryOptions(id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+export const useSetGetFallbackQueryData = () => {
+  const queryClient = useQueryClient();
+  return (id: string,updater: Awaited<ReturnType<typeof getFallback>> | undefined | ((old: Awaited<ReturnType<typeof getFallback>> | undefined) => Awaited<ReturnType<typeof getFallback>> | undefined), $exactMatch: boolean = true) => {
+    queryClient.setQueriesData<Awaited<ReturnType<typeof getFallback>>>({ exact: $exactMatch, queryKey: getGetFallbackQueryKey(id) }, updater);
+  };
+}
+
+export const useGetGetFallbackQueryData = () => {
+  const queryClient = useQueryClient();
+  return (id: string,) =>
+    queryClient.getQueryData<Awaited<ReturnType<typeof getFallback>>>(getGetFallbackQueryKey(id));
+}
+
+
+export const getSetFallbackUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/sessions/${id}/fallback`
+}
+
+export const setFallback = async (id: string,
+    fallback: Fallback, options?: Parameters<typeof http>[1]): Promise<Fallback> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<Fallback>(getSetFallbackUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(fallback)
+  }
+);}
+
+
+
+
+
+export const getSetFallbackMutationKey = () => ['setFallback'] as const;
+
+export const getSetFallbackMutationOptions = <TError = unknown,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setFallback>>, TError,SetFallbackMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof setFallback>>, TError,SetFallbackMutationVariables, TContext> => {
+
+const mutationKey = getSetFallbackMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof setFallback>>, SetFallbackMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  setFallback(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SetFallbackMutationResult = NonNullable<Awaited<ReturnType<typeof setFallback>>>
+    export type SetFallbackMutationBody = Fallback
+    export type SetFallbackMutationError = unknown
+    export type SetFallbackMutationVariables = {id: string;data: Fallback}
+
+    export const useSetFallback = <TError = unknown,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setFallback>>, TError,SetFallbackMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof setFallback>>,
+        TError,
+        SetFallbackMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSetFallbackMutationOptions(options), queryClient);
     }

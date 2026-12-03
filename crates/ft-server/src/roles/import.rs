@@ -2903,6 +2903,9 @@ mod tests {
             account: None,
             settings: Default::default(),
             instructions: String::new(),
+            // The two deprecated fields, kept on the wire for one release.
+            on_usage_limit: "wait".into(),
+            on_child_limit: "ask".into(),
             can_delegate: false,
             delegate_scope: vec![],
             include_always_on: true,

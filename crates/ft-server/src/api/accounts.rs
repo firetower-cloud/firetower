@@ -1091,6 +1091,15 @@ pub(crate) async fn ranked_chain(
     policy: &crate::limits::Policy,
     skip: &[String],
 ) -> Result<Vec<RankedPlan>, ApiError> {
+    // Which engine this session runs, so a plan on another one can be marked
+    // as something an unattended switch will not take.
+    let running = state
+        .db
+        .session_agent(session)
+        .await
+        .ok()
+        .flatten()
+        .map(|(agent, _)| agent);
     let leaving = with_limits(state, selected(&state.db, owner, session).await?)
         .await
         .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?
@@ -1117,9 +1126,18 @@ pub(crate) async fn ranked_chain(
     // exclusions still apply but nothing is re-sorted around them. Under
     // `Smart` — and under `Ask`, which runs the same list and only differs in
     // who presses the button — Firetower orders it.
+    // A plan on another engine is not an automatic target, for the reason
+    // `switch_for` refuses one: a limit event must not change what the work is
+    // allowed to do. It stays in the list and is marked, like the other two
+    // exclusions, so the menu can say so rather than silently omitting it.
+    let here: Vec<ft_core::switching::Plan> = plans
+        .iter()
+        .filter(|p| running.is_none_or(|agent| p.engine == agent))
+        .cloned()
+        .collect();
     let ordered: Vec<&ft_core::switching::Plan> = match policy.mode {
-        crate::limits::Mode::Manual => plans.iter().filter(|p| p.switchable(now)).collect(),
-        _ => ft_core::switching::rank(&plans, leaving.as_ref(), now),
+        crate::limits::Mode::Manual => here.iter().filter(|p| p.switchable(now)).collect(),
+        _ => ft_core::switching::rank(&here, leaving.as_ref(), now),
     };
 
     let mut out: Vec<RankedPlan> = ordered
@@ -1149,9 +1167,15 @@ pub(crate) async fn ranked_chain(
             position: None,
             next: false,
             excluded: Some(
-                match ft_core::switching::can_report_limits(plan.engine) {
-                    true => "blocked",
-                    false => "no-signal",
+                match (
+                    running.is_none_or(|agent| plan.engine == agent),
+                    ft_core::switching::can_report_limits(plan.engine),
+                ) {
+                    // Another engine, which an unattended switch will not
+                    // take whatever its allowance says.
+                    (false, _) => "other-engine",
+                    (true, true) => "blocked",
+                    (true, false) => "no-signal",
                 }
                 .to_string(),
             ),
@@ -1229,6 +1253,15 @@ pub struct SwitchAccount {
     /// earlier decision to protect.
     #[serde(skip)]
     pub ranked_against: Option<i64>,
+    /// Whether nobody is deciding this.
+    ///
+    /// **`serde(skip)`, so no request can claim it.** The sweep sets it, and
+    /// so does a lead's switch tool — a lead is an agent, not a person. What
+    /// it gates is the one thing a limit event must never do: change which
+    /// engine the work runs under, and with it the filesystem and network
+    /// authority that engine starts with.
+    #[serde(skip)]
+    pub automatic: bool,
 }
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1279,6 +1312,34 @@ pub(crate) async fn switch_for(
     }
     let target = usable(&state.db, owner, &req.account_id).await?;
     let kind = Agent::from_name(&target.kind).ok_or_else(|| invalid("unknown agent"))?;
+    /* **A limit must not widen what the work is allowed to do.**
+    A cross-engine continuation starts a new agent, and `start_another_agent`
+    fills its unset controls from what this person last used on *that* engine
+    — so a task that ran out on Claude Code could come back as Codex with a
+    sandbox of Everything and no approval prompts, because of something they
+    chose in an unrelated session last week. A scheduled run deliberately
+    avoids ambient preferences at launch; this restored them.
+
+    Ticking a plan is consent to **spend** it. It is not consent to run under
+    different execution permissions, and treating the two as the same thing
+    was my error, not a defensible reading of the selection sheet. There is
+    no mapping from one engine's permission vocabulary to another's that we
+    could carry without inventing an approval nobody gave — so an unattended
+    cross-engine switch is refused, and a person is asked.
+
+    The ranking excludes cross-engine plans from an automatic chain for the
+    same reason, so this refusal is a backstop rather than the thing a
+    workspace meets in practice. */
+    if req.automatic && kind != session.agent {
+        return Err(invalid(format!(
+            "moving this task to \"{}\" would start it on {} with that engine's own \
+             permissions, which nobody has approved for this workspace. Switch it by hand to \
+             confirm, or tick a {} plan.",
+            target.name,
+            kind.label(),
+            session.agent.label()
+        )));
+    }
     // The governing selection, not merely "can this person spend it". A
     // workspace writer who happens to be able to spend two clients' plans
     // could switch onto the one this workspace never authorised.
@@ -1487,6 +1548,58 @@ pub(crate) async fn record_limits(
     Ok(())
 }
 
+/// The per-session fallback list, which no longer exists.
+///
+/// **Deprecated and inert, kept for one release.** `additive-only.mjs` is
+/// right that a path which disappears is a 404 an older client has nothing to
+/// catch, and Firetower ships desktop and mobile apps that can be older than
+/// the control plane. Limit policy belongs to the workspace now and there is
+/// no per-session override anywhere — so these answer the truth about that,
+/// which is that no session has a fallback list.
+///
+/// The answer is fixed rather than echoed. An old client that writes one and
+/// is told `enabled: false` redraws it as off, which is accurate; echoing the
+/// request back would tell it something was saved that was not. Both go from
+/// the contract once clients have rolled.
+#[derive(Serialize, Deserialize, ToSchema, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Fallback {
+    pub enabled: bool,
+    pub account_ids: Vec<String>,
+}
+
+#[utoipa::path(get, path="/api/v1/sessions/{id}/fallback", tag="accounts", params(("id"=String,Path)), responses((status=200, body=Fallback)))]
+pub(super) async fn get_fallback(
+    State(state): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Fallback>> {
+    // Still checks they may see the session, so a deprecated path is not a way
+    // to learn one exists.
+    state
+        .db
+        .session_of(owner(&p)?, &SessionId::from_stored(id))
+        .await?
+        .ok_or_else(|| ApiError::not_found("session"))?;
+    Ok(Json(Fallback::default()))
+}
+
+#[utoipa::path(put, path="/api/v1/sessions/{id}/fallback", tag="accounts", params(("id"=String,Path)), request_body=Fallback, responses((status=200, body=Fallback)))]
+pub(super) async fn set_fallback(
+    State(state): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(_req): Json<Fallback>,
+) -> ApiResult<Json<Fallback>> {
+    state
+        .db
+        .session_to_work_in(owner(&p)?, &SessionId::from_stored(id))
+        .await?
+        .ok_or_else(|| ApiError::not_found("session"))?;
+    // Accepted and discarded. The answer says what is actually in force.
+    Ok(Json(Fallback::default()))
+}
+
 /// Runs without a browser. Only explicit quota rejection spends a plan from the
 /// workspace selection; percentages, auth failures and throttling never trigger
 /// it.
@@ -1652,6 +1765,7 @@ pub(super) async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
                 account_id: target.clone(),
                 accept_permission_change: true,
                 ranked_against: Some(policy.revision),
+                automatic: true,
             },
         )
         .await

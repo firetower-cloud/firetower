@@ -13,6 +13,22 @@ import type { Stopped } from './stopped.ts';
  * One workspace's limit policy, whole.
  */
 export interface Policy {
+  /**
+     * How many plans in this policy the person reading it may not be told
+     * about.
+     *
+     * **A count, never the ids.** A workspace shared with a colleague can
+     * hold plans filed in somebody's own space, and D4 seeded those
+     * selections for everybody on upgrade — so a Viewer who could read the
+     * policy verbatim learned the ids of private subscriptions, and their
+     * association with whatever a saved selection is named after. Nought for
+     * somebody who can see all of them, which is the ordinary case.
+     *
+     * The authoritative list stays on the server, so a partial write from a
+     * client that was shown less cannot erase what it could not see.
+     * @minimum 0
+     */
+  hidden?: number;
   mode: Mode;
   /** Meaningful only under [`Mode::Manual`]; always a subset of `selection`. */
   order: string[];

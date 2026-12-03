@@ -855,6 +855,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(accounts::update_account))
         .routes(routes!(accounts::session_account))
         .routes(routes!(accounts::switch_account))
+        // Deprecated and inert — see `accounts::get_fallback`. Routed so an
+        // older client gets the truth rather than a 404.
+        .routes(routes!(accounts::get_fallback, accounts::set_fallback))
         .routes(routes!(limits::limit_policy, limits::set_limit_policy))
         .routes(routes!(limits::resume_limit_policy))
         .routes(routes!(

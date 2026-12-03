@@ -47,6 +47,13 @@ const EVERY_FIELD: Role & Record<keyof Role, unknown> = {
   account: "aa_1",
   settings: { model: "opus", effort: "high", mode: "ask", sandbox: "off" },
   instructions: "Report findings as path:line.",
+  /* Deprecated and read by nothing — the columns are dropped and the form is
+     gone. They are back on the wire for one release because the additive-only
+     gate is right that a field which vanishes reads as `undefined` in a
+     client older than the server. Fixed values, and the draft must not carry
+     them. */
+  onUsageLimit: "wait",
+  onChildLimit: "ask",
   canDelegate: true,
   delegateScope: ["role_2"],
   includeAlwaysOn: false,

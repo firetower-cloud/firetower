@@ -162,6 +162,7 @@ impl Profile {
             machine: None,
             account: None,
             directory: None,
+            // The two deprecated fields, kept on the wire for one release.
             can_delegate: false,
             delegates_to: Vec::new(),
             skills: Vec::new(),
@@ -2964,6 +2965,8 @@ You own feature delivery.
                 sandbox: None,
             },
             instructions: "# Engineering Manager\n\nYou own feature delivery.".into(),
+            on_usage_limit: "wait".into(),
+            on_child_limit: "ask".into(),
             can_delegate: true,
             delegate_scope: vec!["role_a".into(), "role_b".into()],
             include_always_on: false,
