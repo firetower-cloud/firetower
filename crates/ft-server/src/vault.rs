@@ -1709,7 +1709,17 @@ mod tests {
 
         // 1. Back to the schema as it was the moment before this migration.
         sqlx::raw_sql(
-            "DROP INDEX IF EXISTS secret_access_by_secret; \
+            // The policies slice D put on these two tables depend on the
+            // column being removed, so they come off first. That is what
+            // winding the schema back actually means here: before
+            // `vault_per_org` there was no `org_id` to write a policy about.
+            // `20261206120000_row_level_security.sql` puts them back when it
+            // is reapplied below.
+            "ALTER TABLE secret_access DISABLE ROW LEVEL SECURITY; \
+             ALTER TABLE secrets        DISABLE ROW LEVEL SECURITY; \
+             DROP POLICY IF EXISTS org_isolation ON secret_access; \
+             DROP POLICY IF EXISTS org_isolation ON secrets; \
+             DROP INDEX IF EXISTS secret_access_by_secret; \
              CREATE INDEX secret_access_by_secret \
                        ON secret_access (scope, name, owner, id); \
              ALTER TABLE secret_access DROP COLUMN org_id; \

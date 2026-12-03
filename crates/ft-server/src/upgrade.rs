@@ -53,9 +53,9 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 ///
 /// Written out rather than derived, because this is the list the audit in the
 /// pull request covers and a migration that joins the set without joining the
-/// list is the thing [`the_programme_is_the_eight_migrations_it_claims`]
+/// list is the thing [`the_programme_is_the_migrations_it_claims`]
 /// catches.
-const THE_PROGRAMME: [i64; 8] = [
+const THE_PROGRAMME: [i64; 9] = [
     20261201121000, // skills_path_per_org
     20261201130000, // settings_per_org
     20261202090000, // high_volume_org_release_1
@@ -64,6 +64,27 @@ const THE_PROGRAMME: [i64; 8] = [
     20261204120000, // sessions_org
     20261205120000, // connector_pending_org
     20261205130000, // high_volume_org_release_2
+    // row_level_security. Audited for both questions this list exists to ask:
+    //
+    // **Can it refuse?** Yes, three ways, and all three are deliberate. It
+    // refuses if a role called `firetower_tenant` already exists and is a
+    // superuser or has BYPASSRLS, because the policies would then be inert
+    // and inert security is worse than none. It refuses if the role running
+    // the migration cannot be made a member of it, because the control plane
+    // would start and then fail every tenant query one request at a time. And
+    // it performs the `SET ROLE` itself at the end and refuses if the switch
+    // did not take. An upgrade stopping with one of those messages is the
+    // right outcome; an upgrade that applied and left the backstop doing
+    // nothing is not.
+    //
+    // **What does it lock?** `ALTER TABLE … ENABLE ROW LEVEL SECURITY` takes
+    // ACCESS EXCLUSIVE on each of the 37 org-bearing tables. It is a
+    // catalogue write: no scan, no rewrite, no dependence on how many rows
+    // the table holds — so `events` and `agent_lines` cost what `roles` does.
+    // Measured at 0.2–0.6 s for the whole file against a migrated schema. The
+    // control plane applies migrations before it answers anything, so nothing
+    // of Firetower's is holding a conflicting lock while it runs.
+    20261206120000,
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -581,12 +602,12 @@ async fn release_2_still_refuses_a_row_that_can_reach_no_organisation() {
     assert_eq!(required, "YES", "nothing was applied");
 }
 
-/// The eight files the audit covers are the eight the set actually has.
+/// The files the audit covers are the ones the set actually has.
 ///
-/// A ninth migration added to the programme without being listed is a
-/// migration nobody audited for whether it refuses and what it locks.
+/// A migration added to the programme without being listed is a migration
+/// nobody audited for whether it refuses and what it locks.
 #[tokio::test]
-async fn the_programme_is_the_eight_migrations_it_claims() {
+async fn the_programme_is_the_migrations_it_claims() {
     let found: Vec<i64> = sqlx::migrate!("../../migrations/server")
         .iter()
         .map(|m| m.version)
