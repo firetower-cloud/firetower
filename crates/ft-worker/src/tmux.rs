@@ -15,6 +15,49 @@ use tokio::process::Command;
 #[derive(Debug, Clone)]
 pub struct Tmux {
     name: String,
+    /// Which tmux server this session lives on, when it is not the default.
+    ///
+    /// `None` everywhere in the product, and it must stay that way: the
+    /// default socket is where a worker's real agent sessions are, where
+    /// `tmux ls` on the host shows them, and where a worker that restarts
+    /// goes looking for what it left running.
+    ///
+    /// Tests set one. See [`tmux_on`] for what sharing a socket with a
+    /// running Firetower cost.
+    socket: Option<String>,
+}
+
+/// A `tmux` invocation aimed at one server.
+///
+/// `-L` names a socket in the per-user socket directory, and goes before the
+/// subcommand because tmux reads it as a client option.
+///
+/// **Why this is parameterised at all, given production always passes
+/// `None`.** `tmux::tests::the_environment_reaches_the_agent` ran on the
+/// default socket, which on any machine that is also running Firetower is a
+/// server that has been up for days with other people's agents on it. It
+/// failed there, reliably, and cost four engineers in this programme an
+/// investigation each to prove it was not their change.
+///
+/// The mechanism, since it is not the one anybody guessed: a tmux server
+/// inherits the working directory of whichever client started it, and the
+/// long-lived server on a Firetower machine was started by a `tmux
+/// new-session` whose directory has since been deleted. `new-session -c
+/// <dir>` then does not take — panes start in the server's own stale
+/// directory instead — so a test that writes a file into the directory it
+/// asked for writes it somewhere unreadable. Measured on tmux 3.7c: the same
+/// command lands in `/tmp/…` on a fresh socket and in a deleted
+/// `/private/var/folders/…/.tmpXXXXXX` on the shared one.
+///
+/// A socket per test makes the server fresh, started by that test, in a
+/// directory that exists. It also means a test cannot see, kill or be
+/// confused by a session belonging to somebody's real work.
+fn tmux_on(socket: Option<&str>) -> Command {
+    let mut command = Command::new("tmux");
+    if let Some(socket) = socket {
+        command.args(["-L", socket]);
+    }
+    command
 }
 
 impl Tmux {
@@ -40,7 +83,22 @@ impl Tmux {
 
     /// A tmux session by name — the shell a session opens alongside its agent.
     pub fn named(name: String) -> Self {
-        Self { name }
+        Self { name, socket: None }
+    }
+
+    /// The same session, on a tmux server of this test's own.
+    ///
+    /// Test-only, so nothing in the product can take a worker's sessions off
+    /// the socket a restart will look for them on. See [`tmux_on`].
+    #[cfg(test)]
+    fn on_socket(mut self, socket: &str) -> Self {
+        self.socket = Some(socket.to_string());
+        self
+    }
+
+    /// This session's server.
+    fn tmux(&self) -> Command {
+        tmux_on(self.socket.as_deref())
     }
 
     /// This session and no other, as tmux takes a target.
@@ -84,7 +142,8 @@ impl Tmux {
     /// not `KEY=value` — tmux prints `-KEY` for one it was told to unset — are
     /// skipped.
     pub async fn environment(&self) -> Result<Vec<(String, String)>> {
-        let output = Command::new("tmux")
+        let output = self
+            .tmux()
             .args(["show-environment", "-t", &self.target()])
             .output()
             .await
@@ -180,7 +239,8 @@ impl Tmux {
             bail!("{} cannot be started: {why}", self.name);
         }
 
-        let output = Command::new("tmux")
+        let output = self
+            .tmux()
             .args(&args)
             .output()
             .await
@@ -195,7 +255,8 @@ impl Tmux {
 
         // No status bar. It's tmux telling you about tmux, and here the frame
         // around the terminal already says which session you're looking at.
-        let _ = Command::new("tmux")
+        let _ = self
+            .tmux()
             .args(["set-option", "-t", &self.pane_target(), "status", "off"])
             .output()
             .await;
@@ -204,7 +265,7 @@ impl Tmux {
     }
 
     pub async fn exists(&self) -> bool {
-        Command::new("tmux")
+        self.tmux()
             .args(["has-session", "-t", &self.target()])
             .output()
             .await
@@ -216,7 +277,8 @@ impl Tmux {
     /// absence. Watcher EOF may indicate an agent exit, but only a known
     /// `has-session` miss is enough evidence to close its conversation.
     pub(crate) async fn checked_exists(&self) -> Result<bool> {
-        let output = Command::new("tmux")
+        let output = self
+            .tmux()
             .args(["has-session", "-t", &self.target()])
             .output()
             .await
@@ -235,7 +297,8 @@ impl Tmux {
     /// Sent when you open a session, so a long-running agent shows its history
     /// rather than whatever it happens to print next.
     pub async fn scrollback(&self) -> Result<String> {
-        let output = Command::new("tmux")
+        let output = self
+            .tmux()
             .args([
                 "capture-pane",
                 "-p",
@@ -264,7 +327,8 @@ impl Tmux {
         if !self.exists().await {
             return Ok(());
         }
-        let output = Command::new("tmux")
+        let output = self
+            .tmux()
             .args(["kill-session", "-t", &self.target()])
             .output()
             .await
@@ -281,8 +345,16 @@ impl Tmux {
     }
 
     /// Which sessions are ours, for a worker picking up where it left off.
+    ///
+    /// The default socket, because that is where a worker's agents are. A
+    /// test asks [`Tmux::ours_on`] about a server of its own.
     pub async fn ours() -> Result<Vec<String>> {
-        let output = Command::new("tmux")
+        Self::ours_on(None).await
+    }
+
+    /// The same question, of one named server.
+    async fn ours_on(socket: Option<&str>) -> Result<Vec<String>> {
+        let output = tmux_on(socket)
             .args(["list-sessions", "-F", "#{session_name}"])
             .output()
             .await
@@ -436,9 +508,20 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    /// A tmux server of this test's own.
+    ///
+    /// Per test rather than per run, so two tests cannot see each other's
+    /// sessions and a wedged server takes one test down rather than the
+    /// module. Per process as well, so two `cargo test` runs on one machine
+    /// do not share one either. See [`tmux_on`] for what the default socket
+    /// cost.
+    fn socket(tag: &str) -> String {
+        format!("ft-test-{tag}-{}", std::process::id())
+    }
+
     /// Unique per test, so a failure never leaves a name that breaks the next run.
     fn unique(tag: &str) -> Tmux {
-        Tmux::for_session(&unique_id(tag))
+        Tmux::for_session(&unique_id(tag)).on_socket(&socket(tag))
     }
 
     /// The session id behind it, for a test that needs both an agent's name
@@ -593,8 +676,11 @@ mod tests {
     async fn a_sessions_shell_is_not_its_agent() {
         let dir = TempDir::new().unwrap();
         let id = unique_id("prefix");
-        let agent = Tmux::for_session(&id);
-        let shell = Tmux::named(ft_proto::Pty::Shell.tmux_name(&id));
+        // One socket for both: the trap is two sessions on one server, so
+        // putting them on two would test nothing.
+        let on = socket("prefix");
+        let agent = Tmux::for_session(&id).on_socket(&on);
+        let shell = Tmux::named(ft_proto::Pty::Shell.tmux_name(&id)).on_socket(&on);
         assert!(
             shell.name().starts_with(agent.name()),
             "the trap this is about is that one name is a prefix of the other"
@@ -703,10 +789,75 @@ mod tests {
         unique("absent").kill().await.unwrap();
     }
 
+    /// How long to wait for a pane to write a file, and in what steps.
+    ///
+    /// Four seconds. Named rather than inlined because the number is in the
+    /// failure message: "nothing after 4s" and "nothing after 40ms" are
+    /// different findings, and the old assertion said neither.
+    const WAIT_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+    const WAIT_STEPS: u32 = 40;
+
+    /// What tells apart the ways this can fail, gathered at the moment it
+    /// does.
+    ///
+    /// `assert_eq!` on its own reads `left: ""`, which is identical whether
+    /// the pane never started, the shell did not understand the command, or
+    /// the write simply had not landed inside the window. Those are three
+    /// different hours of investigation and tmux has already said which it
+    /// was — this asks.
+    ///
+    /// **The working directory is in here because it is the one that
+    /// actually bit.** A pane that starts somewhere other than the directory
+    /// it was given writes the file perfectly, somewhere nobody is looking,
+    /// and every other signal reads as healthy: the session is alive, the
+    /// pane is clean, the command ran. See [`tmux_on`].
+    async fn why_nothing_arrived(tmux: &Tmux, expected_at: &Path, waited: u32) -> String {
+        let file = match tokio::fs::metadata(expected_at).await {
+            Ok(meta) => format!("{} bytes", meta.len()),
+            Err(e) => format!("not there ({})", e.kind()),
+        };
+        let pane_cwd = tmux
+            .tmux()
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                &tmux.pane_target(),
+                "#{pane_current_path}",
+            ])
+            .output()
+            .await
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .unwrap_or_else(|| "<tmux would not say>".into());
+        let printed = tmux
+            .scrollback()
+            .await
+            .map(|seen| seen.trim().to_string())
+            .unwrap_or_else(|e| format!("<could not capture: {e:#}>"));
+
+        format!(
+            "waited {waited:?} ({}ms) and the file never had anything in it.\n  \
+             the session is {}\n  \
+             {} is {file}\n  \
+             the pane is in {pane_cwd:?} — it was asked for {:?}\n  \
+             the pane printed {printed:?}",
+            waited as u128 * WAIT_STEP.as_millis(),
+            match tmux.exists().await {
+                true => "still running",
+                false => "gone",
+            },
+            expected_at.display(),
+            expected_at.parent().unwrap_or(expected_at),
+        )
+    }
+
     #[tokio::test]
     async fn the_environment_reaches_the_agent() {
         let dir = TempDir::new().unwrap();
         let tmux = unique("env");
+        let expected_at = dir.path().join("seen.txt");
 
         // The command writes the variable out, proving it arrived.
         tmux.start(
@@ -720,21 +871,30 @@ mod tests {
         // Wait for content, not for the file: the redirect creates it before
         // the command writes, so existence alone is a race the test loses.
         let mut seen = String::new();
-        for _ in 0..40 {
-            seen = tokio::fs::read_to_string(dir.path().join("seen.txt"))
+        let mut waited = 0;
+        for step in 0..WAIT_STEPS {
+            waited = step;
+            seen = tokio::fs::read_to_string(&expected_at)
                 .await
                 .unwrap_or_default();
             if !seen.trim().is_empty() {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(WAIT_STEP).await;
         }
+
+        // Asked while the session is still up, because every one of these
+        // answers disappears with it.
+        let why = match seen.trim() == "s3cret-value" {
+            true => String::new(),
+            false => why_nothing_arrived(&tmux, &expected_at, waited).await,
+        };
         tmux.kill().await.unwrap();
 
         assert_eq!(
             seen.trim(),
             "s3cret-value",
-            "the agent should see the value"
+            "the agent did not see FIRETOWER_TEST_SECRET. {why}"
         );
     }
 
@@ -767,9 +927,15 @@ mod tests {
         let id = tmux.name().strip_prefix("firetower-").unwrap().to_string();
 
         tmux.start(dir.path(), "sleep 30", &[]).await.unwrap();
-        let found = Tmux::ours().await.unwrap();
+        // This test's own server, so what comes back is this test's session
+        // and not seventy of somebody's real ones.
+        let found = Tmux::ours_on(Some(&socket("adopt"))).await.unwrap();
         tmux.kill().await.unwrap();
 
-        assert!(found.contains(&id), "{found:?}");
+        assert_eq!(
+            found,
+            vec![id.clone()],
+            "a worker asks tmux what it left running and gets exactly that"
+        );
     }
 }
