@@ -482,13 +482,22 @@ impl World {
     /// compares is what the database actually held a moment earlier — an
     /// expected list written here could drift from the fixture and start
     /// asserting about rows nobody plants.
+    ///
+    /// **It reaches an `UPDATE` as well as a `DELETE`**, by putting the
+    /// columns a write can change into the key beside the id — see the
+    /// `repositories` block, where the four writes keyed by a repository id
+    /// are asked this way. None of them reports a refusal: `delete_repo` and
+    /// `set_default_branch` return `()` whether or not a row matched, so
+    /// `refused` has nothing to read. What there is to assert is that the row
+    /// next door is still the row it was.
     #[track_caller]
     pub fn none_of_theirs_destroyed(&self, what: &str, before: &[String], after: &[String]) {
         let gone: Vec<&String> = before.iter().filter(|one| !after.contains(one)).collect();
         if !gone.is_empty() {
             return self.leaked(format!(
-                "{what}: this organisation destroyed {} row(s) belonging to the \
-                 organisation next door — {gone:?}",
+                "{what}: {} row(s) belonging to the organisation next door did \
+                 not survive this organisation's write — deleted, or changed \
+                 into something else: {gone:?}",
                 gone.len()
             ));
         }
