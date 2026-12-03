@@ -363,7 +363,11 @@ mod tests {
     async fn both_shapes_survive_the_vault() {
         use crate::vault::{Key, Vault, GIT};
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let vault = Vault::new(db.pool().clone(), crate::vault::crypto::RootKey::generate());
+        // Unguarded for `vault::tests::vault`'s reason.
+        let vault = Vault::new(
+            db.pool().unguarded(),
+            crate::vault::crypto::RootKey::generate(),
+        );
         let org = crate::org::Org::resolved("org_acme");
 
         // What every existing installation has: a plain GitHub token, written

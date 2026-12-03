@@ -59,14 +59,14 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// again** — not even their comments, because sqlx checksums the bytes. See
 /// [`a_published_migration_is_never_edited`].
 ///
-/// **Ten of the seventeen do one table's worth of work each**, which is the
+/// **Ten of the eighteen do one table's worth of work each**, which is the
 /// shape of the fix rather than an accident of taste. Two of them hold a
 /// single statement because a procedure may only commit part-way through
 /// when the `CALL` that reached it is outside a transaction block — see
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one of the two large
 /// tables while waiting for a lock on the other.
-const THE_PROGRAMME: [i64; 17] = [
+const THE_PROGRAMME: [i64; 18] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -84,6 +84,32 @@ const THE_PROGRAMME: [i64; 17] = [
     20261205130410, // agent_lines_org_validated          the scan that blocks nothing
     20261205130500, // events_org_required                set not null
     20261205130510, // agent_lines_org_required           set not null
+    // row_level_security. Audited for the three questions this list exists to
+    // ask:
+    //
+    // **Can it refuse?** Yes, four ways, and all four are deliberate. It
+    // refuses if a role called `firetower_tenant` already exists and is a
+    // superuser or has BYPASSRLS, because the policies would then be inert
+    // and inert security is worse than none; if the role could not be created
+    // at all; if the role running the migration cannot be made a member of
+    // it, because the control plane would start and then fail every tenant
+    // query one request at a time; and it performs the `SET ROLE` itself at
+    // the end and refuses if the switch did not take. An upgrade stopping
+    // with one of those messages is the right outcome; an upgrade that
+    // applied and left the backstop doing nothing is not.
+    //
+    // **What does it lock?** `ALTER TABLE … ENABLE ROW LEVEL SECURITY` takes
+    // ACCESS EXCLUSIVE on each of the 37 org-bearing tables. It is a
+    // catalogue write: no scan, no rewrite, no dependence on how many rows
+    // the table holds — so `events` and `agent_lines` cost what `roles` does.
+    // Measured at 0.2–0.6 s for the whole file against a migrated schema. It
+    // takes those locks one table at a time and holds them to the end of its
+    // own transaction, which is why it is last: it waits for nothing.
+    //
+    // **May it share a transaction?** Yes, and it wants to — every statement
+    // in it is a catalogue write and the gate at the end has to see the
+    // grants the rest of it made.
+    20261206120000,
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane

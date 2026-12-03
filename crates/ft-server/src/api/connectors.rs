@@ -965,7 +965,11 @@ mod tests {
         use crate::skills::{NewSkill, Skills};
 
         let (db, _admin) = Db::open_for_test_owned().await.unwrap();
-        let pool = db.pool().clone();
+        // Unguarded, because this test plants a second organisation from an
+        // installation that belongs to the first — which slice D's policies
+        // refuse, and which no request can do. See
+        // `accounts::tests::accounts_across_organisations`.
+        let pool = db.pool().unguarded();
         let skills = Skills::new(pool.clone());
         let accounts = Accounts::new(pool.clone());
 

@@ -449,7 +449,9 @@ mod tests {
 
         // One installation. One database, one vault, one root key.
         let db = Db::open_for_test().await.unwrap();
-        let vault = Vault::new(db.pool().clone(), RootKey::generate());
+        // Unguarded for `vault::tests::vault`'s reason: an `Org` handed in as
+        // an argument, on an installation that has none of its own.
+        let vault = Vault::new(db.pool().unguarded(), RootKey::generate());
         // `Org::resolved` is crate-visible so that a test can stand in for the
         // resolution paths — see `crate::org`. Two of them here is the same
         // shape production will use when an organisation arrives from a URL.
@@ -554,7 +556,17 @@ mod tests {
 
         // 1. The schema as every existing installation holds it.
         sqlx::raw_sql(
-            "DROP INDEX IF EXISTS secret_access_by_secret; \
+            // The policies slice D put on these two tables depend on the
+            // column being removed, so they come off first. That is what
+            // winding the schema back actually means here: before
+            // `vault_per_org` there was no `org_id` to write a policy about.
+            // `20261206120000_row_level_security.sql` puts them back when it
+            // is reapplied below.
+            "ALTER TABLE secret_access DISABLE ROW LEVEL SECURITY; \
+             ALTER TABLE secrets        DISABLE ROW LEVEL SECURITY; \
+             DROP POLICY IF EXISTS org_isolation ON secret_access; \
+             DROP POLICY IF EXISTS org_isolation ON secrets; \
+             DROP INDEX IF EXISTS secret_access_by_secret; \
              CREATE INDEX secret_access_by_secret \
                        ON secret_access (scope, name, owner, id); \
              ALTER TABLE secret_access DROP COLUMN org_id; \
@@ -563,7 +575,7 @@ mod tests {
              ALTER TABLE secrets DROP COLUMN org_id; \
              ALTER TABLE secrets DROP COLUMN sealed_with;",
         )
-        .execute(db.pool())
+        .execute(&db.pool().unguarded())
         .await
         .unwrap();
 
@@ -606,7 +618,9 @@ mod tests {
         sqlx::raw_sql(include_str!(
             "../../../migrations/server/20261202140000_vault_per_org.sql"
         ))
-        .execute(db.pool())
+        // A migration runs as the owner, the way `Db::migrated` does: it
+        // alters tables the constrained role does not own.
+        .execute(&db.pool().unguarded())
         .await
         .unwrap();
 

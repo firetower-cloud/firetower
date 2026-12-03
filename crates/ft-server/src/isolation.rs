@@ -51,6 +51,14 @@
 
 mod surfaces;
 
+/// The layer underneath, and the only tests in the crate that are about it.
+///
+/// Everything in `surfaces.rs` would pass with every policy dropped, because
+/// the filter in the query is what answers it. `rls.rs` asks without a
+/// filter — see its module documentation for why that is the only shape that
+/// tells the two layers apart.
+mod rls;
+
 use std::collections::BTreeMap;
 
 use anyhow::Result;
@@ -197,10 +205,58 @@ pub(crate) struct World {
 impl World {
     /// Both organisations, everything planted, and the fixture checked
     /// against the database before a single assertion runs.
+    ///
+    /// The schema exactly as the migrations leave it, policies included. This
+    /// is what `rls.rs` wants, because the policies are its subject.
     pub async fn built() -> Self {
         let mut world = Self::bare().await;
         surfaces::plant_everything(&mut world).await;
         world.audit().await;
+        world
+    }
+
+    /// The same, with slice D's row-level-security policies switched off.
+    ///
+    /// **This is what `surfaces.rs` runs on, and leaving it out would have
+    /// been the most expensive "check that cannot fail" this programme has
+    /// produced.** Every assertion in that file is a negative one about the
+    /// `WHERE org_id = $1` in a query — it is the control that would have
+    /// caught the fifteen raw queries reaching `secrets`, and the control
+    /// that has to keep catching the next fifteen. With the policies in
+    /// force, the database would answer every one of those negatives
+    /// *whether or not the query filtered at all*: the suite would go green
+    /// on a build with slices B and C reverted, and nobody would know.
+    ///
+    /// So the layer underneath is taken away for the duration, and the two
+    /// suites test one layer each. `rls.rs` is the one that puts it back.
+    ///
+    /// Only the policies, not the role switch. The statements still go
+    /// through `SET LOCAL ROLE`, so what `surfaces.rs` exercises is the
+    /// shipped code path with nothing enforcing on it — which is also the
+    /// `Arm::Wrapped` shape `db::tx_overhead` prices.
+    pub async fn without_the_policies() -> Self {
+        let world = Self::built().await;
+        let pool = world.a.db.pool().unguarded();
+        let covered: Vec<String> = sqlx::query_scalar(
+            "SELECT c.relname::text
+               FROM pg_class c
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+               JOIN pg_policy p ON p.polrelid = c.oid
+              WHERE n.nspname = current_schema() AND p.polname = 'org_isolation'",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("the tables the migration put a policy on");
+        assert!(
+            !covered.is_empty(),
+            "no table in this schema is under an `org_isolation` policy, so              switching them off proves nothing and `rls.rs` is testing an empty              set. The migration finds them in the catalogue — if it stopped              finding any, that is the failure"
+        );
+        for table in covered {
+            sqlx::query(&format!("ALTER TABLE {table} DISABLE ROW LEVEL SECURITY"))
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("taking the policy off {table}: {e}"));
+        }
         world
     }
 
@@ -209,13 +265,27 @@ impl World {
         let (db, admin) = Db::open_for_test_owned().await.expect("a test database");
         let ours = Org::resolved(db.org().await.expect("the installation's organisation"));
 
-        let accounts = Accounts::new(db.pool().clone());
-        let access = Access::new(db.pool().clone());
-        let skills = Skills::new(db.pool().clone());
-        let roles = Roles::new(db.pool().clone());
-        let agent_teams = AgentTeams::new(db.pool().clone());
-        let projects = Projects::new(db.pool().clone());
-        let vault = std::sync::Arc::new(Vault::new(db.pool().clone(), RootKey::generate()));
+        // **Unguarded, and it is the fixture's only concession to slice D.**
+        // These components are shared by both organisations because they are
+        // one installation's, and the `plants` blocks use them to write rows
+        // into the organisation *next door* — which is something no request
+        // can do and which the row-level-security policies rightly refuse.
+        // `Db` is not in this list: `a.db` and `b.db` each resolve their own
+        // organisation through `org::Home`, so everything `surfaces.rs` asks
+        // of a `Db` is asked through the guard as well as through the filter.
+        //
+        // What that costs is nothing this file was claiming. Every assertion
+        // in `surfaces.rs` is about the `WHERE org_id = $1` in the query, and
+        // would pass with every policy dropped; `rls.rs` is where the policy
+        // layer is asked about, and it asks on the default path.
+        let plain = db.pool().unguarded();
+        let accounts = Accounts::new(plain.clone());
+        let access = Access::new(plain.clone());
+        let skills = Skills::new(plain.clone());
+        let roles = Roles::new(plain.clone());
+        let agent_teams = AgentTeams::new(plain.clone());
+        let projects = Projects::new(plain.clone());
+        let vault = std::sync::Arc::new(Vault::new(plain.clone(), RootKey::generate()));
 
         let theirs = Self::next_door(&db).await;
 
@@ -264,7 +334,11 @@ impl World {
     /// copy the suite uses, and the one line slice E replaces.
     async fn next_door(db: &Db) -> Org {
         let org = OrgId::from_stored(NEXT_DOOR.to_string());
-        let mut tx = db.pool().begin().await.expect("a transaction");
+        // Unguarded: this writes a second organisation's rows from an
+        // installation that belongs to the first, which is the one thing a
+        // policy is there to refuse. See `bare`.
+        let plain = db.pool().unguarded();
+        let mut tx = plain.begin().await.expect("a transaction");
         sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
             .bind(org.as_str())
             .bind("Next Door")
@@ -299,7 +373,11 @@ impl World {
     /// It is the difference between "A cannot see B's secret" and "there is
     /// no secret".
     async fn audit(&self) {
-        let pool = self.a.db.pool();
+        // Unguarded as well as unscoped. The point of this count is to look
+        // at the organisation next door from the organisation here, which is
+        // what both layers exist to stop — so it has to be outside both of
+        // them or it would be marking its own homework twice over.
+        let pool = self.a.db.pool().unguarded();
         for (table, least) in surfaces::EVERY_ROW.iter().flat_map(|rows| rows.iter()) {
             // Interpolated, so: a table name is an identifier and nothing
             // here comes from outside this file.
@@ -310,7 +388,7 @@ impl World {
             let held: i64 =
                 sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE org_id = $1"))
                     .bind(self.b.org.as_str())
-                    .fetch_one(pool)
+                    .fetch_one(&pool)
                     .await
                     .unwrap_or_else(|e| {
                         panic!("counting {table} in the organisation next door: {e}")
@@ -345,7 +423,7 @@ impl World {
             "SELECT {key} FROM {table} WHERE org_id = $1 ORDER BY 1"
         ))
         .bind(self.b.org.as_str())
-        .fetch_all(self.a.db.pool())
+        .fetch_all(&self.a.db.pool().unguarded())
         .await
         .unwrap_or_else(|e| panic!("reading {table} in the organisation next door: {e}"))
     }

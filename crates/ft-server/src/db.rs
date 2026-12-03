@@ -107,8 +107,15 @@ impl Db {
     /// strength of a handle is how a container passes its health check while
     /// failing every request.
     pub async fn ping(&self) -> Result<()> {
+        // `unguarded`, and this one is load-bearing on a brand-new
+        // installation. The question is "will the database answer", which is
+        // the deployment's and not a tenant's — and on the default path it
+        // would be *refused* before the first administrator exists, because
+        // there is no organisation to hold it to yet. `/readyz` would then
+        // never go green, the container would never become healthy, and
+        // nobody could reach the screen that creates the administrator.
         sqlx::query("SELECT 1")
-            .execute(&self.pool)
+            .execute(&self.pool.unguarded())
             .await
             .context("the database did not answer")?;
         Ok(())
@@ -152,7 +159,16 @@ impl Db {
     /// not handed.
     pub fn as_org(&self, org: crate::org::Org) -> Self {
         Self {
-            pool: self.pool.clone(),
+            // **The pool moves too, and that was always the intent.** This
+            // seam is described as the same one `Pool::as_org` is for the
+            // connection limit, and it was not: a handle made here kept the
+            // installation's key, so a second organisation's queries were
+            // rationed against the first's share. Slice D made it matter for
+            // a second reason — the pool is also what decides which
+            // organisation a statement is held to, so a `Db` acting as one
+            // organisation and reading through a pool keyed to another would
+            // be filtered to the wrong one.
+            pool: self.pool.as_org(org.as_str()),
             home: crate::org::Home::fixed(org),
         }
     }
@@ -1219,6 +1235,19 @@ impl Db {
     /// Nothing crosses the boundary. It returns the address the caller
     /// already handed in, so the only thing a caller learns is the answer to
     /// the question the invariant exists to ask.
+    ///
+    /// **Run through [`Db::pool`] rather than through the `Scoped`, and slice
+    /// D is why.** The organisation is still resolved and still bound — the
+    /// filter here is `<>`, so it needs one — but a statement on the scoped
+    /// path now runs as `firetower_tenant` with a row-level-security policy
+    /// saying `org_id = <this organisation>`. The policy and this `WHERE`
+    /// clause are exact opposites, so together they match nothing: the check
+    /// would have answered "nobody else has it" every single time, and
+    /// [`Db::ensure_host`] would have silently stopped refusing a machine two
+    /// organisations both claim. That is the one place in the crate where the
+    /// backstop and a deliberate cross-organisation read collide, and it is
+    /// resolved by taking the read off the tenant path rather than by
+    /// weakening the policy.
     pub async fn machine_held_elsewhere(&self, compute: &Compute) -> Result<Option<String>> {
         let Some((address, port)) = machine_address(compute) else {
             return Ok(None);
@@ -1235,7 +1264,7 @@ impl Db {
         .bind(scoped.org_id())
         .bind(&address)
         .bind(i32::from(port))
-        .fetch_optional(scoped.pool())
+        .fetch_optional(&self.pool.unguarded())
         .await
         .context("checking whether a machine is already somebody else's")?;
 
@@ -4040,7 +4069,11 @@ impl Db {
         )
         .bind(now)
         .bind(at_once)
-        .fetch_all(&self.pool)
+        // `unguarded`, for the reason written into the statement above: this
+        // is the deployment's clock and it has to see every organisation's
+        // schedules. On the default path the policy would narrow it to the
+        // installation's own and the others would simply stop firing.
+        .fetch_all(&self.pool.unguarded())
         .await?;
 
         Ok(rows
@@ -4219,7 +4252,7 @@ impl Db {
                 -- session is in.
                 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id)",
         )
-        .execute(&self.pool)
+        .execute(&self.pool.unguarded())
         .await?
         .rows_affected())
     }
@@ -4496,7 +4529,7 @@ impl Db {
                          AND kin.status IN ('Starting', 'Working', 'NeedsYou'))",
         )
         .bind(id.as_str())
-        .execute(&self.pool)
+        .execute(&self.pool.unguarded())
         .await?
         .rows_affected();
         Ok(won > 0)
@@ -8155,7 +8188,22 @@ mod tests {
 
         // Somebody starts another agent in the place — `insert_run`'s own
         // statement — and has not committed yet.
-        let mut joining = db.pool.begin().await.unwrap();
+        // **Unguarded, and the reason is about the probe rather than the
+        // race.** The loop below asks `pg_stat_activity` whether anybody is
+        // blocked on *this* connection, so it has to run on this connection —
+        // and PostgreSQL redacts `query` and `wait_event_type` for backends
+        // belonging to another user unless you hold `pg_read_all_stats`.
+        // Inside a guarded transaction `current_user` is the constrained
+        // role, which holds nothing of the kind by design, so the probe would
+        // see the purge's row with every interesting column null and time out
+        // against a race that was happening perfectly well. Measured on 17.11.
+        //
+        // The role makes no difference to the race itself: what this
+        // transaction contributes is an uncommitted `sessions` insert and the
+        // `FOR KEY SHARE` lock it takes on the workspace. `ft-server` has no
+        // other `pg_stat_activity` query, so this is the only place it bites.
+        let plain = db.pool.unguarded();
+        let mut joining = plain.begin().await.unwrap();
         let joined = SessionId::new();
         sqlx::query(
             "INSERT INTO sessions
@@ -10352,13 +10400,17 @@ mod two_organisations {
     ///
     /// Returns a `Db` acting as that organisation, and its admin's id.
     async fn next_door(db: &Db, username: &str) -> (Db, String) {
+        // Unguarded: this plants a second organisation's rows from an
+        // installation that belongs to the first, which is what the policies
+        // are there to refuse. `isolation::World::bare` says more.
+        let plain = db.pool().unguarded();
         sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Second')")
             .bind(NEXT_DOOR)
-            .execute(db.pool())
+            .execute(&plain)
             .await
             .unwrap();
 
-        let accounts = crate::accounts::Accounts::new(db.pool().clone());
+        let accounts = crate::accounts::Accounts::new(plain.clone());
         let (user, _) = accounts
             .create_user(
                 &ft_core::OrgId::from_stored(NEXT_DOOR.to_string()),

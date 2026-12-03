@@ -155,6 +155,14 @@ const AGENT_LINES: Table = Table {
 /// cause is transient and the second most likely is a database that is about
 /// to come back.
 pub async fn run(pool: Pool) {
+    // **`unguarded`, and it is load-bearing rather than tidy.** Every
+    // statement here is `WHERE org_id IS NULL`, and that is precisely the set
+    // no policy can let you see: `org_id = current_setting(…)` is NULL for a
+    // NULL column, which is not true, so on the default path this task would
+    // find nothing to do on every pass for ever. The rows it is filling in
+    // have no organisation *yet* — working out which one each belongs to is
+    // the whole job — so there is nothing to hold it to.
+    let pool = pool.unguarded();
     loop {
         let mut did_something = false;
 
@@ -183,6 +191,12 @@ pub async fn run(pool: Pool) {
 }
 
 async fn one_batch(pool: &Pool, table: &Table) -> Result<u64> {
+    // `unguarded`, for [`run`]'s reason and on the statement rather than at
+    // the caller: the whole of this is `WHERE org_id IS NULL`, which is the
+    // one set no policy will show you. `run` hands in an unguarded handle
+    // already; a test that hands in an ordinary one gets the same answer
+    // rather than a silent zero.
+    let pool = &pool.unguarded();
     let done = sqlx::query(table.sql)
         .bind(BATCH)
         .execute(pool)
@@ -242,11 +256,16 @@ async fn mark_complete(pool: &Pool, table: &str) -> Result<()> {
 /// This is what an operator watching the backfill asks, and what the tests
 /// for that migration use to establish the state they are testing.
 pub async fn rows_without_an_organisation(pool: &Pool) -> Result<(i64, i64)> {
+    // `unguarded` for [`run`]'s reason: a row with no organisation is exactly
+    // the row no policy will show you, so on the default path this would
+    // answer `(0, 0)` whatever the table held — and this is the gate release 2
+    // rests on. A check that cannot fail is worse than no check.
+    let pool = pool.unguarded();
     let events: i64 = sqlx::query_scalar("SELECT count(*) FROM events WHERE org_id IS NULL")
-        .fetch_one(pool)
+        .fetch_one(&pool)
         .await?;
     let lines: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_lines WHERE org_id IS NULL")
-        .fetch_one(pool)
+        .fetch_one(&pool)
         .await?;
     Ok((events, lines))
 }
@@ -295,6 +314,10 @@ mod tests {
     /// Apply release 2 the way the migrator does: in order, one file per
     /// statement batch, each on its own.
     async fn apply_release_2(pool: &Pool) -> Result<()> {
+        // A migration runs as the owner, the way `Db::migrated` reaches
+        // `Pool::raw`: these files alter tables the constrained role does not
+        // own, and `Db::open_for_test` hands in an ordinary guarded handle.
+        let pool = &pool.unguarded();
         for sql in RELEASE_2 {
             sqlx::raw_sql(sql).execute(pool).await?;
         }
@@ -309,6 +332,8 @@ mod tests {
     /// the constraint and the two partial indexes — because the second run
     /// has to be able to drop them for real.
     async fn back_to_release_1(pool: &Pool) {
+        // DDL, and the constrained role owns none of these tables.
+        let pool = &pool.unguarded();
         sqlx::raw_sql(
             "alter table events      alter column org_id drop not null;
              alter table agent_lines alter column org_id drop not null;
@@ -391,11 +416,14 @@ mod tests {
             .await
             .unwrap();
 
+        // Unguarded, because taking the organisation off a row is the one
+        // write the policy exists to refuse — and reaching the state this
+        // module is about means doing exactly that. See [`run`].
         sqlx::raw_sql(
             "update events      set org_id = null;
              update agent_lines set org_id = null;",
         )
-        .execute(db.pool())
+        .execute(&db.pool().unguarded())
         .await
         .unwrap();
     }
@@ -534,7 +562,12 @@ mod tests {
         use crate::db::Db;
 
         let (db, mine) = Db::open_for_test_owned().await.unwrap();
-        let pool = db.pool();
+        // Unguarded throughout: this test plants a second organisation from
+        // an installation that belongs to the first, and then nulls every
+        // `org_id` — which is the one state no policy can show you, and the
+        // state the backfill exists to leave. See [`run`].
+        let plain = db.pool().unguarded();
+        let pool = &plain;
         back_to_release_1(pool).await;
 
         // The second organisation goes in with raw SQL: nothing can create
@@ -621,7 +654,11 @@ mod tests {
     #[tokio::test]
     async fn it_fills_in_what_is_missing_and_then_finds_nothing() {
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let pool = db.pool();
+        // Unguarded, for [`run`]'s reason and one more: this database has no
+        // organisation at all, and a guarded statement on an installation
+        // that cannot resolve one is refused.
+        let plain = db.pool().unguarded();
+        let pool = &plain;
 
         // Nothing at all is a legitimate state, and it must not loop or fail.
         assert_eq!(one_batch(pool, &EVENTS).await.unwrap(), 0);
@@ -653,7 +690,10 @@ mod tests {
     #[tokio::test]
     async fn an_organisation_is_always_reachable_from_a_row() {
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let pool = db.pool();
+        // Unguarded: this asks the catalogue about an installation that has
+        // no organisation of its own. See `it_fills_in_what_is_missing`.
+        let plain = db.pool().unguarded();
+        let pool = &plain;
 
         for (table, column) in [
             ("events", "session_id"),
@@ -743,7 +783,9 @@ mod tests {
     #[tokio::test]
     async fn a_batch_reports_rows_it_changed_not_rows_it_looked_at() {
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let pool = db.pool();
+        // Unguarded. See `it_fills_in_what_is_missing`.
+        let plain = db.pool().unguarded();
+        let pool = &plain;
 
         assert_eq!(
             one_batch(pool, &EVENTS).await.unwrap(),

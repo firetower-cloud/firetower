@@ -884,9 +884,21 @@ mod tests {
     use super::*;
     use crate::db::Db;
 
+    /// **Unguarded, and the reason is the finding rather than the fixture.**
+    /// These tests hand the vault an `Org` as an *argument* — `Key::of(&org,
+    /// …)` — while it runs on the installation's handle, and the
+    /// installation here has no organisation at all. Slice D holds a
+    /// statement to the organisation its handle resolved and refuses the ones
+    /// it cannot resolve, so this shape is refused.
+    ///
+    /// It is a shape no request produces: a request acts in the
+    /// installation's organisation, which is the handle's own. It will stop
+    /// being test-only when slice E lets a request act in another, and the
+    /// answer then is that these components take a `crate::org::Scoped`
+    /// rather than an `Org` beside a pool that knows nothing about it.
     async fn vault() -> Vault {
         let db = Db::open_for_test().await.unwrap();
-        Vault::new(db.pool().clone(), RootKey::generate())
+        Vault::new(db.pool().unguarded(), RootKey::generate())
     }
 
     /// The organisation these tests act in.
@@ -1196,13 +1208,14 @@ mod tests {
     #[tokio::test]
     async fn another_root_key_reads_nothing() {
         let db = Db::open_for_test().await.unwrap();
-        let ours = Vault::new(db.pool().clone(), RootKey::generate());
+        // Unguarded for `vault()`'s reason.
+        let ours = Vault::new(db.pool().unguarded(), RootKey::generate());
         let org = org();
         ours.put(Key::shared(&org, AGENT, "ClaudeCode"), "a-token", "pasted")
             .await
             .unwrap();
 
-        let theirs = Vault::new(db.pool().clone(), RootKey::generate());
+        let theirs = Vault::new(db.pool().unguarded(), RootKey::generate());
         assert!(theirs
             .get(Key::shared(&org, AGENT, "ClaudeCode"), "starting")
             .await
@@ -1351,13 +1364,14 @@ mod tests {
     #[tokio::test]
     async fn a_read_that_fails_is_still_recorded() {
         let db = Db::open_for_test().await.unwrap();
-        let ours = Vault::new(db.pool().clone(), RootKey::generate());
+        // Unguarded for `vault()`'s reason.
+        let ours = Vault::new(db.pool().unguarded(), RootKey::generate());
         let org = org();
         ours.put(Key::shared(&org, AGENT, "ClaudeCode"), "a-token", "pasted")
             .await
             .unwrap();
 
-        let theirs = Vault::new(db.pool().clone(), RootKey::generate());
+        let theirs = Vault::new(db.pool().unguarded(), RootKey::generate());
         let _ = theirs
             .get(
                 Key::shared(&org, AGENT, "ClaudeCode"),
@@ -1463,7 +1477,7 @@ mod tests {
 
         sqlx::query("DELETE FROM secret_access WHERE id = $1")
             .bind(ids[1])
-            .execute(&vault.pool)
+            .execute(&vault.pool.unguarded())
             .await
             .unwrap();
 
@@ -1478,7 +1492,8 @@ mod tests {
     #[tokio::test]
     async fn a_rewritten_chain_without_the_root_key_does_not_verify() {
         let db = Db::open_for_test().await.unwrap();
-        let ours = Vault::new(db.pool().clone(), RootKey::generate());
+        // Unguarded for `vault()`'s reason.
+        let ours = Vault::new(db.pool().unguarded(), RootKey::generate());
         let org = org();
         ours.put(Key::shared(&org, GIT, "github"), "a-token", "authorized")
             .await
@@ -1486,7 +1501,7 @@ mod tests {
 
         // An impostor appends a plausible entry, computing digests the only way
         // they can: with a key of their own.
-        let impostor = Vault::new(db.pool().clone(), RootKey::generate());
+        let impostor = Vault::new(db.pool().unguarded(), RootKey::generate());
         impostor
             .record(
                 Key::shared(&org, GIT, "github"),
@@ -1709,7 +1724,17 @@ mod tests {
 
         // 1. Back to the schema as it was the moment before this migration.
         sqlx::raw_sql(
-            "DROP INDEX IF EXISTS secret_access_by_secret; \
+            // The policies slice D put on these two tables depend on the
+            // column being removed, so they come off first. That is what
+            // winding the schema back actually means here: before
+            // `vault_per_org` there was no `org_id` to write a policy about.
+            // `20261206120000_row_level_security.sql` puts them back when it
+            // is reapplied below.
+            "ALTER TABLE secret_access DISABLE ROW LEVEL SECURITY; \
+             ALTER TABLE secrets        DISABLE ROW LEVEL SECURITY; \
+             DROP POLICY IF EXISTS org_isolation ON secret_access; \
+             DROP POLICY IF EXISTS org_isolation ON secrets; \
+             DROP INDEX IF EXISTS secret_access_by_secret; \
              CREATE INDEX secret_access_by_secret \
                        ON secret_access (scope, name, owner, id); \
              ALTER TABLE secret_access DROP COLUMN org_id; \
@@ -1718,7 +1743,7 @@ mod tests {
              ALTER TABLE secrets DROP COLUMN org_id; \
              ALTER TABLE secrets DROP COLUMN sealed_with;",
         )
-        .execute(db.pool())
+        .execute(&db.pool().unguarded())
         .await
         .unwrap();
 
@@ -1755,7 +1780,9 @@ mod tests {
         sqlx::raw_sql(include_str!(
             "../../../migrations/server/20261202140000_vault_per_org.sql"
         ))
-        .execute(db.pool())
+        // A migration runs as the owner, the way `Db::migrated` does: it
+        // alters tables the constrained role does not own.
+        .execute(&db.pool().unguarded())
         .await
         .unwrap();
 

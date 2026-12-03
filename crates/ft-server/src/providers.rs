@@ -1322,7 +1322,11 @@ mod tests {
 
     async fn registry() -> (crate::db::Db, Connections) {
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let connections = Connections::opened(db.pool().clone()).await.unwrap();
+        // Unguarded: these tests run against an installation with no
+        // organisation, and a guarded statement on one that cannot resolve
+        // its organisation is refused. `git_connections` and `settings` are
+        // the deployment's own and carry no policy either way.
+        let connections = Connections::opened(db.pool().unguarded()).await.unwrap();
         (db, connections)
     }
 
@@ -1362,7 +1366,8 @@ mod tests {
     #[tokio::test]
     async fn a_client_id_set_before_the_upgrade_is_still_there_after_it() {
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let accounts = crate::accounts::Accounts::new(db.pool().clone());
+        // Unguarded, for `connected`'s reason just above.
+        let accounts = crate::accounts::Accounts::new(db.pool().unguarded());
 
         // What an install that predates this looks like: the value in settings
         // and no row carrying it. Written after the migration has run, so the
@@ -1374,11 +1379,11 @@ mod tests {
             .unwrap();
         sqlx::query("UPDATE git_connections SET client_id = $1 WHERE id = 'github'")
             .bind("Ov23liALREADYSET")
-            .execute(db.pool())
+            .execute(&db.pool().unguarded())
             .await
             .unwrap();
 
-        let connections = Connections::opened(db.pool().clone()).await.unwrap();
+        let connections = Connections::opened(db.pool().unguarded()).await.unwrap();
         let github = connections.get("github").await.unwrap();
         assert_eq!(github.client_id().as_deref(), Some("Ov23liALREADYSET"));
         assert!(github.configured());
