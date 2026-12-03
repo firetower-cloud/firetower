@@ -114,7 +114,7 @@ async fn before_the_programme() -> sqlx::PgPool {
 
     let as_it_was = some_of_the_set(|v| v < PROGRAMME_STARTS_AT);
     assert!(
-        !as_it_was.iter().next().is_none(),
+        as_it_was.iter().next().is_some(),
         "nothing is older than {PROGRAMME_STARTS_AT} — the version in this file matches no \
          migration, so there would be nothing to seed and nothing to prove"
     );
