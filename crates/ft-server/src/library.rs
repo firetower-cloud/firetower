@@ -113,7 +113,7 @@ pub async fn items(
                   LIMIT 1) AS logo_path, \
                 c.server, c.url, c.auth, c.setup \
            FROM skills k \
-           LEFT JOIN connectors c ON c.skill_id = k.id \
+           LEFT JOIN connectors c ON c.skill_id = k.id AND c.org_id = k.org_id \
           WHERE k.current_version_id IS NOT NULL AND ({visible}) \
           ORDER BY k.name",
         visible = crate::access::filed_where("k", 2, crate::access::Level::Viewer),
@@ -150,10 +150,19 @@ pub async fn items(
     // Which bundle's id a credential for each connector is stored under. Two
     // bundles naming one address share it, so the second one must not read as
     // unconnected the moment the first is authorized.
+    //
+    // **Within this organisation.** The sharing is a tenant's — the same
+    // equality `connectors::credential_key` carries, and this has to agree
+    // with it or a connector somebody has authorized reads as unconnected on
+    // the one screen that offers to connect it. Unscoped, the `min()` ranged
+    // over every organisation's connectors at the same address.
     let shared: Vec<(String, String)> = sqlx::query(
-        "SELECT c.skill_id, (SELECT min(o.skill_id) FROM connectors o WHERE o.url = c.url) AS key \
-           FROM connectors c",
+        "SELECT c.skill_id, \
+                (SELECT min(o.skill_id) FROM connectors o \
+                  WHERE o.url = c.url AND o.org_id = c.org_id) AS key \
+           FROM connectors c WHERE c.org_id = $1",
     )
+    .bind(org.as_str())
     .fetch_all(pool)
     .await
     .map(|rows| {

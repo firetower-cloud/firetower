@@ -136,7 +136,7 @@ pub(super) async fn connector_state(
                 .holds(Key::of(
                     org,
                     crate::vault::CONNECTOR,
-                    &connectors::credential_key(state.skills.pool(), &id).await,
+                    &connectors::credential_key(state.skills.pool(), org, &id).await,
                     me.id.as_str(),
                 ))
                 .await
@@ -156,8 +156,9 @@ pub(super) async fn connector_state(
             .ok()
             .flatten();
     let wanted: Option<String> =
-        sqlx::query_scalar("SELECT scopes FROM connectors WHERE skill_id = $1")
+        sqlx::query_scalar("SELECT scopes FROM connectors WHERE skill_id = $1 AND org_id = $2")
             .bind(&id)
+            .bind(org.as_str())
             .fetch_optional(state.skills.pool())
             .await
             .ok()
@@ -202,7 +203,7 @@ pub(super) async fn connect(
         ));
     }
 
-    let (found, client_id) = client_for(&state, &id, &row.url).await?;
+    let (found, client_id) = client_for(&state, &org, &id, &row.url).await?;
     let pkce = connectors::Pkce::new();
     // The handle the browser carries. Random and single-use: it is the only
     // thing tying a callback back to the person who started it.
@@ -370,7 +371,7 @@ async fn finish(state: &AppState, back: Returned) -> Result<String, String> {
         .ok_or("that authorization has already been used, or this Firetower restarted during it")?;
 
     let connector = one(state, &skill_id).await.map_err(|e| e.message.clone())?;
-    let (found, client_id) = client_for(state, &skill_id, &connector.url)
+    let (found, client_id) = client_for(state, &org, &skill_id, &connector.url)
         .await
         .map_err(|e| e.message.clone())?;
 
@@ -379,7 +380,7 @@ async fn finish(state: &AppState, back: Returned) -> Result<String, String> {
     // no public mode at all — and a token request without it is refused with
     // `invalid_client`, which reads as a bad code rather than a missing
     // secret.
-    let shared = connectors::credential_key(state.skills.pool(), &skill_id).await;
+    let shared = connectors::credential_key(state.skills.pool(), &org, &skill_id).await;
     let secret = state
         .vault
         .get(
@@ -407,7 +408,7 @@ async fn finish(state: &AppState, back: Returned) -> Result<String, String> {
             Key::of(
                 &org,
                 crate::vault::CONNECTOR,
-                &connectors::credential_key(state.skills.pool(), &skill_id).await,
+                &connectors::credential_key(state.skills.pool(), &org, &skill_id).await,
                 &owner,
             ),
             &grant.to_stored(),
@@ -430,6 +431,7 @@ pub(super) async fn disconnect(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let me = whoever(&principal)?;
+    let org = acting_in(&principal)?;
     // **Yours and only yours.** Disconnecting takes your credential out and
     // leaves everybody else's, which is the whole shape of the thing: the
     // connector is shared and the authorization is not.
@@ -437,9 +439,9 @@ pub(super) async fn disconnect(
         .vault
         .forget(
             Key::of(
-                acting_in(&principal)?,
+                org,
                 crate::vault::CONNECTOR,
-                &connectors::credential_key(state.skills.pool(), &id).await,
+                &connectors::credential_key(state.skills.pool(), org, &id).await,
                 me.id.as_str(),
             ),
             "disconnected a plugin's connector",
@@ -467,6 +469,7 @@ async fn one(state: &AppState, id: &str) -> Result<crate::skills::SessionConnect
 /// shares one.
 async fn client_for(
     state: &AppState,
+    org: &crate::org::Org,
     id: &str,
     url: &str,
 ) -> Result<(Discovered, String), ApiError> {
@@ -478,8 +481,9 @@ async fn client_for(
     // stored and the early return took over — asked for everything the
     // server advertises. Measured on Drive: one scope, then three.
     let wanted: Option<String> =
-        sqlx::query_scalar("SELECT scopes FROM connectors WHERE skill_id = $1")
+        sqlx::query_scalar("SELECT scopes FROM connectors WHERE skill_id = $1 AND org_id = $2")
             .bind(id)
+            .bind(org.as_str())
             .fetch_optional(pool)
             .await
             .ok()
@@ -1250,17 +1254,13 @@ pub(super) async fn set_client(
     // Shared by every connector naming the same address, the same way the
     // person's own grant is: two bundles pointing at Slack are one
     // application, not two.
-    let key_for = connectors::credential_key(state.skills.pool(), &id).await;
+    let org = acting_in(&principal)?;
+    let key_for = connectors::credential_key(state.skills.pool(), org, &id).await;
     if let Some(secret) = &secret {
         state
             .vault
             .put(
-                crate::vault::Key::of(
-                    acting_in(&principal)?,
-                    crate::vault::CONNECTOR_CLIENT,
-                    &key_for,
-                    "",
-                ),
+                crate::vault::Key::of(org, crate::vault::CONNECTOR_CLIENT, &key_for, ""),
                 secret,
                 "an OAuth application for a connector",
             )

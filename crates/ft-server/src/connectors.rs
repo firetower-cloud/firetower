@@ -679,13 +679,39 @@ fn grant_from(text: &str) -> Result<crate::oauth::Grant> {
 /// here first: the lowest skill id among the connectors sharing an address.
 /// Deterministic, so it does not move when a row is added, and it needs no
 /// migration — the first bundle anybody connected is usually the lowest.
-pub async fn credential_key(pool: &crate::db::Pool, skill_id: &str) -> String {
+///
+/// **Sharing an address is a tenant's, not the deployment's.** The `min()`
+/// ranged over every organisation's connectors, because `connectors` had no
+/// `org_id` when this was written and an installation had one organisation.
+/// With two, both file their tokens under whichever skill id is lower across
+/// both — and the sharp end is **data loss rather than disclosure**: the
+/// values are in `secrets`, which carries `org_id` and is under a policy, so
+/// nothing crosses. What crosses is the *name*. One organisation deleting its
+/// connector moves the `min()`, and the other's stored token is then looked
+/// for under a key nothing ever wrote, with nothing to announce it.
+///
+/// `org` is a proven organisation rather than a string for the reason
+/// [`crate::org::Org`] exists: the compiler finds every call site, and a
+/// parameter that *could* be left off would be.
+///
+/// **It answers the same key it always did on an installation with one
+/// organisation**, which is what makes this safe to land without moving a
+/// stored credential: every row has the same `org_id`, so the two added
+/// equalities hold for exactly the rows the `min()` already saw.
+/// `the_key_is_unchanged_for_a_single_organisation` runs the statement this
+/// replaced beside this one and holds them to the same answer.
+pub async fn credential_key(
+    pool: &crate::db::Pool,
+    org: &crate::org::Org,
+    skill_id: &str,
+) -> String {
     let same: Option<String> = sqlx::query_scalar(
         "SELECT min(o.skill_id) \
-           FROM connectors c JOIN connectors o ON o.url = c.url \
-          WHERE c.skill_id = $1",
+           FROM connectors c JOIN connectors o ON o.url = c.url AND o.org_id = c.org_id \
+          WHERE c.skill_id = $1 AND c.org_id = $2",
     )
     .bind(skill_id)
+    .bind(org.as_str())
     .fetch_optional(pool)
     .await
     .ok()
@@ -945,6 +971,220 @@ mod tests {
         assert!(
             !url.contains(&pkce.verifier),
             "the verifier never leaves here"
+        );
+    }
+}
+
+// ── the key, and the organisation it is a tenant's within ─────────────
+
+/// The statement [`credential_key`] replaced, kept so the two can be compared.
+///
+/// **This is not dead code and it is not nostalgia.** The whole claim that
+/// makes scoping the key safe to ship is that it answers the *same* key on an
+/// installation with one organisation, so that no vault entry is orphaned.
+/// That claim is about two queries agreeing, and the only way to check it is
+/// to run both. It is also what makes the two-organisation tests below fail
+/// if the fix is reverted: they assert the new answer differs from this one.
+#[cfg(test)]
+const THE_QUERY_THIS_REPLACED: &str = "SELECT min(o.skill_id) \
+       FROM connectors c JOIN connectors o ON o.url = c.url \
+      WHERE c.skill_id = $1";
+
+/// What [`THE_QUERY_THIS_REPLACED`] answered, with the same fallback.
+#[cfg(test)]
+async fn key_before_this_ticket(pool: &crate::db::Pool, skill_id: &str) -> String {
+    let same: Option<String> = sqlx::query_scalar(THE_QUERY_THIS_REPLACED)
+        .bind(skill_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    same.unwrap_or_else(|| skill_id.to_string())
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use crate::db::Db;
+    use crate::org::Org;
+
+    /// A bundle with a connector on it, in one organisation.
+    ///
+    /// Raw inserts, and **unguarded**, for the reason `isolation::World`
+    /// gives: these tests put rows in two organisations from one
+    /// installation, which is the thing slice D's policies exist to refuse.
+    /// What is under test here is the `WHERE` clause in the query, so the
+    /// layer underneath is kept out of the way — otherwise a green run would
+    /// not say which of the two did the work.
+    async fn plant(pool: &crate::db::Pool, org: &str, id: &str, url: &str) {
+        sqlx::query(
+            "INSERT INTO skills (id, org_id, path, name, slug, description, kind) \
+             VALUES ($1, $2, ('d.test.' || $3)::ltree, $3, $3, 'A plugin.', 'plugin')",
+        )
+        .bind(id)
+        .bind(org)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap_or_else(|e| panic!("planting the bundle {id}: {e}"));
+
+        sqlx::query(
+            "INSERT INTO connectors (skill_id, org_id, server, url, auth) \
+             VALUES ($1, $2, $1, $3, 'oauth')",
+        )
+        .bind(id)
+        .bind(org)
+        .bind(url)
+        .execute(pool)
+        .await
+        .unwrap_or_else(|e| panic!("planting the connector {id}: {e}"));
+    }
+
+    /// A second organisation, by raw insert — there is no supported way to
+    /// make one yet. `isolation::World::next_door` says more about why.
+    async fn next_door(pool: &crate::db::Pool, id: &str) -> Org {
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Next Door')")
+            .bind(id)
+            .execute(pool)
+            .await
+            .expect("a second organisation");
+        Org::resolved(id)
+    }
+
+    const SLACK: &str = "https://mcp.slack.com/mcp";
+    const LINEAR: &str = "https://mcp.linear.app/mcp";
+
+    /// **The key does not move on an installation with one organisation.**
+    ///
+    /// This is the measurement the whole change rests on. `credential_key`
+    /// names a vault entry, so an answer that moved would leave every stored
+    /// connector credential on this installation unreachable under a name
+    /// nothing wrote — strictly worse than the defect being fixed. With one
+    /// organisation every row has the same `org_id`, so the two equalities
+    /// added to the statement hold for exactly the rows the `min()` already
+    /// saw; this runs the statement being replaced beside the one replacing
+    /// it and holds them to the same answer for every bundle.
+    #[tokio::test]
+    async fn the_key_is_unchanged_for_a_single_organisation() {
+        let (db, _) = Db::open_for_test_owned().await.unwrap();
+        let pool = db.pool().unguarded();
+        let org = Org::resolved(db.org().await.unwrap());
+
+        // Two bundles at one address and one on its own — the catalogue's own
+        // shape, where `slack` and `business` both point at `mcp.slack.com`.
+        // Planted lowest-last so that a `min()` which simply returned the row
+        // it was asked about would be caught.
+        plant(&pool, org.as_str(), "sk_slack_second", SLACK).await;
+        plant(&pool, org.as_str(), "sk_slack_first", SLACK).await;
+        plant(&pool, org.as_str(), "sk_linear", LINEAR).await;
+
+        let bundles = ["sk_slack_second", "sk_slack_first", "sk_linear"];
+        for one in bundles {
+            let before = key_before_this_ticket(&pool, one).await;
+            let now = credential_key(&pool, &org, one).await;
+            assert_eq!(
+                before, now,
+                "{one} was filed under {before:?} before this ticket and would be \
+                 filed under {now:?} now. Every connector credential already \
+                 stored on an installation with one organisation is reached by \
+                 this name — a key that moves orphans all of them"
+            );
+        }
+
+        // **The control, and without it the assertion above is vacuous.** If
+        // nothing shared an address, every key would be the bundle's own id
+        // by the fallback and the two statements would agree about a question
+        // neither had to answer. Sharing has to have actually happened.
+        assert_eq!(
+            credential_key(&pool, &org, "sk_slack_second").await,
+            "sk_slack_first",
+            "the two bundles at one address are meant to share a key, and the \
+             comparison above proves nothing unless they do"
+        );
+    }
+
+    /// Two organisations at one address get a key each.
+    ///
+    /// The defect, stated the other way round: the statement this replaced
+    /// hands both of them the same name, because `min()` ranged over every
+    /// organisation's connectors. Asserting against that answer rather than
+    /// against a constant is what makes this fail if the fix is reverted.
+    #[tokio::test]
+    async fn the_key_is_the_organisations_and_not_the_deployments() {
+        let (db, _) = Db::open_for_test_owned().await.unwrap();
+        let pool = db.pool().unguarded();
+        let here = Org::resolved(db.org().await.unwrap());
+        let there = next_door(&pool, "org_next_door").await;
+
+        plant(&pool, here.as_str(), "sk_aaa_here", SLACK).await;
+        plant(&pool, there.as_str(), "sk_zzz_next_door", SLACK).await;
+
+        assert_eq!(
+            key_before_this_ticket(&pool, "sk_zzz_next_door").await,
+            "sk_aaa_here",
+            "the statement this replaced is meant to hand the organisation next \
+             door this organisation's bundle id — if it no longer does, this \
+             test is no longer about the defect it was written for"
+        );
+        assert_eq!(
+            credential_key(&pool, &there, "sk_zzz_next_door").await,
+            "sk_zzz_next_door",
+            "the organisation next door is filing its credential under a bundle \
+             belonging to this one"
+        );
+        assert_eq!(
+            credential_key(&pool, &here, "sk_aaa_here").await,
+            "sk_aaa_here"
+        );
+    }
+
+    /// **One organisation deleting its connector does not move another's
+    /// key**, which is where this defect does its damage.
+    ///
+    /// Not a disclosure: `secrets` carries `org_id` and is under a policy, so
+    /// the *value* never crossed. The name did. Both organisations filed
+    /// their token under the lower of the two bundle ids; the organisation
+    /// holding the lower one removing its plugin moved the `min()`, and the
+    /// other's token — still stored, still theirs — was then looked for under
+    /// a key nothing had ever written, with nothing to announce it.
+    #[tokio::test]
+    async fn deleting_one_organisations_connector_does_not_move_anothers_key() {
+        let (db, _) = Db::open_for_test_owned().await.unwrap();
+        let pool = db.pool().unguarded();
+        let here = Org::resolved(db.org().await.unwrap());
+        let there = next_door(&pool, "org_next_door").await;
+
+        plant(&pool, here.as_str(), "sk_aaa_here", SLACK).await;
+        plant(&pool, there.as_str(), "sk_zzz_next_door", SLACK).await;
+
+        // Where the organisation next door's token goes in, asked both ways.
+        let stored_under = credential_key(&pool, &there, "sk_zzz_next_door").await;
+        let stored_under_before_the_fix = key_before_this_ticket(&pool, "sk_zzz_next_door").await;
+
+        sqlx::query("DELETE FROM connectors WHERE skill_id = 'sk_aaa_here'")
+            .execute(&pool)
+            .await
+            .expect("this organisation removing its own connector");
+
+        // And where it is looked for afterwards.
+        assert_eq!(
+            credential_key(&pool, &there, "sk_zzz_next_door").await,
+            stored_under,
+            "the organisation next door's credential was stored under \
+             {stored_under:?} and is now looked for under something else. The \
+             token is still in the vault and nothing can reach it"
+        );
+
+        // **The control, and it is the defect itself.** Under the statement
+        // this replaced the name moves when the other organisation's row
+        // goes — so a revert fails here rather than passing quietly, and the
+        // assertion above is about something that could have been wrong.
+        assert_ne!(
+            key_before_this_ticket(&pool, "sk_zzz_next_door").await,
+            stored_under_before_the_fix,
+            "the statement this replaced is meant to move the key when the other \
+             organisation's row goes — if it no longer does, this test is no \
+             longer about the defect it was written for"
         );
     }
 }

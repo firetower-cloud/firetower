@@ -820,11 +820,15 @@ pub async fn save(pool: &crate::db::Pool, id: &str, got: &Fetched) -> Result<()>
     // everything already installed — telling people to remove and re-add a
     // server to get a link back, which is a worse answer than the table was.
     sqlx::query(
+        // `c.org_id = m.org_id` rather than nothing: a marketplace belongs to
+        // one organisation, and a refresh of it has no business rewriting
+        // another's connector row even though no path reaches one today.
         "UPDATE connectors c SET scopes = coalesce(e.scopes, c.scopes), \
            setup = coalesce(e.setup, c.setup) \
-           FROM marketplace_entries e, skill_versions v \
+           FROM marketplace_entries e, skill_versions v, marketplaces m \
           WHERE v.skill_id = c.skill_id AND v.from_marketplace = e.marketplace_id \
-            AND v.from_slug = e.slug AND e.marketplace_id = $1",
+            AND v.from_slug = e.slug AND e.marketplace_id = $1 \
+            AND m.id = e.marketplace_id AND c.org_id = m.org_id",
     )
     .bind(id)
     .execute(&mut *tx)

@@ -2114,7 +2114,8 @@ const COLUMNS: &str = "k.id, k.path::text AS path, k.name, k.display_name, k.slu
        WHERE f.version_id = v.id AND f.path LIKE 'skills/%/SKILL.md') AS n_skills, \
      (SELECT count(*) FROM skill_files f \
        WHERE f.version_id = v.id AND f.path LIKE 'commands/%') AS n_commands, \
-     EXISTS (SELECT 1 FROM connectors c WHERE c.skill_id = k.id) AS has_connector, \
+     EXISTS (SELECT 1 FROM connectors c \
+              WHERE c.skill_id = k.id AND c.org_id = k.org_id) AS has_connector, \
      (SELECT b.bytes FROM skill_files f JOIN blobs b ON b.hash = f.hash \
        WHERE f.version_id = v.id AND f.path LIKE 'assets/logo.%' LIMIT 1) AS logo, \
      (SELECT f.path FROM skill_files f \
@@ -2894,7 +2895,7 @@ impl Skills {
             .context("writing a built-in bundle")?;
             // No `created_by`: nobody made this, Firetower ships it.
             write_version(tx.tx(), id.as_str(), "", &new, 1, false).await?;
-            write_connector(tx.tx(), id.as_str(), one).await?;
+            write_connector(tx.tx(), id.as_str(), org, one).await?;
             tx.commit().await?;
             return Ok(true);
         };
@@ -2905,7 +2906,7 @@ impl Skills {
             .bind(kind)
             .execute(&mut *tx)
             .await?;
-        write_connector(tx.tx(), &id, one).await?;
+        write_connector(tx.tx(), &id, org, one).await?;
         tx.commit().await?;
 
         // Content-addressed, so an unchanged bundle writes nothing at all.
@@ -3573,6 +3574,17 @@ impl Skills {
     }
 
     /// Give a plugin a connector, or replace the one it has.
+    ///
+    /// **The organisation comes off the bundle, not off the caller**, because
+    /// that is what the foreign key points at: `connectors.skill_id` is the
+    /// primary key and references `skills(id)`, so a row whose `org_id`
+    /// disagreed with its bundle's would be a second copy of a fact that
+    /// could then say something different from the first. The caller's own
+    /// organisation narrows *which* bundle may be reached, which is the half
+    /// that stops a connector being written onto somebody else's plugin.
+    ///
+    /// `org_id` is deliberately absent from the `DO UPDATE SET`: a connector
+    /// cannot change organisation, because its bundle cannot.
     pub async fn set_connector(
         &self,
         skill_id: &str,
@@ -3580,8 +3592,10 @@ impl Skills {
         url: &str,
         auth: &str,
     ) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO connectors (skill_id, server, url, auth) VALUES ($1,$2,$3,$4) \
+        let scoped = self.scoped().await?;
+        let wrote = sqlx::query(
+            "INSERT INTO connectors (skill_id, org_id, server, url, auth) \
+             SELECT k.id, k.org_id, $2, $3, $4 FROM skills k WHERE k.id = $1 AND k.org_id = $5 \
              ON CONFLICT (skill_id) DO UPDATE SET \
                server = excluded.server, url = excluded.url, auth = excluded.auth",
         )
@@ -3589,21 +3603,41 @@ impl Skills {
         .bind(server)
         .bind(url)
         .bind(auth)
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await
         .context("writing a connector")?;
+        // A bundle this organisation cannot reach writes no row, where the
+        // foreign key used to raise. Silence would leave a plugin with a
+        // server on its manifest and nothing in the table, which reads as a
+        // plugin that simply has no connector.
+        //
+        // The id is logged rather than shown: whoever sees this has just
+        // pressed Add on a plugin with a name, and a ULID in a toast is for
+        // us rather than for them.
+        if wrote.rows_affected() == 0 {
+            tracing::warn!(plugin = %skill_id, "no plugin here to give a connector to");
+            anyhow::bail!("That plugin is no longer here. Its server was not set up.");
+        }
         Ok(())
     }
 
     /// One plugin's connector, if it has one.
+    ///
+    /// Scoped, which is also what holds the rest of the connector flow to one
+    /// organisation: every route in `api::connectors` resolves the plugin
+    /// through here before it reads a scope, opens a browser or touches the
+    /// vault, so a bundle id from somewhere else is a 404 at the first step.
     pub async fn connector_of(&self, id: &str) -> Result<Option<SessionConnector>> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(
             "SELECT k.id AS skill_id, k.name AS plugin, c.server, c.url, c.auth, c.borrow \
-               FROM skills k JOIN connectors c ON c.skill_id = k.id \
-              WHERE k.id = $1",
+               FROM skills k JOIN connectors c ON c.skill_id = k.id AND c.org_id = k.org_id \
+              WHERE k.id = $1 AND k.org_id = $2",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await
         .context("reading a connector")?;
         Ok(row.map(|r| SessionConnector {
@@ -3629,7 +3663,7 @@ impl Skills {
             "SELECT k.id AS skill_id, k.name AS plugin, c.server, c.url, c.auth, c.borrow \
                FROM skill_pins p \
                JOIN skills k ON k.id = p.skill_id \
-               JOIN connectors c ON c.skill_id = k.id \
+               JOIN connectors c ON c.skill_id = k.id AND c.org_id = $2 \
                JOIN sessions s ON s.id = p.session_id \
               WHERE p.session_id = $1 AND p.org_id = $2 AND s.org_id = $2 \
                 AND NOT EXISTS (SELECT 1 FROM component_off o \
@@ -3902,28 +3936,37 @@ impl Skills {
 /// worker reads is synthesised at session start from the two together. So a
 /// bundle on disk cannot outlive the authorization it was written with, and
 /// no stored byte in `blobs` ever holds a secret.
+///
+/// `org` is the organisation the bundle above was written into, in the same
+/// transaction — so it is the bundle's own rather than a second answer, and
+/// it is on the `DELETE` as well as the `INSERT` for the reason
+/// `docs/org-scoping.md` gives about writes keyed by an id: a skill id that
+/// leaks should not by itself be enough to take another tenant's row out.
 async fn write_connector(
     tx: &mut Transaction<'_, Postgres>,
     skill: &str,
+    org: &str,
     one: &builtin::Builtin,
 ) -> Result<()> {
     let Some(c) = &one.connector else {
         // A bundle that stops declaring one loses the row rather than keeping
         // a server nothing points at any more.
-        sqlx::query("DELETE FROM connectors WHERE skill_id = $1")
+        sqlx::query("DELETE FROM connectors WHERE skill_id = $1 AND org_id = $2")
             .bind(skill)
+            .bind(org)
             .execute(&mut **tx)
             .await?;
         return Ok(());
     };
     sqlx::query(
-        "INSERT INTO connectors (skill_id, server, url, auth, borrow, scopes) \
-         VALUES ($1, $2, $3, $4, $5, $6) \
+        "INSERT INTO connectors (skill_id, org_id, server, url, auth, borrow, scopes) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
          ON CONFLICT (skill_id) DO UPDATE SET \
            server = excluded.server, url = excluded.url, auth = excluded.auth, \
            borrow = excluded.borrow, scopes = excluded.scopes",
     )
     .bind(skill)
+    .bind(org)
     .bind(c.server)
     .bind(c.url)
     .bind(c.auth)
