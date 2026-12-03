@@ -289,22 +289,111 @@ impl Limits {
         .await?)
     }
 
+    /// What this person last chose for a new workspace.
+    ///
+    /// `None` where they have never said — which is not the same as an empty
+    /// selection, and is why this is an `Option` rather than a `Policy` with
+    /// nothing in it. Absent means *fall back to everything they can spend*;
+    /// empty means *they ticked nothing*, and work cannot start.
+    ///
+    /// **Read at one moment and no other**: when a workspace is created
+    /// without a policy. A workspace that exists is governed by its own row,
+    /// and consulting this afterwards would be the second source of truth
+    /// `docs/delegation.md` rules out.
+    pub async fn default_for(&self, person: &str) -> Result<Option<Policy>> {
+        let scoped = self.scoped().await?;
+        let row: Option<(String, serde_json::Value, serde_json::Value)> = sqlx::query_as(
+            "SELECT mode, selection, \"order\" FROM user_limit_defaults \
+              WHERE user_id=$1 AND org_id=$2",
+        )
+        .bind(person)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
+        .await?;
+        Ok(row.map(|(mode, selection, order)| Policy {
+            mode: Mode::parse(&mode).unwrap_or(Mode::Smart),
+            selection: serde_json::from_value(selection).unwrap_or_default(),
+            order: serde_json::from_value(order).unwrap_or_default(),
+            // Not remembered and never will be: a switch that failed on one
+            // workspace is not a preference to carry into the next piece of
+            // work, and saved selections belong to the workspace they were
+            // saved in.
+            ..Policy::default()
+        }))
+    }
+
+    /// Remember what to start the next workspace with.
+    ///
+    /// **Only the new-workspace bar writes this.** Changing a policy on a
+    /// workspace that already exists deliberately does not, which is the whole
+    /// of what the two surfaces are for — one says *kept for new workspaces*
+    /// and the other says nothing, because it changes this workspace and only
+    /// this one.
+    pub async fn remember_default(&self, person: &str, edit: &PolicyEdit) -> Result<Policy> {
+        let now = self.default_for(person).await?.unwrap_or_default();
+        let selection = edit.selection.clone().unwrap_or(now.selection);
+        let order = edit.order.clone().unwrap_or(now.order);
+        check(&selection, &order)?;
+        let mode = edit.mode.unwrap_or(now.mode);
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "INSERT INTO user_limit_defaults (user_id, org_id, mode, selection, \"order\") \
+             SELECT u.id, u.org_id, $2, $3, $4 FROM users u \
+              WHERE u.id=$1 AND u.org_id=$5 \
+             ON CONFLICT (user_id) DO UPDATE SET \
+                mode=excluded.mode, selection=excluded.selection, \
+                \"order\"=excluded.\"order\", updated_at=now()",
+        )
+        .bind(person)
+        .bind(mode.stored())
+        .bind(serde_json::json!(selection))
+        .bind(serde_json::json!(order))
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await?;
+        Ok(self.default_for(person).await?.unwrap_or_default())
+    }
+
     /// Give a workspace a policy of its own if it has none.
     ///
-    /// A workspace made after the migration gets the same answer the migration
-    /// gave every workspace before it: `smart` over the accounts handed in. The
-    /// caller resolves those, because "usable" needs the vault.
-    pub async fn ensure(&self, workspace_id: &str, usable: &[String]) -> Result<()> {
+    /// **Seed-once.** `ON CONFLICT DO NOTHING`, so a child joining its lead's
+    /// workspace reads the policy that is already there rather than replacing
+    /// it, and nothing re-seeds a workspace that has one.
+    ///
+    /// What it seeds with, in order:
+    ///
+    ///   1. what this person last chose for a new workspace, if they have
+    ///      ever said; otherwise
+    ///   2. `smart` over the accounts handed in, which is the same answer the
+    ///      migration gave every workspace that already existed.
+    ///
+    /// The remembered selection is seeded **verbatim**, not intersected with
+    /// what is spendable today. A plan that has since been disconnected drops
+    /// out when the chain is resolved, which costs nothing; quietly narrowing
+    /// the selection here would mean a plan that happened to be reconnecting
+    /// disappeared from somebody's default without anybody deciding that, and
+    /// the bar that showed them the policy would have been showing them
+    /// something else.
+    pub async fn ensure(&self, workspace_id: &str, person: &str, usable: &[String]) -> Result<()> {
+        let seed = match self.default_for(person).await? {
+            Some(remembered) => remembered,
+            None => Policy {
+                selection: usable.to_vec(),
+                ..Policy::default()
+            },
+        };
         let scoped = self.scoped().await?;
         sqlx::query(
             "INSERT INTO workspace_limit_policies \
-                 (workspace_id, org_id, mode, selection) \
-             SELECT w.id, w.org_id, 'smart', $2 FROM workspaces w \
-              WHERE w.id=$1 AND w.org_id=$3 \
+                 (workspace_id, org_id, mode, selection, \"order\") \
+             SELECT w.id, w.org_id, $2, $3, $4 FROM workspaces w \
+              WHERE w.id=$1 AND w.org_id=$5 \
              ON CONFLICT (workspace_id) DO NOTHING",
         )
         .bind(workspace_id)
-        .bind(serde_json::json!(usable))
+        .bind(seed.mode.stored())
+        .bind(serde_json::json!(seed.selection))
+        .bind(serde_json::json!(seed.order))
         .bind(scoped.org_id())
         .execute(scoped.pool())
         .await?;
@@ -952,5 +1041,173 @@ mod across_the_migration {
         .await
         .unwrap();
         assert_eq!(after, 0, "and they are gone");
+    }
+}
+
+/// **A new workspace starts on what you last chose, and an existing one is
+/// never re-read from it.**
+///
+/// Seed-once, not inherit. The second half is the one that matters: a
+/// remembered default that kept being consulted would be the
+/// inherited-and-overridable value `docs/delegation.md` rules out, and the
+/// workspace's own row would stop being the answer.
+#[cfg(test)]
+mod the_remembered_default {
+    use super::*;
+
+    /// A person, a machine and a workspace, written out rather than launched:
+    /// what is being tested is the seeding, not the launch.
+    async fn a_workspace(db: &crate::db::Db, owner: &str, id: &str) {
+        let host = db.ensure_test_host("test", owner).await.unwrap();
+        sqlx::query(
+            "INSERT INTO workspaces (id, org_id, host_id, created_by, name, path) \
+             SELECT $1, h.org_id, h.id, $2, $1, ('u.' || (SELECT slug FROM principals \
+                 WHERE id=$2) || '.' || $1)::ltree FROM hosts h WHERE h.id=$3",
+        )
+        .bind(id)
+        .bind(owner)
+        .bind(host.id.as_str())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_workspace_starts_on_what_was_last_chosen() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let limits = Limits::new(db.pool().clone());
+
+        // Nobody has said anything yet, so a new workspace falls back to
+        // everything this person can spend.
+        assert!(limits.default_for(&owner).await.unwrap().is_none());
+        a_workspace(&db, &owner, "w_first").await;
+        limits
+            .ensure("w_first", &owner, &["acme".into(), "beta".into()])
+            .await
+            .unwrap();
+        let first = limits.of_workspace("w_first").await.unwrap();
+        assert_eq!(first.mode, Mode::Smart);
+        assert_eq!(
+            first.selection,
+            vec!["acme".to_string(), "beta".to_string()]
+        );
+
+        // Then they scope the next one to a single client, from the
+        // new-workspace bar.
+        limits
+            .remember_default(
+                &owner,
+                &PolicyEdit {
+                    mode: Some(Mode::Manual),
+                    selection: Some(vec!["acme".into()]),
+                    order: Some(vec!["acme".into()]),
+                    ..PolicyEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        a_workspace(&db, &owner, "w_second").await;
+        limits
+            .ensure("w_second", &owner, &["acme".into(), "beta".into()])
+            .await
+            .unwrap();
+        let second = limits.of_workspace("w_second").await.unwrap();
+        assert_eq!(second.mode, Mode::Manual, "the remembered mode");
+        assert_eq!(
+            second.selection,
+            vec!["acme".to_string()],
+            "and the remembered selection, rather than everything spendable"
+        );
+        assert_eq!(second.order, vec!["acme".to_string()]);
+
+        // **Seeded once.** The first workspace is untouched by a default set
+        // after it was made.
+        assert_eq!(
+            limits.of_workspace("w_first").await.unwrap().selection,
+            vec!["acme".to_string(), "beta".to_string()],
+            "a workspace that exists is governed by its own row"
+        );
+        // And seeding is idempotent: a child joining a workspace reads the
+        // policy that is there rather than replacing it.
+        limits
+            .ensure("w_second", &owner, &["beta".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            limits.of_workspace("w_second").await.unwrap().selection,
+            vec!["acme".to_string()]
+        );
+    }
+
+    /// **Changing a workspace's policy does not change the default.**
+    ///
+    /// The distinction the surface exists for. One place says *kept for new
+    /// workspaces* and the other says nothing, and a change in the second
+    /// leaking into the first would make the first a lie.
+    #[tokio::test]
+    async fn setting_a_policy_on_a_workspace_is_not_setting_the_default() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let limits = Limits::new(db.pool().clone());
+        limits
+            .remember_default(
+                &owner,
+                &PolicyEdit {
+                    selection: Some(vec!["acme".into()]),
+                    ..PolicyEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        a_workspace(&db, &owner, "w").await;
+        limits.ensure("w", &owner, &["acme".into()]).await.unwrap();
+
+        limits
+            .change(
+                &owner,
+                "w",
+                &PolicyEdit {
+                    mode: Some(Mode::Ask),
+                    selection: Some(vec!["beta".into()]),
+                    ..PolicyEdit::default()
+                },
+            )
+            .await
+            .unwrap()
+            .expect("their own workspace");
+
+        let remembered = limits.default_for(&owner).await.unwrap().unwrap();
+        assert_eq!(
+            remembered.selection,
+            vec!["acme".to_string()],
+            "the default is untouched by a change to one workspace"
+        );
+        assert_eq!(remembered.mode, Mode::Smart);
+    }
+
+    /// An empty remembered selection is an answer, and a different one from
+    /// never having said.
+    #[tokio::test]
+    async fn ticking_nothing_is_remembered_as_ticking_nothing() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let limits = Limits::new(db.pool().clone());
+        limits
+            .remember_default(
+                &owner,
+                &PolicyEdit {
+                    selection: Some(vec![]),
+                    ..PolicyEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        a_workspace(&db, &owner, "w").await;
+        limits
+            .ensure("w", &owner, &["acme".into(), "beta".into()])
+            .await
+            .unwrap();
+        assert!(
+            limits.of_workspace("w").await.unwrap().selection.is_empty(),
+            "they ticked nothing, so nothing is authorised and work cannot start"
+        );
     }
 }

@@ -1148,11 +1148,13 @@ pub(crate) async fn create_session_as(
         )
         .await?;
 
-    // A workspace gets a limit policy the moment it exists, and it is the same
-    // answer the migration gave every workspace that already existed: Smart
-    // over the plans this person can already spend. Without it a workspace made
-    // after the upgrade would authorise nothing and its first limit would stop
-    // the work, which is the behaviour this feature exists to end.
+    // A workspace gets a limit policy the moment it exists: what this person
+    // last chose for a new workspace, or — where they have never said — Smart
+    // over every plan they can already spend, which is the same answer the
+    // migration gave every workspace that already existed. Without it a
+    // workspace made after the upgrade would authorise nothing and its first
+    // limit would stop the work, which is the behaviour this feature exists to
+    // end.
     //
     // `ON CONFLICT DO NOTHING` inside `ensure`, so a child joining its lead's
     // workspace reads the policy that is already there rather than replacing
@@ -1166,7 +1168,7 @@ pub(crate) async fn create_session_as(
         match super::accounts::spendable(&state, &owner).await {
             Ok(usable) => {
                 let ids: Vec<String> = usable.into_iter().map(|a| a.id).collect();
-                if let Err(e) = state.limits.ensure(workspace.as_str(), &ids).await {
+                if let Err(e) = state.limits.ensure(workspace.as_str(), &owner, &ids).await {
                     tracing::warn!(workspace = %workspace, "giving a workspace a limit policy: {e:#}");
                 }
             }

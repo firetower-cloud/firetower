@@ -53,7 +53,224 @@ const withQueryKey = <T extends object, K>(query: T, queryKey: K): T & { queryKe
   return result;
 };
 
-export const getLimitPolicyUrl = (workspaceId: string,) => {
+export const getDefaultLimitPolicyUrl = () => {
+
+
+
+
+  return `/api/v1/limit-policy/default`
+}
+
+/**
+ * **A different question from every other endpoint here**, and the reason it
+ * is a different endpoint: those act on a workspace that exists, this is what
+ * the next one gets. It is read at one moment — when a workspace is created
+ * without a policy — and never consulted again, so it cannot become a second
+ * answer that disagrees with the workspace's own.
+ *
+ * Absent means this person has never said, and a new workspace then gets
+ * Smart over every plan they can spend. An empty selection is a different
+ * answer: they ticked nothing, and work cannot start.
+ * @summary What a new workspace will be started with.
+ */
+export const defaultLimitPolicy = async ( options?: Parameters<typeof http>[1]): Promise<Policy> => {
+
+  return http<Policy>(getDefaultLimitPolicyUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDefaultLimitPolicyQueryKey = () => {
+    return [
+    `/api/v1/limit-policy/default`
+    ] as const;
+    }
+
+
+export const getDefaultLimitPolicyQueryOptions = <TData = Awaited<ReturnType<typeof defaultLimitPolicy>>, TError = ApiError>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof defaultLimitPolicy>>, TError, TData>>, request?: SecondParameter<typeof http>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDefaultLimitPolicyQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof defaultLimitPolicy>>> = ({ signal }) => defaultLimitPolicy({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof defaultLimitPolicy>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DefaultLimitPolicyQueryResult = NonNullable<Awaited<ReturnType<typeof defaultLimitPolicy>>>
+export type DefaultLimitPolicyQueryError = ApiError
+
+
+export function useDefaultLimitPolicy<TData = Awaited<ReturnType<typeof defaultLimitPolicy>>, TError = ApiError>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof defaultLimitPolicy>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof defaultLimitPolicy>>,
+          TError,
+          Awaited<ReturnType<typeof defaultLimitPolicy>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDefaultLimitPolicy<TData = Awaited<ReturnType<typeof defaultLimitPolicy>>, TError = ApiError>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof defaultLimitPolicy>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof defaultLimitPolicy>>,
+          TError,
+          Awaited<ReturnType<typeof defaultLimitPolicy>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDefaultLimitPolicy<TData = Awaited<ReturnType<typeof defaultLimitPolicy>>, TError = ApiError>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof defaultLimitPolicy>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary What a new workspace will be started with.
+ */
+
+export function useDefaultLimitPolicy<TData = Awaited<ReturnType<typeof defaultLimitPolicy>>, TError = ApiError>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof defaultLimitPolicy>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDefaultLimitPolicyQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+/**
+ * @summary What a new workspace will be started with.
+ */
+export const useSetDefaultLimitPolicyQueryData = () => {
+  const queryClient = useQueryClient();
+  return (updater: Awaited<ReturnType<typeof defaultLimitPolicy>> | undefined | ((old: Awaited<ReturnType<typeof defaultLimitPolicy>> | undefined) => Awaited<ReturnType<typeof defaultLimitPolicy>> | undefined), $exactMatch: boolean = true) => {
+    queryClient.setQueriesData<Awaited<ReturnType<typeof defaultLimitPolicy>>>({ exact: $exactMatch, queryKey: getDefaultLimitPolicyQueryKey() }, updater);
+  };
+}
+
+/**
+ * @summary What a new workspace will be started with.
+ */
+export const useGetDefaultLimitPolicyQueryData = () => {
+  const queryClient = useQueryClient();
+  return () =>
+    queryClient.getQueryData<Awaited<ReturnType<typeof defaultLimitPolicy>>>(getDefaultLimitPolicyQueryKey());
+}
+
+
+export const getSetDefaultLimitPolicyUrl = () => {
+
+
+
+
+  return `/api/v1/limit-policy/default`
+}
+
+/**
+ * **Only the new-workspace bar writes this.** Setting a policy on a workspace
+ * that already exists deliberately does not, which is what the two surfaces
+ * are for: one says *kept for new workspaces* and the other says nothing,
+ * because it changes this workspace and only this one.
+ * @summary Remember what to start the next workspace with.
+ */
+export const setDefaultLimitPolicy = async (policyEdit: PolicyEdit, options?: Parameters<typeof http>[1]): Promise<Policy> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<Policy>(getSetDefaultLimitPolicyUrl(),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(policyEdit)
+  }
+);}
+
+
+
+
+
+export const getSetDefaultLimitPolicyMutationKey = () => ['setDefaultLimitPolicy'] as const;
+
+export const getSetDefaultLimitPolicyMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setDefaultLimitPolicy>>, TError,SetDefaultLimitPolicyMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof setDefaultLimitPolicy>>, TError,SetDefaultLimitPolicyMutationVariables, TContext> => {
+
+const mutationKey = getSetDefaultLimitPolicyMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof setDefaultLimitPolicy>>, SetDefaultLimitPolicyMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  setDefaultLimitPolicy(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SetDefaultLimitPolicyMutationResult = NonNullable<Awaited<ReturnType<typeof setDefaultLimitPolicy>>>
+    export type SetDefaultLimitPolicyMutationBody = PolicyEdit
+    export type SetDefaultLimitPolicyMutationError = ApiError
+    export type SetDefaultLimitPolicyMutationVariables = {data: PolicyEdit}
+
+    /**
+ * @summary Remember what to start the next workspace with.
+ */
+export const useSetDefaultLimitPolicy = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setDefaultLimitPolicy>>, TError,SetDefaultLimitPolicyMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof setDefaultLimitPolicy>>,
+        TError,
+        SetDefaultLimitPolicyMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSetDefaultLimitPolicyMutationOptions(options), queryClient);
+    }
+    export const getLimitPolicyUrl = (workspaceId: string,) => {
 
 
 

@@ -857,6 +857,10 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(accounts::switch_account))
         .routes(routes!(limits::limit_policy, limits::set_limit_policy))
         .routes(routes!(limits::resume_limit_policy))
+        .routes(routes!(
+            limits::default_limit_policy,
+            limits::set_default_limit_policy
+        ))
         .routes(routes!(agents::list_agents))
         .routes(routes!(agents::agent_controls))
         .routes(routes!(agents::configure_agent, agents::forget_agent))

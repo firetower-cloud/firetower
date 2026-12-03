@@ -2863,6 +2863,78 @@
         }
       }
     },
+    "/api/v1/limit-policy/default": {
+      "get": {
+        "tags": [
+          "limits"
+        ],
+        "summary": "What a new workspace will be started with.",
+        "description": "**A different question from every other endpoint here**, and the reason it\nis a different endpoint: those act on a workspace that exists, this is what\nthe next one gets. It is read at one moment — when a workspace is created\nwithout a policy — and never consulted again, so it cannot become a second\nanswer that disagrees with the workspace's own.\n\nAbsent means this person has never said, and a new workspace then gets\nSmart over every plan they can spend. An empty selection is a different\nanswer: they ticked nothing, and work cannot start.",
+        "operationId": "default_limit_policy",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Policy"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "limits"
+        ],
+        "summary": "Remember what to start the next workspace with.",
+        "description": "**Only the new-workspace bar writes this.** Setting a policy on a workspace\nthat already exists deliberately does not, which is what the two surfaces\nare for: one says *kept for new workspaces* and the other says nothing,\nbecause it changes this workspace and only this one.",
+        "operationId": "set_default_limit_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Policy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/marketplaces": {
       "get": {
         "tags": [
