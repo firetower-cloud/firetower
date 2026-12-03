@@ -5156,6 +5156,7 @@ pub(super) async fn continue_with_account(
     session: &Session,
     account: &str,
     kind: ft_core::Agent,
+    automatic: bool,
 ) -> Result<SessionId, ApiError> {
     let controls = state.fleet.controls(&session.id).await;
     // The last thing said about each, and not the last thing said: a session
@@ -5304,8 +5305,28 @@ pub(super) async fn continue_with_account(
         // not that call arriving again. A fresh continuation is a new row.
         req: None,
     });
-    // A continuation of a session a person is in: it inherits what they were
-    // working with, exactly as the session it continues did.
+    /* **A continuation nobody asked for starts on the engine's own defaults.**
+    A person switching their session across engines inherits what they were
+    working with, exactly as the session it continues did — they are present,
+    and it is their choice.
+
+    An automatic one must not. `carry_preferences` fills every unset control
+    from what this person last used *on the destination engine*, so a task
+    that ran out on Claude Code could come back as Codex carrying a sandbox of
+    `Everything` and a mode of `never` chosen in an unrelated session last
+    week. A limit event would have widened filesystem and network authority
+    with nobody deciding it.
+
+    The engine's own defaults are the ceiling it carries instead, and they are
+    a real one rather than a hopeful word: Codex starts `workspace-write` with
+    approvals `auto`, Claude Code starts `auto`. Neither is unconfined and
+    neither is silent. This is already what a scheduled run launches under,
+    and for the same reason — a launch with nobody present must not read
+    somebody's ambient preferences.
+
+    So the refusal this replaced was too blunt. Ticking a plan on another
+    engine is still not consent to different *permissions*; it does not have
+    to be, because nothing is inherited for it to consent to. */
     let next = start_another_agent(
         state.clone(),
         org.clone(),
@@ -5313,7 +5334,7 @@ pub(super) async fn continue_with_account(
         workspace,
         req,
         lineage,
-        true,
+        !automatic,
     )
     .await?;
     Ok(next.id)

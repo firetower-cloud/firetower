@@ -1091,15 +1091,6 @@ pub(crate) async fn ranked_chain(
     policy: &crate::limits::Policy,
     skip: &[String],
 ) -> Result<Vec<RankedPlan>, ApiError> {
-    // Which engine this session runs, so a plan on another one can be marked
-    // as something an unattended switch will not take.
-    let running = state
-        .db
-        .session_agent(session)
-        .await
-        .ok()
-        .flatten()
-        .map(|(agent, _)| agent);
     let leaving = with_limits(state, selected(&state.db, owner, session).await?)
         .await
         .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?
@@ -1126,18 +1117,20 @@ pub(crate) async fn ranked_chain(
     // exclusions still apply but nothing is re-sorted around them. Under
     // `Smart` — and under `Ask`, which runs the same list and only differs in
     // who presses the button — Firetower orders it.
-    // A plan on another engine is not an automatic target, for the reason
-    // `switch_for` refuses one: a limit event must not change what the work is
-    // allowed to do. It stays in the list and is marked, like the other two
-    // exclusions, so the menu can say so rather than silently omitting it.
-    let here: Vec<ft_core::switching::Plan> = plans
-        .iter()
-        .filter(|p| running.is_none_or(|agent| p.engine == agent))
-        .cloned()
-        .collect();
+    /* **A plan on another engine is a candidate like any other.** It was
+    excluded here for a release that never shipped, on the view that an
+    automatic cross-engine switch could not preserve the destination's
+    permission ceiling. It can: an automatic continuation starts on the
+    engine's own documented defaults rather than on what this person last used
+    there — see `continue_with_account` — and those defaults are confined.
+    Excluding it instead would have quietly ended cross-provider switching,
+    which is the thing a selection spanning two providers exists to buy.
+
+    Same-provider-first is still the first rule of the ranking, so another
+    engine is reached only when nothing on this one is left. */
     let ordered: Vec<&ft_core::switching::Plan> = match policy.mode {
-        crate::limits::Mode::Manual => here.iter().filter(|p| p.switchable(now)).collect(),
-        _ => ft_core::switching::rank(&here, leaving.as_ref(), now),
+        crate::limits::Mode::Manual => plans.iter().filter(|p| p.switchable(now)).collect(),
+        _ => ft_core::switching::rank(&plans, leaving.as_ref(), now),
     };
 
     let mut out: Vec<RankedPlan> = ordered
@@ -1167,15 +1160,9 @@ pub(crate) async fn ranked_chain(
             position: None,
             next: false,
             excluded: Some(
-                match (
-                    running.is_none_or(|agent| plan.engine == agent),
-                    ft_core::switching::can_report_limits(plan.engine),
-                ) {
-                    // Another engine, which an unattended switch will not
-                    // take whatever its allowance says.
-                    (false, _) => "other-engine",
-                    (true, true) => "blocked",
-                    (true, false) => "no-signal",
+                match ft_core::switching::can_report_limits(plan.engine) {
+                    true => "blocked",
+                    false => "no-signal",
                 }
                 .to_string(),
             ),
@@ -1312,34 +1299,6 @@ pub(crate) async fn switch_for(
     }
     let target = usable(&state.db, owner, &req.account_id).await?;
     let kind = Agent::from_name(&target.kind).ok_or_else(|| invalid("unknown agent"))?;
-    /* **A limit must not widen what the work is allowed to do.**
-    A cross-engine continuation starts a new agent, and `start_another_agent`
-    fills its unset controls from what this person last used on *that* engine
-    — so a task that ran out on Claude Code could come back as Codex with a
-    sandbox of Everything and no approval prompts, because of something they
-    chose in an unrelated session last week. A scheduled run deliberately
-    avoids ambient preferences at launch; this restored them.
-
-    Ticking a plan is consent to **spend** it. It is not consent to run under
-    different execution permissions, and treating the two as the same thing
-    was my error, not a defensible reading of the selection sheet. There is
-    no mapping from one engine's permission vocabulary to another's that we
-    could carry without inventing an approval nobody gave — so an unattended
-    cross-engine switch is refused, and a person is asked.
-
-    The ranking excludes cross-engine plans from an automatic chain for the
-    same reason, so this refusal is a backstop rather than the thing a
-    workspace meets in practice. */
-    if req.automatic && kind != session.agent {
-        return Err(invalid(format!(
-            "moving this task to \"{}\" would start it on {} with that engine's own \
-             permissions, which nobody has approved for this workspace. Switch it by hand to \
-             confirm, or tick a {} plan.",
-            target.name,
-            kind.label(),
-            session.agent.label()
-        )));
-    }
     // The governing selection, not merely "can this person spend it". A
     // workspace writer who happens to be able to spend two clients' plans
     // could switch onto the one this workspace never authorised.
@@ -1418,8 +1377,16 @@ pub(crate) async fn switch_for(
         reason.as_deref(),
     )
     .await?;
-    let result =
-        super::sessions::continue_with_account(state, org, owner, &session, &target.id, kind).await;
+    let result = super::sessions::continue_with_account(
+        state,
+        org,
+        owner,
+        &session,
+        &target.id,
+        kind,
+        req.automatic,
+    )
+    .await;
     match result {
         Ok(next) => {
             let detail = format!(

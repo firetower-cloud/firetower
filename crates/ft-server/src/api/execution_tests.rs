@@ -5640,6 +5640,9 @@ async fn a_cross_engine_continuation_stays_the_child_it_was() {
         &detached,
         &codex,
         Agent::Codex,
+        // A person, present and choosing. They inherit what they were working
+        // with; an automatic continuation does not.
+        false,
     )
     .await
     .expect("a person switching their own session across engines");
@@ -14660,18 +14663,28 @@ async fn the_chain_the_menu_reads_is_the_one_the_sweep_takes() {
     state.fleet.stop_supervising(&host.id).await;
 }
 
-/// **A limit must not widen what the work is allowed to do.**
+/// **A limit must not widen what the work is allowed to do — and it does not
+/// do so by refusing to move.**
 ///
-/// A cross-engine continuation starts a new agent and fills its unset controls
-/// from what this person last used on *that* engine — so a task that ran out
-/// on Claude Code could come back as Codex with a sandbox of Everything,
-/// because of a choice made in an unrelated session. Ticking a plan is consent
-/// to spend it, not to run under different execution permissions, and there is
-/// no honest mapping between two engines' permission vocabularies. So an
-/// unattended cross-engine switch is refused and a person is asked.
+/// A cross-engine continuation starts a new agent, and `carry_preferences`
+/// fills its unset controls from what this person last used *on that engine*.
+/// So a task that ran out on Claude Code could come back as Codex carrying a
+/// sandbox of `Everything` and a mode of `never` chosen in an unrelated
+/// session last week: a limit event widening filesystem and network authority
+/// with nobody deciding it.
+///
+/// The fix is not to refuse the move. Both engines' own defaults are already
+/// confined — Codex starts `workspace-write` with approvals `auto`, Claude
+/// Code starts `auto` — so an automatic continuation simply starts on them
+/// rather than on anything remembered. The ceiling is real, the capability is
+/// kept, and a selection spanning two providers still means what the sheet
+/// says it means.
+///
+/// **This is the regression guard for a High.** It asserts the remembered
+/// setting is the thing that does not travel.
 #[tokio::test]
-async fn an_unattended_switch_will_not_change_which_engine_the_work_runs_under() {
-    let (state, _principal, host, ready, owner) = fixture().await;
+async fn an_automatic_continuation_does_not_carry_remembered_permissions() {
+    let (state, _principal, host, ready, owner, launched) = watched_fixture().await;
     ready.store(true, Ordering::SeqCst);
     says_it_has(
         &state,
@@ -14681,74 +14694,63 @@ async fn an_unattended_switch_will_not_change_which_engine_the_work_runs_under()
     .await;
     let spent = a_subscription(&state, &owner, "a_spent", Agent::ClaudeCode).await;
     let codex = a_subscription(&state, &owner, "a_codex", Agent::Codex).await;
+
+    /* What this person last chose for Codex, somewhere else entirely. The
+    exact pair the security review named: unconfined, and never asking. */
+    for (kind, value) in [
+        (ft_core::controls::ControlKind::Sandbox, "Everything"),
+        (ft_core::controls::ControlKind::Mode, "never"),
+    ] {
+        state
+            .db
+            .prefer_control(&owner, Agent::Codex, kind, value)
+            .await
+            .unwrap();
+    }
+
     let id = a_session_on(&state, &host, &owner, &spent).await;
     ticked(&state, &id, &[spent.as_str(), codex.as_str()]).await;
     the_provider_refuses(&state, &id).await;
 
-    // The sweep has a Codex plan with every bit of its allowance and will not
-    // take it.
+    // Nothing on this engine is left, so the sweep reaches the Codex plan —
+    // which is the capability, and it still works.
     crate::api::accounts::fallback_tick(&state).await.unwrap();
-    assert_eq!(
-        moved_to(&state, &id).await.as_deref(),
-        Some(spent.as_str()),
-        "a plan on another engine is not an unattended target"
-    );
-
-    // And it is drawn as excluded rather than quietly left out, so the menu
-    // can say why nothing moved.
-    let drawn = crate::api::accounts::session_account(
-        axum::extract::State(state.clone()),
-        axum::Extension(_principal.clone()),
-        axum::extract::Path(id.as_str().to_string()),
-    )
-    .await
-    .expect("its own session")
-    .0;
-    let row = drawn
-        .chain
-        .iter()
-        .find(|p| p.account_id == codex)
-        .expect("it is listed");
-    assert_eq!(row.excluded.as_deref(), Some("other-engine"));
-
-    // Asked for directly by something unattended, it is refused in words.
-    let refused = crate::api::accounts::switch_for(
-        &state,
-        &org_of(&state).await,
-        &owner,
-        id.clone(),
-        crate::api::accounts::SwitchAccount {
-            account_id: codex.clone(),
-            accept_permission_change: true,
-            ranked_against: None,
-            automatic: true,
-        },
-    )
-    .await
-    .expect_err("an unattended cross-engine switch is refused");
-    assert!(
-        refused.message.contains("nobody has approved"),
-        "{}",
-        refused.message
-    );
-
-    // A person switching by hand is a different act and is still allowed.
-    assert!(
-        !crate::api::accounts::switch_for(
-            &state,
-            &org_of(&state).await,
-            &owner,
-            id.clone(),
-            crate::api::accounts::SwitchAccount {
-                account_id: codex.clone(),
-                accept_permission_change: true,
-                ranked_against: None,
-                automatic: false,
-            },
-        )
+    let carried = state
+        .db
+        .children_of(&id)
         .await
-        .is_err_and(|e| e.message.contains("nobody has approved")),
-        "a person acknowledging the change is what the flag is for"
+        .unwrap()
+        .into_iter()
+        .find(|c| c.agent == Agent::Codex);
+    let moved = match carried {
+        Some(child) => child.id,
+        // Same-session continuation is impossible across engines, so the
+        // switch row names where it went.
+        None => {
+            let next: Option<String> = sqlx::query_scalar(
+                "SELECT next_session_id FROM agent_account_switches WHERE session_id=$1",
+            )
+            .bind(id.as_str())
+            .fetch_optional(state.db.pool())
+            .await
+            .unwrap()
+            .flatten();
+            ft_core::SessionId::from_stored(next.expect("it moved onto the Codex plan"))
+        }
+    };
+
+    /* **And it did not bring those settings with it.** The launched agent is
+    told what to run under through `PREFERRED_ENV`; an automatic continuation
+    says nothing about the sandbox or the mode, so the engine applies its own
+    documented defaults. */
+    let told = settings_told_to(&launched, &moved);
+    assert!(
+        !told.contains("Everything") && !told.contains("danger-full-access"),
+        "a remembered sandbox must not ride a limit event into another engine: {told}"
+    );
+    assert!(
+        !told.contains("never"),
+        "nor a remembered approval mode: {told}"
     );
 
     state.fleet.stop_supervising(&host.id).await;
