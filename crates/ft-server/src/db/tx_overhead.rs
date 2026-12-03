@@ -27,10 +27,10 @@
 //!
 //! | arm | what it is |
 //! |---|---|
-//! | [`Arm::Plain`] | what ships today: one statement, one round trip, the organisation in a bound parameter |
-//! | [`Arm::Wrapped`] | the same statement inside `BEGIN` / `SET LOCAL` / `COMMIT`, with **no** policies in force |
-//! | [`Arm::Narrow`] | the same, with RLS forced on the tables slice D originally named |
-//! | [`Arm::Wide`] | the same, with RLS forced on the widened set — the twelve tables `filed_where` was found to reach |
+//! | [`Arm::Plain`] | what shipped before slice D: one statement, one round trip, the organisation in a bound parameter |
+//! | [`Arm::Wrapped`] | the same statement inside `BEGIN` / `SET LOCAL` / `COMMIT`, with **no** policies evaluating |
+//! | [`Arm::Narrow`] | the same, with the policies left on for the tables slice D originally named |
+//! | [`Arm::Wide`] | the same, for the widened set — the tables `filed_where` was found to reach |
 //!
 //! `Wrapped` minus `Plain` is the transaction wrapper on its own, which is
 //! the thing the ticket estimated. `Narrow` and `Wide` are what actually
@@ -38,24 +38,32 @@
 //! **the wrapper is a per-query cost and does not grow with the table list,
 //! but policy evaluation is per table the statement touches, and that does.**
 //!
-//! ## The role, which is a prerequisite rather than a detail
+//! ## The role, which was a prerequisite and is now the design
 //!
-//! **Two separate things exempt a connection from a policy, and Firetower is
-//! currently both of them.** The role in `DATABASE_URL` is `POSTGRES_USER`,
-//! which is the cluster's bootstrap role: it owns every table, because it is
-//! what the migrations run as, and it is a superuser. Ownership is answered by
-//! `FORCE ROW LEVEL SECURITY`. **Superuser is answered by nothing** — a
-//! superuser bypasses every policy, forced or not.
+//! **Two separate things exempt a connection from a policy, and Firetower was
+//! both of them.** The role in `DATABASE_URL` is `POSTGRES_USER`, the
+//! cluster's bootstrap role: a superuser, and the owner of every table because
+//! it is what the migrations run as. D0 found this by the policy not biting,
+//! and concluded that slice D could not ship against the role every
+//! installation uses — which read as needing a new `DATABASE_URL` on every
+//! deployment. So these arms connected as a second, unprivileged role of their
+//! own, because a benchmark run through the superuser would have measured the
+//! plain query four times and reported RLS as free.
 //!
-//! This was found by the policy not biting, and it is the most consequential
-//! thing this ticket turned up: slice D cannot ship against the role every
-//! installation currently uses. See [`as_a_role_rls_applies_to`] for what the
-//! arms do instead, and `the_shipped_role_bypasses_every_policy` for the
-//! assertion that pins it.
+//! **Slice D answered it without a credential change.** The migration creates
+//! an unprivileged role with no password and nothing connects as it; the
+//! server issues `SET LOCAL ROLE` to it per transaction on the tenant path,
+//! and switching role drops superuser for the duration because PostgreSQL
+//! decides whether to apply a policy from the *current* user rather than the
+//! session user. So the arms below no longer need a role of their own: the
+//! guarded arms run through [`super::pool::Pool::as_org`], which is the
+//! shipped path, and the `plain` arm runs through
+//! [`super::pool::Pool::unguarded`], which is what shipped before it.
 //!
-//! A benchmark run through the superuser would have measured the plain query
-//! four times and reported RLS as free. It would have been free, and the
-//! number would have been evidence for the wrong decision.
+//! What this bought the numbers is worth saying: they are now a measurement
+//! of the code rather than of a model of it. The arms used to write a policy
+//! of their own and wrap their own transaction; [`enforcing_only`] switches
+//! the migration's policies, and [`once`] asks the pool for the wrapper.
 //!
 //! ## Occupancy, which is the half that gets skipped
 //!
@@ -133,10 +141,10 @@ enum Arm {
 impl Arm {
     fn label(self) -> &'static str {
         match self {
-            Arm::Plain => "plain (today)",
+            Arm::Plain => "plain (before D)",
             Arm::Wrapped => "tx + SET LOCAL",
             Arm::Narrow => "tx + RLS, 4 tables",
-            Arm::Wide => "tx + RLS, 12 tables",
+            Arm::Wide => "tx + RLS, 15 tables",
         }
     }
 
@@ -187,16 +195,6 @@ const WIDE: &[&str] = &[
     "repos",
     "consumption_events",
 ];
-
-/// The setting the policies read, and the one `SET LOCAL` writes.
-///
-/// A name with a dot in it, which is what Postgres requires of a setting that
-/// is not one of its own. `true` as the second argument to `current_setting`
-/// makes an unset value `NULL` rather than an error — so a connection that
-/// skipped the `SET LOCAL` sees nothing instead of failing, which is the
-/// direction to fail in and also the reason a policy alone is not a complete
-/// control.
-const SETTING: &str = "firetower.org_id";
 
 /// The read being measured, and why it is this one.
 ///
@@ -250,115 +248,20 @@ fn hosts_for_sql() -> String {
 
 /// What a benchmark run has to hand.
 struct Bench {
-    /// The owner's database — seeding, `ANALYZE`, and the DDL that puts the
-    /// policies on and takes them off. None of it is timed.
+    /// The owner's database — seeding, `ANALYZE`, and the DDL that switches
+    /// the policies on and off. None of it is timed.
     db: Db,
-    /// What every timed query goes through: the same server and the same
-    /// schema, connected as a role that RLS applies to. See
-    /// [`as_a_role_rls_applies_to`].
+    /// What every timed query goes through. The same connections as `db`;
+    /// what differs per arm is whether the handle is
+    /// [`super::pool::Pool::as_org`] — which switches to the constrained role
+    /// and sets the organisation — or the same with
+    /// [`super::pool::Pool::unguarded`] on it, which is what shipped before
+    /// slice D.
     pool: Pool,
     /// The first organisation's administrator.
     who: String,
     /// That organisation's id.
     org: String,
-}
-
-/// The role the timed queries connect as, and the reason there is one.
-///
-/// **Firetower connects as a superuser, and a superuser bypasses RLS.** The
-/// development stack's `POSTGRES_USER` is `firetower`, which is the bootstrap
-/// role: `rolsuper` and `rolbypassrls` are both true on it, and the role is
-/// also the owner of every table because it is what the migrations run as.
-/// Either one of those is enough to make a policy do nothing — `FORCE ROW
-/// LEVEL SECURITY` answers the ownership half and nothing answers the
-/// superuser half.
-///
-/// This was found by the policy not biting, not by reading about it, and it
-/// is the most consequential thing this ticket turned up: **slice D cannot
-/// ship against the role every installation currently uses.** D2 needs a
-/// migration that creates an unprivileged role, grants it the table
-/// privileges, and a `DATABASE_URL` change on every existing deployment —
-/// which is a release-note-and-upgrade-path problem rather than a code one,
-/// and it is not in any D ticket today.
-///
-/// So the arms here connect as a role with neither privilege. Measuring
-/// through the superuser would have reported RLS as free, because it would
-/// have been — and that number would have been evidence for the wrong
-/// decision.
-const BENCH_ROLE: &str = "ft_rls_bench";
-
-/// A login role with no special rights, and the privileges to read this
-/// test's schema.
-///
-/// Left behind between runs, deliberately: `CREATE ROLE` is cluster-wide
-/// while the grants are not, so this creates it once and re-grants per
-/// schema. The schema's own `DROP` takes the grants with it. The password is
-/// in the clear here for the same reason the development Postgres credentials
-/// are two identical words in `compose.yaml` — it is a disposable database on
-/// loopback, rebuilt by the next `just db`.
-async fn as_a_role_rls_applies_to(db: &Db) -> Pool {
-    let schema: String = sqlx::query_scalar("SELECT current_schema()")
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
-
-    sqlx::query(&format!(
-        "DO $$ BEGIN \
-           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{BENCH_ROLE}') THEN \
-             CREATE ROLE {BENCH_ROLE} LOGIN PASSWORD 'bench' NOSUPERUSER NOBYPASSRLS; \
-           END IF; \
-         END $$;"
-    ))
-    .execute(db.pool())
-    .await
-    .unwrap();
-
-    for statement in [
-        // `public` holds `ltree`, which every path column is.
-        format!("GRANT USAGE ON SCHEMA public TO {BENCH_ROLE}"),
-        format!("GRANT USAGE ON SCHEMA {schema} TO {BENCH_ROLE}"),
-        format!(
-            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {BENCH_ROLE}"
-        ),
-        format!("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO {BENCH_ROLE}"),
-    ] {
-        sqlx::query(&statement)
-            .execute(db.pool())
-            .await
-            .unwrap_or_else(|e| panic!("{statement}: {e}"));
-    }
-
-    let inner = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(POOL as u32)
-        .after_connect({
-            let schema = schema.clone();
-            move |conn, _| {
-                let schema = schema.clone();
-                Box::pin(async move {
-                    sqlx::query(&format!("SET search_path TO {schema}, public"))
-                        .execute(&mut *conn)
-                        .await?;
-                    Ok(())
-                })
-            }
-        })
-        .connect(&with_credentials(&pool::test_url(), BENCH_ROLE, "bench"))
-        .await
-        .expect("connecting as the unprivileged benchmark role");
-
-    // The same arithmetic production uses, so what the occupancy arm shows is
-    // the shipped rule rather than one invented for a benchmark.
-    Pool::over(
-        inner,
-        pool::Settings::of(POOL, (POOL * 3) / 4, Duration::from_secs(10)),
-    )
-}
-
-/// The test URL with a different role on it.
-fn with_credentials(url: &str, user: &str, password: &str) -> String {
-    let (scheme, rest) = url.split_once("://").expect("a postgres url");
-    let host = rest.rsplit_once('@').map(|(_, h)| h).unwrap_or(rest);
-    format!("{scheme}://{user}:{password}@{host}")
 }
 
 /// The poll, which is the read that decides this.
@@ -397,7 +300,11 @@ fn events_since_sql() -> String {
 /// A database with two organisations in it, both with rows.
 async fn two_populated_orgs(rows: usize) -> Bench {
     let db = Db::open_for_test_sized(POOL).await.unwrap();
-    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+    // Unguarded for the reason `isolation::World::bare` gives: this fixture
+    // writes a second organisation's rows from an installation that belongs
+    // to the first, which is exactly what the policies refuse.
+    let plain = db.pool().unguarded();
+    let accounts = crate::accounts::Accounts::new(plain.clone());
     let admin = accounts
         .create_first_admin("admin", "first-password")
         .await
@@ -409,7 +316,7 @@ async fn two_populated_orgs(rows: usize) -> Bench {
     // exists, the same reason `two_organisations` gives.
     sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Second')")
         .bind(NEXT_DOOR)
-        .execute(db.pool())
+        .execute(&plain)
         .await
         .unwrap();
     let (theirs, _) = accounts
@@ -437,8 +344,14 @@ async fn two_populated_orgs(rows: usize) -> Bench {
     )
     .await;
 
-    // After the rows exist, so the grants cover the tables that hold them.
-    let pool = as_a_role_rls_applies_to(&db).await;
+    // The same connections, under the production per-organisation arithmetic
+    // — `share_of(8) == 6` — rather than the test pool's "the whole thing",
+    // so that what the occupancy arm shows is the shipped rule and not one
+    // invented for a benchmark.
+    let pool = Pool::over(
+        db.pool().raw().clone(),
+        pool::Settings::of(POOL, (POOL * 3) / 4, Duration::from_secs(10)),
+    );
     Bench {
         db,
         pool,
@@ -453,6 +366,8 @@ async fn two_populated_orgs(rows: usize) -> Bench {
 /// row: seeding is not what is being measured and the supported path takes a
 /// transaction and a counter claim per workspace.
 async fn seed(db: &Db, org: &str, who: &str, rows: usize, tag: &str) {
+    // Unguarded: called once per organisation from one installation's handle.
+    let db = &db.pool().unguarded();
     let n = rows as i64;
     sqlx::query(
         "INSERT INTO hosts (id, org_id, name, state, compute, path, created_by)
@@ -465,7 +380,7 @@ async fn seed(db: &Db, org: &str, who: &str, rows: usize, tag: &str) {
     .bind(who)
     .bind(n)
     .bind(tag)
-    .execute(db.pool())
+    .execute(db)
     .await
     .unwrap();
 
@@ -479,7 +394,7 @@ async fn seed(db: &Db, org: &str, who: &str, rows: usize, tag: &str) {
     .bind(who)
     .bind(n)
     .bind(tag)
-    .execute(db.pool())
+    .execute(db)
     .await
     .unwrap();
 
@@ -494,7 +409,7 @@ async fn seed(db: &Db, org: &str, who: &str, rows: usize, tag: &str) {
     .bind(who)
     .bind(n)
     .bind(tag)
-    .execute(db.pool())
+    .execute(db)
     .await
     .unwrap();
 
@@ -503,72 +418,96 @@ async fn seed(db: &Db, org: &str, who: &str, rows: usize, tag: &str) {
     // arms differ by whichever ran first.
     for table in ["hosts", "workspaces", "sessions", "principals"] {
         sqlx::query(&format!("ANALYZE {table}"))
-            .execute(db.pool())
+            .execute(db)
             .await
             .unwrap();
     }
 }
 
-/// Put every named table under a policy, and make it bite.
+/// Leave exactly these tables enforcing, and switch the rest off.
 ///
-/// `FORCE` is the load-bearing word — see the module documentation. The
-/// policy is the one slice D would ship: the row's organisation against what
-/// the transaction set.
-async fn force_rls(db: &Db, tables: &[&str]) {
-    for table in tables {
-        for statement in [
-            format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"),
-            format!("ALTER TABLE {table} FORCE ROW LEVEL SECURITY"),
-            format!(
-                "CREATE POLICY org_isolation ON {table} \
-                 USING (org_id = current_setting('{SETTING}', true))"
-            ),
-        ] {
-            sqlx::query(&statement)
-                .execute(db.pool())
-                .await
-                .unwrap_or_else(|e| panic!("{statement}: {e}"));
-        }
+/// **Switching the migration's own policies rather than writing new ones**,
+/// which is the difference between measuring the product and measuring a
+/// paraphrase of it. `20261206120000_row_level_security.sql` puts an
+/// `org_isolation` policy on every org-bearing table and leaves it enabled;
+/// all an arm needs is for some of them to stop evaluating.
+///
+/// Stated as "only these" rather than "these as well" for the reason the
+/// arms exist: with every policy already on, an arm that only *added* some
+/// would be the same arm four times. `Arm::Wrapped`'s empty list is how it
+/// gets a transaction with no policy evaluation in it.
+///
+/// Unguarded: this is DDL, and the constrained role does not own these
+/// tables.
+async fn enforcing_only(db: &Db, tables: &[&str]) {
+    for table in org_bearing(db).await {
+        let verb = match tables.contains(&table.as_str()) {
+            true => "ENABLE",
+            false => "DISABLE",
+        };
+        sqlx::query(&format!("ALTER TABLE {table} {verb} ROW LEVEL SECURITY"))
+            .execute(&db.pool().unguarded())
+            .await
+            .unwrap_or_else(|e| panic!("{verb} ROW LEVEL SECURITY on {table}: {e}"));
     }
 }
 
-/// Take the policies off again, so the next arm starts where the last did.
-async fn unforce_rls(db: &Db, tables: &[&str]) {
-    for table in tables {
-        for statement in [
-            format!("DROP POLICY IF EXISTS org_isolation ON {table}"),
-            format!("ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"),
-            format!("ALTER TABLE {table} DISABLE ROW LEVEL SECURITY"),
-        ] {
-            sqlx::query(&statement).execute(db.pool()).await.unwrap();
-        }
-    }
+/// Put every policy back the way the migration left it.
+async fn enforcing_everywhere(db: &Db) {
+    let all = org_bearing(db).await;
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    enforcing_only(db, &all).await;
+}
+
+/// Every table the migration covers, asked of the catalogue.
+///
+/// Read rather than listed so that a table added later is switched with the
+/// rest — an arm that left one enforcing while claiming not to would charge
+/// the wrapper for a policy.
+async fn org_bearing(db: &Db) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT c.relname::text
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           JOIN pg_policy p ON p.polrelid = c.oid
+          WHERE n.nspname = current_schema() AND p.polname = 'org_isolation'
+          ORDER BY 1",
+    )
+    .fetch_all(&db.pool().unguarded())
+    .await
+    .expect("the tables the migration put a policy on")
 }
 
 /// One operation, timed end to end — which is also how long it held a
 /// connection and this organisation's permit. Returns the row count, so the
 /// caller can check the arms agreed about what they saw.
+///
+/// **The wrapper is no longer written here.** It used to be: `begin`, then a
+/// `set_config` of this module's own, then the query. Slice D moved both into
+/// [`super::pool`], so an arm now chooses between the two handles the product
+/// itself has and the round trips follow from that. A benchmark that kept its
+/// own copy would be the thing it was meant to be measuring, one release
+/// later.
 async fn once(pool: &Pool, arm: Arm, sql: &str, who: &str, org: &str) -> (Duration, usize) {
-    // Keyed to the organisation, which is what `org::Scoped::new` does for a
-    // real query: the permit this takes is that tenant's share rather than
-    // the installation's. Outside the timer, because resolving the key is not
-    // part of either arm.
-    let scoped = pool.as_org(org);
+    // Keyed to the organisation either way: the permit this takes is that
+    // tenant's share rather than the installation's. What differs is whether
+    // the handle also switches role and sets the organisation. Outside the
+    // timer, because resolving the key is not part of either arm.
+    let scoped = match arm.wraps() {
+        true => pool.as_org(org),
+        // `unguarded` is the baseline, not an exception: the thing this
+        // benchmark exists to price is the difference between what shipped
+        // before slice D and what ships after it.
+        false => pool.as_org(org).unguarded(),
+    };
     let at = Instant::now();
 
     let rows = if arm.wraps() {
+        // `begin` is `BEGIN` and the one statement that sets the role and the
+        // organisation — two round trips, then the query, then `COMMIT`. Four
+        // where the plain arm has one, which is exactly what this module was
+        // written to price.
         let mut tx = scoped.begin().await.unwrap();
-        // `set_config` rather than `SET LOCAL x = '…'`, because `SET` will not
-        // take a bound parameter and an organisation interpolated into SQL is
-        // the shape of defect this whole programme is about not shipping.
-        // `true` is the local flag: it is undone by the commit, which is the
-        // whole reason a transaction is needed.
-        sqlx::query("SELECT set_config($1, $2, true)")
-            .bind(SETTING)
-            .bind(org)
-            .execute(&mut *tx)
-            .await
-            .unwrap();
         let rows = query_for(sql, who, org)
             .fetch_all(&mut *tx)
             .await
@@ -793,7 +732,7 @@ async fn measure(b: &Bench, what: &str, sql: &str, n: usize) {
     let blocks = n.div_ceil(BLOCK);
     for _ in 0..blocks {
         for (i, arm) in arms.iter().enumerate() {
-            force_rls(db, arm.tables()).await;
+            enforcing_only(db, arm.tables()).await;
 
             // Thrown away: the DDL above invalidated the cached plans, and
             // every connection in the pool has to re-plan on its next query.
@@ -813,10 +752,11 @@ async fn measure(b: &Bench, what: &str, sql: &str, n: usize) {
                     arm.label()
                 );
             }
-
-            unforce_rls(db, arm.tables()).await;
         }
     }
+    // Put the schema back the way the migration left it, so a benchmark run
+    // does not leave a test database with half its policies switched off.
+    enforcing_everywhere(db).await;
 
     for window in seen.windows(2) {
         assert_eq!(
@@ -979,7 +919,7 @@ async fn under_load(b: &Bench, what: &str, sql: &str, at_once: usize, each: usiz
 
     let mut baseline = 0.0f64;
     for arm in [Arm::Plain, Arm::Wrapped, Arm::Narrow, Arm::Wide] {
-        force_rls(db, arm.tables()).await;
+        enforcing_only(db, arm.tables()).await;
         collected::start();
 
         let at = Instant::now();
@@ -1005,7 +945,6 @@ async fn under_load(b: &Bench, what: &str, sql: &str, at_once: usize, each: usiz
         let wall = at.elapsed();
 
         let (waits, gave_up) = collected::taken();
-        unforce_rls(db, arm.tables()).await;
         all.sort_unstable();
 
         let rate = (at_once * each) as f64 / wall.as_secs_f64();
@@ -1036,36 +975,34 @@ async fn under_load(b: &Bench, what: &str, sql: &str, at_once: usize, each: usiz
     }
 }
 
-/// That the policies are doing something.
+/// That the arms claiming to measure a policy are measuring a policy.
 ///
 /// Not a benchmark — it runs in CI — and it is here because the whole result
-/// above is void if `FORCE` was the word that was missing. An owner is exempt
-/// from an un-forced policy, so without this the RLS arms could be timing
-/// the plain query and reporting it as cheap.
+/// above is void if the guarded handle turns out not to be guarded. Without
+/// this, `Narrow` and `Wide` could be timing the plain query and reporting
+/// RLS as free.
+///
+/// It is **not** the proof that slice D works; `isolation::rls` is that, with
+/// two populated organisations and the control that shows the same statements
+/// leaking once the policies come off. This one asks the narrower question
+/// the numbers above depend on.
 #[tokio::test]
-async fn rls_is_actually_enforced() {
+async fn the_guarded_arm_is_actually_enforcing() {
     let b = two_populated_orgs(2).await;
-    force_rls(&b.db, &["sessions"]).await;
+    enforcing_only(&b.db, &["sessions"]).await;
 
     let scoped = b.pool.as_org(&b.org);
-    let mut tx = scoped.begin().await.unwrap();
-    sqlx::query("SELECT set_config($1, $2, true)")
-        .bind(SETTING)
-        .bind(&b.org)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    // No `WHERE` at all: whatever comes back is the policy's doing.
+    // No `WHERE` at all: whatever comes back is the policy's doing. Through
+    // the shipped handle, so the preamble is the shipped one.
     let mine: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
-        .fetch_one(&mut *tx)
+        .fetch_one(&scoped)
         .await
         .unwrap();
     let theirs: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE org_id = $1")
         .bind(NEXT_DOOR)
-        .fetch_one(&mut *tx)
+        .fetch_one(&scoped)
         .await
         .unwrap();
-    tx.commit().await.unwrap();
 
     assert_eq!(
         mine, 2,
@@ -1078,80 +1015,86 @@ async fn rls_is_actually_enforced() {
          this module prints about policy cost is worthless"
     );
 
-    // And that a transaction which forgot the `SET LOCAL` sees nothing,
-    // rather than everything. This is the whole reason RLS is worth the
-    // overhead: it is the control that holds when the query layer does not.
-    let mut tx = scoped.begin().await.unwrap();
-    let unset: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
-        .fetch_one(&mut *tx)
+    // And the arm that claims to have no policy evaluation in it really has
+    // none — otherwise `Wrapped` is `Wide` and the wrapper's share of the
+    // cost is being attributed to the wrong half.
+    enforcing_only(&b.db, &[]).await;
+    let unpoliced: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+        .fetch_one(&scoped)
         .await
         .unwrap();
-    tx.commit().await.unwrap();
     assert_eq!(
-        unset, 0,
-        "a connection that never set the organisation should see no rows"
+        unpoliced, 4,
+        "`Arm::Wrapped` still has a policy evaluating on `sessions`, so the gap \
+         it reports is the transaction wrapper plus some of the thing it is \
+         supposed to be the baseline for"
     );
 
-    unforce_rls(&b.db, &["sessions"]).await;
+    enforcing_everywhere(&b.db).await;
 }
 
-/// **The role Firetower connects as today defeats RLS entirely.**
+/// **The role the tenant path runs as is constrained by every policy.**
 ///
-/// Found by the policy above not biting on the first run, and pinned here
-/// because it is a finding rather than a quirk of this machine: the
-/// development and deployment stacks both connect as `POSTGRES_USER`, which
-/// is the cluster's bootstrap role — a superuser, and the owner of every
-/// table because it is what the migrations run as. A superuser bypasses every
-/// policy, and `FORCE ROW LEVEL SECURITY` does not change that; `FORCE` only
-/// answers the ownership half.
+/// This replaces `the_shipped_role_bypasses_every_policy`, which was a
+/// deliberate tripwire: it asserted the *wrong* behaviour — that the role
+/// Firetower connects as bypasses every policy — so that it would fail the
+/// moment somebody fixed the role, rather than sitting there as a comment
+/// nobody read. Slice D fixed it, so it has been retired and this is what
+/// took its place.
 ///
-/// So this asserts the thing that is *wrong*, so that it stops being true
-/// loudly rather than quietly: if somebody later points the test database at
-/// an unprivileged role, this fails and the sentence below is how they find
-/// out why it was written.
-///
-/// What D2 needs on top of its migration, and what no D ticket carries today:
-/// a role with neither `SUPERUSER` nor `BYPASSRLS`, the grants to go with it,
-/// and a `DATABASE_URL` change on every installation that already exists.
+/// What changed, in one sentence: the connection is still the cluster's
+/// bootstrap superuser, and a statement on the tenant path no longer runs as
+/// it. `SET LOCAL ROLE` to an unprivileged role drops superuser for the
+/// duration, which is the keystone the whole slice rests on — so the three
+/// facts below are asserted together rather than separately, because any one
+/// of them alone can be true on a build where the other two are not.
 #[tokio::test]
-async fn the_shipped_role_bypasses_every_policy() {
+async fn the_shipped_role_is_constrained_by_every_policy() {
     let b = two_populated_orgs(2).await;
-    force_rls(&b.db, &["sessions"]).await;
+    enforcing_only(&b.db, &["sessions"]).await;
 
-    let owner = b.db.scoped().await.unwrap();
-    let mut tx = owner.pool().begin().await.unwrap();
-    sqlx::query("SELECT set_config($1, $2, true)")
-        .bind(SETTING)
-        .bind(&b.org)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-
+    // 1. The connection is still privileged. If this stops being true the
+    //    test below passes for a reason that has nothing to do with slice D.
     let (superuser, bypasses): (bool, bool) =
-        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
-            .fetch_one(b.db.pool())
+        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = session_user")
+            .fetch_one(&b.db.pool().unguarded())
             .await
             .unwrap();
-
     assert!(
         superuser || bypasses,
-        "the role these tests connect as is no longer privileged — if that is \
-         because the control plane now has an unprivileged role of its own, delete \
-         this test and the one below it is paired with"
+        "the role these tests connect as is no longer privileged, so this is not \
+         showing a superuser being constrained — it is showing an unprivileged \
+         connection staying unprivileged. Slice D's claim is the first of those"
     );
+
+    // 2. Unguarded, it bypasses the policy — which is what every
+    //    deployment-wide query in the product depends on.
+    let owner = b.pool.as_org(&b.org).unguarded();
+    let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+        .fetch_one(&owner)
+        .await
+        .unwrap();
     assert_eq!(
         seen, 4,
         "a superuser should see both organisations' rows through a policy that \
-         forbids it — four, not two. This is what makes the role change a \
-         prerequisite for slice D rather than a tidy-up after it"
+         forbids it. If this is 2, the deployment-wide reads — the scheduler \
+         sweeps, `deployment_claimed`, the start-up sweep — have started \
+         returning one tenant's rows"
     );
 
-    unforce_rls(&b.db, &["sessions"]).await;
+    // 3. Guarded, the same connection does not.
+    let tenant = b.pool.as_org(&b.org);
+    let constrained: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+        .fetch_one(&tenant)
+        .await
+        .unwrap();
+    assert_eq!(
+        constrained, 2,
+        "the tenant path is still running as the privileged role, so every policy \
+         in the schema is bypassed and slice D is doing nothing at all"
+    );
+
+    enforcing_everywhere(&b.db).await;
 }
 
 /// That the statement being timed is the statement that ships.

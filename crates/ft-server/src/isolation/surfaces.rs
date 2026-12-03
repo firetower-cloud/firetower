@@ -63,7 +63,14 @@ macro_rules! surfaces {
                 /// Organisation A, reaching for organisation B's.
                 #[tokio::test]
                 async fn nothing_of_the_organisation_next_door() {
-                    let $ask_world = World::built().await;
+                    // **Without the policies, deliberately.** Everything in
+                    // this file is a negative assertion about a `WHERE org_id
+                    // = $1`, and slice D's policies would answer every one of
+                    // them whether or not the query had the filter at all —
+                    // so this suite would stay green on a build with B and C
+                    // reverted. One layer each: `isolation::rls` is the one
+                    // that tests the policies.
+                    let $ask_world = World::without_the_policies().await;
                     $refuses
                     // Raised together rather than one at a time: when a
                     // shared predicate is wrong, one run should name every
