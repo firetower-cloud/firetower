@@ -38,8 +38,8 @@
 
 use std::borrow::Cow;
 
-use sqlx::Executor;
 use sqlx::migrate::{Migration, Migrator};
+use sqlx::Executor;
 
 /// The first migration the multi-tenancy programme added.
 ///
