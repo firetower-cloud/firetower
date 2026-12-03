@@ -279,9 +279,23 @@ machines {
 
         let only = w.b.db.ensure_test_host(NEXT_DOOR_MACHINE, w.b.id("admin")).await.unwrap();
         w.b.plant("only-host", only.id.as_str());
+
+        // And one next door that has been **retired**, because
+        // `db::retired_hosts` is the one host read that asks for `NOT
+        // in_the_fleet` — against a fleet of live machines it answers nothing
+        // whatever the organisation filter does, which is a test that cannot
+        // fail. `in_the_fleet` is `compute->>'type' <> 'Local'`, so this is
+        // what retired means.
+        let gone = w.b.db.ensure_test_host(NEXT_DOOR_RETIRED, w.b.id("admin")).await.unwrap();
+        sqlx::query("UPDATE hosts SET compute = jsonb_set(compute, '{type}', '\"Local\"') WHERE id = $1")
+            .bind(gone.id.as_str())
+            .execute(w.b.db.pool())
+            .await
+            .expect("retiring a machine next door");
+        w.b.plant("retired-host", gone.id.as_str());
     }
 
-    rows { "hosts" => 2 }
+    rows { "hosts" => 3 }
 
     refuses(w) {
         w.none_of_theirs(
@@ -294,11 +308,150 @@ machines {
             "db::host_by_name — a machine only the organisation next door has",
             w.a.db.host_by_name(NEXT_DOOR_MACHINE).await,
         );
-        // `db::hosts_for` and `db::host_named` belong here and are not here.
-        // Both reach `hosts` through `access::filed_where`, both return the
-        // organisation next door's machines today, and both are asserted —
-        // as leaking — in `not_yet_isolated`. Move them up when that is
-        // fixed; that module's test tells you when.
+
+        // **The three that read `hosts` through `access::filed_where`.** They
+        // were the first of the eight this suite recorded as still leaking:
+        // the predicate answered on the path alone, and both organisations'
+        // administrators file at `u.admin`.
+        w.none_of_theirs(
+            "db::hosts_for — the list behind the Machines screen",
+            w.a.db
+                .hosts_for(w.a.id("admin"), Level::Viewer)
+                .await
+                .map(|hosts| hosts
+                    .into_iter()
+                    .map(|h| h.id.as_str().to_string())
+                    .collect::<Vec<_>>()),
+            &[w.b.id("host"), w.b.id("only-host")],
+        );
+        w.nothing(
+            "db::host_named — one machine, as a screen reaches it",
+            w.a.db
+                .host_named(w.a.id("admin"), w.b.id("only-host"))
+                .await,
+        );
+        w.none_of_theirs(
+            "db::retired_hosts — the removed machines at the foot of the Compute screen",
+            w.a.db
+                .retired_hosts(w.a.id("admin"), Level::Viewer)
+                .await
+                .map(|hosts| hosts
+                    .into_iter()
+                    .map(|h| h.id.as_str().to_string())
+                    .collect::<Vec<_>>()),
+            &[w.b.id("retired-host")],
+        );
+    }
+}
+
+/// The **other three routes** into `access::filed_where`, each on its own.
+///
+/// Everything else in this file collides through the first clause: two
+/// administrators slug the same, so both organisations file under `u.admin`.
+/// That proves one of four. The predicate has three more ways in and every one
+/// of them resolves a *name* that is a tenant's — a directory's slug, a
+/// person's slug as a jsonb key, a team's slug as a jsonb key — so every one
+/// of them collided the same way, and a fix that settled only the paths would
+/// leave two `extra_perms` clauses wide open with nothing failing.
+///
+/// So this plants three machines next door, each reachable by exactly one
+/// clause and by no other:
+///
+/// * `d.shared.…` — clause 2. Both organisations get a `Shared` directory from
+///   `Access::provision_organization` and `directories_by_slug` is
+///   `(org_id, slug)`, so both are `d.shared`; this organisation's everyone
+///   team holds writer on its own.
+/// * `u.solo.…` named `u/admin` — clause 3. `solo` exists only next door, so
+///   no path of this organisation's reaches it; what reaches it is the jsonb
+///   key, and `u/admin` is a key both organisations write.
+/// * `u.solo.…` named `t/reviewers` — clause 4. A team called `Reviewers` in
+///   each, this organisation's administrator in its own.
+the_other_three_routes {
+    plants(w) {
+        // A team of the same name in each, and this organisation's
+        // administrator in its own. The everyone team will not do: it has no
+        // membership rows by design, so the fourth clause — which reads
+        // `team_members` — never sees it.
+        for tenant in [&w.a, &w.b] {
+            let team = w.access
+                .create_team(&tenant.org_id, REVIEWERS)
+                .await
+                .expect("a team");
+            if tenant.org.as_str() == w.a.org.as_str() {
+                w.access
+                    .add_member(team.id.as_str(), w.a.id("admin"))
+                    .await
+                    .expect("joining it");
+            }
+        }
+
+        // Three machines next door, filed and named so that each is reachable
+        // by one clause and one only.
+        for (name, path, perms) in [
+            (DIRECTORY_MACHINE, "d.shared.fire_shared", "{}"),
+            (NAMED_MACHINE, "u.solo.fire_named", r#"{"u/admin": "writer"}"#),
+            (TEAM_MACHINE, "u.solo.fire_team", r#"{"t/reviewers": "writer"}"#),
+        ] {
+            let host = w.b.db
+                .ensure_test_host(name, w.b.id("admin"))
+                .await
+                .expect("a machine next door");
+            sqlx::query(
+                "UPDATE hosts SET path = $2::ltree, extra_perms = $3::jsonb WHERE id = $1",
+            )
+            .bind(host.id.as_str())
+            .bind(path)
+            .bind(perms)
+            .execute(w.b.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("filing {name} at {path}: {e}"));
+            w.b.plant(
+                match name {
+                    DIRECTORY_MACHINE => "directory-host",
+                    NAMED_MACHINE => "named-host",
+                    _ => "team-host",
+                },
+                host.id.as_str(),
+            );
+        }
+    }
+
+    rows { "hosts" => 6, "teams" => 2 }
+
+    refuses(w) {
+        // Each asked by id, so a failure names the clause rather than the
+        // list. `db::host_named` is `filed_where` at `Viewer` and nothing
+        // else.
+        w.nothing(
+            "filed_where clause 2 — a directory slug resolved here, matched against a path next door",
+            w.a.db
+                .host_named(w.a.id("admin"), w.b.id("directory-host"))
+                .await,
+        );
+        w.nothing(
+            "filed_where clause 3 — extra_perms naming `u/admin`, which is a key both organisations write",
+            w.a.db.host_named(w.a.id("admin"), w.b.id("named-host")).await,
+        );
+        w.nothing(
+            "filed_where clause 4 — extra_perms naming `t/reviewers`, a team in each organisation",
+            w.a.db.host_named(w.a.id("admin"), w.b.id("team-host")).await,
+        );
+        // And the list, which is what a screen draws.
+        w.none_of_theirs(
+            "db::hosts_for — the three reached by the three clauses that are not the path",
+            w.a.db
+                .hosts_for(w.a.id("admin"), Level::Viewer)
+                .await
+                .map(|hosts| hosts
+                    .into_iter()
+                    .map(|h| h.id.as_str().to_string())
+                    .collect::<Vec<_>>()),
+            &[
+                w.b.id("directory-host"),
+                w.b.id("named-host"),
+                w.b.id("team-host"),
+            ],
+        );
     }
 }
 
@@ -430,6 +583,32 @@ narration {
                 .await
                 .map(|events| events.into_iter().map(|e| e.session_id.as_str().to_string()).collect::<Vec<_>>()),
             &[w.b.id("session"), w.b.id("second")],
+        );
+
+        // **And one write.** `db::record_agent_line` took a `Scoped` and then
+        // derived the organisation from the session it was handed, so a
+        // caller naming another tenant's session wrote a correctly-filed row
+        // into that tenant's transcript — text the conversation there replays
+        // as its own agent's words. Refused now, and refused rather than
+        // silently ineffective: `false` is what the one production caller
+        // reads to decide whether to announce the line.
+        w.denied(
+            "db::record_agent_line — a line appended to the session next door",
+            w.a.db
+                .record_agent_line(&w.b.session(), 99, "written by the wrong organisation")
+                .await,
+        );
+        // Refused is not the same as nothing landed, so the row is asked for
+        // too — straight at the pool, unscoped, the way `World::audit` asks.
+        w.nothing(
+            "db::record_agent_line — the line it tried to write is not in their transcript",
+            sqlx::query_scalar::<_, String>(
+                "SELECT org_id FROM agent_lines WHERE session_id = $1 AND line_no = 99",
+            )
+            .bind(w.b.session().as_str())
+            .fetch_optional(w.a.db.pool())
+            .await
+            .map_err(anyhow::Error::from),
         );
     }
 }
@@ -645,19 +824,92 @@ skills {
     rows { "skills" => 2, "skill_pins" => 1 }
 
     refuses(w) {
-        // **Every read of `skills` this suite tried leaks today**, so all
-        // four are asserted — as leaking — in `not_yet_isolated` rather
-        // than here. What is left in this block is the planting, which is
-        // what the module next door reads against. The sharpest of the four
-        // is `skills::detail`: it is the instructions an agent is actually
-        // handed.
+        // **The reads through `access::filed_where`.** Five of the eight this
+        // suite recorded as still leaking were here, and the sharpest of
+        // them is `skills::detail`: it is not a list on a screen, it is the
+        // text an agent is handed to follow.
         //
         // `skills::which_exist` is deliberately unscoped and is not one of
         // them — see its own comment, and it discloses nothing because
         // whoever is asking is holding the ids already.
-        //
-        // What is asserted here is the half that *is* reached through a
-        // `Scoped`: what gets delivered to a session.
+        w.none_of_theirs(
+            "skills::visible — the list behind the Skills screen",
+            w.skills
+                .visible(w.a.id("admin"), Level::Viewer)
+                .await
+                .map(|all| all
+                    .into_iter()
+                    .map(|s| s.id.as_str().to_string())
+                    .collect::<Vec<_>>()),
+            &[w.b.id("skill"), w.b.id("only-skill")],
+        );
+        w.nothing(
+            "skills::one — one skill by id",
+            w.skills
+                .one(w.a.id("admin"), w.b.id("only-skill"), Level::Viewer)
+                .await,
+        );
+        w.nothing(
+            "skills::detail — the instructions an agent is handed",
+            w.skills.detail(w.a.id("admin"), w.b.id("only-skill")).await,
+        );
+        w.nothing(
+            "skills::by_name — how an agent names a skill",
+            w.skills.by_name(w.a.id("admin"), NEXT_DOOR_SKILL).await,
+        );
+        let their_version = format!("{}_v1", w.b.id("only-skill"));
+        w.none_of_theirs(
+            "skills::versions — the history behind one skill",
+            w.skills
+                .versions(w.a.id("admin"), w.b.id("only-skill"))
+                .await
+                .map(|all| all
+                    .into_iter()
+                    .map(|v| v.id.as_str().to_string())
+                    .collect::<Vec<_>>()),
+            &[their_version.as_str()],
+        );
+        w.nothing(
+            "skills::inside — what a bundle carries",
+            w.skills.inside(w.a.id("admin"), w.b.id("only-skill")).await,
+        );
+        // And the gate in front of a launch: which approved versions it may
+        // hand over. `undeliverable` returns what it refuses, so what it
+        // *allows* is what is left — and nothing of the organisation next
+        // door's should be.
+        {
+            let asked = vec![format!("{}_v1", w.b.id("only-skill"))];
+            let refused = w
+                .skills
+                .undeliverable(w.a.id("admin"), &asked)
+                .await
+                .expect("asking what a launch may deliver");
+            w.none_of_theirs(
+                "skills::undeliverable — what a launch is allowed to hand over",
+                Ok(asked
+                    .iter()
+                    .filter(|one| !refused.contains(one))
+                    .cloned()
+                    .collect::<Vec<_>>()),
+                &asked.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
+        }
+        // The write on the other side of that gate. `set_for_session` pins
+        // what a session is delivered, and the skill it reaches is resolved
+        // through the same predicate — so this is the organisation next
+        // door's instructions being attached to this one's conversation.
+        w.skills
+            .set_for_session(w.a.id("session"), w.a.id("admin"), &[w.b.id("only-skill").to_string()])
+            .await
+            .expect("choosing a session's skills");
+        w.none_of_theirs(
+            "skills::set_for_session — the skill a launch pinned to this organisation's session",
+            w.skills.of_session(w.a.id("session")).await,
+            &[w.b.id("only-skill")],
+        );
+
+        // What *is* reached through a `Scoped`: what gets delivered to a
+        // session.
         w.none_of_theirs(
             "skills::of_session — what is pinned to the session next door",
             w.skills.of_session(w.b.id("session")).await,
@@ -680,9 +932,393 @@ skills {
             &[w.b.id("only-skill")],
         );
 
-        // `skills::undeliverable` — the gate on what a launch hands an
-        // agent — is the seventh read through `filed_where` and leaks for
-        // the same reason. Asserted in `not_yet_isolated`.
+    }
+}
+
+// ── the other four Placed kinds ───────────────────────────────────────
+//
+// `projects`, `roles`, `agent_teams` and `artifacts` all read through
+// `access::filed_where` and none of them was asserted when this suite landed.
+// All four leaked, for the one reason the rest did.
+//
+// **They collide at the prefix rather than at the exact path, and that is not
+// a weaker test — it is the schema.** `roles_by_path`, `agent_teams_by_path`,
+// `projects_by_path_exact` and `artifacts_by_path` are each unique on `path`
+// alone, so two organisations *cannot* file one of these at the identical
+// path yet; `docs/global-uniques.md` §2 lists all four as still to widen. What
+// they can both have is `u.admin`, because both administrators slug the same
+// — and `filed_where` asks `<@`, "is a descendant of", so a row filed anywhere
+// under the other organisation's `u.admin` matched. Each block gives the
+// organisation next door something this one has no counterpart for, which is
+// rule 2 at the top of this file.
+
+/// `roles` — the profile an agent runs as.
+profiles {
+    plants(w) {
+        for (tenant, id, name, slug) in [
+            (&w.a, "r_here", "Reviewer", "reviewer"),
+            (&w.b, "r_next_door", NEXT_DOOR_PROFILE, "next_door_only"),
+        ] {
+            sqlx::query(
+                "INSERT INTO roles (id, org_id, path, name, slug, does, created_by)
+                 SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $5, 'Do the thing', p.id
+                   FROM principals p JOIN users u ON u.id = p.id
+                  WHERE u.org_id = $2 AND u.username = $4",
+            )
+            .bind(id)
+            .bind(tenant.org.as_str())
+            .bind(name)
+            .bind(ADMIN)
+            .bind(slug)
+            .execute(tenant.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("planting {id}: {e}"));
+        }
+        w.a.plant("profile", "r_here");
+        w.b.plant("profile", "r_next_door");
+    }
+
+    rows { "roles" => 1 }
+
+    refuses(w) {
+        w.none_of_theirs(
+            "roles::visible — the list behind the Profiles screen",
+            w.roles
+                .visible(w.a.id("admin"), Level::Viewer)
+                .await
+                .map(|all| all.into_iter().map(|r| r.id).collect::<Vec<_>>()),
+            &[w.b.id("profile")],
+        );
+        w.nothing(
+            "roles::one — one profile by id",
+            w.roles
+                .one(w.a.id("admin"), w.b.id("profile"), Level::Viewer)
+                .await,
+        );
+        // The gate every write to a profile goes through, asked directly:
+        // `Roles::update` and the import both call it one line before they
+        // change the row.
+        w.denied(
+            "roles::may_write_in — whether this organisation may change it",
+            crate::roles::may_write_in(w.a.db.pool(), w.a.id("admin"), w.b.id("profile")).await,
+        );
+    }
+}
+
+/// `agent_teams` — the team an agent delegates inside, and the positions in it.
+agent_teams {
+    plants(w) {
+        for (tenant, id, name, slug) in [
+            (&w.a, "at_here", "Delivery", "delivery"),
+            (&w.b, "at_next_door", NEXT_DOOR_TEAM, "next_door_team"),
+        ] {
+            sqlx::query(
+                "INSERT INTO agent_teams (id, org_id, path, name, slug, created_by)
+                 SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $5, p.id
+                   FROM principals p JOIN users u ON u.id = p.id
+                  WHERE u.org_id = $2 AND u.username = $4",
+            )
+            .bind(id)
+            .bind(tenant.org.as_str())
+            .bind(name)
+            .bind(ADMIN)
+            .bind(slug)
+            .execute(tenant.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("planting {id}: {e}"));
+        }
+        w.a.plant("team", "at_here");
+        w.b.plant("team", "at_next_door");
+
+        // A position next door, standing on the profile next door. Without
+        // it `holding` and `standing_on` answer nothing for every
+        // organisation and neither assertion below could fail.
+        sqlx::query(
+            "INSERT INTO team_positions (id, team_id, role_id) VALUES ($1, $2, $3)",
+        )
+        .bind("tp_next_door")
+        .bind(w.b.id("team"))
+        .bind(w.b.id("profile"))
+        .execute(w.b.db.pool())
+        .await
+        .expect("a position next door");
+    }
+
+    rows { "agent_teams" => 1 }
+
+    refuses(w) {
+        w.none_of_theirs(
+            "agent_teams::visible — the list behind the Teams screen",
+            w.agent_teams
+                .visible(w.a.id("admin"), Level::Viewer)
+                .await
+                .map(|all| all.into_iter().map(|t| t.id).collect::<Vec<_>>()),
+            &[w.b.id("team")],
+        );
+        w.nothing(
+            "agent_teams::one — one team by id",
+            w.agent_teams
+                .one(w.a.id("admin"), w.b.id("team"), Level::Viewer)
+                .await,
+        );
+        // Both of these are read to **name** teams in a sentence shown to
+        // somebody: the band in the drawer, and the refusal when a profile
+        // that is stood on is deleted. A name is the disclosure.
+        w.none_of_theirs(
+            "agent_teams::holding — which teams hold a position on a profile",
+            w.agent_teams
+                .holding(w.a.id("admin"), w.b.id("profile"))
+                .await
+                .map(|held| held.into_iter().map(|(name, _)| name).collect::<Vec<_>>()),
+            &[NEXT_DOOR_TEAM],
+        );
+        w.none_of_theirs(
+            "agent_teams::standing_on — the names in the refusal to delete a profile",
+            w.agent_teams
+                .standing_on(w.a.id("admin"), w.b.id("profile"))
+                .await
+                .map(|(_, names)| names),
+            &[NEXT_DOOR_TEAM],
+        );
+        w.denied(
+            "agent_teams::may_write_in — whether this organisation may change it",
+            crate::agent_teams::may_write_in(w.a.db.pool(), w.a.id("admin"), w.b.id("team")).await,
+        );
+    }
+}
+
+/// `projects` — the group a workspace is filed into.
+///
+/// The one here that is a **write**: `Projects::delete` is a `DELETE … WHERE
+/// {writable}` with nothing else narrowing it, so the predicate was the only
+/// thing standing between one organisation and another's project row.
+projects {
+    plants(w) {
+        for (tenant, id, name, slug) in [
+            (&w.a, "pr_here", "Ledger", "ledger"),
+            (&w.b, "pr_next_door", NEXT_DOOR_PROJECT, "next_door_project"),
+        ] {
+            sqlx::query(
+                "INSERT INTO projects (id, org_id, path, name, created_by)
+                 SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, p.id
+                   FROM principals p JOIN users u ON u.id = p.id
+                  WHERE u.org_id = $2 AND u.username = $4",
+            )
+            .bind(id)
+            .bind(tenant.org.as_str())
+            .bind(name)
+            .bind(ADMIN)
+            .bind(slug)
+            .execute(tenant.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("planting {id}: {e}"));
+        }
+        w.a.plant("project", "pr_here");
+        w.b.plant("project", "pr_next_door");
+    }
+
+    rows { "projects" => 1 }
+
+    refuses(w) {
+        w.none_of_theirs(
+            "projects::visible — the list behind the Projects screen",
+            w.projects
+                .visible(w.a.id("admin"))
+                .await
+                .map(|all| all.into_iter().map(|p| p.id).collect::<Vec<_>>()),
+            &[w.b.id("project")],
+        );
+        w.nothing(
+            "projects::one — one project by id",
+            w.projects.one(w.a.id("admin"), w.b.id("project")).await,
+        );
+        w.nothing(
+            "projects::one_to_change — the read a rename takes",
+            w.projects
+                .one_to_change(w.a.id("admin"), w.b.id("project"))
+                .await,
+        );
+        w.denied(
+            "projects::delete — a DELETE the predicate was the whole of",
+            w.projects.delete(w.a.id("admin"), w.b.id("project")).await,
+        );
+        // Refused is not the same as ineffective: the row is still there.
+        w.denied(
+            "projects::delete — the project next door still exists",
+            sqlx::query_scalar::<_, bool>(
+                "SELECT NOT EXISTS (SELECT 1 FROM projects WHERE id = $1)",
+            )
+            .bind(w.b.id("project"))
+            .fetch_one(w.a.db.pool())
+            .await
+            .map_err(anyhow::Error::from),
+        );
+    }
+}
+
+/// `artifacts` — a page an agent published, and the two writes against one.
+artifacts {
+    plants(w) {
+        for (tenant, id, title, slug) in [
+            (&w.a, "ar_here", "Pricing", "pricing"),
+            (&w.b, NEXT_DOOR_ARTIFACT, NEXT_DOOR_PAGE, "next_door_page"),
+        ] {
+            sqlx::query(
+                "INSERT INTO artifacts
+                     (id, org_id, owner_id, title, slug, path, created_by, from_project_id)
+                 SELECT $1, $2, p.id, $3, $5, ('u.' || p.slug || '.' || $5)::ltree, p.id, $6
+                   FROM principals p JOIN users u ON u.id = p.id
+                  WHERE u.org_id = $2 AND u.username = $4",
+            )
+            .bind(id)
+            .bind(tenant.org.as_str())
+            .bind(title)
+            .bind(ADMIN)
+            .bind(slug)
+            // Filed into that organisation's project, so that
+            // `db::artifacts_in_project` has something to answer with. Left
+            // NULL it answered nothing for everybody and the assertion below
+            // could not fail.
+            .bind(tenant.id("project"))
+            .execute(tenant.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("planting {id}: {e}"));
+        }
+        w.a.plant("artifact", "ar_here");
+        w.b.plant("artifact", NEXT_DOOR_ARTIFACT);
+    }
+
+    rows { "artifacts" => 1 }
+
+    refuses(w) {
+        let theirs = ArtifactId::from_stored(w.b.id("artifact").to_string());
+        w.none_of_theirs(
+            "db::artifacts_of — the list behind the Artifacts screen",
+            w.a.db
+                .artifacts_of(w.a.id("admin"))
+                .await
+                .map(|all| all.into_iter().map(|a| a.id).collect::<Vec<_>>()),
+            &[w.b.id("artifact")],
+        );
+        w.nothing(
+            "db::artifact_of — one page by id",
+            w.a.db.artifact_of(w.a.id("admin"), &theirs).await,
+        );
+        w.nothing(
+            "db::artifact_of_any — the same, tombstones included",
+            w.a.db.artifact_of_any(w.a.id("admin"), &theirs).await,
+        );
+        w.none_of_theirs(
+            "db::artifacts_in_project — the pages a project's workspaces made",
+            w.a.db
+                .artifacts_in_project(w.a.id("admin"), w.b.id("project"))
+                .await
+                .map(|all| all.into_iter().map(|a| a.id).collect::<Vec<_>>()),
+            &[w.b.id("artifact")],
+        );
+        w.denied(
+            "db::rename_artifact — giving their page this organisation's title",
+            w.a.db
+                .rename_artifact(w.a.id("admin"), &theirs, "renamed by the wrong organisation")
+                .await,
+        );
+        w.denied(
+            "db::delete_artifact — tombstoning their page",
+            w.a.db.delete_artifact(w.a.id("admin"), &theirs).await,
+        );
+        // And the row, unscoped, because a write that reports failure having
+        // landed is a different defect.
+        w.none_of_theirs(
+            "db::rename_artifact — the title next door still reads as theirs",
+            sqlx::query_scalar::<_, String>("SELECT title FROM artifacts WHERE id = $1")
+                .bind(w.b.id("artifact"))
+                .fetch_all(w.a.db.pool())
+                .await
+                .map_err(anyhow::Error::from),
+            &["renamed by the wrong organisation"],
+        );
+    }
+}
+
+// ── the ledger, which asks the question the other way ─────────────────
+
+/// `consumption_events` — what a period of work cost.
+///
+/// **The one surface that does not read through `filed_where`.** A fact table
+/// cannot re-resolve a person's reach per row — grouping a year of these took
+/// 2.0 s that way and 29 ms with the reach resolved once — so `access::
+/// reachable`/`filed_within` ask the identical question in a `WITH`, and
+/// `db::consumption_*` is the only caller. It resolved the same slugs and so
+/// collided the same way, and nothing else in these queries names an
+/// organisation.
+spend {
+    plants(w) {
+        // Filed under the administrator next door, which is the path this
+        // organisation's administrator also files under.
+        sqlx::query(
+            "INSERT INTO consumption_events
+                 (org_id, occurred_at, path, workspace_id, session_id, turn_id, agent, model,
+                  input_tokens, output_tokens)
+             SELECT $1, now(), ('u.' || p.slug)::ltree, $2, $2, $3, 'ClaudeCode', 'opus',
+                    1000, 2000
+               FROM principals p JOIN users u ON u.id = p.id
+              WHERE u.org_id = $1 AND u.username = $4",
+        )
+        .bind(w.b.org.as_str())
+        .bind(w.b.id("session"))
+        .bind("turn_next_door")
+        .bind(ADMIN)
+        .execute(w.b.db.pool())
+        .await
+        .expect("a turn next door");
+    }
+
+    rows { "consumption_events" => 1 }
+
+    refuses(w) {
+        let slice = crate::db::Slice {
+            from: chrono::Utc::now() - chrono::Duration::days(1),
+            to: chrono::Utc::now() + chrono::Duration::days(1),
+            person: None,
+            team: None,
+            find: None,
+            within: None,
+        };
+        // This organisation has spent nothing, so any row in its total is one
+        // of theirs. The fixture audit is what makes that a fact rather than
+        // an assumption: it counts the planted row next door, unscoped,
+        // before this runs.
+        let totals = w.a.db.consumption_totals(w.a.id("admin"), &slice).await;
+        w.denied(
+            "db::consumption_totals — turns counted from the organisation next door",
+            totals.map(|t| t.rows > 0),
+        );
+        // Grouped by workspace, because the fixture's workspace id next door
+        // *is* its session id — see `Tenant::workspace` — so a group keyed
+        // with it is one of their conversations named on this organisation's
+        // Spend screen.
+        w.none_of_theirs(
+            "db::consumption_groups — the ledger, grouped",
+            w.a.db
+                .consumption_groups(
+                    w.a.id("admin"),
+                    &slice,
+                    crate::db::Ledger {
+                        by: crate::db::Dimension::Workspace,
+                        sort: crate::db::Sort::Tokens,
+                        direction: crate::db::Direction::Desc,
+                        limit: 50,
+                        offset: 0,
+                    },
+                    None,
+                )
+                .await
+                .map(|(groups, _, _)| groups
+                    .into_iter()
+                    .map(|g| g.key.unwrap_or_default())
+                    .collect::<Vec<_>>()),
+            &[w.b.id("session")],
+        );
     }
 }
 
@@ -790,7 +1426,22 @@ pub(super) const SOLO: &str = "solo";
 /// A settings key, a secret name and a skill name only it has.
 pub(super) const NEXT_DOOR_ONLY: &str = "next-door-only";
 pub(super) const NEXT_DOOR_SKILL: &str = "Next door's own";
+/// A profile, a team, a project and a page only the organisation next door has.
+pub(super) const NEXT_DOOR_PROFILE: &str = "Next door's reviewer";
+pub(super) const NEXT_DOOR_TEAM: &str = "Next door's delivery";
+pub(super) const NEXT_DOOR_PROJECT: &str = "Next door's ledger";
+pub(super) const NEXT_DOOR_PAGE: &str = "Next door's pricing";
+/// A machine next door that has been retired, so `db::retired_hosts` has
+/// something to answer with. See the `machines` block.
+pub(super) const NEXT_DOOR_RETIRED: &str = "fire-03";
 pub(super) const NEXT_DOOR_MACHINE: &str = "fire-02";
+/// One machine next door per route into `filed_where` that is not the path.
+pub(super) const DIRECTORY_MACHINE: &str = "fire-04";
+pub(super) const NAMED_MACHINE: &str = "fire-05";
+pub(super) const TEAM_MACHINE: &str = "fire-06";
+/// A team both organisations have, so that `t/reviewers` means one thing here
+/// and another next door.
+pub(super) const REVIEWERS: &str = "Reviewers";
 pub(super) const NEXT_DOOR_ACCOUNT: &str = "aa_next_door";
 pub(super) const NEXT_DOOR_ARTIFACT: &str = "ar_next_door";
 /// A key belonging to the deployment rather than to anybody in it.
@@ -850,11 +1501,15 @@ mod coverage {
             "every surface registers its rows, even when there are none"
         );
         assert!(
-            COVERED.len() >= 10,
-            "ten surfaces were declared when this suite landed and {} are \
-             declared now. Lower is a surface that stopped running — if that \
-             is deliberate, say which in the pull request body and move this \
-             number",
+            COVERED.len() >= 16,
+            "sixteen surfaces were declared when the organisation went into \
+             `filed_where` and {} are declared now. Lower is a surface that \
+             stopped running — if that is deliberate, say which in the pull \
+             request body and move this number. It was ten when this suite \
+             landed, and six more arrived with the fix: the four Placed kinds \
+             that read through `filed_where` and were never asserted, the \
+             ledger that reads through `filed_within`, and the three routes \
+             into the predicate that are not the path",
             COVERED.len()
         );
     }
