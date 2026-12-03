@@ -107,8 +107,15 @@ impl Db {
     /// strength of a handle is how a container passes its health check while
     /// failing every request.
     pub async fn ping(&self) -> Result<()> {
+        // `unguarded`, and this one is load-bearing on a brand-new
+        // installation. The question is "will the database answer", which is
+        // the deployment's and not a tenant's — and on the default path it
+        // would be *refused* before the first administrator exists, because
+        // there is no organisation to hold it to yet. `/readyz` would then
+        // never go green, the container would never become healthy, and
+        // nobody could reach the screen that creates the administrator.
         sqlx::query("SELECT 1")
-            .execute(&self.pool)
+            .execute(&self.pool.unguarded())
             .await
             .context("the database did not answer")?;
         Ok(())
@@ -8181,7 +8188,22 @@ mod tests {
 
         // Somebody starts another agent in the place — `insert_run`'s own
         // statement — and has not committed yet.
-        let mut joining = db.pool.begin().await.unwrap();
+        // **Unguarded, and the reason is about the probe rather than the
+        // race.** The loop below asks `pg_stat_activity` whether anybody is
+        // blocked on *this* connection, so it has to run on this connection —
+        // and PostgreSQL redacts `query` and `wait_event_type` for backends
+        // belonging to another user unless you hold `pg_read_all_stats`.
+        // Inside a guarded transaction `current_user` is the constrained
+        // role, which holds nothing of the kind by design, so the probe would
+        // see the purge's row with every interesting column null and time out
+        // against a race that was happening perfectly well. Measured on 17.11.
+        //
+        // The role makes no difference to the race itself: what this
+        // transaction contributes is an uncommitted `sessions` insert and the
+        // `FOR KEY SHARE` lock it takes on the workspace. `ft-server` has no
+        // other `pg_stat_activity` query, so this is the only place it bites.
+        let plain = db.pool.unguarded();
+        let mut joining = plain.begin().await.unwrap();
         let joined = SessionId::new();
         sqlx::query(
             "INSERT INTO sessions
@@ -10378,13 +10400,17 @@ mod two_organisations {
     ///
     /// Returns a `Db` acting as that organisation, and its admin's id.
     async fn next_door(db: &Db, username: &str) -> (Db, String) {
+        // Unguarded: this plants a second organisation's rows from an
+        // installation that belongs to the first, which is what the policies
+        // are there to refuse. `isolation::World::bare` says more.
+        let plain = db.pool().unguarded();
         sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Second')")
             .bind(NEXT_DOOR)
-            .execute(db.pool())
+            .execute(&plain)
             .await
             .unwrap();
 
-        let accounts = crate::accounts::Accounts::new(db.pool().clone());
+        let accounts = crate::accounts::Accounts::new(plain.clone());
         let (user, _) = accounts
             .create_user(
                 &ft_core::OrgId::from_stored(NEXT_DOOR.to_string()),

@@ -449,7 +449,9 @@ mod tests {
 
         // One installation. One database, one vault, one root key.
         let db = Db::open_for_test().await.unwrap();
-        let vault = Vault::new(db.pool().clone(), RootKey::generate());
+        // Unguarded for `vault::tests::vault`'s reason: an `Org` handed in as
+        // an argument, on an installation that has none of its own.
+        let vault = Vault::new(db.pool().unguarded(), RootKey::generate());
         // `Org::resolved` is crate-visible so that a test can stand in for the
         // resolution paths — see `crate::org`. Two of them here is the same
         // shape production will use when an organisation arrives from a URL.
@@ -573,7 +575,7 @@ mod tests {
              ALTER TABLE secrets DROP COLUMN org_id; \
              ALTER TABLE secrets DROP COLUMN sealed_with;",
         )
-        .execute(db.pool())
+        .execute(&db.pool().unguarded())
         .await
         .unwrap();
 
@@ -616,7 +618,9 @@ mod tests {
         sqlx::raw_sql(include_str!(
             "../../../migrations/server/20261202140000_vault_per_org.sql"
         ))
-        .execute(db.pool())
+        // A migration runs as the owner, the way `Db::migrated` does: it
+        // alters tables the constrained role does not own.
+        .execute(&db.pool().unguarded())
         .await
         .unwrap();
 

@@ -362,6 +362,38 @@ through `Db::pool` with its reason written on it. **If you write a second
 query of that shape, it belongs there too**: a deliberate look across
 organisations is not a tenant query.
 
+### An organisation it cannot work out refuses the query
+
+The guard needs to know which organisation a statement is for. When it cannot
+find out — the `installation` row not read yet, or a lookup that failed — the
+query is **refused**, not run.
+
+It used to run, unguarded. That is the owner, who bypasses every policy, and
+the window was not the first-boot sliver it was documented as: a cold cache
+at process start and any transient failure reading the `installation` row
+both land in it. A security review proved by execution that a concurrent
+burst against a cold handle returned every organisation's rows.
+
+Two things make refusing safe rather than a first-boot outage:
+
+- the handful of calls that genuinely run before there is an organisation —
+  `create_first_admin`, `deployment_claimed`, `accounts::organization`,
+  `Db::ping`, `org::of_installation` — say so by name through
+  `Pool::unguarded`;
+- and the 500 ms negative cache can no longer cause a refusal. Concurrent
+  lookups coalesce onto one answer instead of the losers being told
+  "unresolved", and a caller that is about to hold a statement to an
+  organisation never trusts a stale negative stamp. Without that second half,
+  the unguarded bootstrap stamps the throttle and the first guarded query
+  after an installation claims itself would be refused.
+
+There is no sentinel string. `Pool::org` answers `Option`, because
+`const UNKNOWN: &str = "unknown"` shared a namespace with real organisation
+ids — an installation whose organisation was called `unknown` was treated as
+having none, for ever. That is `org::Org`'s reasoning applied one layer down:
+a value that decides what you may see does not get to be a string that
+happened to be in scope.
+
 ### `FORCE ROW LEVEL SECURITY` is deliberately not used
 
 `FORCE` makes a policy apply to the table's *owner*, which is whoever ran the

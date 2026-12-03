@@ -191,6 +191,12 @@ pub async fn run(pool: Pool) {
 }
 
 async fn one_batch(pool: &Pool, table: &Table) -> Result<u64> {
+    // `unguarded`, for [`run`]'s reason and on the statement rather than at
+    // the caller: the whole of this is `WHERE org_id IS NULL`, which is the
+    // one set no policy will show you. `run` hands in an unguarded handle
+    // already; a test that hands in an ordinary one gets the same answer
+    // rather than a silent zero.
+    let pool = &pool.unguarded();
     let done = sqlx::query(table.sql)
         .bind(BATCH)
         .execute(pool)
@@ -284,6 +290,8 @@ mod tests {
     /// the constraint and the two partial indexes — because the second run
     /// has to be able to drop them for real.
     async fn back_to_release_1(pool: &Pool) {
+        // DDL, and the constrained role owns none of these tables.
+        let pool = &pool.unguarded();
         sqlx::raw_sql(
             "alter table events      alter column org_id drop not null;
              alter table agent_lines alter column org_id drop not null;
@@ -414,7 +422,10 @@ mod tests {
         );
 
         sqlx::raw_sql(RELEASE_2)
-            .execute(pool)
+            // A migration runs as the owner — `Db::migrated` reaches
+            // `Pool::raw` for the same reason, and release 2 alters two
+            // tables the constrained role does not own.
+            .execute(&pool.unguarded())
             .await
             .expect("release 2 has to apply unattended, whatever the backfill got to");
 
@@ -466,7 +477,10 @@ mod tests {
         );
 
         sqlx::raw_sql(RELEASE_2)
-            .execute(pool)
+            // A migration runs as the owner — `Db::migrated` reaches
+            // `Pool::raw` for the same reason, and release 2 alters two
+            // tables the constrained role does not own.
+            .execute(&pool.unguarded())
             .await
             .expect("release 2 applies once nothing is unscoped");
 
@@ -606,7 +620,11 @@ mod tests {
     #[tokio::test]
     async fn it_fills_in_what_is_missing_and_then_finds_nothing() {
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let pool = db.pool();
+        // Unguarded, for [`run`]'s reason and one more: this database has no
+        // organisation at all, and a guarded statement on an installation
+        // that cannot resolve one is refused.
+        let plain = db.pool().unguarded();
+        let pool = &plain;
 
         // Nothing at all is a legitimate state, and it must not loop or fail.
         assert_eq!(one_batch(pool, &EVENTS).await.unwrap(), 0);
@@ -638,7 +656,10 @@ mod tests {
     #[tokio::test]
     async fn an_organisation_is_always_reachable_from_a_row() {
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let pool = db.pool();
+        // Unguarded: this asks the catalogue about an installation that has
+        // no organisation of its own. See `it_fills_in_what_is_missing`.
+        let plain = db.pool().unguarded();
+        let pool = &plain;
 
         for (table, column) in [
             ("events", "session_id"),
@@ -728,7 +749,9 @@ mod tests {
     #[tokio::test]
     async fn a_batch_reports_rows_it_changed_not_rows_it_looked_at() {
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let pool = db.pool();
+        // Unguarded. See `it_fills_in_what_is_missing`.
+        let plain = db.pool().unguarded();
+        let pool = &plain;
 
         assert_eq!(
             one_batch(pool, &EVENTS).await.unwrap(),

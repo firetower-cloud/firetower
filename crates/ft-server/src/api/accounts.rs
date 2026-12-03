@@ -1383,8 +1383,10 @@ mod tests {
         let (db, owner) = Db::open_for_test_owned().await.unwrap();
         // Reconstruct the immediately preceding schema, then apply the exact
         // upgrade SQL to real existing users, encrypted secrets and sessions.
+        // DDL, so it runs as the owner: the constrained role owns none of
+        // these tables.
         sqlx::raw_sql("DROP TABLE agent_fallbacks; DROP TABLE agent_account_limits; DROP TABLE agent_account_switches; DROP TRIGGER pin_agent_account ON sessions; DROP FUNCTION pin_agent_account(); ALTER TABLE sessions DROP COLUMN agent_account_id; ALTER TABLE roles DROP COLUMN agent_account_id; DROP TABLE agent_accounts;")
-            .execute(db.pool()).await.unwrap();
+            .execute(&db.pool().unguarded()).await.unwrap();
         db.set_agent_mode(&owner, Agent::ClaudeCode, AgentMode::Subscription, true)
             .await
             .unwrap();
@@ -1411,7 +1413,7 @@ mod tests {
         sqlx::raw_sql(include_str!(
             "../../../../migrations/server/20260910130000_agent_accounts.sql"
         ))
-        .execute(db.pool())
+        .execute(&db.pool().unguarded())
         .await
         .unwrap();
         // `agent_accounts` has just been rebuilt from the migration that created
@@ -1440,7 +1442,7 @@ mod tests {
              ALTER TABLE agent_account_switches ADD COLUMN org_id text NOT NULL; \
              ALTER TABLE agent_fallbacks        ADD COLUMN org_id text NOT NULL;",
         )
-        .execute(db.pool())
+        .execute(&db.pool().unguarded())
         .await
         .unwrap();
         let migrated = selected(&db, &owner, &id).await.unwrap().unwrap();

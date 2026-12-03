@@ -315,7 +315,7 @@ enum Key {
     /// `isolation::rls::the_default_handle_is_the_installations_organisation`
     /// pins what happens today so the change is a failing test rather than a
     /// memory.
-    Installation(Arc<RwLock<Installation>>),
+    Installation(Arc<Resolver>),
     /// An organisation the caller already resolved — the request's own, via
     /// [`crate::org::Scoped`].
     ///
@@ -330,42 +330,114 @@ enum Key {
     Fixed(Arc<str>),
 }
 
-/// What an organisation is called before there is one — first boot, between
-/// the migrations running and the first administrator being created.
-const UNKNOWN: &str = "unknown";
+/// What a log line calls an organisation that has not been resolved.
+///
+/// **A label, and nothing decides anything by comparing against it.** This
+/// replaced `const UNKNOWN: &str = "unknown"`, which was a sentinel *in the
+/// same namespace as real organisation ids* — so an installation whose
+/// organisation was genuinely called `unknown` was treated as unresolved, and
+/// under slice D that meant its queries ran unconstrained. Proved by
+/// execution: it returned every seeded organisation's rows. An organisation
+/// is now an `Option`, so "there is not one" and "there is one, called that"
+/// are different values of different shapes and cannot be confused.
+///
+/// The reasoning is `crate::org::Org`'s, one file over: a thing that decides
+/// what you may see does not get to be a string that happened to be in scope.
+const NO_ORGANISATION: &str = "<unresolved>";
 
-/// How often to go and look again while that is still the answer.
+/// How often to go and look again while there is still nothing to find.
 ///
 /// Without this the lookup is a second round trip on *every* query for as
 /// long as an installation has no organisation — which is a short window on a
 /// real first boot, and for ever in a test fixture that never creates one.
-/// Half a second bounds it to two extra queries a second however much load
-/// there is, and still picks the organisation up as soon as it appears.
+///
+/// **It applies to [`Asking::ForAPermit`] and never to
+/// [`Asking::ToConstrain`]**, and that distinction is the whole of what makes
+/// refusing safe. A caller picking a semaphore can use "unresolved" — it is a
+/// bucket. A caller about to hold a statement to an organisation cannot: it
+/// would be refusing on the strength of a stamp somebody else left, and the
+/// somebody else is the *unguarded bootstrap*. `deployment_claimed` and
+/// `create_first_admin` both stamp this on their way past, so a guarded query
+/// arriving in the half second after an installation is created would be
+/// refused — a security fix turned into a first-boot outage.
 const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(500);
+
+/// Why the organisation is being asked for.
+///
+/// Two callers with different tolerances for not knowing, named rather than
+/// passed as a `bool` because the difference is the subtle part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asking {
+    /// To pick a semaphore. An unresolved answer is usable — it is its own
+    /// bucket — so this may be answered from the throttle.
+    ForAPermit,
+    /// To hold a statement to an organisation. An unresolved answer **refuses
+    /// the query**, so this is never answered from a stale negative: it looks
+    /// again unless a look has already happened since this caller arrived.
+    ToConstrain,
+}
+
+/// Which organisation this Firetower is, and the one lookup that answers it.
+#[derive(Debug, Default)]
+struct Resolver {
+    known: RwLock<Known>,
+    /// Held across the round trip, so that a burst of callers makes **one**
+    /// lookup and waits for its answer rather than one lookup each.
+    ///
+    /// This replaced a throttle that was doing two jobs. Coalescing is what
+    /// bounds the burst; the throttle is now only about how often to go back
+    /// when there is nothing to find. Separating them is what lets
+    /// [`Asking::ToConstrain`] ignore the throttle without turning every
+    /// guarded query on an unclaimed installation into its own round trip.
+    looking: tokio::sync::Mutex<()>,
+}
 
 /// What has been learned about which organisation this Firetower is.
 #[derive(Debug, Default)]
-struct Installation {
+struct Known {
     /// The answer, once there is one. A control plane belongs to one
     /// organisation for the life of its database, so this is never re-read.
     org: Option<Arc<str>>,
     /// When the last fruitless look was, so that the lookup does not run once
     /// per query while there is nothing to find.
     looked: Option<Instant>,
-    /// How many looks have been claimed.
+    /// How many looks have been made.
     ///
     /// Instrumentation, and deliberately not a comment. This lookup has been
-    /// wrong twice — once caching only a successful answer, once stamping its
-    /// claim after the query instead of before it — and **neither showed up as
-    /// a failing test**. Both were about how often it runs, which nothing
-    /// could see. Counting the claims is what makes "one look per burst, and
-    /// none at all once it is known" an assertion rather than an argument.
-    ///
-    /// Incremented under the same write lock that makes the claim, so it
-    /// counts the decision rather than the round trip, and the two are one to
-    /// one.
+    /// wrong three times — once caching only a successful answer, once
+    /// stamping its claim after the query instead of before it, and once
+    /// answering "unresolved" to a caller that would run unconstrained on
+    /// it — and **none of the three showed up as a failing test**. All were
+    /// about how often it runs or what it says when it fails, which nothing
+    /// could see. Counting is what makes "one look per burst, and none at all
+    /// once it is known" an assertion rather than an argument.
     #[cfg(test)]
     looks: usize,
+}
+
+impl Resolver {
+    /// Whether a fruitless look is recent enough to answer with.
+    fn throttled(&self) -> bool {
+        self.known
+            .read()
+            .expect("db.pool org")
+            .looked
+            .is_some_and(|at| at.elapsed() < LOOK_AGAIN_AFTER)
+    }
+
+    /// Whether somebody looked *after* the given moment, so their answer is
+    /// at least as fresh as a look this caller would make now.
+    fn looked_since(&self, arrived: Instant) -> bool {
+        self.known
+            .read()
+            .expect("db.pool org")
+            .looked
+            .is_some_and(|at| at > arrived)
+    }
+
+    fn resolved(&self) -> Option<Arc<str>> {
+        self.known.read().expect("db.pool org").org.clone()
+    }
 }
 
 /// The semaphores, one per organisation.
@@ -374,18 +446,27 @@ struct Limits {
     settings: Settings,
     /// Written once per organisation and read on every query. Never held
     /// across an await.
-    shares: RwLock<HashMap<Arc<str>, Arc<Semaphore>>>,
+    ///
+    /// Keyed by `Option`, so an organisation that has not been resolved has a
+    /// bucket of its own that no organisation can collide with — including
+    /// one named whatever [`NO_ORGANISATION`] happens to say.
+    shares: RwLock<HashMap<Option<Arc<str>>, Arc<Semaphore>>>,
 }
 
 impl Limits {
-    fn share(&self, org: &Arc<str>) -> Arc<Semaphore> {
-        if let Some(found) = self.shares.read().expect("db.pool shares").get(org) {
+    fn share(&self, org: Option<&Arc<str>>) -> Arc<Semaphore> {
+        if let Some(found) = self
+            .shares
+            .read()
+            .expect("db.pool shares")
+            .get(&org.cloned())
+        {
             return found.clone();
         }
         self.shares
             .write()
             .expect("db.pool shares")
-            .entry(org.clone())
+            .entry(org.cloned())
             .or_insert_with(|| Arc::new(Semaphore::new(self.settings.per_org)))
             .clone()
     }
@@ -462,7 +543,7 @@ impl Pool {
                 settings,
                 shares: RwLock::new(HashMap::new()),
             }),
-            key: Key::Installation(Arc::new(RwLock::new(Installation::default()))),
+            key: Key::Installation(Arc::new(Resolver::default())),
             guard: Guard::On,
         }
     }
@@ -521,6 +602,17 @@ impl Pool {
     /// would be a second round trip on every statement before the
     /// `installation` row is cached.
     ///
+    /// **An unresolvable organisation refuses the query.** It used to run it
+    /// unguarded, as the owner, which bypasses every policy — and the window
+    /// was not the first-boot sliver the comment here claimed. A *cold cache*
+    /// and a *failed lookup* both land in it, so a burst of queries at
+    /// process start, or any transient error against the `installation` row,
+    /// ran unconstrained and returned every organisation's rows. That was
+    /// proved by execution, not argued. Nothing is lost by refusing: the one
+    /// path that genuinely has no organisation to be held to is
+    /// `create_first_admin`, which creates it, and that opts out by name
+    /// through [`Pool::unguarded`] at a call site that says why.
+    ///
     /// **Where the organisation comes from, and what slice E must change.**
     /// The same place the `WHERE org_id = $1` gets it: [`Pool::org`], which
     /// is the `installation` row for a handle on [`Key::Installation`] and
@@ -528,21 +620,19 @@ impl Pool {
     /// same, so the filter and the policy cannot be set to two different
     /// organisations. See [`Key::Installation`] for the one way that becomes
     /// wrong.
-    ///
-    /// **Answers `None` while the organisation is unknown**, which is first
-    /// boot: between the migrations finishing and the first administrator
-    /// being created there is no organisation, and a connection switched to
-    /// [`TENANT_ROLE`] with none set can see nothing — so the call that
-    /// *creates* the first administrator could not run. That window closes
-    /// the moment the `installation` row exists and never reopens: a control
-    /// plane belongs to one organisation for the life of its database, so
-    /// [`Key::Installation`] caches the answer and never returns to
-    /// [`UNKNOWN`].
     async fn gated(&self) -> Result<(OwnedSemaphorePermit, Option<Arc<str>>), Error> {
-        let org = self.org().await;
-        let permit = self.permit_for(&org).await?;
-        let held = (self.guard == Guard::On && &*org != UNKNOWN).then(|| org.clone());
-        Ok((permit, held))
+        if self.guard == Guard::Off {
+            // Unguarded, so an unresolved organisation is only ever a
+            // semaphore bucket and the throttle may answer it.
+            let org = self.org(Asking::ForAPermit).await;
+            let permit = self.permit_for(org.as_ref()).await?;
+            return Ok((permit, None));
+        }
+        let Some(org) = self.org(Asking::ToConstrain).await else {
+            return Err(unresolved());
+        };
+        let permit = self.permit_for(Some(&org)).await?;
+        Ok((permit, Some(org)))
     }
 
     /// The pool underneath, for the two things that are not queries:
@@ -559,7 +649,7 @@ impl Pool {
     #[cfg(test)]
     fn lookups(&self) -> usize {
         match &self.key {
-            Key::Installation(cell) => cell.read().expect("db.pool org").looks,
+            Key::Installation(resolver) => resolver.known.read().expect("db.pool org").looks,
             Key::Fixed(_) => 0,
         }
     }
@@ -568,7 +658,7 @@ impl Pool {
     #[cfg(test)]
     fn resolved(&self) -> Option<Arc<str>> {
         match &self.key {
-            Key::Installation(cell) => cell.read().expect("db.pool org").org.clone(),
+            Key::Installation(resolver) => resolver.resolved(),
             Key::Fixed(org) => Some(org.clone()),
         }
     }
@@ -589,41 +679,56 @@ impl Pool {
         );
     }
 
-    /// Which organisation the next query is for.
-    async fn org(&self) -> Arc<str> {
+    /// Which organisation the next query is for, if that is known.
+    ///
+    /// `None` is "not resolved" and it is not a name: not looked yet, no
+    /// `installation` row, or a look that failed. What the caller does with
+    /// that depends on why it asked — see [`Asking`], and [`Pool::gated`] for
+    /// the half that refuses.
+    async fn org(&self, asking: Asking) -> Option<Arc<str>> {
         // B1 added the second real source, so both arms are now reachable in
         // a release build and the `cfg(test)` that used to sit on the first
         // is gone.
-        let cell = match &self.key {
-            Key::Fixed(org) => return org.clone(),
-            Key::Installation(cell) => cell,
+        let resolver = match &self.key {
+            Key::Fixed(org) => return Some(org.clone()),
+            Key::Installation(resolver) => resolver,
         };
         // Resolved, and it never changes again — a read lock, because this is
         // every query after the first.
-        if let Some(org) = cell.read().expect("db.pool org").org.clone() {
-            return org;
+        if let Some(org) = resolver.resolved() {
+            return Some(org);
+        }
+        if asking == Asking::ForAPermit && resolver.throttled() {
+            return None;
         }
 
-        // **The next look is claimed before it happens, not stamped after.**
-        // Stamping on the way out bounds nothing: every query arriving while a
-        // lookup is in flight sees no stamp and goes as well, so the burst is
-        // the size of the concurrency rather than one. And the in-flight window
-        // is the pool's own acquire latency, which under load stretches towards
-        // the timeout — so those ungoverned lookups would pile into the very
-        // pool they are contending for, at the moment it can least afford it.
-        // Deciding under the write lock makes it one caller, before anybody
-        // queries.
+        // **One lookup per burst, by waiting rather than by stamping.** The
+        // claim used to be stamped under a write lock before the round trip,
+        // and everybody who saw the stamp was told "unresolved" — which was
+        // fine when that only chose a semaphore and is not fine now that it
+        // decides whether a statement is constrained. So the burst is bounded
+        // by making the others *wait for the answer* instead.
+        let arrived = Instant::now();
+        let _looking = resolver.looking.lock().await;
+
+        // Somebody may have resolved it while this caller was waiting.
+        if let Some(org) = resolver.resolved() {
+            return Some(org);
+        }
+        // A look that happened after this caller arrived answered its
+        // question too, so there is nothing to gain from a second one. For a
+        // permit the ordinary throttle is enough; for a statement about to be
+        // refused, only a look this fresh will do.
+        let answered = match asking {
+            Asking::ForAPermit => resolver.throttled(),
+            Asking::ToConstrain => resolver.looked_since(arrived),
+        };
+        if answered {
+            return None;
+        }
+
         {
-            let mut known = cell.write().expect("db.pool org");
-            if let Some(org) = &known.org {
-                return org.clone();
-            }
-            if known
-                .looked
-                .is_some_and(|at| at.elapsed() < LOOK_AGAIN_AFTER)
-            {
-                return UNKNOWN.into();
-            }
+            let mut known = resolver.known.write().expect("db.pool org");
             known.looked = Some(Instant::now());
             #[cfg(test)]
             {
@@ -632,23 +737,26 @@ impl Pool {
         }
 
         // Straight at the pool, not through `self`: this is the lookup that
-        // decides which permit to take, so it cannot be waiting on one.
+        // decides which permit to take and whether this statement is
+        // constrained, so it can be waiting on neither. It is also why there
+        // is no circularity to worry about — nothing here goes back through a
+        // guarded handle.
         //
-        // A failure here is first boot — no `installation` row yet, or the
-        // migrations still running — and is not worth saying anything about.
-        let found: Option<String> = sqlx::query_scalar("SELECT org_id FROM installation")
-            .fetch_optional(&self.inner)
-            .await
-            .ok()
-            .flatten();
-        match found {
-            Some(org) => {
-                let org: Arc<str> = org.into();
-                cell.write().expect("db.pool org").org = Some(org.clone());
-                org
-            }
-            None => UNKNOWN.into(),
+        // A failure is first boot — no `installation` row yet, or the
+        // migrations still running — or a database that is not answering.
+        // Both come back as `None`, and `None` refuses a guarded query.
+        let found: Option<Arc<str>> =
+            sqlx::query_scalar::<_, String>("SELECT org_id FROM installation")
+                .fetch_optional(&self.inner)
+                .await
+                .ok()
+                .flatten()
+                .map(Into::into);
+
+        if let Some(org) = &found {
+            resolver.known.write().expect("db.pool org").org = Some(org.clone());
         }
+        found
     }
 
     /// This organisation's place in the pool, waited for if it has to be.
@@ -659,14 +767,20 @@ impl Pool {
     /// its organisation is full, and nothing above here has to learn a new
     /// error.
     async fn permit(&self) -> Result<OwnedSemaphorePermit, Error> {
-        let org = self.org().await;
-        self.permit_for(&org).await
+        let org = self.org(Asking::ForAPermit).await;
+        self.permit_for(org.as_ref()).await
     }
 
     /// The same, for a caller that has already resolved which organisation
     /// this statement is for — see [`Pool::gated`].
-    async fn permit_for(&self, org: &Arc<str>) -> Result<OwnedSemaphorePermit, Error> {
+    ///
+    /// `None` is its own share rather than an error: these are the three
+    /// routes that do not take the guard anyway — [`Pool::acquire`] for the
+    /// scheduler's session lock, and `prepare_with` and `describe`, which ask
+    /// about the shape of a statement and read no row.
+    async fn permit_for(&self, org: Option<&Arc<str>>) -> Result<OwnedSemaphorePermit, Error> {
         let share = self.limits.share(org);
+        let name = org.map(|o| &**o).unwrap_or(NO_ORGANISATION);
         if let Ok(permit) = share.clone().try_acquire_owned() {
             return Ok(permit);
         }
@@ -678,7 +792,7 @@ impl Pool {
             Ok(Ok(permit)) => {
                 tracing::debug!(
                     target: TARGET,
-                    org = %org,
+                    org = %name,
                     wait_ms = queued.elapsed().as_millis() as u64,
                     org_limit = settings.per_org,
                     org_in_use = settings.per_org - share.available_permits(),
@@ -693,7 +807,7 @@ impl Pool {
             Err(_) => {
                 tracing::warn!(
                     target: TARGET,
-                    org = %org,
+                    org = %name,
                     wait_ms = queued.elapsed().as_millis() as u64,
                     timeout_ms = settings.acquire_timeout.as_millis() as u64,
                     org_limit = settings.per_org,
@@ -744,6 +858,29 @@ impl Pool {
             _permit: permit,
         })
     }
+}
+
+/// What a guarded query is refused with when the organisation is not known.
+///
+/// **Refusing is the whole point**, so this is worth a word. The alternative
+/// — running the statement unconstrained — is a cross-tenant read the moment
+/// there is more than one organisation, and on one organisation it is a
+/// statement that reads as protected and is not. An error here is a failed
+/// request; the other is a silent one that succeeds with somebody else's
+/// rows.
+///
+/// `Configuration` rather than a database error because nothing went wrong in
+/// the database: the control plane could not work out which organisation it
+/// was acting in. It reaches a caller through `anyhow`, which will add the
+/// context the call site gives it.
+fn unresolved() -> Error {
+    Error::Configuration(
+        "could not work out which organisation this query is for, so it was refused \
+         rather than run without the organisation filter the database enforces. This \
+         is first boot before an administrator exists, or the installation row did \
+         not answer."
+            .into(),
+    )
 }
 
 /// Hand a connection to [`TENANT_ROLE`], for this transaction only.
@@ -1304,11 +1441,13 @@ mod tests {
         let mut asking = Vec::new();
         for _ in 0..ARRIVING {
             let pool = pool.clone();
-            asking.push(tokio::spawn(async move { pool.org().await }));
+            asking.push(tokio::spawn(
+                async move { pool.org(Asking::ForAPermit).await },
+            ));
         }
         for task in asking {
             let got = task.await.expect("a task");
-            assert_eq!(&*got, UNKNOWN, "there is no organisation to find yet");
+            assert_eq!(got, None, "there is no organisation to find yet");
         }
 
         let looks = pool.lookups();
@@ -1334,16 +1473,22 @@ mod tests {
         let pool = db.pool().clone();
 
         tokio::time::sleep(LOOK_AGAIN_AFTER).await;
-        let org = pool.org().await;
-        assert_ne!(
-            &*org, UNKNOWN,
-            "the organisation exists and should be found"
-        );
+        let org = pool.org(Asking::ForAPermit).await;
+        assert!(org.is_some(), "the organisation exists and should be found");
         let settled = pool.lookups();
 
         tokio::time::sleep(LOOK_AGAIN_AFTER * 3).await;
         for _ in 0..24 {
-            assert_eq!(pool.org().await, org, "the answer changed");
+            assert_eq!(
+                pool.org(Asking::ForAPermit).await,
+                org,
+                "the answer changed"
+            );
+            assert_eq!(
+                pool.org(Asking::ToConstrain).await,
+                org,
+                "a guarded caller got a different answer from an unguarded one"
+            );
         }
         sqlx::query("SELECT 1")
             .execute(&pool)
@@ -1366,11 +1511,15 @@ mod tests {
         let db = crate::db::Db::open_for_test().await.unwrap();
         let pool = db.pool().clone();
 
-        assert_eq!(&*pool.org().await, UNKNOWN);
+        assert_eq!(pool.org(Asking::ForAPermit).await, None);
         assert_eq!(pool.lookups(), 1, "the first ask should look");
 
         for _ in 0..8 {
-            assert_eq!(&*pool.org().await, UNKNOWN, "it should still answer");
+            assert_eq!(
+                pool.org(Asking::ForAPermit).await,
+                None,
+                "it should still answer"
+            );
         }
         assert_eq!(
             pool.lookups(),
@@ -1379,12 +1528,114 @@ mod tests {
         );
 
         tokio::time::sleep(LOOK_AGAIN_AFTER + Duration::from_millis(100)).await;
-        assert_eq!(&*pool.org().await, UNKNOWN);
+        assert_eq!(pool.org(Asking::ForAPermit).await, None);
         assert_eq!(
             pool.lookups(),
             2,
             "it stopped looking altogether — an organisation created after this pool \
              opened would never be noticed"
+        );
+    }
+
+    /// **A guarded caller does not refuse on a stamp the bootstrap left.**
+    ///
+    /// The failure this guards is the one that turns a security fix into a
+    /// first-boot outage, and it is invisible without a test: the unguarded
+    /// bootstrap calls — `deployment_claimed`, `create_first_admin` — go
+    /// through this pool and stamp the throttle while there is nothing to
+    /// find. The installation row then appears. For the next half second the
+    /// throttle says "do not look again", and before this fix a guarded query
+    /// arriving in that window was told "unresolved" and **refused**, on a
+    /// freshly bootstrapped installation.
+    ///
+    /// The row is written with two raw inserts rather than through
+    /// `create_first_admin`, because that hashes a password and would carry
+    /// the test past the throttle it is trying to be inside. The
+    /// `ForAPermit` assertion is what proves it still is.
+    #[tokio::test]
+    async fn a_guarded_caller_does_not_refuse_on_a_stamp_the_bootstrap_left() {
+        let db = crate::db::Db::open_for_test().await.unwrap();
+        let pool = db.pool().clone();
+
+        // What the bootstrap does on its way past, before anybody exists.
+        assert_eq!(pool.org(Asking::ForAPermit).await, None);
+        assert_eq!(pool.lookups(), 1, "the first ask should look");
+
+        // And then an installation claims itself.
+        let plain = pool.unguarded();
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Bootstrapped')")
+            .bind("org_bootstrapped")
+            .execute(&plain)
+            .await
+            .expect("an organisation");
+        sqlx::query("INSERT INTO installation (org_id) VALUES ($1)")
+            .bind("org_bootstrapped")
+            .execute(&plain)
+            .await
+            .expect("the installation row");
+
+        assert_eq!(
+            pool.org(Asking::ForAPermit).await,
+            None,
+            "the throttle expired before this test could ask, so it is not \
+             testing the window it means to"
+        );
+        assert_eq!(
+            pool.org(Asking::ToConstrain).await.as_deref(),
+            Some("org_bootstrapped"),
+            "a caller that is about to hold a statement to an organisation \
+             trusted a stale negative stamp. Every query in the half second \
+             after an installation is created would be refused"
+        );
+    }
+
+    /// **A burst of guarded callers makes one lookup and all of them get the
+    /// answer.**
+    ///
+    /// The cold-cache case, which is where the fail-open was. Before this,
+    /// everybody arriving while one lookup was in flight was told
+    /// "unresolved" — and "unresolved" ran the statement unconstrained, as
+    /// the owner, so a burst at process start returned every organisation's
+    /// rows. Waiting for the answer is what replaced stamping a claim and
+    /// telling everybody else to give up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_burst_of_guarded_callers_makes_one_lookup_and_all_get_the_answer() {
+        let (db, _who) = crate::db::Db::open_for_test_owned().await.unwrap();
+        // A handle that has never resolved, against a database that has an
+        // organisation to find. `Db::open_for_test_owned` has already warmed
+        // its own.
+        let cold = Pool::over(db.pool().raw().clone(), db.pool().settings());
+        assert_eq!(cold.lookups(), 0, "nothing has looked yet");
+
+        const ARRIVING: usize = 24;
+        let mut asking = Vec::new();
+        for _ in 0..ARRIVING {
+            let cold = cold.clone();
+            asking.push(tokio::spawn(
+                async move { cold.org(Asking::ToConstrain).await },
+            ));
+        }
+        let mut answers = Vec::new();
+        for task in asking {
+            answers.push(task.await.expect("a task"));
+        }
+
+        let wanted = db.org().await.expect("an organisation");
+        for got in &answers {
+            assert_eq!(
+                got.as_deref(),
+                Some(wanted.as_str()),
+                "a caller in the cold-cache burst did not get the organisation. \
+                 Before slice D's fix it was told `None`, and `None` ran the \
+                 statement unconstrained"
+            );
+        }
+        let looks = cold.lookups();
+        assert_eq!(
+            looks, 1,
+            "{ARRIVING} guarded callers arrived with the key unresolved and \
+             {looks} of them went to the database. They are meant to wait for \
+             one answer, not make one each"
         );
     }
 

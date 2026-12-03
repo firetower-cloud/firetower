@@ -170,11 +170,16 @@ impl Accounts {
         // organization from the first boot, because a host coming up has to
         // know which one it belongs to. Being *named* is the separate event,
         // and it is what "set up" means.
+        // `unguarded` for `Db::ping`'s reason: this is asked before setting
+        // up has finished, when there is no organisation to hold it to and
+        // the default path would refuse it. Neither table it reads carries an
+        // `org_id`, so there is no policy for it to be outside of — what it
+        // would be outside of is the resolution the guard needs first.
         let row = sqlx::query(
             "SELECT o.id, o.name FROM installation i JOIN organizations o ON o.id = i.org_id
              WHERE i.named_at IS NOT NULL",
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.pool.unguarded())
         .await
         .context("reading the organisation")?;
 
@@ -1200,14 +1205,22 @@ impl Accounts {
     /// If you are adding a key here, ask whether a second organisation on
     /// this installation would want its own answer. If it would, it belongs
     /// in [`Self::set_org_setting`].
+    ///
+    /// `unguarded` on both halves, for the reason above made concrete: these
+    /// are read and written before there is an organisation to hold them to —
+    /// the OAuth client ids a fresh install needs to show its setup screen,
+    /// and the telemetry flag. `settings` carries no `org_id` and no policy,
+    /// so the guard was never filtering them; what it would do is refuse them
+    /// while the installation is still unclaimed.
     pub async fn deployment_setting(&self, key: &str) -> Result<Option<String>> {
         let row = sqlx::query("SELECT value FROM settings WHERE key = $1")
             .bind(key)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&self.pool.unguarded())
             .await?;
         Ok(row.map(|r| r.get::<String, _>("value")))
     }
 
+    /// The other half, and unguarded for the same reason.
     pub async fn set_deployment_setting(&self, key: &str, value: &str) -> Result<()> {
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES ($1, $2)
@@ -1215,7 +1228,7 @@ impl Accounts {
         )
         .bind(key)
         .bind(value.trim())
-        .execute(&self.pool)
+        .execute(&self.pool.unguarded())
         .await?;
         Ok(())
     }
@@ -2000,7 +2013,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_setting_survives_being_written_twice() {
-        let accounts = accounts().await;
+        let accounts = accounts_across_organisations().await;
         assert!(accounts
             .deployment_setting("github.client_id")
             .await
@@ -2498,7 +2511,10 @@ mod tests {
     /// property of somebody else's deployment.
     #[tokio::test]
     async fn a_deployment_setting_is_one_answer_for_the_whole_install() {
-        let accounts = accounts().await;
+        // `accounts_across_organisations`, because it names an organisation
+        // the installation does not have — which is the shape that helper is
+        // for.
+        let accounts = accounts_across_organisations().await;
         accounts
             .set_deployment_setting("telemetry.enabled", "false")
             .await

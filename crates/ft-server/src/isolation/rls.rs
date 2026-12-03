@@ -22,6 +22,25 @@
 //! goes through `Db::pool` with nothing resolved, nothing scoped and nothing
 //! anybody had to remember.
 //!
+//! **"The default path" is a claim that has already been wrong once here, so
+//! it is worth being exact about.** The first version of that test was built
+//! on [`World`] — and `World` makes both of its tenants with `Db::as_org`,
+//! which *keys* the pool to an organisation somebody already resolved. So it
+//! never reached `db::pool::Pool::org`'s installation arm: the arm that has
+//! to go and look, and the arm that was failing open. A security review
+//! proved by execution that a cold cache and a failed lookup both returned
+//! every seeded organisation's rows, and that both of these tests passed
+//! throughout.
+//!
+//! The lesson is narrower than "write better tests". It is that a fixture
+//! which builds its subject the convenient way can route the test around the
+//! only code that matters. `an_installation_with_a_neighbour` exists to avoid
+//! `Db::as_org` entirely, and the two states that leaked —
+//! [`an_unfiltered_read_with_the_organisation_unresolved_sees_nothing_of_theirs`]
+//! and
+//! [`an_unfiltered_read_is_refused_when_the_installation_row_cannot_be_read`]
+//! — have an assertion each.
+//!
 //! **And the control on the control.** This programme has repeatedly produced
 //! checks that cannot fail — nine or more — so a negative assertion is not
 //! trusted here on its own. Three things guard it:
@@ -73,14 +92,16 @@ fn planted_tables() -> Vec<&'static str> {
     all
 }
 
-/// What a statement with no filter in it sees **on the default path**.
+/// What a statement with no filter in it sees through one of `World`'s
+/// tenant handles.
 ///
-/// `Db::pool`, with nothing done to it: not `scoped()`, not `as_org`, not an
-/// `Org` resolved anywhere. This is the handle a query gets by reaching for
-/// the nearest thing to hand, which is the way the defect this layer exists
-/// for actually arrives — and the reason the guard is on by default rather
-/// than only where somebody already did the right thing.
-async fn unfiltered_by_default(w: &World, table: &str) -> Vec<String> {
+/// **Not the default path, and the name used to say it was.** `World` builds
+/// both tenants with `Db::as_org`, which keys the pool to an organisation
+/// somebody already resolved — so a test written on this helper never touches
+/// installation resolution, which is exactly where the fail-open was. That
+/// mistake is why `an_installation_with_a_neighbour` exists below, and why
+/// the test that carries the claim is built on it instead.
+async fn unfiltered_through_a_fixed_handle(w: &World, table: &str) -> Vec<String> {
     sqlx::query_scalar::<_, String>(&unfiltered(table))
         .fetch_all(w.a.db.pool())
         .await
@@ -125,30 +146,20 @@ async fn policies(w: &World, table: &str, on: bool) {
 
 // ── the proof ─────────────────────────────────────────────────────────
 
-/// **The test that settles whether this slice is worth anything.**
+/// Every table the fixture plants in, read with no filter through a handle
+/// keyed to one organisation.
 ///
-/// A query with no `org_id` predicate at all, on the **default** path —
-/// `Db::pool`, nothing resolved, no `Scoped`, nothing anybody had to remember
-/// to do — returning only one organisation's rows.
-///
-/// That is the whole claim, and the reason it has to be the default handle
-/// rather than a scoped one. A backstop that only applied where a caller had
-/// already gone through `Scoped` would apply to the queries that were written
-/// correctly and miss the ones that were not: the typed scoping and the
-/// policy would fail together, against exactly the failure the second one is
-/// for. Here, forgetting is safe. Seeing across organisations is the thing
-/// that takes an act — `Pool::unguarded`, which greps in one line.
-///
-/// One statement per table the fixture plants in. Delete every policy and it
-/// fails, which is what [`the_same_unscoped_read_leaks_with_the_policies_off`]
-/// demonstrates rather than claims.
+/// Worth having, because it covers twenty-odd tables rather than the four the
+/// resolving fixture below can plant cheaply — but it is **not** the test
+/// that carries the claim. See
+/// [`an_unfiltered_read_on_the_default_path_sees_one_organisation`].
 #[tokio::test]
-async fn an_unfiltered_read_on_the_default_path_sees_one_organisation() {
+async fn an_unfiltered_read_through_a_resolved_handle_sees_nothing_of_theirs() {
     let w = World::built().await;
     for table in planted_tables() {
-        let got = unfiltered_by_default(&w, table).await;
+        let got = unfiltered_through_a_fixed_handle(&w, table).await;
         w.none_of_theirs(
-            &format!("SELECT org_id FROM {table} — no filter, no Scoped, nothing"),
+            &format!("SELECT org_id FROM {table} — no filter, keyed handle"),
             Ok(got),
             &[NEXT_DOOR],
         );
@@ -188,7 +199,7 @@ async fn the_same_unscoped_read_leaks_with_the_policies_off() {
     let mut silent = Vec::new();
     for table in planted_tables() {
         policies(&w, table, false).await;
-        let got = unfiltered_by_default(&w, table).await;
+        let got = unfiltered_through_a_fixed_handle(&w, table).await;
         policies(&w, table, true).await;
 
         if !got.iter().any(|org| org == NEXT_DOOR) {
@@ -772,24 +783,28 @@ async fn forcing_row_level_security_would_break_the_deployment_wide_reads() {
 const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     (
         "accounts.rs",
-        2,
+        5,
         "deployment_claimed, which has to agree with create_first_admin about \
-         whether anybody exists anywhere; and create_first_admin itself, which \
-         writes the organisation a policy would hold it to",
+         whether anybody exists anywhere; create_first_admin itself, which \
+         writes the organisation a policy would hold it to; organization(), the \
+         \"has setting up finished\" question; and deployment_setting with its \
+         setter, which are the operator's and are read before an installation \
+         has claimed itself",
     ),
     (
         "backfill.rs",
-        2,
-        "run and rows_without_an_organisation, both WHERE org_id IS NULL — \
-         exactly the rows no policy will show you, and the gate release 2 rests \
-         on",
+        3,
+        "run, one_batch and rows_without_an_organisation — every statement in \
+         this module is WHERE org_id IS NULL, which is exactly the set no \
+         policy will show you, and the gate release 2 rests on",
     ),
     (
         "db.rs",
-        4,
-        "machine_held_elsewhere, whose filter is org_id <> $1; and the three \
-         scheduler sweeps, which are the deployment's clock and have to fire \
-         every organisation's work",
+        5,
+        "machine_held_elsewhere, whose filter is org_id <> $1; the three \
+         scheduler sweeps, which are the deployment's clock; and ping(), which \
+         answers /readyz before an administrator exists and would otherwise be \
+         refused on a brand-new installation",
     ),
     (
         "lib.rs",
@@ -797,6 +812,13 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
         "the start-up sweep that fails every switch left saying `switching` — \
          in every organisation, because the process they were running in has \
          just died",
+    ),
+    (
+        "org.rs",
+        1,
+        "of_installation, which reads the row that says which organisation this \
+         is. It cannot go through a guard that refuses what it cannot resolve, \
+         and `installation` carries no policy for the same reason",
     ),
 ];
 
@@ -961,4 +983,309 @@ async fn the_default_handle_is_the_installations_organisation() {
         "the organisation the query filters by and the one the policy is set \
          to have come apart"
     );
+}
+
+// ── the default path, reached through installation resolution ─────────
+//
+// **Why there is a second fixture here at all.** `World` builds both of its
+// tenants with `Db::as_org`, which keys the pool to an organisation somebody
+// already resolved. A test written on it therefore never reaches
+// `db::pool::Pool::org`'s `Key::Installation` arm — which is the arm that
+// decides what a query gets when the organisation has to be *looked up*, and
+// the arm that was failing open. The test that was supposed to prove the
+// backstop was real went through `as_org` in its fixture and could not have
+// seen it. Everything below avoids `Db::as_org` entirely.
+
+/// An installation with an organisation of its own and a neighbour beside it,
+/// reached only through handles that resolve for themselves.
+struct Installed {
+    db: Db,
+    /// The installation's own organisation.
+    here: String,
+}
+
+/// The tables this fixture plants in.
+///
+/// Four rather than the twenty `World` manages, because each one here is a
+/// raw insert and the point is the *resolution path* rather than the breadth.
+/// `principals` and `users` are the sign-in surface, `hosts` is the fleet,
+/// `org_settings` is a tenant's configuration — all four under policy.
+const PLANTED_HERE: &[&str] = &["principals", "users", "hosts", "org_settings"];
+
+/// Everything an organisation needs to own rows in [`PLANTED_HERE`].
+///
+/// Raw inserts through an unguarded handle: this writes a second
+/// organisation's rows from an installation that belongs to the first, which
+/// is the one thing the policies are there to refuse. `World::next_door` does
+/// the same for the same reason.
+async fn plant(pool: &crate::db::Pool, org: &str, tag: &str) {
+    let statements: [(&str, Vec<String>); 5] = [
+        (
+            "INSERT INTO organizations (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            vec![org.into(), format!("Organisation {tag}")],
+        ),
+        (
+            "INSERT INTO principals (id, org_id, kind, slug, name) VALUES ($1, $2, 'user', $3, $4)",
+            vec![
+                format!("u_{tag}"),
+                org.into(),
+                "admin".into(),
+                format!("Admin {tag}"),
+            ],
+        ),
+        (
+            "INSERT INTO users (id, org_id, username, password_hash) VALUES ($1, $2, 'admin', 'x')",
+            vec![format!("u_{tag}"), org.into()],
+        ),
+        (
+            "INSERT INTO hosts (id, org_id, name, state, compute, path) \
+             VALUES ($1, $2, 'fire-01', 'Online', \
+                     '{\"type\":\"Ssh\",\"address\":\"10.0.0.1\",\"user\":\"ft\"}'::jsonb, \
+                     $3::ltree)",
+            vec![format!("h_{tag}"), org.into(), format!("u.admin.{tag}")],
+        ),
+        (
+            "INSERT INTO org_settings (org_id, key, value) VALUES ($1, 'default-agent', $2)",
+            vec![org.into(), format!("agent-{tag}")],
+        ),
+    ];
+    for (sql, binds) in statements {
+        let mut q = sqlx::query(sql);
+        for bind in &binds {
+            q = q.bind(bind);
+        }
+        q.execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("planting {tag}: {sql}: {e}"));
+    }
+}
+
+/// A database with two organisations in it, and **no `Db::as_org` anywhere**.
+///
+/// The installation's own organisation is written here rather than through
+/// `create_first_admin`, for one reason: this fixture has to be able to name
+/// it, including naming it something awkward — see
+/// [`an_organisation_called_unknown_is_an_organisation`].
+async fn an_installation_with_a_neighbour(here: &str) -> Installed {
+    let db = Db::open_for_test().await.expect("a test database");
+    let plain = db.pool().unguarded();
+
+    plant(&plain, here, "here").await;
+    sqlx::query("INSERT INTO installation (org_id) VALUES ($1)")
+        .bind(here)
+        .execute(&plain)
+        .await
+        .expect("the installation row");
+    plant(&plain, NEXT_DOOR, "next_door").await;
+
+    // The fixture's own audit, for the reason `World::audit` has one: every
+    // assertion below is a negative, and a negative passes against an empty
+    // table. Counted unguarded, because the thing under test is the guard.
+    for table in PLANTED_HERE {
+        let held: i64 =
+            sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE org_id = $1"))
+                .bind(NEXT_DOOR)
+                .fetch_one(&plain)
+                .await
+                .unwrap_or_else(|e| panic!("counting {table} next door: {e}"));
+        assert!(
+            held > 0,
+            "nothing was planted in {table} for the organisation next door, so \
+             an assertion that this organisation cannot see it proves nothing"
+        );
+    }
+
+    Installed {
+        db,
+        here: here.to_string(),
+    }
+}
+
+/// A handle that has never resolved an organisation, against the same
+/// database.
+///
+/// [`Pool::over`] starts a fresh `Key::Installation`, so the first statement
+/// through this has to go and look — which is the state a process is in at
+/// start-up, and the state that was failing open.
+fn cold(db: &Db) -> crate::db::Pool {
+    crate::db::Pool::over(db.pool().raw().clone(), db.pool().settings())
+}
+
+/// **The test that settles whether this slice is worth anything.**
+///
+/// A query with no `org_id` predicate at all, on the default path — nothing
+/// scoped, nothing resolved by the caller, nothing anybody had to remember to
+/// do — returning only the installation's own rows.
+///
+/// That is the whole claim, and the reason it has to be a handle that
+/// *resolves* rather than one somebody keyed. A backstop that only applied
+/// where a caller had already gone through `Scoped`, or already called
+/// `Db::as_org`, would apply to the queries that were written carefully and
+/// miss the ones that were not: the typed scoping and the policy would fail
+/// together, against exactly the failure the second one is for.
+#[tokio::test]
+async fn an_unfiltered_read_on_the_default_path_sees_one_organisation() {
+    let it = an_installation_with_a_neighbour("org_here").await;
+
+    for table in PLANTED_HERE {
+        let got: Vec<String> = sqlx::query_scalar(&unfiltered(table))
+            .fetch_all(it.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("reading {table} with no filter at all: {e}"));
+        assert!(
+            !got.is_empty(),
+            "{table} came back empty, so this is passing because there is \
+             nothing there rather than because the policy held"
+        );
+        assert!(
+            got.iter().all(|org| org == &it.here),
+            "`{}` on the default path returned {got:?}, which is not only \
+             {}'s",
+            unfiltered(table),
+            it.here
+        );
+
+        // The control, and it is the same instinct as
+        // `the_same_unscoped_read_leaks_with_the_policies_off`: the identical
+        // statement with the guard deliberately off *does* see the neighbour.
+        // Without this, "only ours" could mean the row was never there.
+        let unguarded: Vec<String> = sqlx::query_scalar(&unfiltered(table))
+            .fetch_all(&it.db.pool().unguarded())
+            .await
+            .unwrap();
+        assert!(
+            unguarded.iter().any(|org| org == NEXT_DOOR),
+            "{table} does not show the neighbour even with the guard off, so \
+             the assertion above is not discriminating anything"
+        );
+    }
+}
+
+/// **With the organisation not yet resolved, a burst sees nothing of
+/// theirs.**
+///
+/// The first of the two states that were proved to leak. A handle at process
+/// start has resolved nothing; before the fix, every caller that arrived
+/// while one lookup was in flight was told "unresolved", and "unresolved" ran
+/// the statement **unguarded, as the owner** — which bypasses every policy.
+/// Executed against a seeded database, that returned every organisation's
+/// rows.
+///
+/// Concurrent on purpose: one caller alone resolves and is safe either way.
+/// It is the losers of that race that were exposed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unfiltered_read_with_the_organisation_unresolved_sees_nothing_of_theirs() {
+    let it = an_installation_with_a_neighbour("org_here").await;
+    let cold = cold(&it.db);
+
+    const ARRIVING: usize = 16;
+    let mut asking = Vec::new();
+    for _ in 0..ARRIVING {
+        let cold = cold.clone();
+        asking.push(tokio::spawn(async move {
+            sqlx::query_scalar::<_, String>("SELECT org_id FROM hosts")
+                .fetch_all(&cold)
+                .await
+        }));
+    }
+
+    let mut leaked = Vec::new();
+    for task in asking {
+        match task.await.expect("a task") {
+            // Refusing is a correct answer here, and so is resolving. What
+            // must not happen is running unconstrained.
+            Err(_) => {}
+            Ok(rows) => {
+                if rows.iter().any(|org| org == NEXT_DOOR) {
+                    leaked.push(rows);
+                }
+            }
+        }
+    }
+    assert!(
+        leaked.is_empty(),
+        "{} of {ARRIVING} callers arriving with the organisation unresolved \
+         read the organisation next door's rows: {leaked:?}. That is the \
+         cold-cache fail-open — an unresolved organisation must refuse the \
+         query, not run it as the owner",
+        leaked.len()
+    );
+}
+
+/// **With the lookup failing, a guarded read is refused rather than run.**
+///
+/// The second state that was proved to leak, and the one that is not confined
+/// to start-up: any transient failure reading the `installation` row put the
+/// pool back into "unresolved", and unresolved ran unguarded. The row is made
+/// unreadable by renaming it away, which is a deterministic stand-in for a
+/// database that did not answer.
+#[tokio::test]
+async fn an_unfiltered_read_is_refused_when_the_installation_row_cannot_be_read() {
+    let it = an_installation_with_a_neighbour("org_here").await;
+    let plain = it.db.pool().unguarded();
+
+    // The control first: with the row readable, the same cold handle resolves
+    // and sees one organisation — so what changes below is the lookup and
+    // nothing else.
+    let before: Vec<String> = sqlx::query_scalar("SELECT org_id FROM hosts")
+        .fetch_all(&cold(&it.db))
+        .await
+        .expect("a readable installation row resolves");
+    assert!(
+        before.iter().all(|org| org == &it.here) && !before.is_empty(),
+        "the control did not hold: {before:?}"
+    );
+
+    sqlx::query("ALTER TABLE installation RENAME TO installation_hidden")
+        .execute(&plain)
+        .await
+        .expect("hiding the installation row");
+
+    let refused = sqlx::query_scalar::<_, String>("SELECT org_id FROM hosts")
+        .fetch_all(&cold(&it.db))
+        .await;
+
+    sqlx::query("ALTER TABLE installation_hidden RENAME TO installation")
+        .execute(&plain)
+        .await
+        .expect("putting it back");
+
+    let rows = match refused {
+        Err(_) => return,
+        Ok(rows) => rows,
+    };
+    panic!(
+        "with the installation row unreadable, a guarded statement ran anyway \
+         and returned {rows:?}. An organisation that cannot be resolved has to \
+         refuse the query: running it falls back to the owner, who bypasses \
+         every policy in the schema"
+    );
+}
+
+/// **An organisation genuinely called `unknown` is an organisation.**
+///
+/// `db::pool` used to compare the resolved organisation against
+/// `const UNKNOWN: &str = "unknown"` to decide whether it had one — a
+/// sentinel sharing a namespace with real organisation ids. An installation
+/// whose organisation was called that was treated as unresolved for ever, and
+/// every one of its queries ran unguarded. Proved by execution, which is why
+/// the sentinel is gone and the answer is an `Option`.
+///
+/// `organizations.id` is free text, so this is a name somebody can choose.
+#[tokio::test]
+async fn an_organisation_called_unknown_is_an_organisation() {
+    let it = an_installation_with_a_neighbour("unknown").await;
+
+    for table in PLANTED_HERE {
+        let got: Vec<String> = sqlx::query_scalar(&unfiltered(table))
+            .fetch_all(it.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("reading {table}: {e}"));
+        assert!(
+            !got.is_empty() && got.iter().all(|org| org == "unknown"),
+            "an installation whose organisation is called `unknown` read \
+             {got:?} from {table}. Something is still treating that name as \
+             `there is no organisation`"
+        );
+    }
 }
