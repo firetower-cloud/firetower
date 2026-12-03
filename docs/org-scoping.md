@@ -320,13 +320,13 @@ than not shipping. So:
 - a migration creates `firetower_tenant`: no password, `NOLOGIN`, neither
   `SUPERUSER` nor `BYPASSRLS`. Nothing connects as it;
 - every table carrying `org_id` gets `ENABLE ROW LEVEL SECURITY` and one
-  policy, `org_id = current_setting('firetower.org_id', true)`. The list comes
-  from the catalogue, not from a list in the file, so a table that gains an
-  organisation later cannot be forgotten;
-- the server keeps its existing connection, and **a statement on the tenant
-  path runs inside a transaction that first issues `SET LOCAL ROLE
-  firetower_tenant` and the organisation.** Both are undone by the commit, so
-  nothing rides a pooled connection into the next request.
+  policy, `org_id = nullif(current_setting('firetower.org_id', true), '')`.
+  The list comes from the catalogue, not from a list in the file, so a table
+  that gains an organisation later cannot be forgotten;
+- the server keeps its existing connection, and **every statement runs inside
+  a transaction that first issues `SET LOCAL ROLE firetower_tenant` and the
+  organisation.** Both are undone by the commit, so nothing rides a pooled
+  connection into the next request.
 
 The keystone is that **`SET ROLE` to a non-superuser drops superuser for the
 duration** — PostgreSQL decides whether to apply a policy from the *current*
@@ -335,32 +335,46 @@ installation connecting as the cluster's bootstrap superuser, which is every
 installation. It is measured rather than cited:
 `isolation::rls::the_tenant_path_runs_as_a_role_the_policies_apply_to`.
 
-### Which queries it covers, and which it deliberately does not
+### Guarded by default; seeing across organisations takes an act
 
-**The boundary is `Scoped`, and it is the boundary this document already
-draws.** `db::pool::Pool::as_org` — which only `org::Scoped::new` calls —
-returns a guarded handle. So the rule above gains a second clause:
+**Every handle in the product is guarded.** `db::pool::Pool` is created with
+the guard on, and the only way to a handle without it is `Pool::unguarded`.
+So the rule at the top of this document gains a second clause:
 
-> a query against a table that carries `org_id` goes through a `Scoped`, and a
-> query that goes through a `Scoped` is held to its organisation by the
-> database as well as by its own `WHERE` clause
+> a query against a table that carries `org_id` goes through a `Scoped` — and
+> *any* query, through any handle, is held to its organisation by the database
+> whether or not somebody remembered to
 
-Everything else runs exactly as it did. That is not a gap left for later; it
-is where the deployment-wide work lives and it has to keep seeing every row:
-the three scheduler queries, the start-up sweep over
-`agent_account_switches`, `accounts::deployment_claimed`,
-`accounts::deployment_setting`, `backfill::rows_without_an_organisation`, and
-the migrations themselves. `installation` carries no policy for the same
-reason in reverse — it is the row that *answers* which organisation this is,
-so a policy needing the organisation already set would mean nothing could ever
-resolve one.
+That is the whole value of the layer, and it was nearly got wrong. The first
+version of slice D guarded only handles reached through `Scoped`, which
+sounds tidy and protects nothing: a query that forgets `WHERE org_id = $1`
+has usually also forgotten `Scoped`, so the typed scoping and the policy would
+have failed together, against exactly the failure the second one is for. It
+would have read as defence in depth in every review from then on.
 
-One query had to move. `Db::machine_held_elsewhere` asks "does another
-organisation already have this machine", so its filter is `org_id <> $1` — the
-exact opposite of the policy, and together they match nothing. It now runs
-through `Db::pool` with its reason written on it. **If you write a second
-query of that shape, it belongs there too**: a deliberate look across
-organisations is not a tenant query.
+So **forgetting is safe, and looking at the whole deployment is the thing you
+have to write down.** `grep -n 'unguarded()'` is the complete list. There are
+fifteen in the product and each carries its reason at the call site; a
+sixteenth is a failing test
+(`isolation::rls::the_guard_is_only_turned_off_where_it_is_meant_to_be`),
+because the way a default dies is that its opt-out becomes the cheapest way to
+make a test pass, one reasonable call site at a time.
+
+Three shapes qualify and nothing else should:
+
+| shape | why | examples |
+|---|---|---|
+| a sweep that is the clock's | narrowing it stops the other organisations' work running | `schedules_due`, `forget_purged_workspaces`, `claim_teardown`, the start-up sweep over `agent_account_switches` |
+| a question *about* the deployment | the answer is only meaningful across organisations, or is asked before there is one | `deployment_claimed`, `create_first_admin`, `accounts::organization`, `deployment_setting`, `Db::ping`, `org::of_installation`, `backfill`'s `WHERE org_id IS NULL` |
+| a deliberate look at another organisation | the filter is the inverse of the policy | `Db::machine_held_elsewhere`, whose `WHERE h.org_id <> $1` and the policy together match nothing |
+
+`installation` carries no policy for the mirror-image reason: it is the row
+that *answers* which organisation this is, so one needing the organisation
+already set would mean nothing could ever resolve one.
+
+**If you are reaching for `unguarded()` and your query is none of those three,
+it is a tenant's query and it belongs on the default path.** It will work
+there. The guard costs it a transaction, not a filter it has to write.
 
 ### An organisation it cannot work out refuses the query
 
@@ -409,8 +423,9 @@ is that reason executed rather than written down.
 
 ### What it costs
 
-Four round trips where there was one, on the guarded path only: `BEGIN`, the
-one statement that sets the role and the organisation, the query, `COMMIT`.
+Four round trips where there was one — which is to say, on every query that
+is not one of the fifteen: `BEGIN`, the one statement that sets the role and
+the organisation, the query, `COMMIT`.
 `db::tx_overhead` prices it — ticket D0 measured it before any of this was
 written, and the arms are still there.
 
@@ -420,10 +435,24 @@ written, and the arms are still there.
 proves nothing.** Every assertion in `isolation/surfaces.rs` would pass with
 every policy dropped; it has to, because the filter in the query is what
 answers it. The only statement that tells the two layers apart is one with no
-filter in it — `SELECT org_id FROM sessions` — run as the constrained role.
-That is `isolation/rls.rs`, and it carries its own control:
-`the_same_unscoped_read_leaks_with_the_policies_off` takes the policies off,
-runs the identical statements, and **fails if the leak does not appear**.
+filter in it — `SELECT org_id FROM sessions` — run on the path a careless
+query actually takes. That is `isolation/rls.rs`.
+
+**And "the default path" is a claim that has to be checked, not asserted.**
+The first version of that test was built on `isolation::World`, whose tenants
+are made with `Db::as_org` — a pool somebody has already *keyed*. It never
+reached the code that has to go and *look up* the organisation, which is where
+a fail-open was later found by a security review. So `rls.rs` has a fixture,
+`an_installation_with_a_neighbour`, that uses no `Db::as_org` anywhere, and
+four controls that were each confirmed to fail against the restored bug: an
+unfiltered read on the default handle, the same with the cache cold and
+sixteen callers at once, the same with the `installation` row unreadable, and
+an organisation genuinely called `unknown`.
+
+`surfaces.rs` runs with the policies switched off, for the mirror-image
+reason: with them on, the database would answer every negative assertion in
+that file whether or not the query filtered, and the suite would go green on a
+build with slices B and C reverted. One layer each.
 
 ## One code path
 
