@@ -1,0 +1,369 @@
+/**
+ * What the plan control says, and which plan is next — asserted directly.
+ *
+ * Every state in the prototype's `Plan readout` table is here by the string it
+ * must read, because that table is the contract and a QA pass compares them
+ * character by character. The ranking is table-driven for the same reason the
+ * backend's is: it is pure given a set of readings, and every clause of it —
+ * provider affinity, binding window, the reset tie-break, staleness relative
+ * to the window — is a separate way to get it wrong.
+ */
+import { describe, expect, it } from "vitest";
+import type { Account, Limit } from "~/api/generated/model";
+import {
+  binding,
+  canTarget,
+  cannotTarget,
+  compactLevel,
+  contextTone,
+  excludedWhy,
+  headroom,
+  isStale,
+  manualOrder,
+  qualifier,
+  readout,
+  smartOrder,
+  staleAccount,
+  ticks,
+  windowShort,
+  type Plan,
+} from "./rules";
+
+const NOW = Date.parse("2026-12-03T12:00:00Z");
+const minutes = (n: number) => new Date(NOW - n * 60_000).toISOString();
+/** Unix seconds, `n` minutes from `NOW` — the shape `resetsAt` arrives in. */
+const inMinutes = (n: number) => Math.round((NOW + n * 60_000) / 1000);
+
+const limit = (over: Partial<Limit> & { scope: string }): Limit => ({
+  status: "allowed",
+  resetsAt: null,
+  usedPercent: null,
+  observedAt: minutes(4),
+  ...over,
+});
+
+const plan = (id: string, kind: string, limits: Limit[], over: Partial<Plan> = {}): Plan =>
+  ({
+    id,
+    name: id,
+    kind,
+    mode: "Subscription",
+    enabled: true,
+    state: "connected",
+    credentialSet: true,
+    isDefault: false,
+    revision: 1,
+    limits,
+    ...over,
+  }) as unknown as Plan;
+
+/** A healthy Claude plan: two windows, the short one fuller. */
+const healthy = plan("kevin", "ClaudeCode", [
+  limit({ scope: "five_hour", usedPercent: 63, resetsAt: inMinutes(72) }),
+  limit({ scope: "seven_day", usedPercent: 21, resetsAt: inMinutes(6126) }),
+]);
+
+describe("which window answers for the plan", () => {
+  it("is the fullest one, because that is the one about to stop you", () => {
+    expect(binding(healthy)?.scope).toBe("five_hour");
+    expect(headroom(healthy)).toBe(37);
+  });
+
+  it("breaks a tie on which comes back first", () => {
+    const tied = plan("tied", "ClaudeCode", [
+      limit({ scope: "seven_day", usedPercent: 80, resetsAt: inMinutes(5000) }),
+      limit({ scope: "five_hour", usedPercent: 80, resetsAt: inMinutes(40) }),
+    ]);
+    expect(binding(tied)?.scope).toBe("five_hour");
+  });
+
+  it("ignores a window the provider gave no percentage for", () => {
+    // "We do not know" must not come out as "the emptiest", which is what
+    // treating a missing number as nought would do.
+    const partial = plan("partial", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 10 }),
+      limit({ scope: "month" }),
+    ]);
+    expect(binding(partial)?.scope).toBe("five_hour");
+  });
+});
+
+describe("the plan readout, state by state", () => {
+  const says = (a: Plan) => readout(a, NOW);
+
+  it("plan/healthy — a figure and nothing else", () => {
+    expect(says(healthy)).toEqual({ tone: "sage", fig: "37% left" });
+  });
+
+  it("plan/tight — amber from 75% used", () => {
+    const tight = plan("t", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 81 })]);
+    expect(says(tight)).toEqual({ tone: "amber", fig: "19% left" });
+  });
+
+  it("plan/critical — brick from 90%, and still nothing is stopped", () => {
+    const critical = plan("c", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 96 })]);
+    expect(says(critical)).toEqual({ tone: "brick", fig: "4% left" });
+  });
+
+  /* The whole point of the ticket. `reached` is a meter, not a refusal, and
+     the words have to say the difference. */
+  it("plan/window-full — a full meter names the window and is not a stop", () => {
+    const full = plan("f", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 100, status: "reached" }),
+    ]);
+    expect(says(full)).toEqual({ tone: "brick", fig: "5-hour window full" });
+  });
+
+  it("a refusal says Nothing left, so nought is not read as a quantity", () => {
+    const refused = plan("r", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 100, status: "blocked" }),
+    ]);
+    expect(says(refused)).toEqual({ tone: "brick", fig: "Nothing left" });
+  });
+
+  it("plan/stale — the number keeps its place and loses its colour", () => {
+    const stale = plan("s", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 44, observedAt: minutes(60 * 48) }),
+    ]);
+    expect(says(stale)).toEqual({ tone: "stale", fig: "56% left" });
+  });
+
+  it("plan/no-reading — `yet`, because one is coming", () => {
+    expect(says(plan("new", "ClaudeCode", []))).toEqual({ tone: "none", fig: "No reading yet" });
+  });
+
+  /* `yet` is a promise. On an engine that can never report it is a lie, and
+     telling the two apart is the requirement. */
+  it("plan/no-signal — no `yet` where no reading can ever arrive", () => {
+    expect(says(plan("cursor", "CursorAgent", []))).toEqual({ tone: "none", fig: "No reading" });
+  });
+
+  it("keeps a real percentage on Kimi, whose poll is real", () => {
+    const kimi = plan("kimi", "KimiCode", [limit({ scope: "five_hour", usedPercent: 71 })]);
+    expect(says(kimi)).toEqual({ tone: "sage", fig: "29% left" });
+  });
+});
+
+describe("the qualifier, which is where the policy lives", () => {
+  it("names the mode at every value, so the chip and the menu agree", () => {
+    expect(qualifier(healthy, { mode: "smart" }, NOW)).toBe("Smart");
+    expect(qualifier(healthy, { mode: "manual" }, NOW)).toBe("Manual");
+    expect(qualifier(healthy, { mode: "ask" }, NOW)).toBe("Ask me");
+  });
+
+  it("says Switching off whatever the mode underneath is", () => {
+    expect(qualifier(healthy, { mode: "smart", stopped: true }, NOW)).toBe("Switching off");
+  });
+
+  it("carries the plan it moved to for the rest of the conversation", () => {
+    const damien = plan("damien", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 59 })], {
+      name: "Startup plan (Damien)",
+    });
+    expect(qualifier(damien, { mode: "smart", switched: true }, NOW)).toBe("Damien · Smart");
+  });
+
+  it("puts the reading's age in front of the mode when it has gone stale", () => {
+    const stale = plan("s", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 44, observedAt: minutes(60 * 48) }),
+    ]);
+    expect(qualifier(stale, { mode: "smart" }, NOW)).toBe("2d ago · Smart");
+  });
+});
+
+describe("a reading older than the window it describes", () => {
+  it("is stale relative to its own window and not to a fixed number of minutes", () => {
+    const sixHours = limit({ scope: "five_hour", usedPercent: 10, observedAt: minutes(360) });
+    const sameAge = limit({ scope: "seven_day", usedPercent: 10, observedAt: minutes(360) });
+    expect(isStale(sixHours, NOW)).toBe(true);
+    expect(isStale(sameAge, NOW)).toBe(false);
+  });
+
+  it("makes the whole account stale, because the short window is the one that stops you", () => {
+    const mixed = plan("m", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 10, observedAt: minutes(400) }),
+      limit({ scope: "seven_day", usedPercent: 10, observedAt: minutes(2) }),
+    ]);
+    expect(staleAccount(mixed, NOW)).toBe(true);
+  });
+});
+
+describe("what is out of the running, and why", () => {
+  const blocked = plan("alex", "ClaudeCode", [
+    limit({ scope: "five_hour", usedPercent: 100, status: "blocked" }),
+  ]);
+  const kimi = plan("kimi", "KimiCode", [limit({ scope: "five_hour", usedPercent: 47 })]);
+  const cursor = plan("cursor", "CursorAgent", []);
+
+  it("names the two causes apart, because the row has to say which", () => {
+    expect(excludedWhy(blocked)).toBe("blocked");
+    expect(excludedWhy(kimi)).toBe("no-signal");
+    expect(excludedWhy(cursor)).toBe("no-signal");
+    expect(excludedWhy(healthy)).toBe(null);
+  });
+
+  /* A full window is not a refusal, so it is still a candidate. This is the
+     same disagreement as `exhausted()`, in the place it would next appear. */
+  it("keeps a plan whose window is merely full in the running", () => {
+    const full = plan("f", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 100, status: "reached" }),
+    ]);
+    expect(excludedWhy(full)).toBe(null);
+  });
+
+  it("takes the server's answer over its own when the server has one", () => {
+    // The whole reason `switchable` is on the wire. A client that re-derived
+    // this is how the two definitions of "spent" drifted apart in the first
+    // place.
+    expect(excludedWhy({ ...kimi, switchable: true, canReportLimits: true })).toBe(null);
+    expect(excludedWhy({ ...healthy, switchable: false, canReportLimits: true })).toBe("blocked");
+  });
+
+  it("splits a list into what can be a target and what cannot", () => {
+    const list = [healthy, blocked, kimi];
+    expect(canTarget(list).map((a) => a.id)).toEqual(["kevin"]);
+    expect(cannotTarget(list).map((a) => a.id)).toEqual(["alex", "kimi"]);
+  });
+});
+
+describe("Smart's order", () => {
+  const codexFull = plan("codex", "Codex", [limit({ scope: "5_hour", usedPercent: 2 })]);
+  const claudeSome = plan("claude", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 40 })]);
+
+  it("puts the same provider first, even with less room", () => {
+    expect(smartOrder([codexFull, claudeSome], "ClaudeCode", NOW).map((a) => a.id)).toEqual([
+      "claude",
+      "codex",
+    ]);
+  });
+
+  it("then takes most room left in the window nearest running out", () => {
+    const roomy = plan("roomy", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 8 })]);
+    expect(smartOrder([claudeSome, roomy], "ClaudeCode", NOW).map((a) => a.id)).toEqual([
+      "roomy",
+      "claude",
+    ]);
+  });
+
+  it("breaks a tie on which resets soonest", () => {
+    const late = plan("late", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 40, resetsAt: inMinutes(300) }),
+    ]);
+    const soon = plan("soon", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 40, resetsAt: inMinutes(30) }),
+    ]);
+    expect(smartOrder([late, soon], "ClaudeCode", NOW).map((a) => a.id)).toEqual(["soon", "late"]);
+  });
+
+  it("ranks a stale reading below any fresh one, however good its number", () => {
+    const staleAndEmpty = plan("stale", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 1, observedAt: minutes(60 * 48) }),
+    ]);
+    const freshAndFull = plan("fresh", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 88 })]);
+    expect(smartOrder([staleAndEmpty, freshAndFull], "ClaudeCode", NOW).map((a) => a.id)).toEqual([
+      "fresh",
+      "stale",
+    ]);
+  });
+
+  /* Below a rule, not last in the ranking. Last in a ranked list still reads
+     as a candidate; below a rule does not. */
+  it("sorts what cannot be a target after everything that can", () => {
+    const blocked = plan("blocked", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 100, status: "blocked" }),
+    ]);
+    const kimi = plan("kimi", "KimiCode", [limit({ scope: "five_hour", usedPercent: 1 })]);
+    const order = smartOrder([blocked, kimi, claudeSome], "ClaudeCode", NOW).map((a) => a.id);
+    expect(order[0]).toBe("claude");
+    expect(order.slice(1).sort()).toEqual(["blocked", "kimi"]);
+  });
+});
+
+describe("Manual's order", () => {
+  const a = plan("a", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 90 })]);
+  const b = plan("b", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 10 })]);
+  const c = plan("c", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 50 })]);
+
+  it("is the order you set, whatever the figures say", () => {
+    expect(manualOrder([a, b, c], ["a", "b", "c"], "ClaudeCode", NOW).map((x) => x.id)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+  });
+
+  /* A plan ticked after the order was saved has no place in it. Dropping it
+     would be the selection and the order quietly disagreeing. */
+  it("puts a plan the saved order has never seen on the end, ranked", () => {
+    expect(manualOrder([a, b, c], ["a"], "ClaudeCode", NOW).map((x) => x.id)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+  });
+
+  it("ignores an id in the order for a plan that is no longer there", () => {
+    expect(manualOrder([a, b], ["gone", "b", "a"], "ClaudeCode", NOW).map((x) => x.id)).toEqual([
+      "b",
+      "a",
+    ]);
+  });
+});
+
+describe("the window's own name", () => {
+  it("reads Claude's and Codex's spellings of five hours the same way", () => {
+    expect(windowShort("five_hour")).toBe("5-hour window");
+    expect(windowShort("5_hour")).toBe("5-hour window");
+    expect(windowShort("seven_day")).toBe("7-day window");
+    expect(windowShort("7_day")).toBe("7-day window");
+  });
+
+  it("leaves a window nobody anticipated to the shared helper", () => {
+    expect(windowShort("month_code")).toBe("this month, coding");
+  });
+});
+
+describe("the context window, which is a different quantity", () => {
+  it("fills five segments left to right, part-filling the one in progress", () => {
+    expect(ticks(0)).toEqual(["", "", "", "", ""]);
+    expect(ticks(18)).toEqual(["part", "", "", "", ""]);
+    expect(ticks(63)).toEqual(["full", "full", "full", "part", ""]);
+    expect(ticks(100)).toEqual(["full", "full", "full", "full", "full"]);
+  });
+
+  it("uses the plan readout's own bands, so getting tight looks the same", () => {
+    expect(contextTone(18)).toBe("none");
+    expect(contextTone(74)).toBe("none");
+    expect(contextTone(75)).toBe("amber");
+    expect(contextTone(89)).toBe("amber");
+    expect(contextTone(90)).toBe("brick");
+  });
+});
+
+/**
+ * The order the bar gives things up in, at the four widths the prototype
+ * names. Cheap to pin and impossible to get back once it has drifted: at
+ * each width exactly one more thing has gone, and which one is the point.
+ */
+describe("what the composer bar drops as it narrows", () => {
+  it("keeps everything at 704", () => {
+    expect(compactLevel(704)).toBe(0);
+  });
+  it("gives up the effort qualifier at 620", () => {
+    expect(compactLevel(620)).toBe(1);
+  });
+  it("then the context figure at 520", () => {
+    expect(compactLevel(520)).toBe(2);
+  });
+  it("then the plan qualifier at 374", () => {
+    expect(compactLevel(374)).toBe(3);
+  });
+  it("moves at the width and not after it", () => {
+    expect(compactLevel(621)).toBe(0);
+    expect(compactLevel(521)).toBe(1);
+    expect(compactLevel(375)).toBe(2);
+  });
+});
+
+/** A `Plan` is an `Account` and the compiler has to keep agreeing. */
+const _shape: Account = healthy;
+void _shape;

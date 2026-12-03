@@ -1,0 +1,444 @@
+/**
+ * How much is left on a plan, which plan is next, and which plans are out of
+ * the running — with no React in it.
+ *
+ * The drawing of all this is in the components beside this file; everything
+ * that can be decided without a DOM is here, so it can be asserted directly
+ * rather than read back out of markup. That is `usage-rules.ts`'s arrangement
+ * and this is its neighbour, not its replacement: `tone()`, `windowSaid()`,
+ * `fullness()`, `untilText()` and `resets()` are **imported** from it
+ * unchanged. The severity bands are that file's — amber at 75% used, brick at
+ * 90% — and the window vocabulary is that file's, which already reads Claude's
+ * `five_hour`, Codex's `5_hour` and Kimi's three windows into one wording.
+ *
+ * ## Two words that are not the same word
+ *
+ * **Headroom** is how much of an allowance is left, now. It is a number the
+ * provider reported. **Runway** is how long that will last, which needs a burn
+ * rate, which nothing in this product measures. Every figure here is headroom.
+ *
+ * ## A full window is not a stop
+ *
+ * `quota.rs` is explicit that only an explicit provider refusal halts an
+ * agent; a meter at 100% is not one. `blocked`/`rejected` is a refusal,
+ * `reached` is a meter. See `exhausted()` in `~/api/accounts`, which is the
+ * client predicate that used to disagree.
+ */
+import type { Account, Agent, Limit } from "~/api/generated/model";
+import { fullness, resets, tone, untilText, windowSaid } from "~/ui/config/usage-rules";
+
+/**
+ * An account with the two fields the limit switcher needs on it.
+ *
+ * Both are the server's to decide — see `switchable` below for why that
+ * matters — and neither is on the generated `Account` until the backend lands
+ * them. Optional here so this file compiles against today's schema and reads
+ * the real values the moment they arrive, with no call site changing.
+ */
+export type Plan = Account & {
+  /**
+   * Whether this engine can ever report that it has run out.
+   *
+   * **Permanent, not "no reading yet".** False for Kimi Code and Cursor
+   * Agent: both go through the ACP reader, which emits no limit event. Kimi
+   * still returns real percentages — it simply can never reach `blocked`.
+   */
+  canReportLimits?: boolean;
+  /** Whether a switch may land here: false when refusing now, or when the
+   *  engine can never report. One predicate, computed server-side. */
+  switchable?: boolean;
+};
+
+/** Smart, Manual, or stop and ask. The workspace's, and nowhere else's. */
+export type LimitMode = "smart" | "manual" | "ask";
+
+/** Why a plan cannot be an automatic target, or null if it can be. */
+export type Excluded = "blocked" | "no-signal";
+
+/* ── the clock ────────────────────────────────────────────────────────── */
+
+/**
+ * How long each window covers, which is what makes a reading of it stale.
+ *
+ * Staleness is relative to the window and not a fixed number of minutes: a
+ * two-hour-old reading of a 5-hour window is current, and the same reading of
+ * nothing else is. Unknown scopes are treated as five hours, which is the
+ * shortest thing any provider meters and therefore the safest guess — it
+ * calls a reading stale sooner rather than later.
+ */
+const HOUR = 3_600_000;
+const WINDOW_MS: Record<string, number> = {
+  five_hour: 5 * HOUR,
+  "5_hour": 5 * HOUR,
+  seven_day: 7 * 24 * HOUR,
+  "7_day": 7 * 24 * HOUR,
+  month: 30 * 24 * HOUR,
+  month_code: 30 * 24 * HOUR,
+};
+
+export const windowMs = (scope: string): number => WINDOW_MS[scope] ?? 5 * HOUR;
+
+/** `five_hour` → `5-hour window`, for a line with room for the noun. */
+export const windowShort = (scope: string): string =>
+  windowMs(scope) === 5 * HOUR
+    ? "5-hour window"
+    : windowMs(scope) === 7 * 24 * HOUR
+      ? "7-day window"
+      : windowSaid(scope);
+
+/**
+ * The same words with the noun dropped, for a row that already has four other
+ * things on it. One source of truth, one deletion.
+ */
+export const windowTight = (scope: string): string => windowSaid(scope).replace(/ window$/, "");
+
+/** When a reading was taken, in epoch ms, or null if it is unparseable. */
+export function readAt(l: Limit): number | null {
+  const at = Date.parse(l.observedAt);
+  return Number.isNaN(at) ? null : at;
+}
+
+/**
+ * How old a reading is, in ms. A reading with no usable timestamp is treated
+ * as infinitely old: the one thing that must not happen is a figure nobody
+ * can date being drawn at full strength beside one somebody can.
+ */
+export function age(l: Limit, now: number): number {
+  const at = readAt(l);
+  return at == null ? Number.POSITIVE_INFINITY : Math.max(0, now - at);
+}
+
+/** A reading older than the window it describes, which cannot speak for it. */
+export const isStale = (l: Limit, now: number): boolean => age(l, now) > windowMs(l.scope);
+
+/**
+ * An account is stale when **any** of its windows has outlived its reading.
+ *
+ * A fresh 7-day figure beside a two-day-old 5-hour one is not a current
+ * picture: the short window is the one that stops you and it is the one we
+ * have lost.
+ */
+export const staleAccount = (a: Plan, now: number): boolean =>
+  (a.limits ?? []).some((l) => isStale(l, now));
+
+/** The window whose own reading has outlived it, for the line that says so. */
+export const staleWindow = (a: Plan, now: number): Limit | undefined =>
+  (a.limits ?? []).find((l) => isStale(l, now));
+
+/** When this account was last heard from at all. Null if it never has been. */
+export function checkedAt(a: Plan): number | null {
+  const times = (a.limits ?? []).map(readAt).filter((n): n is number => n != null);
+  return times.length ? Math.max(...times) : null;
+}
+
+/** `4 minutes ago`, in the units somebody would use out loud. */
+export function ageText(ms: number): string {
+  const mins = Math.round(ms / 60_000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} minutes ago`;
+  if (mins < 1440) return `${Math.round(mins / 60)} hours ago`;
+  return `${Math.round(mins / 1440)} days ago`;
+}
+
+/** The same thing where there is no room for it: `9h ago`. */
+export function ageShort(ms: number): string {
+  const mins = Math.round(ms / 60_000);
+  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1440) return `${Math.round(mins / 60)}h ago`;
+  return `${Math.round(mins / 1440)}d ago`;
+}
+
+/* ── which window answers for the plan ───────────────────────────────── */
+
+/**
+ * The binding window: the fullest one, which is the one about to stop you.
+ *
+ * Ties go to the one that resets soonest, so two windows equally spent are
+ * ordered by which comes back first. A window the provider gave no percentage
+ * for is not a candidate — `fullness` counts a refusal as 100 and everything
+ * else without a number as unknown, and unknown cannot be the fullest.
+ */
+export function binding(a: Plan): Limit | null {
+  const live = (a.limits ?? []).filter((l) => fullness(l) != null);
+  if (!live.length) return null;
+  return live
+    .slice()
+    .sort(
+      (x, y) =>
+        (fullness(y) ?? 0) - (fullness(x) ?? 0) ||
+        (x.resetsAt ?? Number.MAX_SAFE_INTEGER) - (y.resetsAt ?? Number.MAX_SAFE_INTEGER),
+    )[0];
+}
+
+/** Every other window this account reports, for the lines under the gauge. */
+export function others(a: Plan): Limit[] {
+  const b = binding(a);
+  return (a.limits ?? []).filter((l) => l !== b);
+}
+
+/** Shortest window first, always. Position is the window, in `.twin`. */
+export const byWindow = (a: Plan): Limit[] =>
+  (a.limits ?? []).slice().sort((x, y) => windowMs(x.scope) - windowMs(y.scope));
+
+/** How much of the binding window is left, as a whole percent. */
+export function headroom(a: Plan): number | null {
+  const b = binding(a);
+  return b?.usedPercent == null ? null : Math.round(100 - b.usedPercent);
+}
+
+/* ── the one predicate ───────────────────────────────────────────────── */
+
+/**
+ * Whether a switch may land on this plan.
+ *
+ * **This is the server's answer and the client must not have its own.** The
+ * whole feature exists because two definitions of "spent" drifted apart —
+ * `exhausted()` counted a 100%-used meter as exhaustion and `quota.rs` did
+ * not, so the desk drew accounts as spent that the server would happily keep
+ * running on, and offered a switch it would never make. Re-deriving
+ * "switchable" here from the engine name and the status would be the same
+ * mistake with a different field.
+ *
+ * ### The fallback is temporary — delete it
+ *
+ * `switchable` and `canReportLimits` are not on the generated `Account` yet;
+ * the backend is adding them under the same contract this was built to. Until
+ * they arrive every list would be empty, so these two functions compute the
+ * contract's own definition locally. That is a stub with a date on it:
+ *
+ * **When `switchable` / `canReportLimits` appear on `Account`, delete
+ * `NO_SIGNAL` and both `??` branches below and read the server's value.**
+ *
+ * It is here, in two functions, rather than at the five call sites precisely
+ * so that deletion is a two-line change.
+ */
+const NO_SIGNAL: Partial<Record<string, true>> = { KimiCode: true, CursorAgent: true };
+
+export function canReportLimits(a: Plan): boolean {
+  if (a.canReportLimits != null) return a.canReportLimits;
+  return !NO_SIGNAL[a.kind];
+}
+
+export function switchable(a: Plan): boolean {
+  if (a.switchable != null) return a.switchable;
+  return canReportLimits(a) && !refusingNow(a);
+}
+
+/**
+ * Refusing right now — and only that.
+ *
+ * `blocked` and `rejected` are a provider saying no. `reached` is a meter
+ * reading 100%, which is not a refusal and does not stop anything.
+ */
+export function refusingNow(a: Plan): boolean {
+  const b = binding(a);
+  return !!b && (b.status === "blocked" || b.status === "rejected");
+}
+
+/**
+ * Why a plan is out of the running, or null if it is not.
+ *
+ * Two causes, one vocabulary, and the row carries which as `data-excluded`.
+ * `switchable` decides *whether*; `canReportLimits` decides *which reason*,
+ * because the difference is what the row's sub-line has to say — a refusal
+ * comes back and an engine that cannot report never does.
+ */
+export function excludedWhy(a: Plan): Excluded | null {
+  if (switchable(a)) return null;
+  return canReportLimits(a) ? "blocked" : "no-signal";
+}
+
+export const canTarget = (list: Plan[]): Plan[] => list.filter((a) => !excludedWhy(a));
+export const cannotTarget = (list: Plan[]): Plan[] => list.filter((a) => excludedWhy(a));
+
+/* ── the order ───────────────────────────────────────────────────────── */
+
+/**
+ * Smart's ranking, stated once.
+ *
+ * Same provider as the current plan first; then most room left in the window
+ * nearest running out; ties to the plan whose binding window resets soonest;
+ * a reading older than its own window below any fresh one.
+ *
+ * Plans that cannot be a target are **not** sorted into this. They are sorted
+ * after it and drawn below a rule, because last in a ranked list still reads
+ * as a candidate and below a rule does not.
+ */
+export function rankOrder(list: Plan[], agent: string | null, now: number): Plan[] {
+  return list.slice().sort((x, y) => {
+    const provider = Number(y.kind === agent) - Number(x.kind === agent);
+    if (provider) return provider;
+    const bx = binding(x);
+    const by = binding(y);
+    /* A plan with no reading at all is as unvouched-for as a stale one, and
+       sorts with them rather than above a plan we actually know about. */
+    const sx = bx ? staleAccount(x, now) : true;
+    const sy = by ? staleAccount(y, now) : true;
+    if (sx !== sy) return sx ? 1 : -1;
+    if (!bx && !by) return 0;
+    if (!bx) return 1;
+    if (!by) return -1;
+    const ux = bx.usedPercent ?? 100;
+    const uy = by.usedPercent ?? 100;
+    if (ux !== uy) return ux - uy;
+    return (
+      (bx.resetsAt ?? Number.MAX_SAFE_INTEGER) - (by.resetsAt ?? Number.MAX_SAFE_INTEGER)
+    );
+  });
+}
+
+/** The whole list in the order the menu draws it: targets, then the rest. */
+export const smartOrder = (list: Plan[], agent: string | null, now: number): Plan[] =>
+  rankOrder(canTarget(list), agent, now).concat(rankOrder(cannotTarget(list), agent, now));
+
+/**
+ * The chain under Manual: the saved order, then anything it has never seen.
+ *
+ * A plan ticked after the order was saved has no place in it, and dropping it
+ * would be the selection and the order quietly disagreeing. It goes on the
+ * end, where Smart would have put an unranked thing anyway.
+ */
+export function manualOrder(list: Plan[], order: string[], agent: string | null, now: number): Plan[] {
+  const named = order.map((id) => list.find((a) => a.id === id)).filter((a): a is Plan => !!a);
+  const rest = list.filter((a) => !named.includes(a));
+  return named.concat(rankOrder(rest, agent, now));
+}
+
+/* ── what the chip says ──────────────────────────────────────────────── */
+
+/** The tone of the figure, which is not always `tone()`'s three. */
+export type Tone = "sage" | "amber" | "brick" | "stale" | "none";
+
+/**
+ * The figure on the plan control, or the thing that replaces a figure.
+ *
+ * `No reading yet` and `No reading` are different sentences on purpose.
+ * *Yet* is a promise that one is coming; on an engine that can never report,
+ * it is a lie, and telling the two apart is the whole requirement.
+ */
+export function readout(a: Plan, now: number): { tone: Tone; fig: string } {
+  const b = binding(a);
+  if (!b) return { tone: "none", fig: canReportLimits(a) ? "No reading yet" : "No reading" };
+  if (b.status === "blocked" || b.status === "rejected") return { tone: "brick", fig: "Nothing left" };
+  const used = b.usedPercent ?? 100;
+  if (used >= 100 || b.status === "reached") return { tone: "brick", fig: `${windowShort(b.scope)} full` };
+  const left = Math.round(100 - used);
+  if (staleAccount(a, now)) return { tone: "stale", fig: `${left}% left` };
+  if (used >= 90) return { tone: "brick", fig: `${left}% left` };
+  if (used >= 75) return { tone: "amber", fig: `${left}% left` };
+  return { tone: "sage", fig: `${left}% left` };
+}
+
+/** What the mode is called, in the segmented control's own words. */
+export const modeSaid = (mode: LimitMode): string =>
+  mode === "manual" ? "Manual" : mode === "ask" ? "Ask me" : "Smart";
+
+/** Whatever `Startup plan (Damien)` is called when there is room for a word. */
+export function shortName(a: Plan): string {
+  const bracketed = a.name.match(/\(([^)]+)\)/);
+  if (bracketed) return bracketed[1];
+  const parts = a.name.split(" — ");
+  return parts.length > 1 ? parts[1] : a.name;
+}
+
+/** What the plan control knows about this conversation, beyond the account. */
+export type ChipState = {
+  mode: LimitMode;
+  /** A switch failed; the pip and the words stay until it is turned back on. */
+  stopped?: boolean;
+  /** A switch moved this conversation here, and the name stays for the rest. */
+  switched?: boolean;
+  /** A switch is in flight. Seconds, not minutes. */
+  switching?: boolean;
+  /** The saved selection's name, for the tooltip. Never on the chip. */
+  selectionLabel?: string | null;
+};
+
+/**
+ * The one qualifier, which is also where the policy lives now that there is
+ * one control instead of two.
+ *
+ * Highest urgency wins and the mode is always in it: whether this will move on
+ * its own is a standing fact about the conversation rather than an event, so
+ * it does not wait for something to go wrong.
+ */
+export function qualifier(a: Plan, st: ChipState, now: number): string {
+  const b = binding(a);
+  const mode = st.stopped ? "Switching off" : modeSaid(st.mode);
+  if (b && (b.status === "blocked" || b.status === "rejected")) {
+    return b.resetsAt ? untilText(b.resetsAt * 1000 - now) : mode;
+  }
+  if (st.switched) return `${shortName(a)} · ${mode}`;
+  const checked = checkedAt(a);
+  if (staleAccount(a, now) && b && checked != null) return `${ageShort(now - checked)} · ${mode}`;
+  return mode;
+}
+
+/** `Nothing moves on a limit here. Kimi Code never reports running out.` */
+export const noSignalWhy = (a: Plan, label: string): string => `${label} never reports running out`;
+export const noSignalLine = (a: Plan, label: string): string =>
+  `Nothing moves on a limit here. ${noSignalWhy(a, label)}.`;
+export const NO_READING_WHY = "No turn has run on it yet";
+
+/**
+ * The tooltip, which carries what the chip gave up: which window, whose plan,
+ * how old the reading is, and what happens when it runs out.
+ */
+export function planTitle(a: Plan, st: ChipState, label: string, now: number): string {
+  /* On an engine that can never raise a limit, naming the mode here is the one
+     sentence that would mislead: the setting is real and it will not fire. */
+  const tail = !canReportLimits(a)
+    ? ` ${noSignalLine(a, label)}`
+    : ` On limit: ${modeSaid(st.mode)}${st.selectionLabel ? `, across ${st.selectionLabel}` : ""}.`;
+  const b = binding(a);
+  if (!b) {
+    const why = canReportLimits(a) ? `. No reading yet — ${NO_READING_WHY.toLowerCase()}.` : ". No reading.";
+    return `${a.name}${why}${tail}`;
+  }
+  const checked = checkedAt(a);
+  const left = Math.round(100 - (b.usedPercent ?? 100));
+  const when = checked == null ? "" : ` Checked ${ageText(now - checked)}.`;
+  return `${windowSaid(b.scope)}, ${left}% left. ${a.name}.${when}${tail}`;
+}
+
+/* ── the context window, which is a different quantity entirely ──────── */
+
+/** The same two numbers `tone()` uses, so "getting tight" reads the same. */
+export const contextTone = (pct: number): "amber" | "brick" | "none" =>
+  pct >= 90 ? "brick" : pct >= 75 ? "amber" : "none";
+
+/** Five segments, filling left to right. `full`, `part`, or empty. */
+export function ticks(pct: number): ("full" | "part" | "")[] {
+  return [0, 1, 2, 3, 4].map((i) => (pct >= (i + 1) * 20 ? "full" : pct > i * 20 ? "part" : ""));
+}
+
+/* ── how much the bar gives up as it narrows ─────────────────────────── */
+
+/**
+ * What the composer bar drops at each width, and in what order.
+ *
+ * Measured on the bar itself rather than the viewport: the same composer is
+ * drawn with a panel open beside it and with the window maximised, and what
+ * decides whether a label fits is the room the label has.
+ *
+ * 0 — everything. 1 — the effort qualifier goes (`· Extra high`). 2 — the
+ * context percentage goes, leaving the segments. 3 — the plan qualifier goes,
+ * leaving the meter and the figure.
+ *
+ * The effort qualifier is first because it is the only thing here that
+ * *qualifies something already on screen* — the model is still named. The
+ * context figure is next because its shape survives it and the figure is in
+ * the tooltip and the menu. The plan qualifier is last because it is the only
+ * one of the three that is a standing fact somebody is relying on.
+ */
+export function compactLevel(width: number): 0 | 1 | 2 | 3 {
+  if (width <= 374) return 3;
+  if (width <= 520) return 2;
+  if (width <= 620) return 1;
+  return 0;
+}
+
+/* Re-exported so a component needs one import rather than two, and so the
+   fact that these are the Usage pane's own helpers is visible here. */
+export { fullness, resets, tone, untilText, windowSaid };
+export type { Account, Agent, Limit };

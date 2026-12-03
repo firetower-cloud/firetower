@@ -29,8 +29,10 @@ import { useAttachFile, useInterruptSession, useListFiles, useSendTurn } from "~
 import { useChooseControl, useSessionControls } from "~/api/generated/conversation/conversation";
 import { takeDraft } from "~/workspace/draft";
 import { delivering, forget as forgetUndelivered, useUndelivered } from "~/workspace/outbox";
-import { AccountLine, AccountNotice } from "~/ui/AccountSwitcher";
-import { FallbackLine } from "~/ui/AccountFallback";
+import { AccountNotice } from "~/ui/AccountSwitcher";
+import { PlanControl } from "~/ui/limits/PlanControl";
+import { ContextStrip } from "~/ui/limits/ContextStrip";
+import { useCompact } from "~/ui/limits/width";
 import { PersonaLine } from "~/ui/Persona";
 import { AgentPicker } from "~/ui/AgentPicker";
 import { Mic } from "~/ui/voice/Mic";
@@ -148,6 +150,11 @@ export function Composer({
   /** Clicked, and not yet confirmed by the server or by the agent. */
   const [chosen, setChosen] = useState<Partial<Record<ControlKind, string>>>({});
   const box = useRef<HTMLTextAreaElement>(null);
+  /* The bar gives things up in a fixed order as it narrows — the effort
+     qualifier, then the context figure, then the plan qualifier — and the
+     width it has is not the window's. See `useCompact`. */
+  const bar = useRef<HTMLDivElement>(null);
+  const compact = useCompact(bar);
   /* Dictation writes into `text` like a second pair of hands. It is given the
      box because stopping puts the caret back where the words ended, and the
      setter because everything it hears is an ordinary edit to the draft —
@@ -418,7 +425,6 @@ export function Composer({
     (c.kind === "model" ? conversation.model : c.kind === "mode" ? conversation.mode : undefined) ??
     undefined;
   const usage = conversation.usage;
-  const full = usage?.contextUsed && usage?.contextWindow ? usage.contextUsed / usage.contextWindow : null;
 
   return (
     <div className="shrink-0 px-8 pb-6">
@@ -573,7 +579,7 @@ export function Composer({
               Squeezing them instead was tried and is worse: four controls
               sharing a narrow column shrink to `G…`, `Ask …` and an Effort
               button with no word in it at all. */}
-          <div className="flex items-start gap-1.5 px-2.5 pb-2.5">
+          <div ref={bar} className="flex items-start gap-1.5 px-2.5 pb-2.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
             {/* **One "+" for what goes in with the message**: a file, and the
                 skills the agent is reading. It used to be a paperclip and a
@@ -612,24 +618,26 @@ export function Composer({
               valueOf={shown}
               disabled={acp && choose.isPending}
               onPick={set}
+              compact={compact}
             />
 
-            {/* What happens when the account runs out, said where the account
-                is chosen rather than in a hint row underneath. */}
-            <FallbackLine sessionId={session.id} agent={session.agent} />
+            {/* How much allowance is left and what happens when it is gone,
+                on one control, said where the account is chosen rather than
+                in a hint row underneath. It carries the policy as its
+                qualifier, which is what let the second chip go. */}
+            <PlanControl session={session} compact={compact} />
 
-            {full !== null && (
-              /* **Not ember, and not slate.** Ember means an agent is waiting
-                 on you; a context window filling up is not that. Near the end
-                 it goes to the brightest tier, which is the system's own rule:
-                 anything new is shape, weight or position, never a new hue. */
-              <span className="meter" title={`${Math.round(full * 100)}% of the context window used`}>
-                <span className="bar" data-near={full > 0.75 || undefined}>
-                  <i style={{ width: `${Math.min(100, full * 100)}%` }} />
-                </span>
-                <span>{Math.round(full * 100)}%</span>
-              </span>
-            )}
+            {/* A different quantity entirely, and drawn so it cannot be read
+                as the same one: the plan drains on the provider's clock and
+                is shared; this fills inside one conversation and resets when
+                it ends. Upright segments against the plan's lying-down bars. */}
+            {usage?.contextWindow ? (
+              <ContextStrip
+                used={usage.contextUsed ?? 0}
+                window={usage.contextWindow}
+                compact={compact}
+              />
+            ) : null}
 
             </div>
 
@@ -689,12 +697,11 @@ export function Composer({
             {conversation.limits && conversation.limits.status !== "allowed" && (
               <span className="ml-auto text-ember-ink">{conversation.limits.window}: {conversation.limits.status}</span>
             )}
-            {/* Beside the subscription, because the two answer neighbouring
-                questions: what this session is, and whose allowance it spends.
-                Its own `ml-auto` rather than a shared group, which is how the
-                limit above already joins this row. */}
+            {/* What this session is. Whose allowance it spends is on the
+                plan control in the bar above, with how much of it is left and
+                what happens when it runs out — three things that were spread
+                across this row and two chips. */}
             <PersonaLine sessionId={session.id} profileId={session.profileId} />
-            <AccountLine />
           </div>
         )}
       </div>

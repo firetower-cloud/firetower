@@ -65,6 +65,7 @@ export function AgentPicker({
   valueOf,
   onPick,
   disabled = false,
+  compact = 0,
 }: {
   /** Which agent is running this session. Fixed for its lifetime. */
   agent: Agent;
@@ -76,6 +77,16 @@ export function AgentPicker({
   valueOf: (control: Control) => string | undefined;
   onPick: (kind: ControlKind, value: string) => void;
   disabled?: boolean;
+  /**
+   * How much room the bar around this has. At 1 and above the effort
+   * qualifier goes.
+   *
+   * It is first to go of everything on the bar because it is the only thing
+   * there that *qualifies something already on screen* — the model is still
+   * named beside it, and the setting is still in this menu, one click away.
+   * See `compactLevel` in `~/ui/limits/rules`.
+   */
+  compact?: number;
 }) {
   const [open, setOpen] = useState(false);
   const [pane, setPane] = useState<ControlKind | null>(null);
@@ -133,7 +144,7 @@ export function AgentPicker({
       {/* The effort rides along dimmed rather than as a second control: it
           qualifies the model, the way "Opus · Extra high" is one answer and
           not two. */}
-      {effort && <span className="truncate text-dim">· {effort.label}</span>}
+      {effort && compact < 1 && <span className="truncate text-dim">· {effort.label}</span>}
     </>
   );
 

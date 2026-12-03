@@ -2,14 +2,18 @@
  * Whose subscription this conversation is running on, and what to do when it
  * runs out.
  *
- * Three pieces with one state between them, so the composer can place each
- * where it belongs: `AccountLine` is the compact line in the composer's hint
- * row (account · usage-limit rule · Switch); `AccountNotice` sits above the
- * input and only appears when a limit is exhausted or a switch has something
- * to say; `AccountSwitcher` wraps both, holds the state and draws the modals.
- * `src/api/accounts.ts` is the contract: which limit is exhausted, what the
+ * Two pieces with one state between them. `AccountNotice` sits above the
+ * input and draws the three states the product has and did not draw — a full
+ * window that is not a stop, a selection with nothing left in it, and a
+ * switcher that turned itself off — plus what a switch did.
+ * `AccountSwitcher` wraps it, holds the state and draws the confirmation.
+ * `src/api/accounts.ts` is the contract: which limit is a refusal, what the
  * candidates are, and `switchAccount` with the permission-change
  * acknowledgement when the hand-off is to another agent.
+ *
+ * **`AccountLine` is gone.** `account · on limit · Switch` was three answers
+ * about one subject in a hint row under the bar; all three are on the one
+ * plan control now (`~/ui/limits/PlanControl`) and in its menu.
  *
  * A turn in flight does not disable any of it. The account that stopped the
  * conversation is usually the one still holding a turn or an approval, and
@@ -19,14 +23,19 @@
  */
 import { createContext, useContext, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, X } from "lucide-react";
+import { X } from "lucide-react";
 import { AgentMark } from "~/components/AgentMark";
+import { Review } from "~/components/ui";
 import { accountsKey, exhausted, quota, sessionAccountKey, switchAccount, usable, useAccounts, useSessionAccount } from "~/api/accounts";
+import { NO_POLICY, useLimitPolicy, useResumeSwitching } from "~/api/limit-policy";
+import { useNow } from "~/ui/clock";
+import { LimitNotice } from "~/ui/limits/PlanMenu";
+import { clockSaid, COPY, resetSaid } from "~/ui/limits/copy";
+import { binding, refusingNow, shortName, windowShort, type Plan } from "~/ui/limits/rules";
 import type { Account, Agent, AgentView, Limit, Session, Switch } from "~/api/generated/model";
 import { getGetSessionQueryKey, getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
 import { useAgents, useHosts, why } from "~/data";
 import { navigate } from "~/shims/next-navigation";
-import { FallbackLine } from "~/ui/AccountFallback";
 import { ConnectAccount } from "~/ui/config/ConnectAccount";
 
 type Shared = {
@@ -35,7 +44,6 @@ type Shared = {
   account?: Account | null;
   loaded: boolean;
   blocked?: Limit;
-  recommended?: Account;
   last?: Switch;
   pending: boolean;
   error: unknown;
@@ -77,7 +85,6 @@ export function AccountSwitcher({ session, working, children }: { session: Sessi
     list.sort((a, b) => Number(b.kind === session.agent) - Number(a.kind === session.agent));
     return list;
   }, [accounts.data, account?.id, session.agent, current.data]);
-  const recommended = candidates.find((a) => a.kind === session.agent && a.mode === "Subscription" && !(a.limits ?? []).some((l) => exhausted(l)));
   const chosen = candidates.find((a) => a.id === selected);
   const changesAgent = !!chosen && chosen.kind !== session.agent;
   const installedHere = (a: Account) => !!agents.data.find((x) => x.kind === a.kind)?.hosts.some((h) => h.hostId === session.hostId && h.installed);
@@ -116,7 +123,6 @@ export function AccountSwitcher({ session, working, children }: { session: Sessi
           account,
           loaded: !!current.data,
           blocked,
-          recommended,
           last,
           pending,
           error: switcher.error,
@@ -202,66 +208,125 @@ export function AccountSwitcher({ session, working, children }: { session: Sessi
   );
 }
 
-/** The line in the composer's hint row: account, the usage-limit rule, Switch. */
-export function AccountLine() {
-  const s = useContext(Ctx);
-  if (!s) return null;
-  return (
-    <span className="ml-auto flex min-w-0 items-center gap-3">
-      <span className="flex min-w-0 items-center gap-1.5">
-        <AgentMark agent={s.session.agent} size={11} className="shrink-0 text-mute" />
-        <span className="truncate text-dim">{s.account?.name ?? (s.loaded ? "no account" : "…")}</span>
-      </span>
-      <span className="text-line-soft">·</span>
-      <FallbackLine sessionId={s.session.id} agent={s.session.agent} currentId={s.account?.id} />
-      <span className="text-line-soft">·</span>
-      <button disabled={s.pending || !!s.session.forgottenAt} onClick={s.open} className="text-mute hover:text-bone disabled:text-mute">
-        {s.pending ? "Switching…" : "Switch"}
-      </button>
-    </span>
-  );
-}
-
-/** Above the input, only when there is something to deal with. */
+/**
+ * Above the input, only when there is something to deal with.
+ *
+ * Three states the product has today and did not draw, in the prototype's
+ * own words: a window that is full **without being a stop**, a selection with
+ * nothing left in it, and a switcher that has turned itself off. The fourth
+ * thing here is the one that was always drawn — what a switch did, or why it
+ * would not.
+ */
 export function AccountNotice() {
   const s = useContext(Ctx);
   if (!s) return null;
-  const { blocked, last, recommended, account } = s;
-  const said = s.error ? why(s.error) : null;
-  if (!blocked && !last && !said) return null;
+  return <LimitNotices shared={s} />;
+}
+
+function LimitNotices({ shared }: { shared: Shared }) {
+  const { session, blocked, last, account } = shared;
+  const now = useNow();
+  const policy = useLimitPolicy(session.id).data ?? NO_POLICY;
+  const resume = useResumeSwitching(session.id);
+  const accounts = (useAccounts().data ?? []) as Plan[];
+  const pool = accounts.filter((a) => usable(a) && policy.selection.includes(a.id));
+  const said = shared.error ? why(shared.error) : null;
+
+  /* A switch that disabled itself. The notice names the plan that failed, or
+     names none when none was at fault: `accounts.rs:1147-1156` catches *any*
+     `Err` out of the switch path, including a transient unreachable host, and
+     the absence of a name is the whole difference between the two readings. */
+  const stopped = !policy.switchingEnabled ? policy.stopped : null;
+  const switchingOff = !policy.switchingEnabled;
+
+  /* Every plan inside the selection is refusing. A dead end by design:
+     nothing outside the ticks is offered, even here, which is the only thing
+     that makes silent switching safe. */
+  const spent = pool.length > 0 && pool.every((a) => refusingNow(a));
+
+  /* A full window is **not** a stop. The server keeps running until the
+     provider refuses, and this says so rather than drawing a dead end. */
+  const bind = account ? binding(account as Plan) : null;
+  const full =
+    !!bind && !blocked && (bind.status === "reached" || (bind.usedPercent ?? 0) >= 100);
+
+  if (!switchingOff && !spent && !full && !blocked && !last && !said) return null;
+
   return (
-    <div className={`mb-2 rounded-xl border px-4 py-3 ${blocked ? "border-kind-data/40 bg-panel" : "border-line-soft bg-panel/60"}`}>
-      {blocked && (
-        <>
-          <p className="flex items-start gap-2.5 text-ui text-text">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-kind-data" strokeWidth={1.75} />
-            <span>
-              <span className="text-bone">{account?.name ?? "This account"}</span> has hit its {blocked.scope} limit
-              {blocked.resetsAt ? ` — it resets ${new Date(blocked.resetsAt * 1000).toLocaleString()}` : ""}. The workspace is kept.
-            </span>
-          </p>
-          <div className="mt-2.5 flex flex-wrap items-center gap-3 text-ui">
-            {recommended && (
-              <button disabled={s.pending} onClick={() => s.continueWith(recommended.id)} className="control bg-bone font-medium text-ground hover:opacity-90 disabled:bg-raise disabled:text-mute">
-                Continue with {recommended.name}
-              </button>
-            )}
-            <button disabled={s.pending} onClick={s.open} className="control border border-line text-dim hover:text-bone">
-              {recommended ? "Other options" : "Choose another account"}
+    <>
+      {switchingOff && (
+        <LimitNotice
+          title={
+            stopped?.accountId
+              ? COPY.notice.stopped(
+                  accounts.find((a) => a.id === stopped.accountId)?.name ?? "another plan",
+                  clockSaid(stopped.at),
+                )
+              : COPY.notice.stoppedNoPlan(clockSaid(stopped?.at))
+          }
+          sub={COPY.notice.stoppedSub}
+          actions={
+            <button
+              className="btn primary sm"
+              disabled={resume.isPending}
+              onClick={() => resume.mutate()}
+              data-testid="limit-resume"
+            >
+              {COPY.notice.resume}
             </button>
-            <span className="text-meta text-mute">Or wait for the limit to reset.</span>
-          </div>
-        </>
+          }
+        />
       )}
-      {last && (
-        <p className={`text-meta ${blocked ? "mt-2" : ""} ${last.state === "failed" ? "text-brick" : "text-mute"}`}>
-          {last.detail ?? (last.state === "switching" ? "Account switch in progress…" : `Continued on ${s.accounts.find((a) => a.id === last.toAccountId)?.name ?? "another account"}.`)}
-          {last.nextSessionId && (
-            <button onClick={() => navigate(`/sessions/${last.nextSessionId}`)} className="ml-2 text-bone underline decoration-line underline-offset-2">Open continuation</button>
+
+      {!switchingOff && spent && (
+        <LimitNotice title={COPY.notice.spent} sub={COPY.notice.spentSub(resetGroups(pool, now))} />
+      )}
+
+      {!switchingOff && !spent && full && account && bind && (
+        <LimitNotice
+          title={COPY.notice.windowFull(
+            account.name,
+            windowShort(bind.scope),
+            resetSaid(bind.resetsAt, now),
           )}
-        </p>
+        />
       )}
-      {said && <p className="mt-1 text-meta text-brick">{said}</p>}
-    </div>
+
+      {/* What the switch did, and the way through to a conversation it
+          started somewhere else. Unchanged. */}
+      {(last || said) && (
+        <Review tone="slate" className="mt-0 mb-2" testId="composer-notice">
+          {last && (
+            <p className={`text-meta ${last.state === "failed" ? "text-brick" : "text-mute"}`}>
+              {last.detail ??
+                (last.state === "switching"
+                  ? "Account switch in progress…"
+                  : `Continued on ${shared.accounts.find((a) => a.id === last.toAccountId)?.name ?? "another account"}.`)}
+              {last.nextSessionId && (
+                <button onClick={() => navigate(`/sessions/${last.nextSessionId}`)} className="ml-2 text-bone underline decoration-line underline-offset-2">Open continuation</button>
+              )}
+            </p>
+          )}
+          {said && <p className="mt-1 text-meta text-brick">{said}</p>}
+        </Review>
+      )}
+    </>
   );
+}
+
+/**
+ * Who comes back when: one clause per distinct reset, names joined.
+ *
+ * `Kevin and Alex reset at 18:40. Damien resets on Friday.` Grouped rather
+ * than listed per plan, because four plans on one provider share a reset and
+ * four identical clauses is the same fact said four times.
+ */
+function resetGroups(pool: Plan[], now: number): { names: string[]; reset: string }[] {
+  const groups = new Map<string, string[]>();
+  for (const a of pool) {
+    const reset = resetSaid(binding(a)?.resetsAt, now);
+    if (!reset) continue;
+    groups.set(reset, [...(groups.get(reset) ?? []), shortName(a)]);
+  }
+  return [...groups].map(([reset, names]) => ({ names, reset }));
 }
