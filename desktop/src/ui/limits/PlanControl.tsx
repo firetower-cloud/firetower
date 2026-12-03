@@ -170,6 +170,7 @@ export function PlanControl({
                 pool={pool}
                 mode={policy.mode}
                 order={policy.order}
+                selection={policy.selection}
                 stopped={!policy.switchingEnabled}
                 open={limitOpen}
                 now={now}

@@ -21,6 +21,7 @@ import {
   checkedAt,
   manualOrder,
   modeSaid,
+  reorder,
   others,
   rankOrder,
   smartOrder,
@@ -154,6 +155,7 @@ export function OnLimit({
   pool,
   mode,
   order,
+  selection,
   stopped,
   open,
   now,
@@ -162,10 +164,19 @@ export function OnLimit({
   onOrder,
 }: {
   account: Plan;
-  /** Only what is ticked. Nothing outside the selection is listed. */
+  /** Only what is ticked **and runnable**. Nothing else is listed. */
   pool: Plan[];
   mode: LimitMode;
   order: string[];
+  /**
+   * Every ticked plan, runnable or not.
+   *
+   * The order may hold a plan that is ticked and temporarily not runnable,
+   * and that plan is still somebody's deliberate second choice — so it has to
+   * survive a reorder even though no row is drawn for it. `pool` cannot
+   * answer that, because being drawable is exactly what it filters on.
+   */
+  selection: string[];
   stopped?: boolean;
   open: boolean;
   now: number;
@@ -190,15 +201,12 @@ export function OnLimit({
   const nextId = chain[0]?.id;
 
   const move = (id: string, to: "up" | "down") => {
-    /* The saved order may be shorter than the chain — a plan ticked after it
-       was set has never been in it — so the move is applied to the list as
-       drawn and the whole thing is written back. */
-    const ids = ranked.map((a) => a.id);
-    const from = ids.indexOf(id);
-    const at = to === "up" ? from - 1 : from + 1;
-    if (from < 0 || at < 0 || at >= ids.length) return;
-    [ids[from], ids[at]] = [ids[at], ids[from]];
-    onOrder(ids);
+    /* The move is applied to the list as drawn, and `reorder` puts back what
+       the drawing left out — the plan in use, and anything ticked but not
+       runnable right now. Writing the rendered rows straight back is what
+       walked the plan in use to the bottom one press at a time. */
+    const next = reorder(ranked.map((a) => a.id), id, to, order, selection);
+    if (next) onOrder(next);
   };
 
   return (

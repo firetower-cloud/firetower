@@ -24,6 +24,7 @@ import {
   modelReach,
   qualifier,
   readout,
+  reorder,
   smartOrder,
   staleAccount,
   ticks,
@@ -432,5 +433,89 @@ describe("what a model's reach line says", () => {
   it("spends no colour on a plan that is fine", () => {
     expect(modelReach("ClaudeCode", "Claude Code", [roomy], NOW).tone).toBe("sage");
     expect(modelReach("ClaudeCode", "Claude Code", [tight], NOW).tone).toBe("amber");
+  });
+});
+
+/**
+ * Reordering, and **what the list is not allowed to lose while you do it.**
+ *
+ * Found by QA against the running stack, not by any assertion here: every
+ * frontend check was static markup, and this only appears on the round trip
+ * — the display was right and the write-back was wrong, so a screenshot of
+ * any single frame looked correct.
+ *
+ * The on-limit list is a filtered view of the order. The plan the
+ * conversation is running on is deliberately not a row in it. Writing the
+ * rendered rows back dropped it, the chain re-derived a position at the end,
+ * and under `Manual` — *tried in the order you set* — a plan somebody put
+ * second walked to the bottom one press at a time with nothing saying so.
+ */
+describe("moving a plan in a list that is not the whole order", () => {
+  const stored = ["a", "b", "c", "d"];
+  const all = ["a", "b", "c", "d"];
+  /** What the menu draws: everything but the plan in use, which is `b`. */
+  const shown = ["a", "c", "d"];
+
+  it("keeps the plan in use, at the place it already held", () => {
+    expect(reorder(shown, "c", "up", stored, all)).toEqual(["c", "b", "a", "d"]);
+  });
+
+  /* The report, exactly: press up or down three times and the plan somebody
+     put second has walked to the bottom. */
+  it("does not walk the plan in use down the list, however many presses", () => {
+    let order = stored;
+    for (let press = 0; press < 3; press++) {
+      const view = order.filter((id) => id !== "b");
+      order = reorder(view, view[view.length - 1]!, "up", order, all)!;
+      expect(order).toContain("b");
+      expect(order.indexOf("b")).toBe(1);
+    }
+  });
+
+  it("is stable: a move and its opposite come back to where they started", () => {
+    const once = reorder(shown, "c", "up", stored, all)!;
+    const view = once.filter((id) => id !== "b");
+    expect(reorder(view, "c", "down", once, all)).toEqual(stored);
+  });
+
+  /* Excluded plans are rendered outside `limit-order-list` but are inside the
+     sequence that gets written back, so they were never at risk — this is the
+     check that says so rather than assuming it. */
+  it("keeps a plan that is drawn below the Not switched to rule", () => {
+    const next = reorder(["a", "c", "blocked"], "c", "up", ["a", "b", "c", "blocked"], [...all, "blocked"]);
+    expect(next).toContain("blocked");
+  });
+
+  /* Ticked and temporarily not runnable is still somebody's deliberate
+     second choice. No row is drawn for it, and it still survives. */
+  it("keeps a ticked plan that is not runnable right now", () => {
+    const next = reorder(["a", "c"], "c", "up", ["a", "offline", "c"], ["a", "offline", "c"]);
+    expect(next).toEqual(["c", "offline", "a"]);
+  });
+
+  /**
+   * **Dropping an unticked plan is not the same bug.** The order sorts the
+   * boundary and is never a way past it: the server refuses a write that
+   * orders a plan outside the selection, so an id that has been unticked has
+   * to go rather than be preserved.
+   */
+  it("drops a plan that is no longer ticked", () => {
+    expect(reorder(["a", "c"], "c", "up", ["a", "gone", "c"], ["a", "c"])).toEqual(["c", "a"]);
+  });
+
+  it("writes nothing when the move would leave the list", () => {
+    expect(reorder(shown, "a", "up", stored, all)).toBe(null);
+    expect(reorder(shown, "d", "down", stored, all)).toBe(null);
+    expect(reorder(shown, "missing", "up", stored, all)).toBe(null);
+  });
+
+  /* A plan ticked after the order was last saved has no stored position, so
+     there is nothing to put it back at — it stays where the view had it. */
+  it("copes with a view holding a plan the stored order has never seen", () => {
+    expect(reorder(["a", "new"], "new", "up", ["a", "b"], ["a", "b", "new"])).toEqual([
+      "new",
+      "b",
+      "a",
+    ]);
   });
 });

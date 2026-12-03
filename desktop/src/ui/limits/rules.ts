@@ -478,3 +478,54 @@ export function modelReach(
 export function toggled(selection: string[], id: string): string[] {
   return selection.includes(id) ? selection.filter((x) => x !== id) : [...selection, id];
 }
+
+/**
+ * The full stored order after moving one plan a place in the list **as it is
+ * displayed**.
+ *
+ * ## A view must not be able to delete what it is filtering out
+ *
+ * The on-limit list is a filtered view of the order: the plan the
+ * conversation is already running on is deliberately not a row in it, because
+ * the card's own heading is that plan three lines up. Writing the rendered
+ * rows straight back therefore dropped it, and the chain re-derived a
+ * position for it at the end — so under `Manual`, the mode whose entire
+ * purpose is *tried in the order you set*, every reorder walked the plan in
+ * use one step closer to the bottom with nothing on screen saying so.
+ *
+ * So the stored order is the authority for anything the view left out, and it
+ * goes back at the index it already held. Two things are omitted and both are
+ * reinstated: the plan in use, and any plan that is ticked but not currently
+ * runnable — a disconnected one is still somebody's deliberate second choice.
+ *
+ * **Anything no longer ticked is dropped, and that is not the same bug.** The
+ * order is a way of sorting the boundary and never a way past it; the server
+ * refuses a write that orders a plan outside the selection, so an id that has
+ * been unticked has to go.
+ *
+ * Returns `null` when the move would leave the list, so a press at an end
+ * writes nothing rather than writing the same thing back.
+ */
+export function reorder(
+  displayed: string[],
+  id: string,
+  to: "up" | "down",
+  stored: string[],
+  selection: string[],
+): string[] | null {
+  const from = displayed.indexOf(id);
+  const at = to === "up" ? from - 1 : from + 1;
+  if (from < 0 || at < 0 || at >= displayed.length) return null;
+
+  const next = displayed.slice();
+  [next[from], next[at]] = [next[at], next[from]];
+
+  /* In stored order, so several omitted plans land in the same sequence they
+     were already in relative to each other. */
+  const omitted = stored.filter((x) => selection.includes(x) && !next.includes(x));
+  for (const x of omitted) {
+    const held = stored.indexOf(x);
+    next.splice(Math.min(held, next.length), 0, x);
+  }
+  return next;
+}

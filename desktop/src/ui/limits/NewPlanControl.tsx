@@ -96,6 +96,7 @@ export function NewPlanControl({
             pool={pool}
             mode={policy.mode}
             order={policy.order}
+            selection={policy.selection}
             limitOpen={limitOpen}
             now={now}
             trouble={save.error ? why(save.error) : null}
@@ -145,6 +146,7 @@ export function NewPlanMenu({
   pool,
   mode,
   order,
+  selection,
   limitOpen,
   now,
   trouble,
@@ -158,6 +160,8 @@ export function NewPlanMenu({
   pool: Plan[];
   mode: LimitMode;
   order: string[];
+  /** Every ticked plan, runnable or not. See `OnLimit`. */
+  selection: string[];
   limitOpen: boolean;
   now: number;
   trouble?: string | null;
@@ -175,6 +179,7 @@ export function NewPlanMenu({
         pool={pool}
         mode={mode}
         order={order}
+        selection={selection}
         open={limitOpen}
         now={now}
         onToggle={onToggleLimit}

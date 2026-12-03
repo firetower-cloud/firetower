@@ -16,7 +16,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Limit } from "~/api/generated/model";
 import { AccountPane, OnLimit, PlanHeadroom } from "./PlanMenu";
 import { makePlan } from "./plans.fixture";
-import type { Plan } from "./rules";
+import { manualOrder, reorder, type Plan } from "./rules";
 
 const NOW = Date.parse("2026-12-03T12:00:00Z");
 const minutes = (n: number) => new Date(NOW - n * 60_000).toISOString();
@@ -59,6 +59,7 @@ const onLimit = (over: Partial<Parameters<typeof OnLimit>[0]> = {}) =>
       pool={[kevin, damien, personal]}
       mode="smart"
       order={[]}
+      selection={[kevin.id, damien.id, personal.id]}
       open
       now={NOW}
       onToggle={noop}
@@ -301,5 +302,70 @@ describe("the account pane Switch now swaps to", () => {
     const html = pane([kevin, alexBlocked, kimi]);
     expect(html).toContain('data-testid="limit-excluded-list"');
     expect(html).toMatch(/role="button"[^>]*data-testid="account-row-kimi"/);
+  });
+});
+
+/**
+ * The round trip, which is where the defect lived.
+ *
+ * Every other assertion in this file is one frame of markup, and one frame
+ * always looked right: the plan in use is correctly absent from the chain,
+ * and the chain is correctly ordered. What was wrong was the loop — what the
+ * menu *writes back* and reads again next time — and no static render can
+ * see a loop.
+ *
+ * So this drives the composition `OnLimit` makes, repeatedly, with no React
+ * in the way: the stored order becomes a view through `manualOrder`, a press
+ * becomes a new stored order through `reorder`, and round again.
+ */
+describe("reordering under Manual, over and over", () => {
+  const plans = [kevin, damien, personal, alexBlocked];
+  const selection = plans.map((p) => p.id);
+  /** What `OnLimit` draws and writes: the pool minus the plan in use. */
+  const press = (stored: string[], id: string, to: "up" | "down") => {
+    const rest = plans.filter((p) => p.id !== kevin.id);
+    const view = manualOrder(rest, stored, kevin.kind, NOW).map((p) => p.id);
+    return reorder(view, id, to, stored, selection) ?? stored;
+  };
+
+  it("never loses the plan the conversation is running on", () => {
+    let order = ["kevin", "damien", "personal", "alex"];
+    for (const [id, to] of [
+      ["personal", "up"],
+      ["alex", "up"],
+      ["damien", "down"],
+      ["personal", "down"],
+    ] as const) {
+      order = press(order, id, to);
+      expect(order).toContain("kevin");
+    }
+  });
+
+  /* The report. `kevin` is the plan in use and was deliberately placed
+     first; four presses later it must still be first. */
+  it("leaves the plan in use where somebody put it", () => {
+    let order = ["kevin", "damien", "personal", "alex"];
+    for (let i = 0; i < 4; i++) {
+      order = press(order, "personal", "up");
+      order = press(order, "personal", "down");
+      expect(order.indexOf("kevin")).toBe(0);
+    }
+  });
+
+  it("keeps every plan it started with, press after press", () => {
+    let order = ["kevin", "damien", "personal", "alex"];
+    for (let i = 0; i < 6; i++) {
+      order = press(order, "alex", "up");
+      expect([...order].sort()).toEqual([...selection].sort());
+    }
+  });
+
+  it("actually moves what was asked for, rather than freezing the list", () => {
+    // The control: a merge that preserved everything by changing nothing
+    // would pass the three above and be useless.
+    const before = ["kevin", "damien", "personal", "alex"];
+    const after = press(before, "personal", "up");
+    expect(after.indexOf("personal")).toBeLessThan(after.indexOf("damien"));
+    expect(after).not.toEqual(before);
   });
 });

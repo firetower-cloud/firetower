@@ -136,6 +136,7 @@ describe("the one line that depends on where the menu was opened from", () => {
         pool={[kevin, alex]}
         mode="smart"
         order={[]}
+        selection={["kevin", "alex"]}
         limitOpen={limitOpen}
         now={NOW}
         onToggleLimit={() => {}}
