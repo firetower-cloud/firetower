@@ -63,7 +63,6 @@ export function PlanHeadroom({
           <s>
             {engineLabel}
             {account.isDefault ? ` · ${COPY.menu.isDefault}` : ""}
-            {!stale && checked != null ? ` · checked ${ageShort(now - checked)}` : ""}
           </s>
         </span>
         <Badge>{COPY.menu.inUse}</Badge>
@@ -94,9 +93,25 @@ export function PlanHeadroom({
           </p>
         )}
 
-        {staleOne && checked != null && (
-          <p className="mt-2.5 text-meta text-amber" data-testid="plan-observed">
-            {COPY.menu.checkedStale(ageText(now - checked), windowShort(staleOne.scope).toLowerCase())}
+        {/* **The reading's age, in one place and in both of its forms.** It
+            was in the heading as `· checked 25m ago` *and* here when stale,
+            so the Copy table's fresh form — `Checked 4 minutes ago` — was
+            never rendered at all and the short lowercase one it was rendered
+            as is not in the table. One line, two readings: amber when the
+            reading has outlived the window it describes, because that is a
+            fact which invalidates the gauges above it, and quiet when it has
+            not. */}
+        {checked != null && (
+          <p
+            className={`mt-2.5 text-meta ${staleOne ? "text-amber" : "text-mute"}`}
+            data-testid="plan-observed"
+          >
+            {staleOne
+              ? COPY.menu.checkedStale(
+                  ageText(now - checked),
+                  windowShort(staleOne.scope).toLowerCase(),
+                )
+              : COPY.menu.checked(ageText(now - checked))}
           </p>
         )}
 

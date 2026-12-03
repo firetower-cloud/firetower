@@ -42,7 +42,13 @@ export function PlanFace({
           <ArrowLeftRight className="h-3 w-3" strokeWidth={1.6} />
         </span>
         <span className="lbl" data-testid="composer-plan-figure" data-tone={r.tone}>
-          {COPY.plan.switchingTo(account.name)}
+          {/* **The plan being moved to, not the one being left.** The server
+              claims the switch before it moves the session, so during
+              `state: "switching"` the session still holds the source plan —
+              and the chip read `Moving to Startup plan (Alex)` while moving
+              away from Alex. `movingTo` is the destination off the switch
+              record; the account in hand is the origin. */}
+          {COPY.plan.switchingTo(state.movingTo ?? account.name)}
         </span>
         <ChevronDown className="h-3 w-3 shrink-0" strokeWidth={2} />
       </>

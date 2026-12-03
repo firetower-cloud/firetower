@@ -23,6 +23,7 @@ import {
   manualOrder,
   modelReach,
   qualifier,
+  planTitle,
   readout,
   reorder,
   smartOrder,
@@ -517,5 +518,64 @@ describe("moving a plan in a list that is not the whole order", () => {
       "b",
       "a",
     ]);
+  });
+});
+
+/**
+ * Four readings QA caught against the running stack, each of which had a
+ * correct-looking neighbour hiding it.
+ */
+describe("what the chip and its tooltip say when things are bad", () => {
+  const refusing = plan("alex", "ClaudeCode", [
+    limit({ scope: "five_hour", usedPercent: 100, status: "blocked", resetsAt: inMinutes(40) }),
+  ], { name: "Startup plan (Alex)" });
+
+  /**
+   * **Switching off outranks the reset time.**
+   *
+   * A switch fails most often precisely when the current plan is refusing,
+   * so those two states were competing for one slot and the reset won: the
+   * chip read `Nothing left · 40m` and said nothing about the switcher
+   * having stopped, on the one reading where that is what somebody has to
+   * act on. The reset is on the gauge a click away; this is nowhere else.
+   */
+  it("keeps Switching off even when the plan is refusing", () => {
+    expect(qualifier(refusing, { mode: "smart", stopped: true }, NOW)).toBe("Switching off");
+  });
+
+  it("still gives the reset time when the switcher is fine", () => {
+    expect(qualifier(refusing, { mode: "smart" }, NOW)).toBe("40m");
+  });
+
+  /* v37 removed `0% left` so that nought is not read as a quantity — and
+     the tooltip put it back under a face correctly saying the window was
+     full. */
+  it("does not reintroduce 0% left in the tooltip", () => {
+    const full = plan("full", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 100, status: "reached" }),
+    ], { name: "Startup plan (Alex)" });
+    const said = planTitle(full, { mode: "smart" }, "Claude Code", NOW);
+    expect(said).not.toContain("0% left");
+    expect(said).toContain("5-hour window, nothing left. Startup plan (Alex).");
+  });
+
+  it("says the ordinary figure when there is one", () => {
+    expect(planTitle(healthy, { mode: "smart" }, "Claude Code", NOW)).toContain(
+      "5-hour window, 37% left.",
+    );
+  });
+
+  /* Kimi meters coding separately and says so, and the fullest of its three
+     windows is the one the figure answers for. */
+  it("names Kimi's coding window when that is the one that binds", () => {
+    const kimi = plan("kimi", "KimiCode", [
+      limit({ scope: "five_hour", usedPercent: 47 }),
+      limit({ scope: "month", usedPercent: 66 }),
+      limit({ scope: "month_code", usedPercent: 71 }),
+    ]);
+    expect(binding(kimi)?.scope).toBe("month_code");
+    expect(planTitle(kimi, { mode: "smart" }, "Kimi Code", NOW)).toContain(
+      "this month, coding, 29% left.",
+    );
   });
 });

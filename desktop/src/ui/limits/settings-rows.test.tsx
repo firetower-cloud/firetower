@@ -101,8 +101,10 @@ describe("the reach line", () => {
       <ReachLine profile="Reviewer" teams={["Research pod", "Web", "Platform", "QA"]} />,
     );
     expect(html).toContain('data-testid="reach-line"');
-    expect(html).toContain("This is the <b>Reviewer</b> profile.");
-    expect(html).toContain("Changes here apply to the 4 teams that use it.");
+    // `four`, not `4`: the Copy table spells counts out inside a sentence.
+    expect(html).toContain(
+      "This is the Reviewer profile. Changes here apply to the four teams that use it.",
+    );
     expect(html).toContain('data-testid="reach-where"');
     expect(html).toContain("See where");
   });

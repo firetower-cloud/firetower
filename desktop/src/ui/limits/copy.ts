@@ -71,6 +71,24 @@ export function resetSaid(resetsAt: number | null | undefined, now: number): str
   return `on ${at.toLocaleDateString(undefined, { day: "numeric", month: "long" })}`;
 }
 
+/**
+ * `four`, not `4`.
+ *
+ * The Copy table writes *"Changes here apply to the four teams that use
+ * it."* and counts in words read better inside a sentence, where a numeral
+ * reads as data dropped into prose. Elsewhere in this feature the counts are
+ * numerals and stay that way — `4 of 6 ticked`, `2 more`, `3 plans` are
+ * labels and readouts, not sentences.
+ *
+ * Past twelve a numeral is clearer than the word, which is the usual rule
+ * and the point at which nobody is reading the sentence for its rhythm.
+ */
+const WORDS = [
+  "zero", "one", "two", "three", "four", "five", "six",
+  "seven", "eight", "nine", "ten", "eleven", "twelve",
+];
+export const inWords = (n: number): string => WORDS[n] ?? String(n);
+
 /** `Kevin and Alex`, `Kevin, Alex and Damien`. The product's own list voice. */
 export function andList(names: string[]): string {
   if (names.length <= 1) return names[0] ?? "";
@@ -247,7 +265,7 @@ export const COPY = {
      *  drawer, and with one team it does not. */
     one: (name: string) => `This is the ${name} profile. This team is the only one that uses it.`,
     many: (name: string, teams: number) =>
-      `This is the ${name} profile. Changes here apply to the ${teams} teams that use it.`,
+      `This is the ${name} profile. Changes here apply to the ${inWords(teams)} teams that use it.`,
     where: "See where",
   },
 } as const;

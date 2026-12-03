@@ -14,7 +14,7 @@ import { useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useAccounts, usable, useSessionAccount } from "~/api/accounts";
 import { consistent, NO_POLICY, useLimitPolicy, useSaveLimitPolicy } from "~/api/limit-policy";
-import type { Session } from "~/api/generated/model";
+import type { Session, Switch } from "~/api/generated/model";
 import { useAgents, why } from "~/data";
 import { Pop } from "~/ui/Pop";
 import { useNow } from "~/ui/clock";
@@ -63,6 +63,12 @@ export function usePlanState(session: Session) {
     mode: policy.mode,
     stopped: !policy.switchingEnabled,
     switching: last?.state === "switching",
+    /* Where it is going. The session still holds the plan it is leaving
+       until the move lands, so the account in hand is the wrong one to name. */
+    movingTo:
+      last?.state === "switching"
+        ? (all.find((a) => a.id === last.toAccountId)?.name ?? null)
+        : null,
     switched: last?.state === "continued" || last?.state === "switched",
     selectionLabel: named?.name ?? null,
   };
@@ -165,7 +171,7 @@ export function PlanControl({
               <PlanHeadroom
                 account={account}
                 engineLabel={label}
-                history={switchSaid(last, pool, account)}
+                history={switchSaid(last, pool)}
                 now={now}
               />
 
@@ -240,16 +246,22 @@ export function PlanControl({
  * Only for one that landed. A switch in flight is on the chip, and a failed
  * one is a notice above the input with a way to undo it.
  */
-function switchSaid(
-  last: { state: string; toAccountId: string; detail?: string | null } | undefined,
-  pool: Plan[],
-  account: Plan,
-): string | undefined {
+function switchSaid(last: Switch | undefined, pool: Plan[]): string | undefined {
   if (!last || (last.state !== "continued" && last.state !== "switched")) return undefined;
-  const from = pool.find((a) => a.id !== account.id && a.id === last.toAccountId);
-  const reason = (last as { reason?: string }).reason;
-  const at = clockSaid((last as { at?: string }).at);
-  if (!from || !reason || !at) return last.detail ?? undefined;
+  /* **`fromAccountId`, not `toAccountId`.** It was looked up by where the
+     switch went, guarded against the account in hand — and for a landed
+     switch those are the same plan, so the lookup never found anything and
+     the sentence never drew. Null is a real answer: a session on host-local
+     authentication has no named plan to leave. */
+  const from = last.fromAccountId ? pool.find((a) => a.id === last.fromAccountId) : undefined;
+  const at = clockSaid(last.createdAt);
+  /* The window that filled is the one field `CONTRACT.md` asked for and the
+     wire does not carry yet. It was read through a cast, which compiled, so
+     nothing failed — it simply fell through to `detail` every time and the
+     Copy table's sentence was unreachable. Typed as an extension rather than
+     cast away, so this reads the real field the moment it lands. */
+  const reason = (last as Switch & { reason?: string | null }).reason;
+  if (!from || !at || !reason) return last.detail ?? undefined;
   return COPY.menu.history(from.name, at, windowShort(reason).toLowerCase());
 }
 

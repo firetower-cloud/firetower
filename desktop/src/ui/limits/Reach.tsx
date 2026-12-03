@@ -31,15 +31,14 @@ export function ReachLine({
     <>
       <div className="reach" data-testid="reach-line">
         <Info className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+        {/* **The sentence comes from `copy.ts`, not from here.** It was
+            inlined, so the module had a `reach.many` nothing called and the
+            screen had a count the Copy table spells out as a word — two
+            sources for one line, which is how the next mismatch happens. The
+            bold on the name went with the inlining; one verbatim source is
+            worth more than one emphasis. */}
         <span>
-          {teams.length <= 1 ? (
-            COPY.reach.one(profile)
-          ) : (
-            <>
-              This is the <b>{profile}</b> profile. Changes here apply to the {teams.length} teams
-              that use it.
-            </>
-          )}
+          {teams.length <= 1 ? COPY.reach.one(profile) : COPY.reach.many(profile, teams.length)}
         </span>
         {teams.length > 1 && (
           <button

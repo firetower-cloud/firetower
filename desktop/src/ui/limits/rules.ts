@@ -323,6 +323,13 @@ export type ChipState = {
   switched?: boolean;
   /** A switch is in flight. Seconds, not minutes. */
   switching?: boolean;
+  /**
+   * Where it is going, while it is going there.
+   *
+   * The session still holds the plan it is leaving until the move lands, so
+   * the account in hand is the wrong one to name — see `PlanFace`.
+   */
+  movingTo?: string | null;
   /** The saved selection's name, for the tooltip. Never on the chip. */
   selectionLabel?: string | null;
 };
@@ -338,6 +345,13 @@ export type ChipState = {
 export function qualifier(a: Plan, st: ChipState, now: number): string {
   const b = binding(a);
   const mode = st.stopped ? "Switching off" : modeSaid(st.mode);
+  /* **Switching off outranks the reset time.** A switch fails most often
+     precisely when the current plan is refusing, and those were the two
+     states competing for one slot: the chip read `Nothing left · 40m` and
+     said nothing about the switcher having stopped — on the one reading
+     where that is the thing somebody has to act on. The reset is on the
+     gauge a click away; the switcher being off is nowhere else on the bar. */
+  if (st.stopped) return mode;
   if (b && (b.status === "blocked" || b.status === "rejected")) {
     return b.resetsAt ? untilText(b.resetsAt * 1000 - now) : mode;
   }
@@ -369,9 +383,16 @@ export function planTitle(a: Plan, st: ChipState, label: string, now: number): s
     return `${a.name}${why}${tail}`;
   }
   const checked = checkedAt(a);
-  const left = Math.round(100 - (b.usedPercent ?? 100));
   const when = checked == null ? "" : ` Checked ${ageText(now - checked)}.`;
-  return `${windowSaid(b.scope)}, ${left}% left. ${a.name}.${when}${tail}`;
+  /* The window is already named, so the quantity is the bare half of it —
+     and on a spent one it is the chip's own word rather than `0% left`,
+     which v37 removed precisely so that nought is not read as a quantity.
+     The face said `5-hour window full` while the tooltip under it said
+     `0% left`. */
+  const left = Math.round(100 - (b.usedPercent ?? 100));
+  const spent = b.status === "blocked" || b.status === "rejected" || left <= 0;
+  const said = spent ? "nothing left" : `${left}% left`;
+  return `${windowSaid(b.scope)}, ${said}. ${a.name}.${when}${tail}`;
 }
 
 /* ── the context window, which is a different quantity entirely ──────── */

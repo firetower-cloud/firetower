@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Limit } from "~/api/generated/model";
 import { AccountPane, OnLimit, PlanHeadroom } from "./PlanMenu";
+import { PlanFace } from "./PlanChip";
 import { makePlan } from "./plans.fixture";
 import { manualOrder, reorder, type Plan } from "./rules";
 
@@ -82,11 +83,16 @@ describe("closed, the card is the headroom answer and nothing else", () => {
     expect(html).toContain('data-bind="true"');
   });
 
-  it("puts the reading's age in the heading", () => {
+  /* One line for the reading's age, in both of its forms. It used to be in
+     the heading in a short lowercase form that is not in the Copy table,
+     *and* here when stale — so the table's fresh form was never drawn. */
+  it("says how old the reading is, in the Copy table's words", () => {
     const html = renderToStaticMarkup(
       <PlanHeadroom account={kevin} engineLabel="Claude Code" now={NOW} />,
     );
-    expect(html).toContain("checked 4m ago");
+    expect(html).toContain('data-testid="plan-observed"');
+    expect(html).toContain("Checked 4 minutes ago");
+    expect(html).not.toContain("checked 4m ago");
   });
 
   it("says when a reading has outlived the window it describes", () => {
@@ -367,5 +373,38 @@ describe("reordering under Manual, over and over", () => {
     const after = press(before, "personal", "up");
     expect(after.indexOf("personal")).toBeLessThan(after.indexOf("damien"));
     expect(after).not.toEqual(before);
+  });
+});
+
+/**
+ * A switch in flight names **where it is going**, not where it has been.
+ *
+ * Not drivable by QA: the state lasts only as long as a real relaunch takes,
+ * which needs a worker. It is a unit test for that reason. The server claims
+ * the switch before it moves the session, so while `state: "switching"` the
+ * session still holds the plan it is leaving — and the chip, reading the
+ * account in hand, said `Moving to Startup plan (Alex)` while moving away
+ * from Alex.
+ */
+describe("the chip while a switch is in flight", () => {
+  const face = (state: Parameters<typeof PlanFace>[0]["state"]) =>
+    renderToStaticMarkup(<PlanFace account={kevin} state={state} now={NOW} />);
+
+  it("names the plan it is moving to", () => {
+    expect(face({ mode: "smart", switching: true, movingTo: "Startup plan (Damien)" })).toContain(
+      "Moving to Startup plan (Damien)",
+    );
+  });
+
+  it("does not name the plan it is leaving", () => {
+    expect(face({ mode: "smart", switching: true, movingTo: "Startup plan (Damien)" })).not.toContain(
+      "Moving to Startup plan (Kevin)",
+    );
+  });
+
+  /* Falls back to the account in hand only when the record has no
+     destination, which is better than naming nothing at all. */
+  it("says something when the destination is not known", () => {
+    expect(face({ mode: "smart", switching: true })).toContain("Moving to Startup plan (Kevin)");
   });
 });
