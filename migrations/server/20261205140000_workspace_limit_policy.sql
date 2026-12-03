@@ -202,9 +202,18 @@ where not exists (select 1 from workspace_limit_policies p where p.workspace_id 
 -- re-fingerprinting on upgrade and nothing more: the fingerprint exists so a
 -- scheduled run can notice the profile it was written against has changed, and
 -- noticing this one is correct.
+-- **Only the columns, and the constraints go with them.** Naming the two
+-- check constraints explicitly was redundant — dropping a column drops the
+-- constraints that depend on it — and it was the one statement in this
+-- programme that could have refused: `DROP CONSTRAINT` without `IF EXISTS`
+-- raises on an installation where either had been dropped by hand, and a
+-- migration that refuses is a failed upgrade with nobody there to read it.
+--
+-- Catalogue-only. PostgreSQL marks a dropped column dead rather than
+-- rewriting the table, so this costs what it costs on an empty database
+-- whatever `roles` holds — and `roles` holds one row per profile, which is
+-- tens. ACCESS EXCLUSIVE on `roles` for that moment.
 alter table roles
-    drop constraint roles_on_usage_limit,
-    drop constraint roles_on_child_limit,
     drop column on_usage_limit,
     drop column on_child_limit;
 

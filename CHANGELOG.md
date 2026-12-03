@@ -1,5 +1,58 @@
 # Changelog
 
+## [0.69.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.68.0...firetower-v0.69.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **server:** Preview and artifact links from before this upgrade stop working. Open the preview or artifact again for a new link. Sessions, workspaces and artifacts are unaffected.
+
+### Features
+
+* **server:** a machine belongs to exactly one organisation ([0e8b172](https://github.com/firetower-cloud/firetower/commit/0e8b1724f9ea001b4b6da6d0b094142eff64f78b))
+* **server:** C2 release 2 — events and agent_lines require an organisation ([93e5656](https://github.com/firetower-cloud/firetower/commit/93e565665e2b301a5a2686df11ff7669ed0381c9))
+* **server:** carry the organisation on a pending connector authorization ([ff63522](https://github.com/firetower-cloud/firetower/commit/ff635228771e2065b01f3f8a7972bb6990c6cb90))
+* **server:** each organisation signs its own preview and artifact addresses ([5b0d0df](https://github.com/firetower-cloud/firetower/commit/5b0d0df5f373934700adc3d30269305bec9329e0))
+* **server:** route session reads through the scoped handle (wip) ([4ba5864](https://github.com/firetower-cloud/firetower/commit/4ba58640224839e9d479853c5a6f1bd48cb1b263))
+* **server:** scope the session satellites and host_by_name (wip) ([136fe59](https://github.com/firetower-cloud/firetower/commit/136fe5931724313d769574af3b1fe42edcbc8a38))
+* **server:** sessions carry an organisation, and number per one ([25e7dea](https://github.com/firetower-cloud/firetower/commit/25e7deaf4de73fda8f897001c9d5f9c68ce35132))
+* **server:** sessions carry an organisation, and number per one ([05abdd5](https://github.com/firetower-cloud/firetower/commit/05abdd5c9197f50ac96dafbab8c72ba26769bb32))
+* **server:** workspaces, agents and agent accounts learn their organisation ([0448948](https://github.com/firetower-cloud/firetower/commit/04489485b59f15d2c324f67b8d36f0dadbc39942))
+* **server:** workspaces, agents and agent accounts learn their organisation ([d8dc364](https://github.com/firetower-cloud/firetower/commit/d8dc364913cfee323b244e297f3c7fee590e26e3))
+* **sshkey:** each organisation dials out as itself, including on disk ([a73195c](https://github.com/firetower-cloud/firetower/commit/a73195c2a62134679ff495071b741c63ba61c43f))
+* **sshkey:** each organisation dials out as itself, including on disk ([a0ee9b2](https://github.com/firetower-cloud/firetower/commit/a0ee9b2cf1d471ac9d96807ceeee91fd651600f5))
+* **vault:** every call site reaches a secret as an organisation ([de42069](https://github.com/firetower-cloud/firetower/commit/de42069ce7d52350faf8c66ef45d6bfdd3574311))
+* **vault:** every call site reaches a secret as an organisation ([d32467e](https://github.com/firetower-cloud/firetower/commit/d32467ed6ff42bfb9070a36730a984856d6307f6))
+* **vault:** every call site reaches a secret as an organisation ([fe451d1](https://github.com/firetower-cloud/firetower/commit/fe451d1f5fe564dbc22e90ae5a3e5130aff37845))
+* **vault:** every call site reaches a secret as an organisation ([fbbc5c8](https://github.com/firetower-cloud/firetower/commit/fbbc5c8cd7ce2db6a1ea3a620ebac39a01da8450))
+* **vault:** the identity can carry an organisation, and says which sealed it ([ee82390](https://github.com/firetower-cloud/firetower/commit/ee8239099f51e64f384ae3398c6ae57aef9e0c3a))
+* **vault:** the identity can carry an organisation, and says which sealed it ([6fe0972](https://github.com/firetower-cloud/firetower/commit/6fe0972473c29dfd8cacbb5b76207686f879798a))
+
+
+### Bug Fixes
+
+* **server:** a leaked user id is not a way into another organisation ([45688af](https://github.com/firetower-cloud/firetower/commit/45688afeeae4d69ad9a7c3454242c9cd068da32b))
+* **server:** a leaked user id is not a way into another organisation ([843a1ce](https://github.com/firetower-cloud/firetower/commit/843a1cea1a40eee1655c2ab3ef6e860ed7953aa0))
+* **server:** authentication off is no longer a way past a trusted proxy header ([da106cb](https://github.com/firetower-cloud/firetower/commit/da106cbf84db92072ac864ef4e4d6b10f296a0dc))
+* **server:** authentication off is no longer a way past a trusted proxy header ([6f51614](https://github.com/firetower-cloud/firetower/commit/6f51614c4896401166de0f6b5c444f9ba5255cd8))
+* **server:** correct a written reason that was wrong about schedules ([000cc5f](https://github.com/firetower-cloud/firetower/commit/000cc5f5b359a7aab5d0341e8f109315a1113c04))
+* **server:** migrations apply unattended on an installation with history ([#615](https://github.com/firetower-cloud/firetower/issues/615)) ([9a8f07f](https://github.com/firetower-cloud/firetower/commit/9a8f07f6cd48f23ee62a88bda9636346f190ab7c))
+* **server:** offboarding deleted another organisation's machines ([fb21c5d](https://github.com/firetower-cloud/firetower/commit/fb21c5dab875816b099f7dd44358e30a41191d0f))
+* **server:** offboarding deleted another organisation's machines ([1416d5c](https://github.com/firetower-cloud/firetower/commit/1416d5c576ce1f982c842d5b46d474872bf88bc5))
+* **server:** put the organisation in front of filed_where ([791f2d1](https://github.com/firetower-cloud/firetower/commit/791f2d1dbf49b17385b285b2b63c20c014bf9fe9))
+* **server:** put the organisation in front of filed_where ([b90f3a1](https://github.com/firetower-cloud/firetower/commit/b90f3a149525142a3df6659672b1e3114caa8b5e))
+* **server:** repos was a whole table no query filtered ([29e8c5d](https://github.com/firetower-cloud/firetower/commit/29e8c5d00045d79a461093b63563e6acff261c5b))
+* **server:** repos was a whole table no query filtered by organisation ([29f21b8](https://github.com/firetower-cloud/firetower/commit/29f21b8a7d55d0ea2dda083ec17a038d58bcf7cb))
+* **server:** require org_id on events and agent_lines without a long lock ([#616](https://github.com/firetower-cloud/firetower/issues/616)) ([be4229b](https://github.com/firetower-cloud/firetower/commit/be4229ba411d596db25995c8fdca154b78cab88f))
+* **server:** the refusal to start a run matches the refusal beside it ([f357963](https://github.com/firetower-cloud/firetower/commit/f357963dccf7f2708076097e2335c8a66451c37f))
+* **sshkey:** the refusal says what Firetower could not do ([f74a5b5](https://github.com/firetower-cloud/firetower/commit/f74a5b5a433b4fabc08810e7526cff95be127132))
+
+
+### Reverts
+
+* "feat(vault): every call site reaches a secret as an organisation" ([afed83a](https://github.com/firetower-cloud/firetower/commit/afed83a6a1a8a204c3c5eccba59b35b671854e1a))
+* restore ticket C3, which the [#599](https://github.com/firetower-cloud/firetower/issues/599) merge removed from main ([91c63f1](https://github.com/firetower-cloud/firetower/commit/91c63f1812e246b98898f53c9a84da2529ca09dd))
+
 ## [0.68.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.67.0...firetower-v0.68.0) (2026-12-02)
 
 

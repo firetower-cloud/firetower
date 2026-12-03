@@ -40,24 +40,75 @@
 -- changes it. There is no window in which a credential cannot be read.
 -- ─────────────────────────────────────────────────────────────────────────
 
-alter table secrets add column org_id text;
-alter table secrets add column sealed_with smallint not null default 1;
+alter table secrets       add column org_id text;
+alter table secrets       add column sealed_with smallint not null default 1;
+alter table secret_access add column org_id text;
 
-update secrets
-   set org_id = (select org_id from installation)
- where org_id is null;
-
--- Fail loudly and legibly rather than on a constraint violation.
+-- ── Whose these are ─────────────────────────────────────────────────────
 --
--- The only way to be here is secrets existing with no `installation` row,
--- which should be impossible — the row is written when the first
--- administrator is created, and nothing can store a secret before there is
--- somebody to own it. If it ever happens, the message says what to look at.
+-- **This used to raise instead of resolving**, on both tables, if a secret
+-- was left with no `installation` row to attribute it to. The comment beside
+-- it said that "should be impossible": the row is written in the same
+-- transaction as the first administrator, and nothing can store a secret
+-- before there is somebody to own it.
+--
+-- That is a true statement about this build's call ordering and it is not a
+-- statement the database makes. Neither `secrets` nor `secret_access` has a
+-- foreign key to `organizations` or to `installation`, nothing ties their
+-- lifetime to that row, and `installation` is itself `on delete cascade` from
+-- `organizations` — so the schema permits exactly the state the comment ruled
+-- out. "Should be impossible" is not "cannot happen", and what it cost was a
+-- failed upgrade on somebody's installation: unattended, mid-restart, with
+-- the fleet already stopped and nobody reading the message.
+--
+-- So it resolves rather than refusing, in two steps and never a guess:
+--
+--   1. the `installation` row's organisation, which is the answer on every
+--      installation that has one;
+--   2. failing that, the **oldest** organisation. That is the same answer
+--      arrived at differently rather than a fallback: `create_first_admin`
+--      creates the bootstrap organisation and writes the `installation` row
+--      naming it in one transaction, so the oldest organisation *is* the one
+--      that row would have named. And every row this touches was written by
+--      a build in which an installation had exactly one organisation, since
+--      `org_id` is the column being added here.
+--
+-- If there is no organisation at all, there is nothing to name. Those rows
+-- go, because from this release on every read of the vault is
+-- `where org_id = $1` and the organisation comes from the resolver in
+-- `crates/ft-server/src/org.rs`, which has nothing to resolve: a row with no
+-- organisation cannot be opened by anything, ever again. Keeping it would
+-- mean inventing an owner for a credential, which is the failure this whole
+-- programme is about. `20261205120000_connector_pending_org.sql` makes the
+-- same call for the same reason.
 do $$
+declare
+    home    text;
+    secrets_dropped bigint;
+    access_dropped  bigint;
 begin
-    if exists (select 1 from secrets where org_id is null) then
-        raise exception 'there are secrets but no installation row to attribute them to; '
-                        'this database is in a state the vault migration cannot interpret';
+    select coalesce(
+             (select i.org_id from installation i),
+             (select o.id from organizations o order by o.created_at, o.id limit 1)
+           )
+      into home;
+
+    if home is not null then
+        update secrets       set org_id = home where org_id is null;
+        update secret_access set org_id = home where org_id is null;
+        return;
+    end if;
+
+    delete from secrets       where org_id is null;
+    get diagnostics secrets_dropped = row_count;
+    delete from secret_access where org_id is null;
+    get diagnostics access_dropped = row_count;
+
+    if secrets_dropped > 0 or access_dropped > 0 then
+        raise warning 'Removed % secret(s) and % audit row(s): this database holds no '
+                      'organisation to attribute them to. The vault is read by organisation '
+                      'from this release on, so they could not have been opened again.',
+                      secrets_dropped, access_dropped;
     end if;
 end $$;
 
@@ -72,19 +123,6 @@ alter table secrets add primary key (org_id, scope, name, owner);
 -- touched and never its value, but "which organisation's secret" is part of
 -- what an audit answer means — a chain that cannot say whose it was is not
 -- much of an audit.
-alter table secret_access add column org_id text;
-
-update secret_access
-   set org_id = (select org_id from installation)
- where org_id is null;
-
-do $$
-begin
-    if exists (select 1 from secret_access where org_id is null) then
-        raise exception 'there is secret-access history but no installation row to attribute it to';
-    end if;
-end $$;
-
 alter table secret_access alter column org_id set not null;
 
 drop index if exists secret_access_by_secret;

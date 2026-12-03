@@ -150,8 +150,15 @@ impl Accounts {
     /// There is nothing to scope it to in any case: the organisation does not
     /// exist until the call this is deciding about makes one.
     pub async fn deployment_claimed(&self) -> Result<bool> {
+        // `unguarded`, for the reason above: the question is about the
+        // deployment, and the whole point is that it must agree with what
+        // `create_first_admin` asks. On the default path it would answer
+        // "nobody in *this* organisation", the caller would go and create a
+        // first administrator, and `create_first_admin` would refuse —
+        // a control plane that will not start, in the gap between two checks
+        // that disagreed.
         let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM users) AS present")
-            .fetch_one(&self.pool)
+            .fetch_one(&self.pool.unguarded())
             .await
             .context("looking for a user")?;
         Ok(row.get::<bool, _>("present"))
@@ -163,11 +170,16 @@ impl Accounts {
         // organization from the first boot, because a host coming up has to
         // know which one it belongs to. Being *named* is the separate event,
         // and it is what "set up" means.
+        // `unguarded` for `Db::ping`'s reason: this is asked before setting
+        // up has finished, when there is no organisation to hold it to and
+        // the default path would refuse it. Neither table it reads carries an
+        // `org_id`, so there is no policy for it to be outside of — what it
+        // would be outside of is the resolution the guard needs first.
         let row = sqlx::query(
             "SELECT o.id, o.name FROM installation i JOIN organizations o ON o.id = i.org_id
              WHERE i.named_at IS NOT NULL",
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.pool.unguarded())
         .await
         .context("reading the organisation")?;
 
@@ -197,7 +209,16 @@ impl Accounts {
         // is — and refusing to create it would mean refusing to start over a
         // value in a file, which helps nobody.
 
-        let mut tx = self.pool.begin().await?;
+        // `unguarded`, and this is the one call where it is not a judgement
+        // but an ordering fact: the organisation this transaction writes does
+        // not exist until this transaction writes it, so there is nothing for
+        // a policy to hold the inserts to and a `WITH CHECK` would refuse
+        // every one of them. The pool's own answer is `unknown` here for the
+        // same reason, so the guard would be off anyway — it is named rather
+        // than relied on, because a window that closes by accident is not a
+        // thing to build on.
+        let pool = self.pool.unguarded();
+        let mut tx = pool.begin().await?;
 
         // Inside the transaction, so two processes starting together cannot
         // both find nobody and both insert.
@@ -630,12 +651,19 @@ impl Accounts {
         {
             bail!("{} is the only administrator", user.username);
         }
-        // Their grants go with them. `grants.subject_id` names a user or a
-        // team depending on the row, so it carries no foreign key and the
-        // database cannot cascade this — which left a grant naming somebody who
-        // no longer exists. It resolved to no access, because `directory_access`
-        // joins `users`, so nothing was reachable by it; what it did do was
-        // appear on the list of who can see a directory, as a row with no name.
+        // Their grants go with them. `grants.subject_id` references
+        // `principals(id)` rather than `users(id)`, and a principal is never
+        // deleted — so nothing cascades here and a grant naming somebody who
+        // had left used to stay. It resolved to no access, because
+        // `directory_access` joins `users`, so nothing was reachable by it;
+        // what it did do was appear on the list of who can see a directory, as
+        // a row with no name.
+        //
+        // **No organisation filter, and `grants` has no `org_id` to filter
+        // on.** It is reached by `directory_id` and `subject_id`, both ULIDs
+        // and both foreign keys to org-bearing parents, so the organisation is
+        // carried through those rather than copied onto the row. A second copy
+        // could then disagree with the two parents it sits between.
         sqlx::query("DELETE FROM grants WHERE subject_kind = 'person' AND subject_id = $1")
             .bind(id.as_str())
             .execute(&mut **tx)
@@ -701,13 +729,29 @@ impl Accounts {
         // administrator agrees to, and the two have to stay in step:
         // `offboard_user` refuses unless the list is named in full, so a row
         // offered there and spared here would be impossible to offboard past.
+        //
+        // **Scoped, for the reason the `secrets` delete below gives and with
+        // more at stake.** `path <@ 'u.<slug>'` was the whole of this, and a
+        // slug is unique only within an organisation — `principals_by_slug` is
+        // `(org_id, slug)`. So offboarding one organisation's `kevin` deleted
+        // the machines another organisation's `kevin` had filed in their own
+        // root, and `workspaces.host_id`, `sessions.workspace_id` and
+        // `agent_lines` cascaded behind it. Nothing short of a restore brings
+        // that back.
+        //
+        // The organisation comes from the row being deleted rather than from
+        // the caller, the same way the credentials below do: removing this
+        // person's machines means the ones in this person's organisation.
         sqlx::query(&format!(
             "DELETE FROM hosts
-              WHERE path <@ ('u.' || (SELECT slug FROM principals WHERE id = $1))::ltree
+              WHERE org_id = $2
+                AND path <@ ('u.' || (SELECT slug FROM principals \
+                                       WHERE id = $1 AND org_id = $2))::ltree
                 AND {fleet}",
             fleet = crate::db::in_the_fleet("hosts")
         ))
         .bind(id.as_str())
+        .bind(user.org_id.as_str())
         .execute(&mut **tx)
         .await
         .context("removing the machines that were theirs")?;
@@ -746,7 +790,15 @@ impl Accounts {
         // on their own workspace, `{"u/kevin": "writer"}`, can never land on a
         // new colleague who happens to have the same name. Sweeping those
         // entries is hygiene; this is the guarantee.
-        crate::access::Access::forget_exceptions(tx, &format!("u/{}", user.slug)).await?;
+        //
+        // Scoped by the organisation of the row being deleted, for the reason
+        // `forget_exceptions` gives: `u/<slug>` means one person here and a
+        // different person next door.
+        crate::access::Access::forget_exceptions(tx, &user.org_id, &format!("u/{}", user.slug))
+            .await?;
+        // Keyed by a principal id, which is a ULID and unique across every
+        // organisation, so there is nothing for an `org_id` to narrow. See
+        // `retire_principal`.
         crate::access::Access::retire_principal(tx, id.as_str()).await?;
 
         Ok(())
@@ -1153,14 +1205,22 @@ impl Accounts {
     /// If you are adding a key here, ask whether a second organisation on
     /// this installation would want its own answer. If it would, it belongs
     /// in [`Self::set_org_setting`].
+    ///
+    /// `unguarded` on both halves, for the reason above made concrete: these
+    /// are read and written before there is an organisation to hold them to —
+    /// the OAuth client ids a fresh install needs to show its setup screen,
+    /// and the telemetry flag. `settings` carries no `org_id` and no policy,
+    /// so the guard was never filtering them; what it would do is refuse them
+    /// while the installation is still unclaimed.
     pub async fn deployment_setting(&self, key: &str) -> Result<Option<String>> {
         let row = sqlx::query("SELECT value FROM settings WHERE key = $1")
             .bind(key)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&self.pool.unguarded())
             .await?;
         Ok(row.map(|r| r.get::<String, _>("value")))
     }
 
+    /// The other half, and unguarded for the same reason.
     pub async fn set_deployment_setting(&self, key: &str, value: &str) -> Result<()> {
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES ($1, $2)
@@ -1168,7 +1228,7 @@ impl Accounts {
         )
         .bind(key)
         .bind(value.trim())
-        .execute(&self.pool)
+        .execute(&self.pool.unguarded())
         .await?;
         Ok(())
     }
@@ -1264,6 +1324,30 @@ mod tests {
     async fn accounts() -> Accounts {
         let db = Db::open_for_test().await.unwrap();
         Accounts::new(db.pool().clone())
+    }
+
+    /// The same, for a test that stands up a **second** organisation.
+    ///
+    /// **Why the guard comes off, and why only here.** Slice D holds every
+    /// statement to the organisation its handle belongs to, and these methods
+    /// take the organisation as an *argument* while running on the
+    /// installation's handle — so a call that writes `org_second` through an
+    /// installation that is `org_first` is refused by the policy. In
+    /// production the two cannot disagree: an installation has exactly one
+    /// organisation, so the argument is always the handle's own. In a test
+    /// that plants a neighbour they disagree by construction.
+    ///
+    /// It does not weaken what these tests check. Every one of them is a
+    /// negative about the `WHERE org_id = $1` in the query, the same layer
+    /// `isolation::surfaces` covers and for the same reason — with the policy
+    /// in force the database would answer them whether or not the filter was
+    /// there. `isolation::rls` is where the policy is the subject.
+    ///
+    /// When slice E makes a second organisation reachable by a request, these
+    /// methods take a `Scoped` instead of an `Org` and this helper goes.
+    async fn accounts_across_organisations() -> Accounts {
+        let db = Db::open_for_test().await.unwrap();
+        Accounts::new(db.pool().unguarded())
     }
 
     /// The organisation this installation was seeded with — what a request on
@@ -1929,7 +2013,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_setting_survives_being_written_twice() {
-        let accounts = accounts().await;
+        let accounts = accounts_across_organisations().await;
         assert!(accounts
             .deployment_setting("github.client_id")
             .await
@@ -2007,7 +2091,7 @@ mod tests {
     /// full, which is the point of them. They are not guessing it, and it is
     /// not meant to be enough.
     async fn next_door() -> (Accounts, crate::org::Org, User) {
-        let accounts = accounts().await;
+        let accounts = accounts_across_organisations().await;
         accounts
             .create_first_admin("admin", "a long enough password")
             .await
@@ -2278,7 +2362,7 @@ mod tests {
     /// its own admin" passes happily while A also finds B's.
     #[tokio::test]
     async fn an_admin_in_one_organisation_is_not_the_admin_in_another() {
-        let accounts = accounts().await;
+        let accounts = accounts_across_organisations().await;
         let mine = accounts
             .create_first_admin("admin", "a long enough password")
             .await
@@ -2316,7 +2400,7 @@ mod tests {
     /// you in to whichever organisation the planner picked.
     #[tokio::test]
     async fn a_password_is_only_good_in_its_own_organisation() {
-        let accounts = accounts().await;
+        let accounts = accounts_across_organisations().await;
         accounts
             .create_first_admin("admin", "a long enough password")
             .await
@@ -2375,7 +2459,7 @@ mod tests {
     /// wrote" passes happily while both share one row.
     #[tokio::test]
     async fn two_organisations_hold_their_own_settings_for_one_key() {
-        let accounts = accounts().await;
+        let accounts = accounts_across_organisations().await;
         accounts
             .create_first_admin("admin", "a long enough password")
             .await
@@ -2427,7 +2511,10 @@ mod tests {
     /// property of somebody else's deployment.
     #[tokio::test]
     async fn a_deployment_setting_is_one_answer_for_the_whole_install() {
-        let accounts = accounts().await;
+        // `accounts_across_organisations`, because it names an organisation
+        // the installation does not have — which is the shape that helper is
+        // for.
+        let accounts = accounts_across_organisations().await;
         accounts
             .set_deployment_setting("telemetry.enabled", "false")
             .await

@@ -110,8 +110,16 @@ impl std::fmt::Display for Org {
 /// migrations running and the first administrator being created, and there is
 /// genuinely no organisation to act in yet.
 pub async fn of_installation(pool: &Pool) -> Result<Org> {
+    // **Unguarded, because this is the question the guard is the answer to.**
+    // Slice D holds every statement to the organisation the pool resolved,
+    // and refuses the ones it cannot resolve — so reading the row that *says*
+    // which organisation this is cannot go through it. `installation` carries
+    // no policy for the same reason (see the migration), and
+    // `db::pool::Pool::org` does this same read against the raw connections
+    // rather than a guarded handle, so there is one shape here and no
+    // circularity in either.
     let row: (String,) = sqlx::query_as("SELECT org_id FROM installation")
-        .fetch_optional(pool)
+        .fetch_optional(&pool.unguarded())
         .await?
         .ok_or_else(|| anyhow::anyhow!("this Firetower has no organisation yet"))?;
     Ok(Org::resolved(row.0))

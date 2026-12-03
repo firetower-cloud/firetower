@@ -303,6 +303,157 @@ left to remove them. It is not an exception to the rule above, because
 `user_sessions` carries no `org_id`: a session belongs to a user and the user
 carries the organisation. Its reason is written on it either way.
 
+## The layer underneath: row-level security
+
+Everything above is a *discipline*. There are around 857 `sqlx::query`
+runtime strings in `ft-server`, not one `sqlx::query!` macro and no
+`QueryBuilder`, so nothing in the compiler catches a missing `WHERE org_id =
+$1`. `Scoped` makes the organisation *available* by construction; it cannot
+make it *used*. Slice D adds the layer that holds when the discipline slips.
+
+**It needs no operator action, and that was the requirement rather than a
+nicety.** Firetower upgrades itself, so a design that asked every installation
+to change its `DATABASE_URL` would be enforced only on the installations whose
+operator happened to do it — and silently absent on the rest, which is worse
+than not shipping. So:
+
+- a migration creates `firetower_tenant`: no password, `NOLOGIN`, neither
+  `SUPERUSER` nor `BYPASSRLS`. Nothing connects as it;
+- every table carrying `org_id` gets `ENABLE ROW LEVEL SECURITY` and one
+  policy, `org_id = nullif(current_setting('firetower.org_id', true), '')`.
+  The list comes from the catalogue, not from a list in the file, so a table
+  that gains an organisation later cannot be forgotten;
+- the server keeps its existing connection, and **every statement runs inside
+  a transaction that first issues `SET LOCAL ROLE firetower_tenant` and the
+  organisation.** Both are undone by the commit, so nothing rides a pooled
+  connection into the next request.
+
+The keystone is that **`SET ROLE` to a non-superuser drops superuser for the
+duration** — PostgreSQL decides whether to apply a policy from the *current*
+user, not the session user. That is what lets the policies bite on an
+installation connecting as the cluster's bootstrap superuser, which is every
+installation. It is measured rather than cited:
+`isolation::rls::the_tenant_path_runs_as_a_role_the_policies_apply_to`.
+
+### Guarded by default; seeing across organisations takes an act
+
+**Every handle in the product is guarded.** `db::pool::Pool` is created with
+the guard on, and the only way to a handle without it is `Pool::unguarded`.
+So the rule at the top of this document gains a second clause:
+
+> a query against a table that carries `org_id` goes through a `Scoped` — and
+> *any* query, through any handle, is held to its organisation by the database
+> whether or not somebody remembered to
+
+That is the whole value of the layer, and it was nearly got wrong. The first
+version of slice D guarded only handles reached through `Scoped`, which
+sounds tidy and protects nothing: a query that forgets `WHERE org_id = $1`
+has usually also forgotten `Scoped`, so the typed scoping and the policy would
+have failed together, against exactly the failure the second one is for. It
+would have read as defence in depth in every review from then on.
+
+So **forgetting is safe, and looking at the whole deployment is the thing you
+have to write down.** `grep -n 'unguarded()'` is the complete list. There are
+fifteen in the product and each carries its reason at the call site; a
+sixteenth is a failing test
+(`isolation::rls::the_guard_is_only_turned_off_where_it_is_meant_to_be`),
+because the way a default dies is that its opt-out becomes the cheapest way to
+make a test pass, one reasonable call site at a time.
+
+Three shapes qualify and nothing else should:
+
+| shape | why | examples |
+|---|---|---|
+| a sweep that is the clock's | narrowing it stops the other organisations' work running | `schedules_due`, `forget_purged_workspaces`, `claim_teardown`, the start-up sweep over `agent_account_switches` |
+| a question *about* the deployment | the answer is only meaningful across organisations, or is asked before there is one | `deployment_claimed`, `create_first_admin`, `accounts::organization`, `deployment_setting`, `Db::ping`, `org::of_installation`, `backfill`'s `WHERE org_id IS NULL` |
+| a deliberate look at another organisation | the filter is the inverse of the policy | `Db::machine_held_elsewhere`, whose `WHERE h.org_id <> $1` and the policy together match nothing |
+
+`installation` carries no policy for the mirror-image reason: it is the row
+that *answers* which organisation this is, so one needing the organisation
+already set would mean nothing could ever resolve one.
+
+**If you are reaching for `unguarded()` and your query is none of those three,
+it is a tenant's query and it belongs on the default path.** It will work
+there. The guard costs it a transaction, not a filter it has to write.
+
+### An organisation it cannot work out refuses the query
+
+The guard needs to know which organisation a statement is for. When it cannot
+find out — the `installation` row not read yet, or a lookup that failed — the
+query is **refused**, not run.
+
+It used to run, unguarded. That is the owner, who bypasses every policy, and
+the window was not the first-boot sliver it was documented as: a cold cache
+at process start and any transient failure reading the `installation` row
+both land in it. A security review proved by execution that a concurrent
+burst against a cold handle returned every organisation's rows.
+
+Two things make refusing safe rather than a first-boot outage:
+
+- the handful of calls that genuinely run before there is an organisation —
+  `create_first_admin`, `deployment_claimed`, `accounts::organization`,
+  `Db::ping`, `org::of_installation` — say so by name through
+  `Pool::unguarded`;
+- and the 500 ms negative cache can no longer cause a refusal. Concurrent
+  lookups coalesce onto one answer instead of the losers being told
+  "unresolved", and a caller that is about to hold a statement to an
+  organisation never trusts a stale negative stamp. Without that second half,
+  the unguarded bootstrap stamps the throttle and the first guarded query
+  after an installation claims itself would be refused.
+
+There is no sentinel string. `Pool::org` answers `Option`, because
+`const UNKNOWN: &str = "unknown"` shared a namespace with real organisation
+ids — an installation whose organisation was called `unknown` was treated as
+having none, for ever. That is `org::Org`'s reasoning applied one layer down:
+a value that decides what you may see does not get to be a string that
+happened to be in scope.
+
+### `FORCE ROW LEVEL SECURITY` is deliberately not used
+
+`FORCE` makes a policy apply to the table's *owner*, which is whoever ran the
+migrations — the role in `DATABASE_URL`, the one every deployment-wide query
+above runs as. On the installations Firetower ships it would change nothing,
+because that role is a superuser and a superuser bypasses a forced policy
+exactly as it bypasses an unforced one. On an installation pointed at an
+unprivileged role it would turn all of those reads into "no rows", silently.
+And it buys nothing on the tenant path, which runs as `firetower_tenant` —
+not the owner, and subject to the policy either way.
+`isolation::rls::forcing_row_level_security_would_break_the_deployment_wide_reads`
+is that reason executed rather than written down.
+
+### What it costs
+
+Four round trips where there was one — which is to say, on every query that
+is not one of the fifteen: `BEGIN`, the one statement that sets the role and
+the organisation, the query, `COMMIT`.
+`db::tx_overhead` prices it — ticket D0 measured it before any of this was
+written, and the arms are still there.
+
+### Testing it
+
+**An RLS test that passes because the typed scoping already filtered the query
+proves nothing.** Every assertion in `isolation/surfaces.rs` would pass with
+every policy dropped; it has to, because the filter in the query is what
+answers it. The only statement that tells the two layers apart is one with no
+filter in it — `SELECT org_id FROM sessions` — run on the path a careless
+query actually takes. That is `isolation/rls.rs`.
+
+**And "the default path" is a claim that has to be checked, not asserted.**
+The first version of that test was built on `isolation::World`, whose tenants
+are made with `Db::as_org` — a pool somebody has already *keyed*. It never
+reached the code that has to go and *look up* the organisation, which is where
+a fail-open was later found by a security review. So `rls.rs` has a fixture,
+`an_installation_with_a_neighbour`, that uses no `Db::as_org` anywhere, and
+four controls that were each confirmed to fail against the restored bug: an
+unfiltered read on the default handle, the same with the cache cold and
+sixteen callers at once, the same with the `installation` row unreadable, and
+an organisation genuinely called `unknown`.
+
+`surfaces.rs` runs with the policies switched off, for the mirror-image
+reason: with them on, the database would answer every negative assertion in
+that file whether or not the query filtered, and the suite would go green on a
+build with slices B and C reverted. One layer each.
+
 ## One code path
 
 There is no single-tenant fast path, and there will not be one. Every

@@ -736,10 +736,15 @@ impl Access {
     pub async fn delete_team(&self, team: &str) -> Result<()> {
         let mut tx = self.pool.begin().await?;
 
-        let slug: Option<String> = sqlx::query_scalar("SELECT slug FROM principals WHERE id = $1")
-            .bind(team)
-            .fetch_optional(&mut *tx)
-            .await?;
+        // The organisation comes off the row being removed rather than from a
+        // caller, the way `accounts::delete_user_in` takes it off the user:
+        // `forget_exceptions` below is keyed by a slug, and a slug means one
+        // team here and a different team next door.
+        let identity: Option<(String, String)> =
+            sqlx::query_as("SELECT slug, org_id FROM principals WHERE id = $1")
+                .bind(team)
+                .fetch_optional(&mut *tx)
+                .await?;
 
         sqlx::query("DELETE FROM grants WHERE subject_kind = 'team' AND subject_id = $1")
             .bind(team)
@@ -760,8 +765,9 @@ impl Access {
         // The identity stays, retired. A second team called `Backend` gets
         // `backend_2`, so an exception naming `t/backend` cannot be inherited by
         // it — the same rule as a person.
-        if let Some(slug) = slug {
-            Self::forget_exceptions(tx.tx(), &format!("t/{slug}")).await?;
+        if let Some((slug, org)) = identity {
+            Self::forget_exceptions(tx.tx(), &OrgId::from_stored(org), &format!("t/{slug}"))
+                .await?;
         }
         Self::retire_principal(tx.tx(), team).await?;
 
@@ -1512,6 +1518,11 @@ impl Access {
     /// sessions and memberships with it. This is what survives, and it is the
     /// reason an exception written on somebody else's resource cannot land on a
     /// new person with the same name.
+    ///
+    /// **No organisation filter.** `principals` carries one, but this is keyed
+    /// by `id` — a ULID, unique across every organisation — so there is no
+    /// second row for a filter to exclude. Unlike `forget_exceptions` beside
+    /// it, nothing here is resolved from a name.
     pub async fn retire_principal(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<()> {
         sqlx::query(
             "UPDATE principals SET retired_at = now() WHERE id = $1 AND retired_at IS NULL",
@@ -2101,12 +2112,26 @@ impl Access {
     /// `principals`. This keeps the rows tidy and the screens honest; if a table
     /// is ever added and forgotten here, the cost is a dead entry rather than a
     /// stranger's access.
-    pub async fn forget_exceptions(tx: &mut Transaction<'_, Postgres>, key: &str) -> Result<()> {
+    ///
+    /// **Takes the organisation, because the key is a name.** `u/ana` and
+    /// `t/reviewers` are built from a slug, and a slug is unique only within an
+    /// organisation — so removing one organisation's `ana` used to strip
+    /// `{"u/ana": "writer"}` off every other organisation's workspaces, hosts,
+    /// subscriptions, secrets and skills as well. Hygiene there is somebody
+    /// else's access quietly revoked, which is the same collision
+    /// `access::filed_where` had and the same equality settles it.
+    pub async fn forget_exceptions(
+        tx: &mut Transaction<'_, Postgres>,
+        org: &OrgId,
+        key: &str,
+    ) -> Result<()> {
         for table in ["workspaces", "hosts", "agent_accounts", "secrets", "skills"] {
             sqlx::query(&format!(
-                "UPDATE {table} SET extra_perms = extra_perms - $1::text WHERE extra_perms ? $1"
+                "UPDATE {table} SET extra_perms = extra_perms - $1::text
+                  WHERE org_id = $2 AND extra_perms ? $1"
             ))
             .bind(key)
+            .bind(org.as_str())
             .execute(&mut **tx)
             .await
             .with_context(|| format!("forgetting exceptions in {table}"))?;
@@ -2482,12 +2507,18 @@ mod tests {
         // `org_id`, because both predicates now lead with it — see
         // `access::org_of`. A probe table without one would be testing a shape
         // no table `filed_where` reaches actually has.
+        // The DDL goes through an unguarded handle because slice D's tenant
+        // role has USAGE on the schema and not CREATE — it runs queries, it
+        // does not build schemas. Everything below still reads `probe`
+        // through the ordinary guarded pool: the migration's
+        // `alter default privileges` is what grants the new table to that
+        // role, so this is also where that grant is exercised.
         sqlx::query(
             "CREATE TABLE probe (id text primary key, org_id text not null,
                                  path ltree not null,
                                  extra_perms jsonb not null default '{}')",
         )
-        .execute(pool)
+        .execute(&pool.unguarded())
         .await
         .unwrap();
         sqlx::query(

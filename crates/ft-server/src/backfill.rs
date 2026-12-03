@@ -22,17 +22,29 @@
 //! batches are small. This is competing for the same connection pool as every
 //! request, and a backfill that finishes in an hour by making the product
 //! unusable for that hour is worse than one that takes a week unnoticed.
-//! Nothing waits on it: release 2 is what finally requires it to be done, and
-//! release 2 ships months later.
 //!
-//! **Release 2 has landed, and this is now a loop with nothing to do.** The
-//! column is `not null`, so an unscoped row can no longer be written and
-//! every pass finds none: two lookups per table every half hour, against a
-//! predicate the constraint makes impossible. It is left in rather than
-//! deleted because this is the migration's release and deleting the thing
-//! that fills the column in the same change that requires it is one more
-//! thing to be wrong about at once. Nothing depends on it, and removing it is
-//! a tidy-up with no deadline.
+//! **Nothing waits on it, and that is a change.** Release 2
+//! (`20261205130000_high_volume_org_release_2.sql`) used to count the
+//! unscoped rows and refuse the whole migration if this had not emptied them
+//! — which made a background task that runs only while the control plane is
+//! up a precondition of an upgrade that runs while it is down. It could not
+//! be satisfied on any installation that had ever recorded a session. Release
+//! 2 now does the same backfill inline, before it requires the column, so it
+//! is correct whether or not this ever ran.
+//!
+//! What this is for from here is the bulk: it moves rows gradually while the
+//! product serves, so that an installation taking release 2 has little or
+//! nothing left for that migration's own pass to do. That is worth having on
+//! a table holding months of agent output, and it is no longer load-bearing.
+//!
+//! **After release 2 it is a loop with nothing to do.** The column is `not
+//! null`, so an unscoped row can no longer be written and every pass finds
+//! none: two lookups per table every half hour, against a predicate the
+//! constraint makes impossible. It is left in rather than deleted because
+//! this is the migration's release and deleting the thing that fills the
+//! column in the same change that requires it is one more thing to be wrong
+//! about at once. Nothing depends on it, and removing it is a tidy-up with no
+//! deadline.
 
 use std::time::Duration;
 
@@ -143,6 +155,14 @@ const AGENT_LINES: Table = Table {
 /// cause is transient and the second most likely is a database that is about
 /// to come back.
 pub async fn run(pool: Pool) {
+    // **`unguarded`, and it is load-bearing rather than tidy.** Every
+    // statement here is `WHERE org_id IS NULL`, and that is precisely the set
+    // no policy can let you see: `org_id = current_setting(…)` is NULL for a
+    // NULL column, which is not true, so on the default path this task would
+    // find nothing to do on every pass for ever. The rows it is filling in
+    // have no organisation *yet* — working out which one each belongs to is
+    // the whole job — so there is nothing to hold it to.
+    let pool = pool.unguarded();
     loop {
         let mut did_something = false;
 
@@ -171,6 +191,12 @@ pub async fn run(pool: Pool) {
 }
 
 async fn one_batch(pool: &Pool, table: &Table) -> Result<u64> {
+    // `unguarded`, for [`run`]'s reason and on the statement rather than at
+    // the caller: the whole of this is `WHERE org_id IS NULL`, which is the
+    // one set no policy will show you. `run` hands in an unguarded handle
+    // already; a test that hands in an ordinary one gets the same answer
+    // rather than a silent zero.
+    let pool = &pool.unguarded();
     let done = sqlx::query(table.sql)
         .bind(BATCH)
         .execute(pool)
@@ -219,23 +245,27 @@ async fn mark_complete(pool: &Pool, table: &str) -> Result<()> {
 /// by a previous process — "a pass found nothing left when it last looked" —
 /// and `SET NOT NULL` is the thing that cannot be taken back.
 ///
-/// **Release 2 asks the same two questions, and asks them in SQL.**
-/// `20261205130000_high_volume_org_release_2.sql` opens with a `DO` block
-/// counting both tables and raising by name and number if either owes
-/// anything. It is there rather than here so that the check and the `ALTER`
-/// are one statement — no instant between them in which a row could arrive —
-/// and so that nothing applying migrations can go round it, whether that is
-/// the control plane at start-up, `sqlx migrate run`, or an operator with
-/// psql.
+/// **Release 2 asks the same two questions, and asks them in SQL** — after
+/// doing the backfill itself. `20261205130000_high_volume_org_release_2.sql`
+/// fills in both columns inline, then counts, then applies `SET NOT NULL`,
+/// all in one transaction. The count can no longer find anything, because
+/// every row reaches an organisation through its session's owner; it is kept
+/// so that relaxing one of those links refuses the migration instead of
+/// applying a constraint that breaks the installation.
 ///
 /// This is what an operator watching the backfill asks, and what the tests
 /// for that migration use to establish the state they are testing.
 pub async fn rows_without_an_organisation(pool: &Pool) -> Result<(i64, i64)> {
+    // `unguarded` for [`run`]'s reason: a row with no organisation is exactly
+    // the row no policy will show you, so on the default path this would
+    // answer `(0, 0)` whatever the table held — and this is the gate release 2
+    // rests on. A check that cannot fail is worse than no check.
+    let pool = pool.unguarded();
     let events: i64 = sqlx::query_scalar("SELECT count(*) FROM events WHERE org_id IS NULL")
-        .fetch_one(pool)
+        .fetch_one(&pool)
         .await?;
     let lines: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_lines WHERE org_id IS NULL")
-        .fetch_one(pool)
+        .fetch_one(&pool)
         .await?;
     Ok((events, lines))
 }
@@ -244,13 +274,55 @@ pub async fn rows_without_an_organisation(pool: &Pool) -> Result<(i64, i64)> {
 mod tests {
     use super::*;
 
-    /// Release 2, as the file an operator actually applies.
+    /// Release 2, as the files an operator actually applies.
     ///
     /// The migration text itself, not a copy of it: a test against a
     /// paraphrase proves something about the paraphrase. Every test below
-    /// runs this exact string.
-    const RELEASE_2: &str =
-        include_str!("../../../migrations/server/20261205130000_high_volume_org_release_2.sql");
+    /// runs these exact strings.
+    ///
+    /// **Ten files rather than one, and they are applied one at a time
+    /// because that is the only way they work.** `20261205130100` and
+    /// `20261205130300` are `-- no-transaction` and hold a single `CALL`
+    /// each: a procedure may `COMMIT` part-way through only when the `CALL`
+    /// that reached it is outside a transaction block, and Postgres puts a
+    /// simple query holding more than one statement back inside one. So
+    /// `sqlx::raw_sql` over the concatenation of these would fail with
+    /// "invalid transaction termination" — which is also what would happen
+    /// if somebody merged two of the files to tidy them up.
+    ///
+    /// The rest are a file per *table* rather than per step, so that no
+    /// transaction ever holds ACCESS EXCLUSIVE on one of these two while
+    /// waiting for a lock on the other. Concatenating them would put that
+    /// back too, and it is the more expensive of the two mistakes: QA
+    /// measured 28.4 s of ACCESS EXCLUSIVE on `events` from one ordinary
+    /// reader of `agent_lines`, on a two-row table.
+    const RELEASE_2: &[&str] = &[
+        include_str!("../../../migrations/server/20261205130000_high_volume_org_release_2.sql"),
+        include_str!("../../../migrations/server/20261205130100_high_volume_org_backfill_run.sql"),
+        include_str!("../../../migrations/server/20261205130200_high_volume_org_checked.sql"),
+        include_str!("../../../migrations/server/20261205130210_events_org_promised.sql"),
+        include_str!("../../../migrations/server/20261205130220_agent_lines_org_promised.sql"),
+        include_str!(
+            "../../../migrations/server/20261205130300_high_volume_org_backfill_catch_up.sql"
+        ),
+        include_str!("../../../migrations/server/20261205130400_events_org_validated.sql"),
+        include_str!("../../../migrations/server/20261205130410_agent_lines_org_validated.sql"),
+        include_str!("../../../migrations/server/20261205130500_events_org_required.sql"),
+        include_str!("../../../migrations/server/20261205130510_agent_lines_org_required.sql"),
+    ];
+
+    /// Apply release 2 the way the migrator does: in order, one file per
+    /// statement batch, each on its own.
+    async fn apply_release_2(pool: &Pool) -> Result<()> {
+        // A migration runs as the owner, the way `Db::migrated` reaches
+        // `Pool::raw`: these files alter tables the constrained role does not
+        // own, and `Db::open_for_test` hands in an ordinary guarded handle.
+        let pool = &pool.unguarded();
+        for sql in RELEASE_2 {
+            sqlx::raw_sql(sql).execute(pool).await?;
+        }
+        Ok(())
+    }
 
     /// Put the schema back to where C2 release 1 left it, so release 2 can be
     /// applied to the state it was written for.
@@ -260,6 +332,8 @@ mod tests {
     /// the constraint and the two partial indexes — because the second run
     /// has to be able to drop them for real.
     async fn back_to_release_1(pool: &Pool) {
+        // DDL, and the constrained role owns none of these tables.
+        let pool = &pool.unguarded();
         sqlx::raw_sql(
             "alter table events      alter column org_id drop not null;
              alter table agent_lines alter column org_id drop not null;
@@ -342,81 +416,79 @@ mod tests {
             .await
             .unwrap();
 
+        // Unguarded, because taking the organisation off a row is the one
+        // write the policy exists to refuse — and reaching the state this
+        // module is about means doing exactly that. See [`run`].
         sqlx::raw_sql(
             "update events      set org_id = null;
              update agent_lines set org_id = null;",
         )
-        .execute(db.pool())
+        .execute(&db.pool().unguarded())
         .await
         .unwrap();
     }
 
-    /// **Release 2 refuses while a single row has no organisation, and says
-    /// which table and how many.**
+    /// **Release 2 applies while rows still have no organisation**, because
+    /// it fills them in itself before it requires the column.
     ///
-    /// The gate is a count taken at the moment of the `ALTER` rather than a
-    /// read of `org_backfill_progress.completed_at`, and this is the
-    /// difference: the flag below says the backfill finished — it is set,
-    /// truthfully, by the pass that found nothing before these rows were
-    /// unscoped — and the migration refuses anyway, because the rows are
-    /// there. A claim made by a previous process is not evidence for
-    /// something that cannot be taken back.
+    /// This is the defect this ticket is about, asserted at the level of the
+    /// file an operator applies. It used to refuse here and tell the reader
+    /// to stay on the previous release until this module had emptied the two
+    /// tables — a manual two-stage upgrade, and one nobody could perform,
+    /// since this module only runs once the control plane is up and
+    /// migrations run before that. **Every upgrade of an installation that
+    /// had ever recorded a session failed.**
+    ///
+    /// The flag is still worth setting, and still worth not believing. It
+    /// says the backfill finished, truthfully, from the pass that found
+    /// nothing before these rows were unscoped. The migration neither trusts
+    /// it nor needs it.
     #[tokio::test]
-    async fn release_2_refuses_while_a_row_has_no_organisation() {
+    async fn release_2_fills_in_what_the_backfill_had_not_reached() {
         let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
         let pool = db.pool();
 
         back_to_release_1(pool).await;
         one_unscoped_row_in_each(&db, &owner).await;
 
-        // The flag says yes. This is the thing the gate must not believe.
+        // A claim made by a previous process, which the migration is not
+        // allowed to act on either way.
         mark_complete(pool, "events").await.unwrap();
         mark_complete(pool, "agent_lines").await.unwrap();
-        let claimed: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM org_backfill_progress WHERE completed_at IS NOT NULL",
+
+        assert_eq!(
+            rows_without_an_organisation(pool).await.unwrap(),
+            (1, 1),
+            "one row in each table has no organisation, and nothing has run \
+             to give it one"
+        );
+
+        apply_release_2(pool)
+            .await
+            .expect("release 2 has to apply unattended, whatever the backfill got to");
+
+        assert_eq!(
+            rows_without_an_organisation(pool).await.unwrap(),
+            (0, 0),
+            "the migration resolved both of them itself"
+        );
+        assert!(required(pool, "events").await);
+        assert!(required(pool, "agent_lines").await);
+
+        // And resolved them to the right organisation, which a `SET NOT NULL`
+        // that applies says nothing about.
+        let misfiled: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM agent_lines a
+                       JOIN sessions s ON s.id = a.session_id
+                      WHERE a.org_id <> s.org_id)
+                  + (SELECT count(*) FROM events e
+                       JOIN sessions s ON s.id = e.session_id
+                      WHERE e.org_id <> s.org_id)",
         )
         .fetch_one(pool)
         .await
         .unwrap();
-        assert_eq!(claimed, 2, "both rows claim to be finished");
-
-        // The count says no.
-        assert_eq!(
-            rows_without_an_organisation(pool).await.unwrap(),
-            (1, 1),
-            "one row in each table still has no organisation"
-        );
-
-        let refused = sqlx::raw_sql(RELEASE_2)
-            .execute(pool)
-            .await
-            .expect_err("release 2 must refuse while anything is unscoped");
-        let said = refused.to_string();
-        for naming in ["events", "agent_lines", "backfill"] {
-            assert!(
-                said.contains(naming),
-                "the refusal has to name what is owed — {naming:?} is not in {said:?}"
-            );
-        }
-        assert!(
-            said.contains('1'),
-            "and how much is owed, which is the number an operator waits on: {said:?}"
-        );
-
-        // Nothing was applied. The refusal and the `ALTER` are one statement,
-        // so a migration that stopped halfway would leave one table required
-        // and the other not — which is the state nobody could reason about
-        // afterwards.
-        assert!(!required(pool, "events").await, "events is still nullable");
-        assert!(
-            !required(pool, "agent_lines").await,
-            "agent_lines is still nullable"
-        );
-        assert!(
-            indexed(pool, "events_unscoped").await,
-            "and release 1's partial index is still there to serve the \
-             backfill that still has work to do"
-        );
+        assert_eq!(misfiled, 0, "and under its own session's organisation");
     }
 
     /// And when the backfill really has finished, it goes through.
@@ -442,8 +514,7 @@ mod tests {
             "nothing is owed now"
         );
 
-        sqlx::raw_sql(RELEASE_2)
-            .execute(pool)
+        apply_release_2(pool)
             .await
             .expect("release 2 applies once nothing is unscoped");
 
@@ -491,7 +562,12 @@ mod tests {
         use crate::db::Db;
 
         let (db, mine) = Db::open_for_test_owned().await.unwrap();
-        let pool = db.pool();
+        // Unguarded throughout: this test plants a second organisation from
+        // an installation that belongs to the first, and then nulls every
+        // `org_id` — which is the one state no policy can show you, and the
+        // state the backfill exists to leave. See [`run`].
+        let plain = db.pool().unguarded();
+        let pool = &plain;
         back_to_release_1(pool).await;
 
         // The second organisation goes in with raw SQL: nothing can create
@@ -578,7 +654,11 @@ mod tests {
     #[tokio::test]
     async fn it_fills_in_what_is_missing_and_then_finds_nothing() {
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let pool = db.pool();
+        // Unguarded, for [`run`]'s reason and one more: this database has no
+        // organisation at all, and a guarded statement on an installation
+        // that cannot resolve one is refused.
+        let plain = db.pool().unguarded();
+        let pool = &plain;
 
         // Nothing at all is a legitimate state, and it must not loop or fail.
         assert_eq!(one_batch(pool, &EVENTS).await.unwrap(), 0);
@@ -610,7 +690,10 @@ mod tests {
     #[tokio::test]
     async fn an_organisation_is_always_reachable_from_a_row() {
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let pool = db.pool();
+        // Unguarded: this asks the catalogue about an installation that has
+        // no organisation of its own. See `it_fills_in_what_is_missing`.
+        let plain = db.pool().unguarded();
+        let pool = &plain;
 
         for (table, column) in [
             ("events", "session_id"),
@@ -635,6 +718,28 @@ mod tests {
                  be scoped"
             );
         }
+
+        // **And `events.host_id` is nullable**, which is why the host is not
+        // the route and the session is. A control-plane event has no host —
+        // `20260918120000_local_events.sql` — so a backfill that reached an
+        // organisation through `hosts` alone would leave every status change
+        // Firetower itself raised with no organisation, for ever. If this
+        // ever becomes `NOT NULL`, the `COALESCE` in `EVENTS` and in release
+        // 2 is still correct and the fallback stops being load-bearing;
+        // asserting it here is what makes the claim checkable either way.
+        let host: String = sqlx::query_scalar(
+            "SELECT is_nullable FROM information_schema.columns
+              WHERE table_schema = current_schema()
+                AND table_name = 'events' AND column_name = 'host_id'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            host, "YES",
+            "events.host_id is nullable, so the session is the only route \
+             that reaches every row"
+        );
 
         // And the links themselves, so that "not null" means "names something
         // that exists" rather than merely "names something".
@@ -678,7 +783,9 @@ mod tests {
     #[tokio::test]
     async fn a_batch_reports_rows_it_changed_not_rows_it_looked_at() {
         let db = crate::db::Db::open_for_test().await.unwrap();
-        let pool = db.pool();
+        // Unguarded. See `it_fills_in_what_is_missing`.
+        let plain = db.pool().unguarded();
+        let pool = &plain;
 
         assert_eq!(
             one_batch(pool, &EVENTS).await.unwrap(),

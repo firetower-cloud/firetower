@@ -1011,7 +1011,7 @@ mod across_the_migration {
     /// Named once and asserted to exist: a file renamed without this being
     /// changed would leave the test applying everything and seeding nothing,
     /// which passes.
-    const THIS_ONE: i64 = 20261206120000;
+    const THIS_ONE: i64 = 20261205140000;
 
     /// A schema with every migration *before* this ticket's applied to it.
     async fn as_it_was() -> sqlx::PgPool {
