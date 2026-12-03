@@ -48,42 +48,6 @@ use utoipa::ToSchema;
 /// already reaching for this module.
 pub use ft_core::{Level, SubjectKind};
 
-/// What "this is filed where they may look" means, as SQL.
-///
-/// **The one definition.** A read that enforces access calls this and pastes
-/// the result into its `WHERE`; nothing else spells the condition out. The
-/// reason is not tidiness — the dangerous mistake here is a query written next
-/// spring that leaves the condition off altogether, and one function with one
-/// set of callers is something a reviewer can check by grepping.
-///
-/// Four ways in, `OR`ed — which is the same as taking the most generous, and is
-/// why two of them can never contradict each other:
-///
-/// * it is in **their own space**, `u.<their slug>.…`, which needs no grant and
-///   no row — a personal root is implicit, and that is the whole of why there
-///   is no per-person directory to create, own and clean up;
-/// * it is in a **directory** they hold a grant on at `at_least`;
-/// * the row **names them** in `extra_perms`;
-/// * the row **names a team they are in**.
-///
-/// `<@` is "is a descendant of", against a GiST index. Only the first two
-/// labels decide anything, so a path nested five deep costs the same as one
-/// nested none — and there is no recursion, because depth grants nothing.
-///
-/// **Both exception clauses lead with a key test, and that is deliberate.**
-/// `extra_perms ? key` and `?| keys` are what the GIN index can answer;
-/// `level_rank(extra_perms ->> key) >= n` is an opaque expression over a dynamic
-/// key and would be a sequential scan on every list query in the product. So the
-/// index narrows to the few rows that name this person at all, and the level is
-/// rechecked on those.
-///
-/// The team clause is **uncorrelated** — its subquery never mentions `{alias}` —
-/// so Postgres builds the array of their team keys once and hits the index with
-/// it, rather than walking `team_members` per candidate row.
-///
-/// It takes no kind. Every table a person can file has `path` and
-/// `extra_perms`, and the question is the same for all of them, which is the
-/// point.
 /// The same question as [`filed_where`], asked once instead of once per row.
 ///
 /// `filed_where` resolves a person's reach inside the predicate, so every row
@@ -124,40 +88,122 @@ pub fn reachable(person: usize, at_least: Level) -> String {
 }
 
 /// The predicate that goes with [`reachable`]. Both, or neither.
-pub fn filed_within(alias: &str, at_least: Level) -> String {
+///
+/// It takes the person [`reachable`] was given, for the one reason
+/// [`filed_where`] does: `reachable` resolves names, and a name is a
+/// tenant's. See [`org_of`].
+pub fn filed_within(alias: &str, person: usize, at_least: Level) -> String {
     let rank = at_least.rank();
     format!(
-        "(EXISTS (SELECT 1 FROM reachable r WHERE {alias}.path <@ r.prefix) \
-          OR EXISTS (SELECT 1 FROM named n \
-                      WHERE {alias}.extra_perms ? n.key \
-                        AND level_rank({alias}.extra_perms ->> n.key) >= {rank}))"
+        "({alias}.org_id = {org} \
+          AND (EXISTS (SELECT 1 FROM reachable r WHERE {alias}.path <@ r.prefix) \
+               OR EXISTS (SELECT 1 FROM named n \
+                           WHERE {alias}.extra_perms ? n.key \
+                             AND level_rank({alias}.extra_perms ->> n.key) >= {rank})))",
+        org = org_of(person),
     )
 }
 
+/// The organisation the person asking belongs to, as SQL.
+///
+/// **Uncorrelated, and that is the whole of why it is affordable.** It names
+/// `${person}` — a bound parameter — and nothing from the row being judged, so
+/// Postgres hoists it to an `InitPlan` and runs it once per statement rather
+/// than once per row. What is left against the row is `org_id = <constant>`,
+/// which an index can answer: measured on `hosts`, it turns the predicate
+/// below from `Seq Scan … Filter` into `Index Scan using hosts_path_unique
+/// (org_id, path), Index Cond: (org_id = (InitPlan 1).col1)`.
+///
+/// `NULL` when nobody has that id, and `org_id = NULL` is not true — so a
+/// person who does not exist reaches nothing, which is the direction to fail
+/// in.
+fn org_of(person: usize) -> String {
+    format!("(SELECT me.org_id FROM principals me WHERE me.id = ${person})")
+}
+
+/// What "this is filed where they may look" means, as SQL.
+///
+/// **The one definition.** A read that enforces access calls this and pastes
+/// the result into its `WHERE`; nothing else spells the condition out. The
+/// reason is not tidiness — the dangerous mistake here is a query written next
+/// spring that leaves the condition off altogether, and one function with one
+/// set of callers is something a reviewer can check by grepping.
+///
+/// Four ways in, `OR`ed — which is the same as taking the most generous, and is
+/// why two of them can never contradict each other:
+///
+/// * it is in **their own space**, `u.<their slug>.…`, which needs no grant and
+///   no row — a personal root is implicit, and that is the whole of why there
+///   is no per-person directory to create, own and clean up;
+/// * it is in a **directory** they hold a grant on at `at_least`;
+/// * the row **names them** in `extra_perms`;
+/// * the row **names a team they are in**.
+///
+/// `<@` is "is a descendant of", against a GiST index. Only the first two
+/// labels decide anything, so a path nested five deep costs the same as one
+/// nested none — and there is no recursion, because depth grants nothing.
+///
+/// **Both exception clauses lead with a key test, and that is deliberate.**
+/// `extra_perms ? key` and `?| keys` are what the GIN index can answer;
+/// `level_rank(extra_perms ->> key) >= n` is an opaque expression over a dynamic
+/// key and would be a sequential scan on every list query in the product. So the
+/// index narrows to the few rows that name this person at all, and the level is
+/// rechecked on those.
+///
+/// The team clause is **uncorrelated** — its subquery never mentions `{alias}` —
+/// so Postgres builds the array of their team keys once and hits the index with
+/// it, rather than walking `team_members` per candidate row.
+///
+/// It takes no kind. Every table a person can file has `path` and
+/// `extra_perms`, and the question is the same for all of them, which is the
+/// point.
+///
+/// **And the organisation, once, in front of all four.** Every one of the four
+/// decides by a *name*: a principal's slug in the first and the third, a
+/// directory's in the second, a team principal's in the fourth. Every one of
+/// those names is unique within an organisation and not across the
+/// installation — `principals_by_slug` and `directories_by_slug` are both
+/// `(org_id, slug)` — so two organisations that each have an `admin` file at
+/// the identical `u.admin` and name the identical `u/admin` key. That is one
+/// collision appearing four times rather than four collisions, which is why
+/// one equality settles the lot: pin the *row* to the asker's organisation and
+/// a name resolved in one organisation can only ever be matched against a row
+/// in that one. See [`org_of`] for what it costs, which is nothing per row.
+///
+/// **Stronger than an equality per clause, deliberately.** Written into each
+/// clause it would be `{alias}.org_id = dd.org_id` in the second and
+/// `= p.org_id` in the fourth — which would hold only as long as a grant and a
+/// team membership never cross an organisation. Nothing in the schema says
+/// they cannot: `grants` references `directories(id)` and `principals(id)`
+/// separately, and `team_members` references `teams(id)` and `users(id)`, and
+/// neither pair is tied together by an organisation. Asking that the row be
+/// the *asker's* needs no such invariant to be true.
 pub fn filed_where(alias: &str, person: usize, at_least: Level) -> String {
     let rank = at_least.rank();
     format!(
-        "(EXISTS (SELECT 1 FROM principals me \
-                   WHERE me.id = ${person} AND {alias}.path <@ ('u.' || me.slug)::ltree) \
-          OR EXISTS (SELECT 1 FROM directories dd \
-                       JOIN directory_access da ON da.directory_id = dd.id \
-                      WHERE da.user_id = ${person} AND da.rank >= {rank} \
-                        AND {alias}.path <@ ('d.' || dd.slug)::ltree) \
-          OR ({alias}.extra_perms ? (SELECT 'u/' || me.slug FROM principals me \
-                                      WHERE me.id = ${person} AND me.retired_at IS NULL) \
-              AND level_rank({alias}.extra_perms ->> \
-                    (SELECT 'u/' || me.slug FROM principals me WHERE me.id = ${person})) \
-                  >= {rank}) \
-          OR ({alias}.extra_perms ?| (SELECT array_agg('t/' || p.slug) \
-                                        FROM team_members m \
-                                        JOIN principals p ON p.id = m.team_id \
-                                       WHERE m.user_id = ${person}) \
-              AND EXISTS (SELECT 1 FROM jsonb_each_text({alias}.extra_perms) e \
-                           WHERE level_rank(e.value) >= {rank} \
-                             AND e.key = ANY (SELECT 't/' || p.slug \
-                                                FROM team_members m \
-                                                JOIN principals p ON p.id = m.team_id \
-                                               WHERE m.user_id = ${person}))))"
+        "({alias}.org_id = {org} \
+          AND (EXISTS (SELECT 1 FROM principals me \
+                        WHERE me.id = ${person} AND {alias}.path <@ ('u.' || me.slug)::ltree) \
+               OR EXISTS (SELECT 1 FROM directories dd \
+                            JOIN directory_access da ON da.directory_id = dd.id \
+                           WHERE da.user_id = ${person} AND da.rank >= {rank} \
+                             AND {alias}.path <@ ('d.' || dd.slug)::ltree) \
+               OR ({alias}.extra_perms ? (SELECT 'u/' || me.slug FROM principals me \
+                                           WHERE me.id = ${person} AND me.retired_at IS NULL) \
+                   AND level_rank({alias}.extra_perms ->> \
+                         (SELECT 'u/' || me.slug FROM principals me WHERE me.id = ${person})) \
+                       >= {rank}) \
+               OR ({alias}.extra_perms ?| (SELECT array_agg('t/' || p.slug) \
+                                             FROM team_members m \
+                                             JOIN principals p ON p.id = m.team_id \
+                                            WHERE m.user_id = ${person}) \
+                   AND EXISTS (SELECT 1 FROM jsonb_each_text({alias}.extra_perms) e \
+                                WHERE level_rank(e.value) >= {rank} \
+                                  AND e.key = ANY (SELECT 't/' || p.slug \
+                                                     FROM team_members m \
+                                                     JOIN principals p ON p.id = m.team_id \
+                                                    WHERE m.user_id = ${person})))))",
+        org = org_of(person),
     )
 }
 
@@ -2433,26 +2479,31 @@ mod tests {
 
         // Something filed in every shape a path can take, plus the two
         // exceptions that bypass paths entirely.
+        // `org_id`, because both predicates now lead with it — see
+        // `access::org_of`. A probe table without one would be testing a shape
+        // no table `filed_where` reaches actually has.
         sqlx::query(
-            "CREATE TABLE probe (id text primary key, path ltree not null,
+            "CREATE TABLE probe (id text primary key, org_id text not null,
+                                 path ltree not null,
                                  extra_perms jsonb not null default '{}')",
         )
         .execute(pool)
         .await
         .unwrap();
         sqlx::query(
-            r#"INSERT INTO probe (id, path, extra_perms) VALUES
-               ('admin-root',  'u.admin',          '{}'),
-               ('ana-root',    'u.ana',            '{}'),
-               ('ana-deep',    'u.ana.nested.one', '{}'),
-               ('granted',     'd.backend',        '{}'),
-               ('granted-deep','d.backend.api',    '{}'),
-               ('everyones',   'd.shared',         '{}'),
-               ('ungranted',   'd.locked',         '{}'),
-               ('named-ana',   'u.admin',          '{"u/ana": "writer"}'),
-               ('named-team',  'u.admin',          '{"t/everyone": "viewer"}'),
-               ('named-weak',  'u.admin',          '{"u/ana": "viewer"}')"#,
+            r#"INSERT INTO probe (id, org_id, path, extra_perms) VALUES
+               ('admin-root',  $1, 'u.admin',          '{}'),
+               ('ana-root',    $1, 'u.ana',            '{}'),
+               ('ana-deep',    $1, 'u.ana.nested.one', '{}'),
+               ('granted',     $1, 'd.backend',        '{}'),
+               ('granted-deep',$1, 'd.backend.api',    '{}'),
+               ('everyones',   $1, 'd.shared',         '{}'),
+               ('ungranted',   $1, 'd.locked',         '{}'),
+               ('named-ana',   $1, 'u.admin',          '{"u/ana": "writer"}'),
+               ('named-team',  $1, 'u.admin',          '{"t/everyone": "viewer"}'),
+               ('named-weak',  $1, 'u.admin',          '{"u/ana": "viewer"}')"#,
         )
+        .bind(org.as_str())
         .execute(pool)
         .await
         .unwrap();
@@ -2464,7 +2515,7 @@ mod tests {
                     format!(
                         "WITH {cte} SELECT p.id FROM probe p WHERE {pred} ORDER BY 1",
                         cte = reachable(1, level),
-                        pred = filed_within("p", level),
+                        pred = filed_within("p", 1, level),
                     )
                 } else {
                     format!(
