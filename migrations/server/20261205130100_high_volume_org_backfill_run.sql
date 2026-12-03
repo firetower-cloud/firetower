@@ -1,0 +1,39 @@
+-- no-transaction
+--
+-- The backfill, run.
+--
+-- **One statement, and it has to be.** A procedure may `COMMIT` only when
+-- the `CALL` that reached it is itself outside a transaction block, and the
+-- only way to be outside one here is to be the sole statement in a
+-- `-- no-transaction` file: sqlx hands a migration to Postgres as a single
+-- simple-Query message, and Postgres wraps a simple query holding more than
+-- one statement in an implicit transaction block. A second statement below
+-- this line would fail the `CALL` with "invalid transaction termination" —
+-- not at compile time, and not on an empty test database either, but on the
+-- first installation with rows in it.
+-- `upgrade::a_no_transaction_migration_holds_one_statement` checks it, so the
+-- next person to add a statement here finds out from a test rather than from
+-- somebody's upgrade.
+--
+-- **What the commits buy.** Every batch that commits releases its dead
+-- tuples to autovacuum. The single `UPDATE` this replaces held all of them
+-- live until the end, which is what more than doubled the on-disk size of
+-- both tables and could fail an upgrade on a tight disk — and a failed
+-- upgrade here is a half-migrated database, which is the state worth the
+-- most to avoid. The commits are also why there is no single transaction
+-- long enough to hold back the vacuum horizon for the rest of the database.
+--
+-- **This pass does the bulk and is not required to finish the job.** Rows
+-- inserted while it runs are not necessarily covered by it, because under
+-- READ COMMITTED each batch sees a newer table than the last. Closing that
+-- is `20261205130200`'s constraint and `20261205130300`'s second pass, not
+-- anything this file could do by trying harder.
+--
+-- **Interrupting this is safe and cheap.** The work is "the rows where
+-- `org_id is null`", which the database can answer after a crash, a restart
+-- or three weeks switched off; the cursor in `org_backfill_progress` is for
+-- an operator watching a number go up, not for correctness. If this file
+-- fails part-way, the batches that committed stay done and sqlx leaves the
+-- version unrecorded, so the retry re-enters the procedure and picks up from
+-- the first row that is still null.
+call ft_fill_org_in_batches();

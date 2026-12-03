@@ -1,0 +1,45 @@
+-- The promise about `events` is checked, without stopping anything.
+--
+-- **This is the expensive statement of the whole programme and it blocks
+-- neither reads nor writes.** `VALIDATE CONSTRAINT` reads every row to prove
+-- the `NOT VALID` constraint ``20261205130210`` recorded actually holds, and it
+-- does it holding **SHARE UPDATE EXCLUSIVE** — the lock level a routine
+-- autovacuum takes. Reads continue. Writes continue. What it excludes is
+-- another schema change or a vacuum on the same table. Measured at 5M rows:
+-- 4.2 s for `events`.
+--
+-- Compare what it replaces: a bare `ALTER TABLE ... SET NOT NULL` does the
+-- identical scan under ACCESS EXCLUSIVE, so for its whole duration nothing
+-- may read the table either. Same work, same length, and the difference is
+-- entirely in who is kept waiting.
+--
+-- **One table per file**, like every other file in this series. The lock
+-- here is weak enough that holding it on `agent_lines` while waiting for `events`
+-- would block no reader and no writer — but the rule that no transaction
+-- holds a lock on one of these two tables while waiting for the other is
+-- worth more absolute than it is worth cheap. `20261205130210` is where that
+-- rule was learned and what it cost; a rule with one exception is a rule the
+-- next person gets wrong, and they will not have the lock matrix in front of
+-- them when they add a statement here.
+--
+-- It also means the scan is recorded as done the moment it finishes. If this
+-- shared a file with the other table, a failure on the second would roll the
+-- first back and the retry would pay for both scans again — which on tables
+-- of ten million rows is the difference between an upgrade that converges
+-- and one that does not.
+--
+-- **No `lock_timeout` here, unlike `20261205130210` and `20261205130500`,
+-- and the difference is principled rather than an oversight.** Those take
+-- ACCESS EXCLUSIVE, which every arriving reader then queues behind, so a
+-- long wait there takes the table down and is worth failing fast to avoid.
+-- SHARE UPDATE EXCLUSIVE conflicts with neither ACCESS SHARE nor ROW
+-- EXCLUSIVE, so a reader or a writer that turns up while this is waiting is
+-- granted its lock and carries on — a queued request only blocks what it
+-- conflicts with. What this can wait behind is another vacuum, including an
+-- anti-wraparound one, which is not cancellable and can run for a long time
+-- on a large table. That delays the upgrade and blocks no traffic, so timing
+-- it out would turn a harmless wait into a failed upgrade.
+--
+-- Re-running this is free: validating a constraint that is already validated
+-- is a catalogue no-op, so a retry that gets here costs a lookup.
+alter table events validate constraint events_org_id_not_null;
