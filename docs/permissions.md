@@ -62,6 +62,13 @@ these is:
 3. They are **named on the resource** at that level (`extra_perms`).
 4. A **team** they are in is named on the resource at that level.
 
+All four are read **inside the asker's organisation**, which the predicate
+asks for in front of them. Every one of the four decides by a name — a
+principal's slug, a directory's slug, a slug as a jsonb key — and a slug is
+unique within an organisation rather than across the installation, so without
+that one equality two organisations that each have an `admin` can read each
+other's. See `docs/org-scoping.md`, "A name that is a tenant's".
+
 Directory access itself is the `directory_access` view, which resolves three
 routes and takes the **maximum**:
 
