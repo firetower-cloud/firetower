@@ -1,0 +1,39 @@
+-- no-transaction
+--
+-- The rows that arrived while the bulk backfill was running.
+--
+-- **On the topology Firetower actually ships, this file does nothing**, and
+-- it is here for one statement's worth of insurance against the day that
+-- stops being true. See `20261205130200` for what is load-bearing and what
+-- is merely true today.
+--
+-- `20261205130100` fills in every row it can see, batch by batch, and it is
+-- deliberately long-running. The product keeps writing throughout: this is
+-- an unattended upgrade, not a maintenance window, and the premise of the
+-- whole programme is that nothing stops. So a row inserted after the batch
+-- that would have covered it is still unattributed when that file finishes —
+-- and under READ COMMITTED every statement takes its own snapshot, so there
+-- is no version of "one more pass" that catches up with a moving table.
+--
+-- **What stops it moving is the constraint, not another pass.**
+-- `20261205130200` added `CHECK (org_id IS NOT NULL) NOT VALID`, and the
+-- half of `NOT VALID` that matters here is not the half it is named after:
+-- it skips the rows already in the table, but it is **enforced on every
+-- insert and update from the moment it is recorded**. So by the time this
+-- file runs, the set of rows with no organisation is closed — no statement
+-- anywhere can add another one. This pass drains that fixed set, and
+-- `20261205130400` can then validate against a table that is no longer
+-- gaining nulls behind it.
+--
+-- That ordering is the whole design, and getting it wrong is what the file
+-- this replaces did: it filled, then counted, then required, with writes
+-- continuing between each step, and a single row inserted in any of those
+-- gaps failed the entire upgrade. See
+-- `upgrade::release_2_takes_a_row_that_arrives_while_it_is_running`.
+--
+-- It is the same procedure, called again, because the work is the same work
+-- and a second expression for it would be a second thing to be wrong about.
+-- It is batched for the same reason as before, which matters more than it
+-- looks: on a busy installation with a long backfill behind it this set is
+-- not necessarily small.
+call ft_fill_org_in_batches();
