@@ -5257,9 +5257,14 @@ async fn a_child_that_ran_out(
     .await
     .expect("the child starts");
     let child = child_of(state, lead, req).await;
+    // **`Limited`, which is what "ran out" means now.** It was `HandedBack`,
+    // because before this release a session stopped by a refusal landed in
+    // exactly the same state as one that finished its turn — and a lead's
+    // switch tool is now restricted to a child that has genuinely run out, so
+    // the helper has to put it in the state its name claims.
     state
         .fleet
-        .set_status(&child.id, ft_core::SessionStatus::HandedBack, None)
+        .set_status(&child.id, ft_core::SessionStatus::Limited, None)
         .await;
     child
 }
@@ -5445,6 +5450,13 @@ async fn a_child_started_as_no_profile_is_moved_on_the_workspaces_say_so() {
     .await
     .expect("an ad-hoc child starts");
     let child = child_of(&state, &lead, "sp3").await;
+    // Spawned by hand rather than through `a_child_that_ran_out`, so the
+    // state that makes it movable has to be set here: a lead's switch tool is
+    // for a child whose plan has been refused.
+    state
+        .fleet
+        .set_status(&child.id, ft_core::SessionStatus::Limited, None)
+        .await;
 
     // Unticked first, so the refusal that remains is the only one there is.
     // `a_subscription` ticks every plan into every workspace this person owns,
@@ -7660,6 +7672,25 @@ async fn the_owners_subscription(state: &AppState, owner: &str) -> String {
     .execute(state.db.pool())
     .await
     .unwrap();
+    /* And a credential in the vault, which is what makes it *spendable*
+    rather than merely present. `accounts::spendable` is the production
+    definition of "a plan this person could actually run on" — it is what the
+    launch path seeds a new workspace's selection from — and it skips an
+    account with nothing stored, because a host-local credential cannot
+    travel. Without this the fixture connected an account the server would
+    never offer, so every scheduled run started on an empty boundary. */
+    state
+        .vault
+        .put(
+            crate::vault::Key::of(&org_of(state).await, crate::vault::AGENT, &id, owner),
+            "{\"token\":\"t\"}",
+            "fixture",
+        )
+        .await
+        .unwrap();
+    // The same fixture bookkeeping `a_subscription` does: a plan connected
+    // before work starts is one the launch path would have ticked.
+    ticked_everywhere(state, owner).await;
     id
 }
 
@@ -13631,7 +13662,12 @@ async fn a_session_on(
             ft_core::WorkspaceSize::Medium,
             ft_core::Share::Equal,
             &ft_core::Step::plan(false, false),
-            Some("ledger"),
+            /* Unique per session, from the id's **random tail**. A
+            workspace's path is its name plus `id[2..10]`, and those eight
+            characters are a ULID's millisecond clock — identical for two
+            sessions a test makes in the same breath, which is how two
+            workspaces of one name collide on `workspaces_path_unique`. */
+            Some(&format!("ledger-{}", &id.as_str()[id.as_str().len() - 6..])),
         )
         .await
         .unwrap();
@@ -14047,6 +14083,7 @@ async fn a_switch_is_refused_onto_a_plan_outside_the_selection() {
         crate::api::accounts::SwitchAccount {
             account_id: northwind.clone(),
             accept_permission_change: true,
+            ranked_against: None,
         },
     )
     .await
@@ -14242,6 +14279,7 @@ async fn a_child_in_its_own_workspace_cannot_widen_its_leads_selection() {
         crate::api::accounts::SwitchAccount {
             account_id: northwind.clone(),
             accept_permission_change: true,
+            ranked_against: None,
         },
     )
     .await
@@ -14250,6 +14288,371 @@ async fn a_child_in_its_own_workspace_cannot_widen_its_leads_selection() {
         refused.message.contains("not set up to use that plan"),
         "{}",
         refused.message
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+// ─── The policy endpoints, over the wire ────────────────────────────────────
+//
+// **The seam the whole partial-write contract was being verified on the wrong
+// side of.** The desk's round-trip tests reconstruct the server's merge in
+// TypeScript, so they mirror it rather than exercise it — and go stale the
+// moment it changes. Three defects got through that gap, one of which
+// (unticking under Manual being refused outright) was found by an engineer
+// auditing their own work rather than by any test or review.
+//
+// These drive the real handlers.
+
+async fn put_policy(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    workspace: &str,
+    edit: serde_json::Value,
+) -> Result<crate::limits::Policy, crate::api::ApiError> {
+    crate::api::limits::set_limit_policy(
+        axum::extract::State(state.clone()),
+        axum::Extension(principal.clone()),
+        axum::extract::Path(workspace.to_string()),
+        axum::Json(serde_json::from_value(edit).unwrap()),
+    )
+    .await
+    .map(|json| json.0)
+}
+
+async fn read_policy(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    workspace: &str,
+) -> crate::limits::Policy {
+    crate::api::limits::limit_policy(
+        axum::extract::State(state.clone()),
+        axum::Extension(principal.clone()),
+        axum::extract::Path(workspace.to_string()),
+    )
+    .await
+    .expect("their own workspace")
+    .0
+}
+
+/// **An absent field means unchanged. It has never meant cleared.**
+///
+/// One click on a mode control is a mode change; it is not an instruction to
+/// empty the selection. It was storing one, which is how the new-workspace bar
+/// left the next workspace unable to run anything.
+#[tokio::test]
+async fn a_partial_write_changes_only_what_it_names() {
+    let (state, principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
+    let beta = a_subscription(&state, &owner, "a_beta", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &acme).await;
+    let workspace = state
+        .db
+        .session(&id)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id
+        .unwrap();
+    let ws = workspace.as_str();
+
+    put_policy(
+        &state,
+        &principal,
+        ws,
+        serde_json::json!({ "mode": "manual", "selection": [acme, beta], "order": [beta, acme] }),
+    )
+    .await
+    .expect("the whole thing, said at once");
+
+    // Mode only.
+    let after = put_policy(
+        &state,
+        &principal,
+        ws,
+        serde_json::json!({ "mode": "smart" }),
+    )
+    .await
+    .expect("a mode-only write");
+    assert_eq!(after.mode, crate::limits::Mode::Smart);
+    assert_eq!(
+        after.selection,
+        vec![acme.clone(), beta.clone()],
+        "the selection is untouched by a mode change"
+    );
+    assert_eq!(
+        after.order,
+        vec![beta.clone(), acme.clone()],
+        "and so is the order"
+    );
+
+    // Order only.
+    let after = put_policy(
+        &state,
+        &principal,
+        ws,
+        serde_json::json!({ "order": [acme, beta] }),
+    )
+    .await
+    .expect("an order-only write");
+    assert_eq!(after.mode, crate::limits::Mode::Smart, "mode untouched");
+    assert_eq!(
+        after.selection,
+        vec![acme.clone(), beta.clone()],
+        "selection untouched"
+    );
+    assert_eq!(after.order, vec![acme.clone(), beta.clone()]);
+
+    /* **Unticking under Manual is a selection change and nothing else.**
+    Sending `{selection}` alone used to be refused, because the stored order
+    still named the plan being removed and the pair was validated as given.
+    The server narrows the order itself: the order is bookkeeping over the
+    selection, and the selection is the boundary. */
+    let after = put_policy(
+        &state,
+        &principal,
+        ws,
+        serde_json::json!({ "selection": [acme] }),
+    )
+    .await
+    .expect("unticking a plan is not a refusal");
+    assert_eq!(after.selection, vec![acme.clone()]);
+    assert_eq!(
+        after.order,
+        vec![acme.clone()],
+        "and the order is narrowed to it rather than left inconsistent"
+    );
+
+    // An explicit empty selection is still a deliberate choice, and distinct
+    // from not mentioning the field.
+    let after = put_policy(
+        &state,
+        &principal,
+        ws,
+        serde_json::json!({ "selection": [] }),
+    )
+    .await
+    .expect("ticking nothing is a thing somebody can ask for");
+    assert!(after.selection.is_empty());
+    assert!(after.order.is_empty());
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **A revocation cannot be undone by a write prepared before it.**
+///
+/// The lost update from the security review, asserted against the real
+/// endpoint rather than extracted SQL: A reads both plans, B revokes one, A
+/// commits a mode change, and the revoked plan must stay revoked.
+#[tokio::test]
+async fn a_mode_change_cannot_restore_a_revoked_plan() {
+    let (state, principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
+    let northwind = a_subscription(&state, &owner, "a_northwind", Agent::ClaudeCode).await;
+    let id = a_session_on(&state, &host, &owner, &acme).await;
+    let workspace = state
+        .db
+        .session(&id)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id
+        .unwrap();
+    let ws = workspace.as_str();
+
+    put_policy(
+        &state,
+        &principal,
+        ws,
+        serde_json::json!({ "mode": "smart", "selection": [acme, northwind] }),
+    )
+    .await
+    .unwrap();
+    let before = read_policy(&state, &principal, ws).await;
+
+    // B revokes Northwind.
+    put_policy(
+        &state,
+        &principal,
+        ws,
+        serde_json::json!({ "selection": [acme] }),
+    )
+    .await
+    .unwrap();
+
+    // A, which read the policy before that, now commits a mode-only change.
+    let after = put_policy(&state, &principal, ws, serde_json::json!({ "mode": "ask" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        after.mode,
+        crate::limits::Mode::Ask,
+        "its own change landed"
+    );
+    assert_eq!(
+        after.selection,
+        vec![acme.clone()],
+        "and it did not carry the revoked plan back in"
+    );
+    assert!(
+        after.revision > before.revision,
+        "every write that can change what is authorised moves the revision"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **A saved selection cannot be written into another workspace.**
+///
+/// `ON CONFLICT (id) DO UPDATE` matched on a globally unique id and nothing
+/// else, so knowing another workspace's saved-selection id was enough to
+/// rewrite it — keeping its `workspace_id`, so the write landed over there.
+/// Reproduced in review across two organisations.
+#[tokio::test]
+async fn a_saved_selection_cannot_be_written_into_another_workspace() {
+    let (state, principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let acme = a_subscription(&state, &owner, "a_acme", Agent::ClaudeCode).await;
+    let northwind = a_subscription(&state, &owner, "a_northwind", Agent::ClaudeCode).await;
+
+    let victim = a_session_on(&state, &host, &owner, &acme).await;
+    let victim_ws = state
+        .db
+        .session(&victim)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id
+        .unwrap();
+    // A second workspace of this person's. Renamed first, because two
+    // workspaces of one name collide on the path index.
+    let attacker = a_session_on(&state, &host, &owner, &acme).await;
+    sqlx::query("UPDATE workspaces SET name='other', path=(path::text || '_b')::ltree WHERE id=(SELECT workspace_id FROM sessions WHERE id=$1)")
+        .bind(attacker.as_str())
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    let attacker_ws = state
+        .db
+        .session(&attacker)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id
+        .unwrap();
+
+    let saved = put_policy(
+        &state,
+        &principal,
+        victim_ws.as_str(),
+        serde_json::json!({
+            "selection": [acme],
+            "selections": [{ "name": "Acme", "accountIds": [acme] }],
+        }),
+    )
+    .await
+    .unwrap();
+    let victim_id = saved.selections[0].id.clone().unwrap();
+
+    // The same id, from a workspace that does not own it.
+    let refused = put_policy(
+        &state,
+        &principal,
+        attacker_ws.as_str(),
+        serde_json::json!({
+            "selections": [{ "id": victim_id, "name": "Acme", "accountIds": [northwind] }],
+        }),
+    )
+    .await
+    .expect_err("an id this workspace does not own is not writable");
+    assert!(
+        refused.message.contains("not this workspace's"),
+        "{}",
+        refused.message
+    );
+
+    let still = read_policy(&state, &principal, victim_ws.as_str()).await;
+    assert_eq!(
+        still.selections[0].account_ids,
+        vec![acme.clone()],
+        "the victim's saved set is unchanged"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **The order the menu is shown is the order the sweep takes.**
+///
+/// The ranking had a second implementation on the desk and the two disagreed
+/// — the menu drew one plan as next and the sweep chose another. One
+/// definition now, `ranked_chain`, and this is the guard that stops a third
+/// appearing: what the session read exposes has to equal what the switch
+/// actually does.
+#[tokio::test]
+async fn the_chain_the_menu_reads_is_the_one_the_sweep_takes() {
+    let (state, principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    says_it_has(&state, &host, &[(Agent::ClaudeCode, true)]).await;
+    let spent = a_subscription(&state, &owner, "a_spent", Agent::ClaudeCode).await;
+    // One fresh and busy, one with no reading at all — the exact pair that
+    // made the two implementations disagree.
+    let fresh = a_subscription(&state, &owner, "a_fresh", Agent::ClaudeCode).await;
+    let unknown = a_subscription(&state, &owner, "a_unknown", Agent::ClaudeCode).await;
+    let kimi = a_subscription(&state, &owner, "a_kimi", Agent::KimiCode).await;
+    sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) SELECT a.id,a.org_id,'five_hour','allowed',$2,41 FROM agent_accounts a WHERE a.id=$1")
+        .bind(&fresh)
+        .bind(chrono::Utc::now().timestamp() + 3_600)
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+
+    let id = a_session_on(&state, &host, &owner, &spent).await;
+    ticked(
+        &state,
+        &id,
+        &[
+            spent.as_str(),
+            fresh.as_str(),
+            unknown.as_str(),
+            kimi.as_str(),
+        ],
+    )
+    .await;
+    the_provider_refuses(&state, &id).await;
+
+    // What the menu would draw.
+    let drawn = crate::api::accounts::session_account(
+        axum::extract::State(state.clone()),
+        axum::Extension(principal.clone()),
+        axum::extract::Path(id.as_str().to_string()),
+    )
+    .await
+    .expect("its own session")
+    .0;
+    let next_drawn = drawn
+        .chain
+        .iter()
+        .find(|p| p.next)
+        .map(|p| p.account_id.clone())
+        .expect("the menu is told which one is next");
+    // An engine that can never report is in the list and marked, not missing
+    // from it — the menu draws it under `Not switched to` and says why.
+    let kimi_row = drawn
+        .chain
+        .iter()
+        .find(|p| p.account_id == kimi)
+        .expect("an excluded plan is still listed");
+    assert_eq!(kimi_row.excluded.as_deref(), Some("no-signal"));
+    assert!(kimi_row.position.is_none(), "and it has no position");
+
+    // What the sweep actually does.
+    crate::api::accounts::fallback_tick(&state).await.unwrap();
+    assert_eq!(
+        moved_to(&state, &id).await.as_deref(),
+        Some(next_drawn.as_str()),
+        "the plan the menu called next is the plan the switch took"
     );
 
     state.fleet.stop_supervising(&host.id).await;

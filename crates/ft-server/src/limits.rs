@@ -105,6 +105,13 @@ pub struct Policy {
     pub switching_enabled: bool,
     pub stopped: Option<Stopped>,
     pub selections: Vec<SavedSelection>,
+    /// Bumped by every write that can change what is authorised.
+    ///
+    /// Carried by the automatic switcher from the moment it ranked to the
+    /// moment it claims, so a plan revoked in between does not still receive
+    /// work. A mismatch abandons that attempt; the next sweep ranks against
+    /// what the policy says then.
+    pub revision: i64,
 }
 
 impl Default for Policy {
@@ -123,6 +130,7 @@ impl Default for Policy {
             switching_enabled: true,
             stopped: None,
             selections: Vec::new(),
+            revision: 0,
         }
     }
 }
@@ -191,6 +199,8 @@ pub enum Refused {
     OrderOutsideSelection,
     #[error("choose a selection name between 1 and 80 characters, or leave it unnamed")]
     BadName,
+    #[error("that saved selection is not this workspace's")]
+    NoSuchSelection,
 }
 
 /// Reading and writing one workspace's policy.
@@ -322,7 +332,7 @@ impl Limits {
     pub async fn of_workspace(&self, workspace_id: &str) -> Result<Policy> {
         let scoped = self.scoped().await?;
         let row: Option<Stored> = sqlx::query_as(
-            "SELECT mode, selection, \"order\", switching_enabled, \
+            "SELECT revision, mode, selection, \"order\", switching_enabled, \
                     stopped_account_id, stopped_at \
                FROM workspace_limit_policies WHERE workspace_id=$1 AND org_id=$2",
         )
@@ -410,13 +420,50 @@ impl Limits {
     /// of what the two surfaces are for — one says *kept for new workspaces*
     /// and the other says nothing, because it changes this workspace and only
     /// this one.
-    pub async fn remember_default(&self, person: &str, edit: &PolicyEdit) -> Result<Policy> {
-        let now = self.default_for(person).await?.unwrap_or_default();
+    ///
+    /// `effective` is what a new workspace would get *now* — the caller's
+    /// `seed_for`. It is the merge base when nothing has been remembered yet,
+    /// and it is the half QA found: falling back to an empty policy meant one
+    /// click on the mode control stored `{mode, selection: []}`, so the next
+    /// workspace had nothing ticked and could not run work at all. Somebody
+    /// changing the mode of the thing in front of them has not asked to empty
+    /// it.
+    pub async fn remember_default(
+        &self,
+        person: &str,
+        edit: &PolicyEdit,
+        effective: &Policy,
+    ) -> Result<Policy> {
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
+        /* The same merge, under the same lock, for the same reason — and this
+        is where it was first seen in the product rather than in a review. One
+        click on the new-workspace bar's mode control wrote a remembered
+        default whose selection was empty, so the next workspace started with
+        nothing ticked and could not run anything at all. An absent field is
+        not an instruction to clear; clearing is an explicit `[]`. */
+        let now: Option<(i64, String, serde_json::Value, serde_json::Value)> = sqlx::query_as(
+            "SELECT 0::bigint, mode, selection, \"order\" FROM user_limit_defaults \
+              WHERE user_id=$1 AND org_id=$2 FOR UPDATE",
+        )
+        .bind(person)
+        .bind(scoped.org_id())
+        .fetch_optional(&mut *tx)
+        .await?;
+        let now = now
+            .map(|(_, mode, selection, order)| Policy {
+                mode: Mode::parse(&mode).unwrap_or(Mode::Smart),
+                selection: serde_json::from_value(selection).unwrap_or_default(),
+                order: serde_json::from_value(order).unwrap_or_default(),
+                ..Policy::default()
+            })
+            .unwrap_or_else(|| effective.clone());
         let selection = edit.selection.clone().unwrap_or(now.selection);
-        let order = edit.order.clone().unwrap_or(now.order);
+        let mut order = edit.order.clone().unwrap_or(now.order);
+        // The server narrows, as it does for a workspace's own policy.
+        order.retain(|id| selection.contains(id));
         check(&selection, &order)?;
         let mode = edit.mode.unwrap_or(now.mode);
-        let scoped = self.scoped().await?;
         sqlx::query(
             "INSERT INTO user_limit_defaults (user_id, org_id, mode, selection, \"order\") \
              SELECT u.id, u.org_id, $2, $3, $4 FROM users u \
@@ -430,8 +477,9 @@ impl Limits {
         .bind(serde_json::json!(selection))
         .bind(serde_json::json!(order))
         .bind(scoped.org_id())
-        .execute(scoped.pool())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(self.default_for(person).await?.unwrap_or_default())
     }
 
@@ -514,10 +562,6 @@ impl Limits {
         if !self.may(person, workspace_id, Level::Writer).await? {
             return Ok(None);
         }
-        let now = self.of_workspace(workspace_id).await?;
-        let selection = edit.selection.clone().unwrap_or(now.selection);
-        let order = edit.order.clone().unwrap_or(now.order);
-        check(&selection, &order)?;
         if let Some(saved) = &edit.selections {
             for one in saved {
                 if one.account_ids.len() > SELECTION_LIMIT {
@@ -531,9 +575,52 @@ impl Limits {
                 }
             }
         }
-        let mode = edit.mode.unwrap_or(now.mode);
         let scoped = self.scoped().await?;
         let mut tx = scoped.pool().begin().await?;
+
+        /* **The merge happens inside the transaction, against a locked row.**
+        It used to read the whole policy, merge the caller's partial edit into
+        it, and write the result — so two overlapping edits lost one of them:
+        A reads [Acme, Northwind], B revokes Northwind and commits, A commits
+        a *mode* change still carrying the full list, and the revocation is
+        undone. Reproduced in review, and seen in the product as a mode click
+        on the new-workspace bar storing an empty selection.
+
+        `FOR UPDATE` is what makes "read, merge, write" one act. A second
+        writer waits here and then merges against what was actually
+        committed. */
+        let now: Option<Stored> = sqlx::query_as(
+            "SELECT revision, mode, selection, \"order\", switching_enabled, \
+                    stopped_account_id, stopped_at \
+               FROM workspace_limit_policies \
+              WHERE workspace_id=$1 AND org_id=$2 FOR UPDATE",
+        )
+        .bind(workspace_id)
+        .bind(scoped.org_id())
+        .fetch_optional(&mut *tx)
+        .await?;
+        let now = now
+            .map(|row| row.into_policy(Vec::new()))
+            .unwrap_or_default();
+
+        /* **Absent means unchanged, and never cleared.** A `PUT` naming only
+        the mode is a mode change; it is not an instruction to empty the
+        selection. Emptying it is a thing somebody can ask for — an explicit
+        `[]` — and it is a different request from not mentioning the field. */
+        let selection = edit.selection.clone().unwrap_or(now.selection);
+        let mut order = edit.order.clone().unwrap_or(now.order);
+
+        /* **The server narrows the order; the client does not have to.** The
+        order is bookkeeping over the selection and the selection is the
+        boundary, so unticking a plan under Manual is a selection change and
+        nothing else. Refusing it because the stored order still named that
+        plan made the obvious request — send `{selection}` — fail outright,
+        and made every caller responsible for a consistency rule that belongs
+        on this side of the wire. */
+        order.retain(|id| selection.contains(id));
+        check(&selection, &order)?;
+        let mode = edit.mode.unwrap_or(now.mode);
+
         sqlx::query(
             "INSERT INTO workspace_limit_policies \
                  (workspace_id, org_id, mode, selection, \"order\") \
@@ -541,7 +628,8 @@ impl Limits {
               WHERE w.id=$1 AND w.org_id=$5 \
              ON CONFLICT (workspace_id) DO UPDATE SET \
                 mode=excluded.mode, selection=excluded.selection, \
-                \"order\"=excluded.\"order\", updated_at=now()",
+                \"order\"=excluded.\"order\", \
+                revision=workspace_limit_policies.revision + 1, updated_at=now()",
         )
         .bind(workspace_id)
         .bind(mode.stored())
@@ -564,26 +652,59 @@ impl Limits {
             .bind(&keep)
             .execute(&mut *tx)
             .await?;
+            /* **Creating and updating are two statements, and they used to be
+            one.** `ON CONFLICT (id) DO UPDATE` matches on a globally unique
+            id and nothing else, so an update branch reached by a caller who
+            happened to know another workspace's saved-selection id rewrote
+            *that* row — keeping its `workspace_id` and `org_id`, so the write
+            landed in another workspace and, where a database holds more than
+            one, in another organisation. Reproduced in review: an
+            `attacker_org` write changed `victim_org`'s saved set.
+
+            An id supplied by the caller now only ever reaches a scoped
+            `UPDATE`, which matches on `(id, workspace_id, org_id)` and
+            therefore cannot name a row outside the workspace being edited. An
+            entry with no id is a new one and gets a server-generated id, so
+            the two acts are not reachable from each other. */
             for one in saved {
-                let id = one
-                    .id
-                    .clone()
-                    .unwrap_or_else(|| format!("sel_{}", ulid::Ulid::new()));
-                sqlx::query(
-                    "INSERT INTO workspace_limit_selections \
-                         (id, workspace_id, org_id, name, account_ids) \
-                     SELECT $1, w.id, w.org_id, $3, $4 FROM workspaces w \
-                      WHERE w.id=$2 AND w.org_id=$5 \
-                     ON CONFLICT (id) DO UPDATE SET \
-                        name=excluded.name, account_ids=excluded.account_ids",
-                )
-                .bind(&id)
-                .bind(workspace_id)
-                .bind(one.name.as_deref().map(str::trim))
-                .bind(serde_json::json!(one.account_ids))
-                .bind(scoped.org_id())
-                .execute(&mut *tx)
-                .await?;
+                match &one.id {
+                    Some(id) => {
+                        let touched = sqlx::query(
+                            "UPDATE workspace_limit_selections \
+                                SET name=$4, account_ids=$5 \
+                              WHERE id=$1 AND workspace_id=$2 AND org_id=$3",
+                        )
+                        .bind(id)
+                        .bind(workspace_id)
+                        .bind(scoped.org_id())
+                        .bind(one.name.as_deref().map(str::trim))
+                        .bind(serde_json::json!(one.account_ids))
+                        .execute(&mut *tx)
+                        .await?;
+                        // Named a row this workspace does not own. Refused
+                        // rather than quietly created under a borrowed id:
+                        // the id came from somewhere, and somewhere is the
+                        // interesting part.
+                        if touched.rows_affected() == 0 {
+                            return Err(Refused::NoSuchSelection.into());
+                        }
+                    }
+                    None => {
+                        sqlx::query(
+                            "INSERT INTO workspace_limit_selections \
+                                 (id, workspace_id, org_id, name, account_ids) \
+                             SELECT $1, w.id, w.org_id, $3, $4 FROM workspaces w \
+                              WHERE w.id=$2 AND w.org_id=$5",
+                        )
+                        .bind(format!("sel_{}", ulid::Ulid::new()))
+                        .bind(workspace_id)
+                        .bind(one.name.as_deref().map(str::trim))
+                        .bind(serde_json::json!(one.account_ids))
+                        .bind(scoped.org_id())
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                }
             }
         }
         tx.commit().await?;
@@ -605,7 +726,8 @@ impl Limits {
               WHERE w.id=$1 AND w.org_id=$3 \
              ON CONFLICT (workspace_id) DO UPDATE SET \
                 switching_enabled=false, stopped_account_id=excluded.stopped_account_id, \
-                stopped_at=now(), updated_at=now()",
+                stopped_at=now(), revision=workspace_limit_policies.revision + 1, \
+                updated_at=now()",
         )
         .bind(workspace_id)
         .bind(account_id)
@@ -624,7 +746,7 @@ impl Limits {
         sqlx::query(
             "UPDATE workspace_limit_policies \
                 SET switching_enabled=true, stopped_account_id=NULL, \
-                    stopped_at=NULL, updated_at=now() \
+                    stopped_at=NULL, revision=revision + 1, updated_at=now() \
               WHERE workspace_id=$1 AND org_id=$2",
         )
         .bind(workspace_id)
@@ -661,6 +783,7 @@ fn check(selection: &[String], order: &[String]) -> Result<()> {
 
 #[derive(sqlx::FromRow)]
 struct Stored {
+    revision: i64,
     mode: String,
     selection: serde_json::Value,
     order: serde_json::Value,
@@ -686,6 +809,7 @@ impl Stored {
             mode: Mode::parse(&self.mode).unwrap_or(Mode::Smart),
             selection: serde_json::from_value(self.selection).unwrap_or_default(),
             order: serde_json::from_value(self.order).unwrap_or_default(),
+            revision: self.revision,
             switching_enabled: self.switching_enabled,
             stopped: self.stopped_at.map(|at| Stopped {
                 account_id: self.stopped_account_id,
@@ -1204,6 +1328,7 @@ mod the_remembered_default {
                     order: Some(vec!["acme".into()]),
                     ..PolicyEdit::default()
                 },
+                &Policy::default(),
             )
             .await
             .unwrap();
@@ -1256,6 +1381,7 @@ mod the_remembered_default {
                     selection: Some(vec!["acme".into()]),
                     ..PolicyEdit::default()
                 },
+                &Policy::default(),
             )
             .await
             .unwrap();
@@ -1320,6 +1446,7 @@ mod the_remembered_default {
                     order: Some(vec!["beta".into()]),
                     ..PolicyEdit::default()
                 },
+                &Policy::default(),
             )
             .await
             .unwrap();
@@ -1347,6 +1474,7 @@ mod the_remembered_default {
                     selection: Some(vec![]),
                     ..PolicyEdit::default()
                 },
+                &Policy::default(),
             )
             .await
             .unwrap();

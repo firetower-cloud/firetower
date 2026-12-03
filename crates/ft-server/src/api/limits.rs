@@ -73,10 +73,18 @@ pub(super) async fn set_limit_policy(
     // Every ticked plan has to be one this person could actually spend.
     // Offering a selection the switch then refuses would be a fresh instance
     // of the failure this work exists to remove.
-    if let Some(selection) = &edit.selection {
-        for account in selection {
-            super::accounts::usable(&state.db, me.id.as_str(), account).await?;
-        }
+    //
+    // **The nested lists too, which were not checked at all.** A saved
+    // selection is a set of plans somebody picks later, so an unchecked one is
+    // the same hole a turn further out: a name that activates an account this
+    // person was never entitled to spend.
+    for account in edit.selection.iter().flatten().chain(
+        edit.selections
+            .iter()
+            .flatten()
+            .flat_map(|s| &s.account_ids),
+    ) {
+        super::accounts::usable(&state.db, me.id.as_str(), account).await?;
     }
     state
         .limits
@@ -138,10 +146,19 @@ pub(super) async fn set_default_limit_policy(
             super::accounts::usable(&state.db, me.id.as_str(), account).await?;
         }
     }
+    // The merge base when nothing has been remembered yet is *what a new
+    // workspace would get now*, not an empty policy — so a write naming only
+    // the mode keeps the plans the bar was showing when it was clicked.
+    let usable: Vec<String> = super::accounts::spendable(&state, me.id.as_str())
+        .await?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    let effective = state.limits.seed_for(me.id.as_str(), &usable).await?;
     Ok(Json(
         state
             .limits
-            .remember_default(me.id.as_str(), &edit)
+            .remember_default(me.id.as_str(), &edit, &effective)
             .await
             .map_err(wrote)?,
     ))

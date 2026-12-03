@@ -24,6 +24,17 @@ export interface Switch {
   fromAccountId?: string | null;
   /** @nullable */
   nextSessionId?: string | null;
+  /**
+     * The window whose refusal caused this, as `limits[].scope` spells it —
+     * `five_hour`, `seven_day`. Null when a person switched by hand, which is
+     * not an answer to a refusal.
+     *
+     * Without it the record of *why* a switch happened had nowhere to live
+     * but the prose of `detail`, so the one line that says which window
+     * filled could not be composed at all.
+     * @nullable
+     */
+  reason?: string | null;
   state: string;
   toAccountId: string;
 }

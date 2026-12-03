@@ -1014,17 +1014,150 @@ pub struct Switch {
     pub state: String,
     pub detail: Option<String>,
     pub after_line: i64,
+    /// The window whose refusal caused this, as `limits[].scope` spells it —
+    /// `five_hour`, `seven_day`. Null when a person switched by hand, which is
+    /// not an answer to a refusal.
+    ///
+    /// Without it the record of *why* a switch happened had nowhere to live
+    /// but the prose of `detail`, so the one line that says which window
+    /// filled could not be composed at all.
+    pub reason: Option<String>,
     /// When the switch was claimed, which is what the composer draws as the
     /// moment the conversation moved. Both of these were already columns and
     /// were simply not being sent.
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
+/// One plan in the order this session would try them, as the server orders
+/// them.
+///
+/// **The ranking has one definition and this is how it leaves the server.**
+/// It was computed a second time on the desk, and the two disagreed: with one
+/// plan fresh at 41% and another carrying no reading at all, the menu drew one
+/// as next and the sweep took the other. The menu is the one place somebody
+/// looks to find out what will happen, and it was answering with its own
+/// arithmetic.
+///
+/// That is the same failure this whole feature exists to remove — `exhausted()`
+/// disagreeing with `quota.rs` — arriving in the most important algorithm
+/// here. So `ranked_chain` is built from `ft_core::switching`, the sweep takes
+/// its target from it, and this is that same list on the wire.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RankedPlan {
+    pub account_id: String,
+    /// Where it sits in the order, counting from nought. Absent when it is
+    /// excluded, because an excluded plan has no position — that is the whole
+    /// point of drawing it below a rule rather than last in a list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<i64>,
+    /// The one this session would move to next.
+    pub next: bool,
+    /// Why it is not a candidate: `blocked` for a provider currently refusing,
+    /// `no-signal` for an engine that can never report a limit. Absent when it
+    /// is a candidate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded: Option<String>,
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionAccount {
     pub account: Option<Account>,
     pub limits: Vec<Limit>,
     pub switches: Vec<Switch>,
+    /// What this session would try, in order, if its plan refused now.
+    ///
+    /// Server-computed, so the menu draws the order the sweep will actually
+    /// take rather than one it worked out for itself.
+    pub chain: Vec<RankedPlan>,
+}
+
+/// **The one answer to "what would this session try next".**
+///
+/// Used by the automatic sweep to pick its target and by
+/// `GET /sessions/{id}/account` to tell the menu what to draw. One definition,
+/// two callers — the arrangement `seed_for` is in, and for the same reason:
+/// the moment there are two, they drift, and the drift is invisible until
+/// somebody compares a screen against a log.
+///
+/// Excluded plans are **in the list and marked**, not missing from it, because
+/// the menu draws them under a `Not switched to` rule and has to say which of
+/// the two reasons applies. A caller choosing a target takes the first entry
+/// with `next` set, which is never an excluded one.
+pub(crate) async fn ranked_chain(
+    state: &AppState,
+    owner: &str,
+    session: &SessionId,
+    policy: &crate::limits::Policy,
+    skip: &[String],
+) -> Result<Vec<RankedPlan>, ApiError> {
+    let leaving = with_limits(state, selected(&state.db, owner, session).await?)
+        .await
+        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?
+        .and_then(|a| a.as_plan());
+    let mut plans = Vec::new();
+    for account_id in policy.chain() {
+        if leaving.as_ref().is_some_and(|l| l.account_id == account_id) {
+            continue;
+        }
+        let Ok(account) = usable(&state.db, owner, account_id).await else {
+            continue;
+        };
+        if let Some(plan) = with_limits(state, Some(account))
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?
+            .and_then(|a| a.as_plan())
+        {
+            plans.push(plan);
+        }
+    }
+
+    let now = chrono::Utc::now().timestamp();
+    // Under `Manual` somebody typed the order and it is theirs; the two
+    // exclusions still apply but nothing is re-sorted around them. Under
+    // `Smart` — and under `Ask`, which runs the same list and only differs in
+    // who presses the button — Firetower orders it.
+    let ordered: Vec<&ft_core::switching::Plan> = match policy.mode {
+        crate::limits::Mode::Manual => plans.iter().filter(|p| p.switchable(now)).collect(),
+        _ => ft_core::switching::rank(&plans, leaving.as_ref(), now),
+    };
+
+    let mut out: Vec<RankedPlan> = ordered
+        .iter()
+        .enumerate()
+        .map(|(at, plan)| RankedPlan {
+            account_id: plan.account_id.clone(),
+            position: Some(at as i64),
+            // The first that has not already been through this session's
+            // chain. A plan already tried is still drawn in its place — the
+            // menu is showing an order, not a queue — but it is not the one
+            // that would be taken.
+            next: false,
+            excluded: None,
+        })
+        .collect();
+    if let Some(first) = out.iter_mut().find(|p| !skip.contains(&p.account_id)) {
+        first.next = true;
+    }
+    // And everything that is not a candidate, with which of the two reasons.
+    for plan in &plans {
+        if ordered.iter().any(|p| p.account_id == plan.account_id) {
+            continue;
+        }
+        out.push(RankedPlan {
+            account_id: plan.account_id.clone(),
+            position: None,
+            next: false,
+            excluded: Some(
+                match ft_core::switching::can_report_limits(plan.engine) {
+                    true => "blocked",
+                    false => "no-signal",
+                }
+                .to_string(),
+            ),
+        });
+    }
+    Ok(out)
 }
 
 #[utoipa::path(get, path="/api/v1/sessions/{id}/account", tag="accounts", params(("id"=String,Path)), responses((status=200,body=SessionAccount)))]
@@ -1049,6 +1182,7 @@ pub(super) async fn session_account(
     .bind(scoped.org_id())
     .fetch_all(scoped.pool())
     .await?;
+    let policy = state.limits.of_session(id.as_str()).await?;
     let limits = match &account {
         Some(account) => limits_of(&state.db, &account.id).await?,
         None => Vec::new(),
@@ -1060,10 +1194,18 @@ pub(super) async fn session_account(
         account.limits = limits.clone();
         account.decide_switchability();
     }
+    // What this session would try next, in the order the sweep would try it.
+    // Best effort: a chain that could not be computed is drawn as no chain,
+    // which the menu already handles, and is not a reason to fail a read of
+    // the account the session is on.
+    let chain = ranked_chain(&state, owner, &id, &policy, &[])
+        .await
+        .unwrap_or_default();
     Ok(Json(SessionAccount {
         account,
         limits,
         switches,
+        chain,
     }))
 }
 
@@ -1073,6 +1215,20 @@ pub struct SwitchAccount {
     pub account_id: String,
     #[serde(default)]
     pub accept_permission_change: bool,
+    /// The policy revision this choice was made against.
+    ///
+    /// **The automatic switcher's, and never a client's** — `serde(skip)`, so
+    /// no request can set it. The sweep reads a policy, ranks the plans and
+    /// then switches; revoking the target in between still let it receive
+    /// work, because nothing between the ranking and the claim asked again.
+    /// Carrying the revision closes that window: a mismatch abandons the
+    /// attempt, and the next sweep ranks against what the policy says then.
+    ///
+    /// `None` is the person-facing path, which is re-validated against a
+    /// fresh read by `authorised_for` immediately above the claim and has no
+    /// earlier decision to protect.
+    #[serde(skip)]
+    pub ranked_against: Option<i64>,
 }
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1156,6 +1312,41 @@ pub(crate) async fn switch_for(
     if source.as_ref().is_some_and(|a| a.id == target.id) {
         return Err(invalid("this task already uses that account"));
     }
+    /* **Asked again, as late as it can be asked.** Everything above this was
+    decided against a policy read earlier — by the sweep, several steps ago —
+    and a plan revoked since then must not receive work. The fresh read is
+    what matters; the revision is what makes "it has not changed at all" a
+    thing the automatic path can insist on. */
+    if let Some(ranked_against) = req.ranked_against {
+        let now = state.limits.of_session(id.as_str()).await?;
+        if now.revision != ranked_against
+            || !now.authorises(&target.id)
+            || !now.switching_enabled
+            || now.mode == crate::limits::Mode::Ask
+        {
+            return Err(ApiError::new(
+                ErrorCode::SwitchRaced,
+                "the workspace's limit setting changed while this switch was being prepared",
+            ));
+        }
+    }
+    /* Which window refused, so the record says *why* this moved and not only
+    what moved. Read off the plan being left at the moment of the switch —
+    after that it is the plan nothing is running on, and a reading taken later
+    would describe a window that has since reset. Null for a person choosing
+    another plan from the menu, which is not an answer to a refusal. */
+    let reason = match &source {
+        Some(from) => limits_of(&state.db, &from.id)
+            .await?
+            .into_iter()
+            .find(|l| {
+                ft_core::quota::blocked(&l.status)
+                    && l.resets_at
+                        .is_none_or(|at| at > chrono::Utc::now().timestamp())
+            })
+            .map(|l| l.scope),
+        None => None,
+    };
     let line = state.db.last_agent_line(&id).await?;
     let switch = claim(
         &state.db,
@@ -1163,6 +1354,7 @@ pub(crate) async fn switch_for(
         source.as_ref().map(|a| a.id.as_str()),
         &target.id,
         line,
+        reason.as_deref(),
     )
     .await?;
     let result =
@@ -1185,7 +1377,36 @@ pub(crate) async fn switch_for(
             }))
         }
         Err(e) => {
-            sqlx::query("UPDATE agent_account_switches SET state='failed',detail='The switch did not finish. Your workspace is preserved; retry when the host is ready.' WHERE id=$1 AND org_id=$2").bind(switch).bind(scoped.org_id()).execute(scoped.pool()).await?;
+            /* **A blip does not spend the plan's one attempt.** Each plan is
+            tried once so that a genuine refusal is not retried every five
+            seconds for ever — and applying that to an unreachable host was
+            the opposite of the intent, because the whole reason for telling
+            the two apart is that a transient failure is worth retrying.
+            Switching stayed nominally enabled while the chain quietly
+            emptied, and the session stranded with nothing said.
+
+            `retryable` keeps the plan in the chain. The sweep holds it back
+            for a short while so a host that is down does not get hit every
+            five seconds, and then offers it again. */
+            let (state_now, detail) = match transient(e.code) {
+                true => (
+                    "retryable",
+                    "The host was not ready. This plan will be tried again.",
+                ),
+                false => (
+                    "failed",
+                    "The switch did not finish. Your workspace is preserved; retry when the host is ready.",
+                ),
+            };
+            sqlx::query(
+                "UPDATE agent_account_switches SET state=$3,detail=$4 WHERE id=$1 AND org_id=$2",
+            )
+            .bind(switch)
+            .bind(scoped.org_id())
+            .bind(state_now)
+            .bind(detail)
+            .execute(scoped.pool())
+            .await?;
             Err(e)
         }
     }
@@ -1207,14 +1428,15 @@ async fn claim(
     from: Option<&str>,
     to: &str,
     after_line: i64,
+    reason: Option<&str>,
 ) -> Result<i64, ApiError> {
     // One hop to the organisation now that `sessions` carries one. It took
     // two — `sessions JOIN users` — because the column did not exist; the row
     // written is the same either way, and `s.org_id` is where `u.org_id` was
     // copied from by the backfill in `20261204120000`.
     let scoped = db.scoped().await?;
-    sqlx::query_scalar("INSERT INTO agent_account_switches(session_id,org_id,from_account_id,to_account_id,after_line) SELECT s.id,s.org_id,$2,$3,$4 FROM sessions s WHERE s.id=$1 AND s.org_id=$5 AND s.status<>'Ended' AND s.agent_account_id IS NOT DISTINCT FROM $2 RETURNING id")
-        .bind(id.as_str()).bind(from).bind(to).bind(after_line).bind(scoped.org_id()).fetch_optional(scoped.pool()).await
+    sqlx::query_scalar("INSERT INTO agent_account_switches(session_id,org_id,from_account_id,to_account_id,after_line,reason) SELECT s.id,s.org_id,$2,$3,$4,$6 FROM sessions s WHERE s.id=$1 AND s.org_id=$5 AND s.status<>'Ended' AND s.agent_account_id IS NOT DISTINCT FROM $2 RETURNING id")
+        .bind(id.as_str()).bind(from).bind(to).bind(after_line).bind(scoped.org_id()).bind(reason).fetch_optional(scoped.pool()).await
         .map_err(|e| if e.as_database_error().is_some_and(|e| e.is_unique_violation()) { ApiError::new(ErrorCode::SwitchRaced, "an account switch is already in progress") } else {e.into()})?
         .ok_or_else(|| ApiError::new(ErrorCode::SwitchRaced, "the task changed while selecting an account; refresh and try again"))
 }
@@ -1370,81 +1592,54 @@ pub(super) async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
     for (session, owner, workspace) in rows {
         let id = SessionId::from_stored(session.clone());
         let policy = state.limits.of_workspace(&workspace).await?;
-        let leaving = with_limits(state, selected(&state.db, &owner, &id).await?)
-            .await?
-            .and_then(|a| a.as_plan());
         // Which plans this session has already been through since the policy
         // was last edited. Editing it is somebody saying something new, so it
         // starts the chain again.
+        /* **A plan it came *from* is spent; a plan it failed to reach may not
+        be.** Both used to count, so a host that was briefly unreachable
+        consumed the target's one attempt and the chain emptied without
+        anything being wrong with the plans in it.
+        So the two halves are counted separately: the plan being left always
+        counts, because that is the one the provider refused; the plan being
+        reached counts only when the attempt was genuinely spent, or when it
+        was a blip that is still inside its backoff. */
         let tried: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT used.account_id \
-               FROM agent_account_switches x \
-               JOIN sessions s ON s.id = x.session_id \
-               JOIN workspace_limit_policies p \
-                 ON p.workspace_id = s.workspace_id AND p.org_id = x.org_id \
-              CROSS JOIN LATERAL unnest(ARRAY[x.from_account_id,x.to_account_id]) \
-                 AS used(account_id) \
-              WHERE x.session_id=$1 AND x.org_id=$2 AND x.created_at >= p.updated_at \
-                AND used.account_id IS NOT NULL",
+            "SELECT DISTINCT used.account_id FROM ( \
+                 SELECT x.from_account_id AS account_id \
+                   FROM agent_account_switches x \
+                   JOIN sessions s ON s.id = x.session_id \
+                   JOIN workspace_limit_policies p \
+                     ON p.workspace_id = s.workspace_id AND p.org_id = x.org_id \
+                  WHERE x.session_id=$1 AND x.org_id=$2 AND x.created_at >= p.updated_at \
+                 UNION ALL \
+                 SELECT x.to_account_id \
+                   FROM agent_account_switches x \
+                   JOIN sessions s ON s.id = x.session_id \
+                   JOIN workspace_limit_policies p \
+                     ON p.workspace_id = s.workspace_id AND p.org_id = x.org_id \
+                  WHERE x.session_id=$1 AND x.org_id=$2 AND x.created_at >= p.updated_at \
+                    AND (x.state <> 'retryable' \
+                         OR x.created_at > now() - interval '60 seconds') \
+             ) used WHERE used.account_id IS NOT NULL",
         )
         .bind(&session)
         .bind(scoped.org_id())
         .fetch_all(scoped.pool())
         .await?;
 
-        // **`policy.chain()` and nothing else.** It can only answer with
-        // members of the selection, so "nothing outside the selection is ever
-        // reached for" is a property of the type rather than of this loop's
-        // care — including when every plan inside it is spent, which is the
-        // case this loop would otherwise be tempted to be clever about.
-        let mut candidates = Vec::new();
-        for account_id in policy.chain() {
-            if tried.iter().any(|t| t == account_id) {
-                continue;
-            }
-            match usable(&state.db, &owner, account_id).await {
-                Ok(account) => {
-                    if let Some(plan) = with_limits(state, Some(account))
-                        .await?
-                        .and_then(|a| a.as_plan())
-                    {
-                        candidates.push(plan);
-                    }
-                }
-                // A ticked plan that has since been unfiled, revoked or
-                // deleted. Ordinary, and not a failure: it drops out of the
-                // chain and the rest of it still stands.
-                Err(e) if matches!(e.code, ErrorCode::NotFound) => continue,
-                // Anything else is the switch path refusing before any plan
-                // was tried, which is the one case `stopped` records with no
-                // account against it.
-                Err(e) => {
-                    tracing::warn!(session=%session, "reading the plans a workspace may use: {:?}", e.code);
-                    if !transient(e.code) {
-                        state.limits.stop(&workspace, None).await?;
-                    }
-                    break;
-                }
-            }
-        }
+        /* **The sweep's target comes out of `ranked_chain`, which is the
+        same list the menu is drawn from.** It had its own copy of the
+        ordering here and the desk had another; this has one, and the test
+        beside it asserts the exposed order is the order actually taken.
 
-        let now = chrono::Utc::now().timestamp();
-        let target = match policy.mode {
-            // Somebody typed this order and it is theirs. The exclusions
-            // still apply — a plan currently refusing and a plan on an engine
-            // that cannot report are not candidates however high they were
-            // put — but nothing is re-sorted around them.
-            crate::limits::Mode::Manual => candidates
-                .iter()
-                .find(|p| p.switchable(now))
-                .map(|p| p.account_id.clone()),
-            // Firetower's job. Same provider first, then most room left in
-            // the binding window, ties to the soonest reset, stale readings
-            // below fresh ones.
-            _ => ft_core::switching::rank(&candidates, leaving.as_ref(), now)
-                .first()
-                .map(|p| p.account_id.clone()),
-        };
+        `ranked_chain` can only answer with members of the selection, so
+        "nothing outside the selection is ever reached for" stays a property
+        of the type rather than of this loop's care — including when every
+        plan inside it is spent. */
+        let chain = ranked_chain(state, &owner, &id, &policy, &tried)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        let target = chain.iter().find(|p| p.next).map(|p| p.account_id.clone());
         let Some(target) = target else {
             continue;
         };
@@ -1456,6 +1651,7 @@ pub(super) async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
             SwitchAccount {
                 account_id: target.clone(),
                 accept_permission_change: true,
+                ranked_against: Some(policy.revision),
             },
         )
         .await
@@ -1644,7 +1840,9 @@ mod tests {
             running_on(&db, &id, "spent").await;
             status(&db, &id, state).await;
             assert!(
-                claim(&db, &id, Some("spent"), "spare", 0).await.is_ok(),
+                claim(&db, &id, Some("spent"), "spare", 0, None)
+                    .await
+                    .is_ok(),
                 "a session that is {state} must be able to leave the account it ran out of"
             );
         }
@@ -1661,21 +1859,27 @@ mod tests {
         let ended = session(&db, &owner).await;
         running_on(&db, &ended, "spent").await;
         status(&db, &ended, "Ended").await;
-        assert!(claim(&db, &ended, Some("spent"), "spare", 0).await.is_err());
+        assert!(claim(&db, &ended, Some("spent"), "spare", 0, None)
+            .await
+            .is_err());
 
         // What the claim is actually racing: something else moved the session
         // onto another account while this one was being chosen.
         let moved = session(&db, &owner).await;
         running_on(&db, &moved, "third").await;
         status(&db, &moved, "Working").await;
-        assert!(claim(&db, &moved, Some("spent"), "spare", 0).await.is_err());
+        assert!(claim(&db, &moved, Some("spent"), "spare", 0, None)
+            .await
+            .is_err());
 
         // And one at a time, which is the index's job rather than a status's.
         let busy = session(&db, &owner).await;
         running_on(&db, &busy, "spent").await;
         status(&db, &busy, "Working").await;
-        claim(&db, &busy, Some("spent"), "spare", 0).await.unwrap();
-        let again = claim(&db, &busy, Some("spent"), "third", 0).await;
+        claim(&db, &busy, Some("spent"), "spare", 0, None)
+            .await
+            .unwrap();
+        let again = claim(&db, &busy, Some("spent"), "third", 0, None).await;
         assert_eq!(
             again.unwrap_err().message,
             "an account switch is already in progress"
@@ -1976,8 +2180,10 @@ mod switching_tests {
         let id = tests::session(&db, &owner).await;
         tests::running_on(&db, &id, "spent").await;
 
-        claim(&db, &id, Some("spent"), "spare", 0).await.unwrap();
-        let again = claim(&db, &id, Some("spent"), "third", 0)
+        claim(&db, &id, Some("spent"), "spare", 0, None)
+            .await
+            .unwrap();
+        let again = claim(&db, &id, Some("spent"), "third", 0, None)
             .await
             .unwrap_err();
         assert!(
@@ -1989,7 +2195,7 @@ mod switching_tests {
         // And the other half: the session moved out from under the choice.
         let moved = tests::session(&db, &owner).await;
         tests::running_on(&db, &moved, "third").await;
-        let stale = claim(&db, &moved, Some("spent"), "spare", 0)
+        let stale = claim(&db, &moved, Some("spent"), "spare", 0, None)
             .await
             .unwrap_err();
         assert!(

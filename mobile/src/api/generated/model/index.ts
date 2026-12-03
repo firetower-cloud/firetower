@@ -265,6 +265,7 @@ export * from './pullRequest';
 export * from './pullState';
 export * from './question';
 export * from './questionOption';
+export * from './rankedPlan';
 export * from './rawSource';
 export * from './reach';
 export * from './reached';

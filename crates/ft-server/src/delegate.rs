@@ -2054,6 +2054,43 @@ async fn reroute(
     // the selection is ever reached for, and a lead is not an exception to
     // that — it is the party most likely to try.
     let policy = state.limits.of_session(lead.id.as_str()).await?;
+    /* **A lead is an agent, not a person, and this is an autonomous request.**
+    The per-profile permission gate that used to stand here was deleted with
+    `on_usage_limit`, and membership alone replaced it — so a lead could move
+    a healthy child under *Ask me*, or after a failed switch had stopped
+    automatic recovery, and could do it repeatedly. A lead's reasoning can be
+    steered by anything in its context, which is what makes "ask me" a
+    promise the server has to keep rather than one the agent is trusted to.
+
+    So an agent-initiated switch is held to the same three conditions the
+    unattended sweep is held to: the mode permits moving without asking,
+    recovery has not been stopped, and the child has actually run out. A
+    person switching by hand goes through `POST /sessions/{id}/account`,
+    which is a human act on a human's session and is deliberately not
+    restricted this way. */
+    if policy.mode == crate::limits::Mode::Ask {
+        bail!(
+            "this workspace is set to ask a person before anything moves between plans, so {} \
+             is not yours to move. Tell the person {} has run out and which plans are \
+             available.",
+            child.name,
+            child.name
+        );
+    }
+    if !policy.switching_enabled {
+        bail!(
+            "automatic switching is off for this workspace after a switch failed, so {} is not \
+             yours to move. Tell the person it needs turning back on.",
+            child.name
+        );
+    }
+    if !child.status.out_of_allowance() {
+        bail!(
+            "{} has not run out of allowance, so there is nothing to move it away from. This \
+             tool is for a child whose plan has been refused.",
+            child.name
+        );
+    }
     if !policy.authorises(&target.id) {
         bail!(
             "\"{}\" is not one of the plans this workspace may use, so it is not yours to move {} \
@@ -2078,6 +2115,9 @@ async fn reroute(
             // actually differs, so everywhere else the flag is not answering a
             // question nobody asked.
             accept_permission_change: kind != child.agent,
+            // An autonomous request, so it carries the revision it decided
+            // against — the same protection the sweep gets.
+            ranked_against: Some(policy.revision),
         },
     )
     .await

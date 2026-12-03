@@ -17258,7 +17258,8 @@
           "selection",
           "order",
           "switchingEnabled",
-          "selections"
+          "selections",
+          "revision"
         ],
         "properties": {
           "mode": {
@@ -17270,6 +17271,11 @@
               "type": "string"
             },
             "description": "Meaningful only under [`Mode::Manual`]; always a subset of `selection`."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then."
           },
           "selection": {
             "type": "array",
@@ -18139,6 +18145,38 @@
           "label": {
             "type": "string",
             "description": "What the agent expects back. Answers are keyed by this, not by position."
+          }
+        }
+      },
+      "RankedPlan": {
+        "type": "object",
+        "description": "One plan in the order this session would try them, as the server orders\nthem.\n\n**The ranking has one definition and this is how it leaves the server.**\nIt was computed a second time on the desk, and the two disagreed: with one\nplan fresh at 41% and another carrying no reading at all, the menu drew one\nas next and the sweep took the other. The menu is the one place somebody\nlooks to find out what will happen, and it was answering with its own\narithmetic.\n\nThat is the same failure this whole feature exists to remove — `exhausted()`\ndisagreeing with `quota.rs` — arriving in the most important algorithm\nhere. So `ranked_chain` is built from `ft_core::switching`, the sweep takes\nits target from it, and this is that same list on the wire.",
+        "required": [
+          "accountId",
+          "next"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "excluded": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it is not a candidate: `blocked` for a provider currently refusing,\n`no-signal` for an engine that can never report a limit. Absent when it\nis a candidate."
+          },
+          "next": {
+            "type": "boolean",
+            "description": "The one this session would move to next."
+          },
+          "position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Where it sits in the order, counting from nought. Absent when it is\nexcluded, because an excluded plan has no position — that is the whole\npoint of drawing it below a rule rather than last in a list."
           }
         }
       },
@@ -19675,7 +19713,8 @@
         "type": "object",
         "required": [
           "limits",
-          "switches"
+          "switches",
+          "chain"
         ],
         "properties": {
           "account": {
@@ -19687,6 +19726,13 @@
                 "$ref": "#/components/schemas/Account"
               }
             ]
+          },
+          "chain": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RankedPlan"
+            },
+            "description": "What this session would try, in order, if its plan refused now.\n\nServer-computed, so the menu draws the order the sweep will actually\ntake rather than one it worked out for itself."
           },
           "limits": {
             "type": "array",
@@ -20646,6 +20692,13 @@
               "string",
               "null"
             ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The window whose refusal caused this, as `limits[].scope` spells it —\n`five_hour`, `seven_day`. Null when a person switched by hand, which is\nnot an answer to a refusal.\n\nWithout it the record of *why* a switch happened had nowhere to live\nbut the prose of `detail`, so the one line that says which window\nfilled could not be composed at all."
           },
           "state": {
             "type": "string"

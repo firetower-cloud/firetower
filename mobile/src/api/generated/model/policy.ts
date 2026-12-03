@@ -16,6 +16,15 @@ export interface Policy {
   mode: Mode;
   /** Meaningful only under [`Mode::Manual`]; always a subset of `selection`. */
   order: string[];
+  /**
+     * Bumped by every write that can change what is authorised.
+     *
+     * Carried by the automatic switcher from the moment it ranked to the
+     * moment it claims, so a plan revoked in between does not still receive
+     * work. A mismatch abandons that attempt; the next sweep ranks against
+     * what the policy says then.
+     */
+  revision: number;
   /** The authorised accounts. The boundary; order is irrelevant here. */
   selection: string[];
   selections: SavedSelection[];

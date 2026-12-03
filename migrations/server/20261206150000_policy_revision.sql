@@ -1,0 +1,32 @@
+-- A revision on the limit policy, so a revocation cannot be undone by a write
+-- that was prepared before it.
+--
+-- Two races, one cause: a decision was made against a policy that had been
+-- read earlier, and nothing checked whether it still said that when the
+-- decision landed.
+--
+--   * **The lost update.** `change` read the whole policy, merged the caller's
+--     partial edit into it, and wrote the result. Two overlapping edits — two
+--     browser tabs is enough — and the second write carried the first's stale
+--     selection: A reads [Acme, Northwind], B removes Northwind and commits, A
+--     commits a *mode* change carrying the full list, and Northwind is back.
+--     Reproduced in review. The fix is in `Limits::change`, which now reads the
+--     row inside its own transaction under `FOR UPDATE`; this column is what
+--     makes the result observable and what the switch below compares against.
+--
+--   * **The switch prepared against a stale boundary.** The sweep reads a
+--     policy, ranks the plans, and then switches. Revoking the target in
+--     between still let it receive work, because nothing between the ranking
+--     and the claim asked again.
+--
+-- The counter is bumped by every write that can change what is authorised —
+-- `change`, `stop`, `resume` — and the automatic switcher carries the value it
+-- ranked against into the claim. A mismatch abandons that attempt rather than
+-- failing it: the next sweep is five seconds away and will rank against what
+-- the policy says now.
+--
+-- `bigint` rather than a timestamp, because the question is "is this the same
+-- answer I read" and not "when". `updated_at` already records the second and
+-- is the thing the chain's one-attempt-per-plan rule is measured from.
+alter table workspace_limit_policies
+    add column revision bigint not null default 0;
