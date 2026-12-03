@@ -28,26 +28,15 @@ import type { Account, Agent, Limit } from "~/api/generated/model";
 import { fullness, resets, tone, untilText, windowSaid } from "~/ui/config/usage-rules";
 
 /**
- * An account with the two fields the limit switcher needs on it.
+ * An account, as this feature reads one.
  *
- * Both are the server's to decide — see `switchable` below for why that
- * matters — and neither is on the generated `Account` until the backend lands
- * them. Optional here so this file compiles against today's schema and reads
- * the real values the moment they arrive, with no call site changing.
+ * It was `Account` widened with `switchable` and `canReportLimits` while the
+ * backend was landing them. They are on `Account` now, so this is the alias
+ * that keeps every signature here reading as *a plan* rather than *an
+ * account* — the two words mean the same object and only one of them is what
+ * a person calls it.
  */
-export type Plan = Account & {
-  /**
-   * Whether this engine can ever report that it has run out.
-   *
-   * **Permanent, not "no reading yet".** False for Kimi Code and Cursor
-   * Agent: both go through the ACP reader, which emits no limit event. Kimi
-   * still returns real percentages — it simply can never reach `blocked`.
-   */
-  canReportLimits?: boolean;
-  /** Whether a switch may land here: false when refusing now, or when the
-   *  engine can never report. One predicate, computed server-side. */
-  switchable?: boolean;
-};
+export type Plan = Account;
 
 /** Smart, Manual, or stop and ask. The workspace's, and nowhere else's. */
 export type LimitMode = "smart" | "manual" | "ask";
@@ -199,30 +188,14 @@ export function headroom(a: Plan): number | null {
  * "switchable" here from the engine name and the status would be the same
  * mistake with a different field.
  *
- * ### The fallback is temporary — delete it
- *
- * `switchable` and `canReportLimits` are not on the generated `Account` yet;
- * the backend is adding them under the same contract this was built to. Until
- * they arrive every list would be empty, so these two functions compute the
- * contract's own definition locally. That is a stub with a date on it:
- *
- * **When `switchable` / `canReportLimits` appear on `Account`, delete
- * `NO_SIGNAL` and both `??` branches below and read the server's value.**
- *
- * It is here, in two functions, rather than at the five call sites precisely
- * so that deletion is a two-line change.
+ * So these two read the server's answer and do nothing else. They are
+ * functions rather than bare field reads so that `excludedWhy` below — the
+ * one place either is interpreted — has one name to call, and so that a
+ * client-side derivation creeping back in has nowhere to hide.
  */
-const NO_SIGNAL: Partial<Record<string, true>> = { KimiCode: true, CursorAgent: true };
+export const canReportLimits = (a: Plan): boolean => a.canReportLimits;
 
-export function canReportLimits(a: Plan): boolean {
-  if (a.canReportLimits != null) return a.canReportLimits;
-  return !NO_SIGNAL[a.kind];
-}
-
-export function switchable(a: Plan): boolean {
-  if (a.switchable != null) return a.switchable;
-  return canReportLimits(a) && !refusingNow(a);
-}
+export const switchable = (a: Plan): boolean => a.switchable;
 
 /**
  * Refusing right now — and only that.

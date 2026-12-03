@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Limit } from "~/api/generated/model";
 import { AccountPane, OnLimit, PlanHeadroom } from "./PlanMenu";
+import { makePlan } from "./plans.fixture";
 import type { Plan } from "./rules";
 
 const NOW = Date.parse("2026-12-03T12:00:00Z");
@@ -30,19 +31,7 @@ const limit = (over: Partial<Limit> & { scope: string }): Limit => ({
 });
 
 const plan = (id: string, name: string, kind: string, limits: Limit[], over: Partial<Plan> = {}): Plan =>
-  ({
-    id,
-    name,
-    kind,
-    mode: "Subscription",
-    enabled: true,
-    state: "connected",
-    credentialSet: true,
-    isDefault: false,
-    revision: 1,
-    limits,
-    ...over,
-  }) as unknown as Plan;
+  makePlan(id, kind, limits, { name, ...over });
 
 const kevin = plan("kevin", "Startup plan (Kevin)", "ClaudeCode", [
   limit({ scope: "five_hour", usedPercent: 63 }),

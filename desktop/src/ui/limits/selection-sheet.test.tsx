@@ -12,6 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Limit } from "~/api/generated/model";
 import type { SavedSelection } from "~/api/limit-policy";
 import { SelectionSheet } from "./SelectionSheet";
+import { makePlan } from "./plans.fixture";
 import { toggled, type Plan } from "./rules";
 
 const NOW = Date.now();
@@ -24,18 +25,7 @@ const limit = (over: Partial<Limit> & { scope: string }): Limit => ({
 });
 
 const plan = (id: string, name: string, kind: string, used = 40): Plan =>
-  ({
-    id,
-    name,
-    kind,
-    mode: "Subscription",
-    enabled: true,
-    state: "connected",
-    credentialSet: true,
-    isDefault: false,
-    revision: 1,
-    limits: [limit({ scope: "five_hour", usedPercent: used })],
-  }) as unknown as Plan;
+  makePlan(id, kind, [limit({ scope: "five_hour", usedPercent: used })], { name });
 
 /** The freelancer's six: three for Acme, three for Northwind. */
 const ACME = [

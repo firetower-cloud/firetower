@@ -17,14 +17,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AccountNotice, AccountSwitcher } from "./AccountSwitcher";
 import { accountsKey, sessionAccountKey } from "~/api/accounts";
 import { limitPolicyKey, NO_POLICY, type LimitPolicy } from "~/api/limit-policy";
+import { makePlan } from "~/ui/limits/plans.fixture";
 import { getListAgentsQueryKey } from "~/api/generated/agents/agents";
 import { getListHostsQueryKey } from "~/api/generated/hosts/hosts";
 import type { Account, AgentView, Limit, Session, SessionAccount, Switch } from "~/api/generated/model";
 
 const SESSION = { id: "s_01test", agent: "ClaudeCode", hostId: "h_01test", title: "A task" } as Session;
 
+/* `switchable` and `canReportLimits` are the server's, so a fixture has to
+   send them: Claude Code can report, and a plan is a target unless it is
+   refusing. `plans.fixture.ts` is where that stand-in is written down. */
 const account = (id: string, name: string, limits: Limit[] = []): Account =>
-  ({ id, name, kind: "ClaudeCode", mode: "Subscription", enabled: true, state: "connected", credentialSet: true, isDefault: false, revision: 1, limits }) as Account;
+  makePlan(id, "ClaudeCode", limits, { name }) as Account;
 
 const window_ = (over: Partial<Limit> & { scope: string }): Limit => ({
   status: "allowed",

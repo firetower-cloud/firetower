@@ -10,6 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { Account, Limit } from "~/api/generated/model";
+import { makePlan } from "./plans.fixture";
 import {
   binding,
   canTarget,
@@ -43,20 +44,7 @@ const limit = (over: Partial<Limit> & { scope: string }): Limit => ({
   ...over,
 });
 
-const plan = (id: string, kind: string, limits: Limit[], over: Partial<Plan> = {}): Plan =>
-  ({
-    id,
-    name: id,
-    kind,
-    mode: "Subscription",
-    enabled: true,
-    state: "connected",
-    credentialSet: true,
-    isDefault: false,
-    revision: 1,
-    limits,
-    ...over,
-  }) as unknown as Plan;
+const plan = makePlan;
 
 /** A healthy Claude plan: two windows, the short one fuller. */
 const healthy = plan("kevin", "ClaudeCode", [
@@ -211,12 +199,21 @@ describe("what is out of the running, and why", () => {
     expect(excludedWhy(full)).toBe(null);
   });
 
-  it("takes the server's answer over its own when the server has one", () => {
-    // The whole reason `switchable` is on the wire. A client that re-derived
-    // this is how the two definitions of "spent" drifted apart in the first
-    // place.
+  /**
+   * **The client has no opinion of its own, and that is the point.**
+   *
+   * `excludedWhy` reads `switchable` and nothing else to decide *whether*;
+   * it reads `canReportLimits` only to say *which reason*, because a refusal
+   * comes back and an engine that cannot report never does. So a server that
+   * says a Kimi plan is switchable gets a switchable Kimi plan, and one that
+   * says a healthy Claude plan is not gets it out of the running — which is
+   * how two definitions of "spent" stay one definition.
+   */
+  it("reads the server's answer and never second-guesses it", () => {
     expect(excludedWhy({ ...kimi, switchable: true, canReportLimits: true })).toBe(null);
     expect(excludedWhy({ ...healthy, switchable: false, canReportLimits: true })).toBe("blocked");
+    // Unswitchable and unable to report is the other reason, on the same row.
+    expect(excludedWhy({ ...healthy, switchable: false, canReportLimits: false })).toBe("no-signal");
   });
 
   it("splits a list into what can be a target and what cannot", () => {

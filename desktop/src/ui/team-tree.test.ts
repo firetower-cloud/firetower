@@ -83,6 +83,28 @@ describe("the team under a manager", () => {
     expect(team.map((m) => m.session.id)).toEqual(["b", "a", "a1"]);
   });
 
+  /**
+   * An agent whose subscription refused a turn is **live and blocked**, not
+   * finished — the work is intact and another plan resumes it. Before
+   * `Limited` had a rank it fell through to the catch-all and sorted below a
+   * torn-down workspace, which is the one place nobody looks for something
+   * still going.
+   */
+  it("keeps an agent that ran out of allowance near the top", () => {
+    const sessions = [
+      at({ id: "lead", name: "Lead" }),
+      at({ id: "done", name: "Aaa", parentId: "lead", status: "HandedBack" }),
+      at({ id: "limited", name: "Zzz", parentId: "lead", status: "Limited" }),
+      at({ id: "busy", name: "Mmm", parentId: "lead", status: "Working" }),
+    ];
+    // Working, then blocked, then finished — by status and not by name.
+    expect(teamUnder(sessions, "lead").map((m) => m.session.id)).toEqual([
+      "busy",
+      "limited",
+      "done",
+    ]);
+  });
+
   it("reads the team from any member, not only the lead", () => {
     // The panel shows the team around the manager, so a middle agent asked
     // about its own id sees what it leads.
