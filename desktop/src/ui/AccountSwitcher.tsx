@@ -27,7 +27,7 @@ import { X } from "lucide-react";
 import { AgentMark } from "~/components/AgentMark";
 import { Review } from "~/components/ui";
 import { accountsKey, exhausted, quota, sessionAccountKey, switchAccount, usable, useAccounts, useSessionAccount } from "~/api/accounts";
-import { NO_POLICY, useLimitPolicy, useResumeSwitching } from "~/api/limit-policy";
+import { useLimitPolicy, useResumeSwitching } from "~/api/limit-policy";
 import { useNow } from "~/ui/clock";
 import { LimitNotice } from "~/ui/limits/PlanMenu";
 import { clockSaid, COPY, resetSaid } from "~/ui/limits/copy";
@@ -247,23 +247,29 @@ export function AccountNotice({ onChoosePlans }: { onChoosePlans?: () => void } 
 function LimitNotices({ shared, onChoosePlans }: { shared: Shared; onChoosePlans?: () => void }) {
   const { session, blocked, last, account } = shared;
   const now = useNow();
-  const policy = useLimitPolicy(session).data ?? NO_POLICY;
+  const policy = useLimitPolicy(session).data;
   const resume = useResumeSwitching(session);
   const accounts = (useAccounts().data ?? []) as Plan[];
-  const pool = accounts.filter((a) => usable(a) && policy.selection.includes(a.id));
+  const pool = accounts.filter((a) => usable(a) && !!policy?.selection.includes(a.id));
   const said = shared.error ? why(shared.error) : null;
 
   /* A switch that disabled itself. The notice names the plan that failed, or
      names none when none was at fault: `accounts.rs:1147-1156` catches *any*
      `Err` out of the switch path, including a transient unreachable host, and
      the absence of a name is the whole difference between the two readings. */
-  const stopped = !policy.switchingEnabled ? policy.stopped : null;
-  const switchingOff = !policy.switchingEnabled;
+  /* **These never drew falsely, and only by luck.** Every one of them reads
+     a *negative* — switching is off, every plan is refusing — off a policy
+     that fell back to an empty default, and the default happens to say
+     switching is on. Flip that one line and every reload would have shown
+     `Automatic switching is off`. A notice is a claim about the world and
+     needs the world to have answered. */
+  const stopped = policy && !policy.switchingEnabled ? policy.stopped : null;
+  const switchingOff = !!policy && !policy.switchingEnabled;
 
   /* Every plan inside the selection is refusing. A dead end by design:
      nothing outside the ticks is offered, even here, which is the only thing
      that makes silent switching safe. */
-  const spent = pool.length > 0 && pool.every((a) => refusingNow(a));
+  const spent = !!policy && pool.length > 0 && pool.every((a) => refusingNow(a));
 
   /* A full window is **not** a stop. The server keeps running until the
      provider refuses, and this says so rather than drawing a dead end. */

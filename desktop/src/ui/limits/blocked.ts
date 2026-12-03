@@ -12,7 +12,7 @@
  * other half of the same promise, because a composer must not offer an action
  * it already knows cannot succeed.
  */
-import { NO_POLICY, useLimitPolicy } from "~/api/limit-policy";
+import { useLimitPolicy } from "~/api/limit-policy";
 import type { Session } from "~/api/generated/model";
 import { COPY } from "./copy";
 
@@ -22,5 +22,5 @@ export function useWorkBlocked(session: Session): string | null {
      while a read is in flight is a composer that locks itself on every
      reload, and an unanswered query is not an empty selection. */
   if (!policy) return null;
-  return (policy ?? NO_POLICY).selection.length === 0 ? COPY.plan.cannotStart : null;
+  return policy.selection.length === 0 ? COPY.plan.cannotStart : null;
 }

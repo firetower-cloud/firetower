@@ -30,7 +30,7 @@ import { useHosts } from "~/data";
 import { whereItRuns } from "~/components/WhereItRuns";
 import type { Agent, Artifact, PlanStep, Session, SessionStatus } from "~/api/generated/model";
 import { CAP, working, type Member } from "~/ui/team-tree";
-import { NO_POLICY, ownsItsWorkspace, useLimitPolicy, workspaceOf } from "~/api/limit-policy";
+import { ownsItsWorkspace, useLimitPolicy, workspaceOf } from "~/api/limit-policy";
 import { LimitSettingRow } from "~/ui/limits/SettingRow";
 
 /**
@@ -520,7 +520,11 @@ export const OverviewIcon = LayoutList;
  * special case here for either.
  */
 function LimitRow({ session, lead }: { session: Session; lead?: Session | null }) {
-  const policy = useLimitPolicy(session).data ?? NO_POLICY;
+  const policy = useLimitPolicy(session).data;
+  /* A row is a statement of fact about this workspace. An empty fallback
+     made it state `Smart, across 0 plans` — that work cannot start here —
+     for as long as the read was out. */
+  if (!policy) return null;
   const named = policy.selections.find(
     (s) =>
       s.accountIds.length === policy.selection.length &&

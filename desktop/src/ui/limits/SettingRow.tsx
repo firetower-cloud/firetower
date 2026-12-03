@@ -17,8 +17,16 @@ import { Badge } from "~/components/ui";
 import { COPY } from "./copy";
 import { modeSaid, type LimitMode } from "./rules";
 
-/** Which surface this row is on. The workspace's is the only editable one. */
-export type Level = "workspace" | "subworkspace" | "team" | "profile" | "child";
+/**
+ * Which surface this row is on. The workspace's is the only editable one.
+ *
+ * **There is no `subworkspace`.** The prototype's table drew a row for one
+ * and the product has no such object — what `styles.css` calls
+ * sub-workspaces is the team rail, agents under a manager *inside* one
+ * workspace, which `child` already covers. A row for a concept that does not
+ * exist sends a reader looking for the object it implies.
+ */
+export type Level = "workspace" | "team" | "profile" | "child";
 
 export function LimitSettingRow({
   level,

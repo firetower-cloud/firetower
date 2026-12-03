@@ -57,7 +57,7 @@ describe("the workspace row", () => {
 });
 
 describe("every row under it", () => {
-  const under: Level[] = ["subworkspace", "team", "profile", "child"];
+  const under: Level[] = ["team", "profile", "child"];
 
   it("is named for the level it is on", () => {
     for (const level of under) {
