@@ -211,6 +211,51 @@ The general form is worth carrying: **anything derived from the root key is a
 tenant's.** Ask of the next one what this asked — whose is it, and what does
 one leak reach?
 
+## A name that is a tenant's, not the deployment's
+
+The third of these, and the one that reached the most queries.
+`access::filed_where` is the only definition of "may this person see this",
+pasted into around sixty query sites across effectively every screen. It
+answered on the **path** and on two `extra_perms` **keys**, and all three are
+built from a slug — `principals_by_slug` and `directories_by_slug` are both
+`(org_id, slug)`. So two organisations that each have an `admin` both file at
+`u.admin` and both write the key `u/admin`, and every row under either
+satisfied the other's predicate. No query was missing a `WHERE org_id`: the
+filter was never in the predicate to leave off.
+
+**One equality settles all four clauses, and that was the question worth
+asking rather than assuming.** Each clause decides by a name — a principal's
+slug, a directory's slug, a person's slug as a jsonb key, a team's slug as a
+jsonb key — so it is one collision appearing four times. Pin the *row* to the
+asker's organisation and a name resolved in one organisation can only ever be
+matched against a row in that one:
+
+```sql
+{alias}.org_id = (SELECT me.org_id FROM principals me WHERE me.id = $person)
+AND ( … the four clauses, unchanged … )
+```
+
+It is **stronger** than an equality written into each clause, which would be
+`= dd.org_id` in the second and `= p.org_id` in the fourth. Those hold only so
+long as a grant and a team membership never cross an organisation, and nothing
+in the schema says they cannot — `grants` references `directories(id)` and
+`principals(id)` separately, `team_members` references `teams(id)` and
+`users(id)`, and neither pair is tied together by an organisation.
+
+**It costs nothing per row.** The subquery names only `$person`, so it is
+uncorrelated and Postgres hoists it to an `InitPlan` evaluated once per
+statement; what is left against the row is `org_id = <constant>`. On `hosts`
+that measured as `Seq Scan … Filter` becoming `Index Scan using
+hosts_path_unique (org_id, path), Index Cond: (org_id = (InitPlan 1).col1)`.
+The one place to watch is `consumption_events`, where the planner cannot
+estimate an `InitPlan`'s selectivity and may choose a bitmap heap scan over a
+sequential one — see the ticket that landed this.
+
+`access::filed_within`, which is the same question asked once per query
+instead of once per row for the consumption reads, carries the same equality
+for the same reason. There are two forms of this predicate and there must
+never be a third.
+
 ## The clock, which is also the deployment's
 
 Three queries in `db.rs` touch `sessions` and do not filter: `schedules_due`,

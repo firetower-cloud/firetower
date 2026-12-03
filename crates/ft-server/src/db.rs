@@ -3147,24 +3147,29 @@ impl Db {
         line_no: i64,
         line: &str,
     ) -> Result<bool> {
-        // Two hops to the organisation, which `sessions` carrying one has
-        // made one more than it needs — `s.org_id` would answer the same
-        // thing. Left alone deliberately: `agent_lines` is C2's table, its
-        // `org_id` is still being filled in by the background backfill, and
-        // the simplification belongs with C2 release 2 along with the one in
-        // `crate::backfill`. It is correct as written, just doing more work.
+        // **`SELECT`, not `VALUES`, and that is the whole of the fix.** The
+        // organisation used to be derived from the session named — so a caller
+        // handing this another tenant's session id wrote a correctly-filed row
+        // into that tenant's transcript, which the conversation replays as the
+        // agent's own words. The `Scoped` was taken and then not used. Now the
+        // row comes from a `sessions` row that has to be this organisation's,
+        // the way `set_agent_mode` has always done it, and a session next door
+        // matches nothing and writes nothing.
+        //
+        // `s.org_id` rather than the old hop through `users`: it is one join
+        // fewer and `sessions.org_id` has been `NOT NULL` since the migration
+        // that added it (`20261204120000_sessions_org.sql`).
         let scoped = self.scoped().await?;
         let stored = sqlx::query(
             "INSERT INTO agent_lines (session_id, line_no, line, org_id)
-             VALUES ($1, $2, $3,
-                 (SELECT u.org_id FROM sessions s
-                    JOIN users u ON u.id = s.user_id
-                   WHERE s.id = $1))
+             SELECT s.id, $2, $3, s.org_id FROM sessions s
+              WHERE s.id = $1 AND s.org_id = $4
              ON CONFLICT (session_id, line_no) DO NOTHING",
         )
         .bind(session_id.as_str())
         .bind(line_no)
         .bind(line)
+        .bind(scoped.org_id())
         .execute(scoped.pool())
         .await?;
         Ok(stored.rows_affected() > 0)
@@ -10982,7 +10987,7 @@ impl Db {
              AND ($4::text IS NULL OR {a}.ran_as = $4) \
              AND ($5::text IS NULL OR {a}.ran_as IN \
                   (SELECT m.user_id FROM team_members m WHERE m.team_id = $5))",
-            visible = filed_within(a, Level::Viewer)
+            visible = filed_within(a, 1, Level::Viewer)
         )
     }
 

@@ -40,7 +40,6 @@
 //! a supported path isolates, because no such path exists yet. When E lands,
 //! [`World::next_door`] is the one function that changes.
 
-mod not_yet_isolated;
 mod surfaces;
 
 use std::collections::BTreeMap;
@@ -49,8 +48,11 @@ use anyhow::Result;
 
 use crate::access::Access;
 use crate::accounts::Accounts;
+use crate::agent_teams::AgentTeams;
 use crate::db::Db;
 use crate::org::Org;
+use crate::projects::Projects;
+use crate::roles::Roles;
 use crate::skills::Skills;
 use crate::vault::crypto::RootKey;
 use crate::vault::Vault;
@@ -174,6 +176,9 @@ pub(crate) struct World {
     pub accounts: Accounts,
     pub access: Access,
     pub skills: Skills,
+    pub roles: Roles,
+    pub agent_teams: AgentTeams,
+    pub projects: Projects,
     pub vault: std::sync::Arc<Vault>,
 
     /// Everything a surface found, raised together by [`World::finish`].
@@ -198,6 +203,9 @@ impl World {
         let accounts = Accounts::new(db.pool().clone());
         let access = Access::new(db.pool().clone());
         let skills = Skills::new(db.pool().clone());
+        let roles = Roles::new(db.pool().clone());
+        let agent_teams = AgentTeams::new(db.pool().clone());
+        let projects = Projects::new(db.pool().clone());
         let vault = std::sync::Arc::new(Vault::new(db.pool().clone(), RootKey::generate()));
 
         let theirs = Self::next_door(&db).await;
@@ -223,6 +231,9 @@ impl World {
             accounts,
             access,
             skills,
+            roles,
+            agent_teams,
+            projects,
             vault,
             leaks: std::sync::Mutex::new(Vec::new()),
         }
@@ -428,20 +439,5 @@ impl World {
                 "{what}: the two organisations got the same thing — {ours:?}"
             ));
         }
-    }
-
-    /// Whether organisation A reached something of B's, without raising it.
-    ///
-    /// **Only for `not_yet_isolated`**, the module that records the surfaces
-    /// this suite found leaking and has not fixed. Nothing in `surfaces.rs`
-    /// calls it: a surface that is covered asserts, and a surface that leaks
-    /// says so by name.
-    pub fn reached(&self) -> bool {
-        !self.leaks.lock().expect("the suite's own tally").is_empty()
-    }
-
-    /// Forget what was recorded, so the next question starts clean.
-    pub fn forget(&self) {
-        self.leaks.lock().expect("the suite's own tally").clear();
     }
 }
