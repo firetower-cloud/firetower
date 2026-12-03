@@ -630,12 +630,19 @@ impl Accounts {
         {
             bail!("{} is the only administrator", user.username);
         }
-        // Their grants go with them. `grants.subject_id` names a user or a
-        // team depending on the row, so it carries no foreign key and the
-        // database cannot cascade this — which left a grant naming somebody who
-        // no longer exists. It resolved to no access, because `directory_access`
-        // joins `users`, so nothing was reachable by it; what it did do was
-        // appear on the list of who can see a directory, as a row with no name.
+        // Their grants go with them. `grants.subject_id` references
+        // `principals(id)` rather than `users(id)`, and a principal is never
+        // deleted — so nothing cascades here and a grant naming somebody who
+        // had left used to stay. It resolved to no access, because
+        // `directory_access` joins `users`, so nothing was reachable by it;
+        // what it did do was appear on the list of who can see a directory, as
+        // a row with no name.
+        //
+        // **No organisation filter, and `grants` has no `org_id` to filter
+        // on.** It is reached by `directory_id` and `subject_id`, both ULIDs
+        // and both foreign keys to org-bearing parents, so the organisation is
+        // carried through those rather than copied onto the row. A second copy
+        // could then disagree with the two parents it sits between.
         sqlx::query("DELETE FROM grants WHERE subject_kind = 'person' AND subject_id = $1")
             .bind(id.as_str())
             .execute(&mut **tx)
@@ -701,13 +708,29 @@ impl Accounts {
         // administrator agrees to, and the two have to stay in step:
         // `offboard_user` refuses unless the list is named in full, so a row
         // offered there and spared here would be impossible to offboard past.
+        //
+        // **Scoped, for the reason the `secrets` delete below gives and with
+        // more at stake.** `path <@ 'u.<slug>'` was the whole of this, and a
+        // slug is unique only within an organisation — `principals_by_slug` is
+        // `(org_id, slug)`. So offboarding one organisation's `kevin` deleted
+        // the machines another organisation's `kevin` had filed in their own
+        // root, and `workspaces.host_id`, `sessions.workspace_id` and
+        // `agent_lines` cascaded behind it. Nothing short of a restore brings
+        // that back.
+        //
+        // The organisation comes from the row being deleted rather than from
+        // the caller, the same way the credentials below do: removing this
+        // person's machines means the ones in this person's organisation.
         sqlx::query(&format!(
             "DELETE FROM hosts
-              WHERE path <@ ('u.' || (SELECT slug FROM principals WHERE id = $1))::ltree
+              WHERE org_id = $2
+                AND path <@ ('u.' || (SELECT slug FROM principals \
+                                       WHERE id = $1 AND org_id = $2))::ltree
                 AND {fleet}",
             fleet = crate::db::in_the_fleet("hosts")
         ))
         .bind(id.as_str())
+        .bind(user.org_id.as_str())
         .execute(&mut **tx)
         .await
         .context("removing the machines that were theirs")?;
@@ -746,7 +769,15 @@ impl Accounts {
         // on their own workspace, `{"u/kevin": "writer"}`, can never land on a
         // new colleague who happens to have the same name. Sweeping those
         // entries is hygiene; this is the guarantee.
-        crate::access::Access::forget_exceptions(tx, &format!("u/{}", user.slug)).await?;
+        //
+        // Scoped by the organisation of the row being deleted, for the reason
+        // `forget_exceptions` gives: `u/<slug>` means one person here and a
+        // different person next door.
+        crate::access::Access::forget_exceptions(tx, &user.org_id, &format!("u/{}", user.slug))
+            .await?;
+        // Keyed by a principal id, which is a ULID and unique across every
+        // organisation, so there is nothing for an `org_id` to narrow. See
+        // `retire_principal`.
         crate::access::Access::retire_principal(tx, id.as_str()).await?;
 
         Ok(())

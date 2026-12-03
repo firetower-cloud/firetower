@@ -16,7 +16,16 @@
 //! a build where A also finds B's. The only assertion that distinguishes the
 //! two is "A's lookup of B's thing returns nothing", so that is the only
 //! shape allowed below. [`World`] offers `nothing`, `none_of_theirs`,
-//! `refused`, `denied` and `differs`, and no positive counterpart.
+//! `refused`, `denied`, `differs` and `none_of_theirs_destroyed`, and no
+//! positive counterpart.
+//!
+//! **The last of those is about survival, and it is the only shape that
+//! catches a delete.** A write that removes the right rows *and somebody
+//! else's too* passes every assertion above it — nothing leaked, nothing was
+//! refused, and the rows it took are not coming back. So
+//! `none_of_theirs_destroyed` counts the organisation next door either side
+//! of this organisation's write and names anything that went. It is still a
+//! negative assertion: *none of theirs is missing*, not *A found its own*.
 //!
 //! **A negative assertion passes against an empty table**, which is the other
 //! half of the same problem — and it is the failure this programme hit three
@@ -316,6 +325,31 @@ impl World {
         }
     }
 
+    /// Every row the organisation next door holds in one table, named by an
+    /// expression of this suite's choosing.
+    ///
+    /// Straight at the pool and unscoped, for the reason [`World::audit`]
+    /// counts that way: the thing under test is the scoping, so a scoped read
+    /// would be marking its own homework. Read either side of a write by
+    /// [`World::none_of_theirs_destroyed`].
+    ///
+    /// `key` is an SQL expression rather than a column, so that a table whose
+    /// key is two columns — `agent_lines` is `(session_id, line_no)` — can
+    /// still name its rows. Nothing here comes from outside `surfaces.rs`.
+    pub async fn rows_next_door(&self, table: &str, key: &str) -> Vec<String> {
+        assert!(
+            table.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+            "{table:?} is not a table name"
+        );
+        sqlx::query_scalar::<_, String>(&format!(
+            "SELECT {key} FROM {table} WHERE org_id = $1 ORDER BY 1"
+        ))
+        .bind(self.b.org.as_str())
+        .fetch_all(self.a.db.pool())
+        .await
+        .unwrap_or_else(|e| panic!("reading {table} in the organisation next door: {e}"))
+    }
+
     // ── the vocabulary, and it is deliberately one-sided ──────────────
     //
     // There is no `found`, no `sees`, no positive counterpart to any of
@@ -423,6 +457,57 @@ impl World {
                 "{asked}: answered yes about the organisation next door"
             )),
             Err(e) => self.leaked(format!("{asked}: {e:#}")),
+        }
+    }
+
+    /// Organisation A removed something of its own and nothing of the
+    /// organisation next door went with it.
+    ///
+    /// **The one assertion here about survival, and it is still a negative
+    /// one.** It says *no row of theirs is missing*, not *A can still read its
+    /// own* — so it is not the positive counterpart this module refuses to
+    /// have. It exists because a destructive defect is invisible to every
+    /// other shape above: a delete that takes the right rows *and somebody
+    /// else's* satisfies "A cannot see B's" perfectly, and the rows it took
+    /// are not coming back.
+    ///
+    /// **By id and by count, because either alone passes on a build that is
+    /// wrong.** A count holds if one row of theirs went and another arrived;
+    /// a membership test holds against a table that kept theirs and lost
+    /// everything else. Both are checked, and the ids go first because
+    /// "`h_01…` was destroyed" is a sentence somebody can act on and "7 became
+    /// 6" is not.
+    ///
+    /// It takes both lists rather than a set of expected ids, so that what it
+    /// compares is what the database actually held a moment earlier — an
+    /// expected list written here could drift from the fixture and start
+    /// asserting about rows nobody plants.
+    ///
+    /// **It reaches an `UPDATE` as well as a `DELETE`**, by putting the
+    /// columns a write can change into the key beside the id — see the
+    /// `repositories` block, where the four writes keyed by a repository id
+    /// are asked this way. None of them reports a refusal: `delete_repo` and
+    /// `set_default_branch` return `()` whether or not a row matched, so
+    /// `refused` has nothing to read. What there is to assert is that the row
+    /// next door is still the row it was.
+    #[track_caller]
+    pub fn none_of_theirs_destroyed(&self, what: &str, before: &[String], after: &[String]) {
+        let gone: Vec<&String> = before.iter().filter(|one| !after.contains(one)).collect();
+        if !gone.is_empty() {
+            return self.leaked(format!(
+                "{what}: {} row(s) belonging to the organisation next door did \
+                 not survive this organisation's write — deleted, or changed \
+                 into something else: {gone:?}",
+                gone.len()
+            ));
+        }
+        if before.len() != after.len() {
+            self.leaked(format!(
+                "{what}: the organisation next door held {} row(s) before this \
+                 organisation's write and {} after — {before:?} became {after:?}",
+                before.len(),
+                after.len()
+            ));
         }
     }
 
