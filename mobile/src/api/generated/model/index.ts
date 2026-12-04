@@ -173,6 +173,7 @@ export * from './manifestView';
 export * from './market';
 export * from './match';
 export * from './me';
+export * from './membership';
 export * from './mention';
 export * from './mentioned';
 export * from './mode';

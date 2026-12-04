@@ -15836,12 +15836,33 @@
           "organizations": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Organization"
+              "$ref": "#/components/schemas/Membership"
             },
-            "description": "Every organisation this person belongs to, oldest membership first.\n\nThe list a switcher offers. Stable between requests, so it does not\nreshuffle under a pointer.\n\nEmpty for a caller with no account, which is `FIRETOWER_AUTH=none`."
+            "description": "Every organisation this person belongs to, oldest membership first.\n\nThe list a switcher offers. Stable between requests, so it does not\nreshuffle under a pointer.\n\nEmpty for a caller with no account, which is `FIRETOWER_AUTH=none`.\n\nEach entry carries the caller's **role in that organisation**, read\nfrom `memberships.role`. A switcher draws it on every row because\nsomebody can be an administrator of one organisation and an ordinary\nmember of another, and arriving is different in each."
           },
           "user": {
             "$ref": "#/components/schemas/User"
+          }
+        }
+      },
+      "Membership": {
+        "type": "object",
+        "description": "An organisation somebody belongs to, and what they are in it.\n\nAn [`Organization`] with the one fact that is about the *pair* rather than\nabout the organisation: the role. It is a separate type for that reason —\n`Organization` is also the installation's and the one a session is looking\nat, where \"your role in it\" is either unasked or a different question.",
+        "required": [
+          "id",
+          "name",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "description": "`admin` or `member`, **in this organisation**.\n\nRead from `memberships.role` and not from `users.role`. The two are\nmirrored today by `20261208120100_memberships_mirrored.sql`'s trigger\nand they answer different questions: `users.role` is one scalar for a\nperson, which has nowhere to put the second answer when somebody runs\none organisation and is an ordinary member of another. M3b drops it."
           }
         }
       },

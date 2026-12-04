@@ -83,7 +83,12 @@ pub struct Me {
     /// reshuffle under a pointer.
     ///
     /// Empty for a caller with no account, which is `FIRETOWER_AUTH=none`.
-    pub organizations: Vec<crate::accounts::Organization>,
+    ///
+    /// Each entry carries the caller's **role in that organisation**, read
+    /// from `memberships.role`. A switcher draws it on every row because
+    /// somebody can be an administrator of one organisation and an ordinary
+    /// member of another, and arriving is different in each.
+    pub organizations: Vec<crate::accounts::Membership>,
     /// The organisation this session is looking at.
     ///
     /// **The only field a switch moves.** It is a property of the session,

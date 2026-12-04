@@ -5,6 +5,7 @@
  * The Firetower control plane: API, scheduling, and worker transports.
  * OpenAPI spec version: 0
  */
+import type { Membership } from './membership';
 import type { Organization } from './organization';
 import type { User } from './user';
 
@@ -40,7 +41,12 @@ export interface Me {
      * reshuffle under a pointer.
      *
      * Empty for a caller with no account, which is `FIRETOWER_AUTH=none`.
+     *
+     * Each entry carries the caller's **role in that organisation**, read
+     * from `memberships.role`. A switcher draws it on every row because
+     * somebody can be an administrator of one organisation and an ordinary
+     * member of another, and arriving is different in each.
      */
-  organizations: Organization[];
+  organizations: Membership[];
   user: User;
 }

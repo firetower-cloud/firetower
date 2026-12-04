@@ -173,6 +173,7 @@ export * from './manifestView.ts';
 export * from './market.ts';
 export * from './match.ts';
 export * from './me.ts';
+export * from './membership.ts';
 export * from './mention.ts';
 export * from './mentioned.ts';
 export * from './mode.ts';

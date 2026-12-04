@@ -15018,6 +15018,61 @@ async fn bootstrap_names_the_installation_rather_than_its_organisation() {
     state.fleet.stop_supervising(&host.id).await;
 }
 
+/// **`/auth/me` carries the role you hold in each organisation.**
+///
+/// Not one role for the person. Somebody can run one organisation and be an
+/// ordinary member of another, which is exactly what the switcher draws on
+/// every row — and `users.role` is a single scalar with nowhere to put the
+/// second answer. M3b drops it.
+///
+/// So the fixture is deliberately lopsided: `member` here, `admin` next door.
+/// Wired to `users.role` both rows would read `member` and this fails; wired
+/// to `memberships.role` they differ, which is the fact the row exists to
+/// show.
+#[tokio::test]
+async fn auth_me_carries_the_role_in_each_organisation() {
+    let (state, _admin, host, _ready, _owner) = fixture().await;
+    let (person, token, here, next_door) = in_two_organisations(&state).await;
+    let user = person.user.clone().expect("a signed-in person");
+
+    // `colleague` makes them a `member`, and the mirror trigger has written
+    // that into `memberships` for this organisation. Next door they run the
+    // place.
+    sqlx::query("UPDATE memberships SET role = 'admin' WHERE user_id = $1 AND org_id = $2")
+        .bind(user.id.as_str())
+        .bind(&next_door)
+        .execute(&state.db.pool().unguarded())
+        .await
+        .expect("a role next door");
+
+    let Json(me) = super::auth::me(
+        State(state.clone()),
+        bearing(&token),
+        Extension(person.clone()),
+    )
+    .await
+    .expect("signed in");
+
+    let role = |id: &str| {
+        me.organizations
+            .iter()
+            .find(|o| o.id.as_str() == id)
+            .unwrap_or_else(|| panic!("{id} is one of theirs"))
+            .role
+            .clone()
+    };
+
+    assert_eq!(role(here.as_str()), "member", "their role in this one");
+    assert_eq!(role(&next_door), "admin", "and in the other one");
+    assert_eq!(
+        me.user.role, "member",
+        "while the account's single role is one of the two and cannot be \
+         both — which is why the row reads the membership's"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
 /// **Switching moves `current`, and moves nothing else.**
 ///
 /// Three things are held still, and each is a failure a client would hit

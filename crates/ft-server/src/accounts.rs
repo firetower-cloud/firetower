@@ -111,6 +111,27 @@ pub struct Organization {
     pub name: String,
 }
 
+/// An organisation somebody belongs to, and what they are in it.
+///
+/// An [`Organization`] with the one fact that is about the *pair* rather than
+/// about the organisation: the role. It is a separate type for that reason —
+/// `Organization` is also the installation's and the one a session is looking
+/// at, where "your role in it" is either unasked or a different question.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Membership {
+    pub id: OrgId,
+    pub name: String,
+    /// `admin` or `member`, **in this organisation**.
+    ///
+    /// Read from `memberships.role` and not from `users.role`. The two are
+    /// mirrored today by `20261208120100_memberships_mirrored.sql`'s trigger
+    /// and they answer different questions: `users.role` is one scalar for a
+    /// person, which has nowhere to put the second answer when somebody runs
+    /// one organisation and is an ordinary member of another. M3b drops it.
+    pub role: String,
+}
+
 /// Everything account-shaped, over the control plane's pool.
 #[derive(Clone)]
 pub struct Accounts {
@@ -1292,9 +1313,9 @@ impl Accounts {
     ///
     /// Ordered by when the membership was created, so the list a switcher
     /// draws does not reshuffle between requests.
-    pub async fn memberships_of(&self, user: &UserId) -> Result<Vec<Organization>> {
+    pub async fn memberships_of(&self, user: &UserId) -> Result<Vec<Membership>> {
         let rows = sqlx::query(
-            "SELECT o.id, o.name FROM memberships m JOIN organizations o ON o.id = m.org_id
+            "SELECT o.id, o.name, m.role FROM memberships m JOIN organizations o ON o.id = m.org_id
               WHERE m.user_id = $1
               ORDER BY m.created_at, o.id",
         )
@@ -1305,9 +1326,14 @@ impl Accounts {
 
         Ok(rows
             .into_iter()
-            .map(|r| Organization {
+            .map(|r| Membership {
                 id: OrgId::from_stored(r.get::<String, _>("id")),
                 name: r.get("name"),
+                // `m.role`, the membership's. See `Membership::role`: a switcher
+                // draws a role per row because somebody can be an administrator
+                // of one organisation and a member of another, which is exactly
+                // the fact `users.role` cannot hold.
+                role: r.get("role"),
             })
             .collect())
     }
