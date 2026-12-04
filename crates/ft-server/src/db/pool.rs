@@ -1190,6 +1190,7 @@ pub fn test_url() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::Row as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// How big the pools in these tests are, and how much of one organisation
@@ -1692,5 +1693,160 @@ mod tests {
             assert!(share < size, "{size} leaves nothing for anybody else");
             assert!(share >= size / 2, "{size} gives away more than it keeps");
         }
+    }
+
+    /// **Every table the guard needs is reachable by the role it switches to.**
+    ///
+    /// ## Why this test has to exist under exactly this name
+    ///
+    /// `20261206120000_row_level_security.sql` cites
+    /// `db::pool::tests::the_tenant_role_can_reach_every_table` by name as the
+    /// check that its grants held. **It did not exist.** The claim was true —
+    /// the grants do hold — but a reader who followed the citation found
+    /// nothing, and a reader who did not follow it believed a verification had
+    /// happened that never had. That is the same family as every other defect
+    /// this programme has turned up, in a shape worth naming on its own: not a
+    /// test that cannot fail, but a *citation with no test behind it*.
+    ///
+    /// **And the comment cannot be corrected.** That migration shipped in
+    /// v0.70.0. sqlx checksums every applied version, so changing one byte of
+    /// it makes an installation's next upgrade fail with the control plane
+    /// refusing to start — the same bind release 1's false note about
+    /// `CONCURRENTLY` left behind. So the citation is made true instead of
+    /// accurate. **If you move or rename this function you are breaking a
+    /// reference in a file that can never be edited to point at the new one.**
+    ///
+    /// ## What it asserts, and why it can fail
+    ///
+    /// The constraint on `firetower_tenant` is row-level security, not a thin
+    /// privilege list: every tenant query in the product runs through it,
+    /// against tables that carry no organisation as well as ones that do. A
+    /// grant missed here does not surface as a defence — it surfaces as
+    /// `permission denied` on somebody's installation after an upgrade.
+    ///
+    /// Three things, and the third is the one with a future in it:
+    ///
+    /// 1. **Every table in the schema**, from the catalogue rather than a list,
+    ///    for all four of the privileges the migration grants. A floor on the
+    ///    count beside it, so an enumeration that silently returns nothing
+    ///    cannot pass vacuously — `isolation::rls::
+    ///    every_org_bearing_table_is_under_a_policy` is the pattern.
+    /// 2. **The schema and its sequences**, because an `INSERT` into a table
+    ///    with a serial column needs the sequence as well as the table, and
+    ///    that grant has the same shape and the same way of going missing.
+    /// 3. **A table created after the migration ran.** This is the half that
+    ///    is easy to leave out and expensive to leave out: the explicit
+    ///    `grant … on all tables` covered what existed in v0.70.0, and every
+    ///    table since is covered only by `alter default privileges`.
+    ///    `memberships` and `mail_settings` are both already in that position.
+    ///    A probe table created inside this test asks the mechanism rather
+    ///    than its past results, so this test keeps working as a check instead
+    ///    of decaying into a snapshot.
+    #[tokio::test]
+    async fn the_tenant_role_can_reach_every_table() {
+        /// Comfortably under the ~70 a migrated schema holds, and far above
+        /// anything a broken enumeration would return. It is a floor on the
+        /// *count*, not a statement about which tables exist: the list itself
+        /// comes from the catalogue, and this only stops an empty answer
+        /// reading as success.
+        const AT_LEAST: usize = 60;
+
+        let db = crate::db::Db::open_for_test().await.unwrap();
+        // The owner's handle: `firetower_tenant` has USAGE on the schema and
+        // not CREATE — it runs queries, it does not build schemas — so the
+        // catalogue reads and the probe's DDL go through the role that ran the
+        // migrations, which is the role a deployment connects as.
+        let owner = db.pool().unguarded();
+
+        let rows = sqlx::query(
+            "SELECT c.relname::text AS name,
+                    has_table_privilege(CAST($1 AS name), c.oid, 'SELECT') AS s,
+                    has_table_privilege(CAST($1 AS name), c.oid, 'INSERT') AS i,
+                    has_table_privilege(CAST($1 AS name), c.oid, 'UPDATE') AS u,
+                    has_table_privilege(CAST($1 AS name), c.oid, 'DELETE') AS d
+               FROM pg_class c
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = current_schema()
+                AND c.relkind = 'r'
+              ORDER BY 1",
+        )
+        .bind(TENANT_ROLE)
+        .fetch_all(&owner)
+        .await
+        .expect("asking the catalogue which tables the tenant role may reach");
+
+        let out_of_reach: Vec<String> = rows
+            .iter()
+            .filter(|r| {
+                !(r.get::<bool, _>("s")
+                    && r.get::<bool, _>("i")
+                    && r.get::<bool, _>("u")
+                    && r.get::<bool, _>("d"))
+            })
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+        assert!(
+            out_of_reach.is_empty(),
+            "{TENANT_ROLE} cannot reach {out_of_reach:?}. Every tenant query in              the product runs as that role, so this is `permission denied` on an              installation after an upgrade rather than a defence. If a table was              added by a migration that ran somewhere the default privileges do              not apply, the grant has to be made explicitly in that migration"
+        );
+        assert!(
+            rows.len() >= AT_LEAST,
+            "the catalogue answered with {} tables and a migrated schema holds              at least {AT_LEAST}. An enumeration that returns nothing would make              the assertion above pass while proving nothing, which is the one              way this test could go quiet",
+            rows.len()
+        );
+
+        // The schema itself, and the sequences an INSERT needs beside a table.
+        let (schema_usage, sequences, reachable_sequences): (bool, i64, i64) = sqlx::query_as(
+            "SELECT has_schema_privilege(CAST($1 AS name), current_schema(), 'USAGE'),
+                    count(*),
+                    count(*) FILTER (
+                        WHERE has_sequence_privilege(CAST($1 AS name), c.oid, 'USAGE')
+                          AND has_sequence_privilege(CAST($1 AS name), c.oid, 'SELECT'))
+               FROM pg_class c
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = current_schema()
+                AND c.relkind = 'S'",
+        )
+        .bind(TENANT_ROLE)
+        .fetch_one(&owner)
+        .await
+        .expect("asking the catalogue about the schema and its sequences");
+        assert!(
+            schema_usage,
+            "{TENANT_ROLE} has no USAGE on the schema, so none of the grants              above can be exercised at all"
+        );
+        assert!(sequences > 0, "a migrated schema has sequences in it");
+        assert_eq!(
+            reachable_sequences, sequences,
+            "{TENANT_ROLE} cannot use {} of the schema's {sequences} sequences.              An INSERT needs the sequence as well as the table",
+            sequences - reachable_sequences
+        );
+
+        // ── and the half that has a future in it ──────────────────────────
+        //
+        // A table that did not exist when the migration ran. Nothing grants
+        // this one by name; it is reached by `alter default privileges` or it
+        // is not reached at all. Dropping that line from the migration would
+        // leave every assertion above passing — they are all about tables the
+        // explicit `grant … on all tables` already covered — and would break
+        // the next table anybody adds.
+        sqlx::query("CREATE TABLE granted_by_default (id text primary key)")
+            .execute(&owner)
+            .await
+            .expect("creating a probe table as the migration-running role");
+        let (s, i, u, d): (bool, bool, bool, bool) = sqlx::query_as(
+            "SELECT has_table_privilege(CAST($1 AS name), 'granted_by_default', 'SELECT'),
+                    has_table_privilege(CAST($1 AS name), 'granted_by_default', 'INSERT'),
+                    has_table_privilege(CAST($1 AS name), 'granted_by_default', 'UPDATE'),
+                    has_table_privilege(CAST($1 AS name), 'granted_by_default', 'DELETE')",
+        )
+        .bind(TENANT_ROLE)
+        .fetch_one(&owner)
+        .await
+        .expect("asking about the probe table");
+        assert!(
+            s && i && u && d,
+            "a table created after the row-level-security migration is not              reachable by {TENANT_ROLE} (select {s}, insert {i}, update {u},              delete {d}). `alter default privileges` is what grants it, and              without that every migration from here on ships a table the              tenant path cannot touch — which lands on a self-upgrading              installation rather than here"
+        );
     }
 }

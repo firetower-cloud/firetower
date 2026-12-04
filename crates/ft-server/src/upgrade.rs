@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one of the two large
 /// tables while waiting for a lock on the other.
-const THE_PROGRAMME: [i64; 27] = [
+const THE_PROGRAMME: [i64; 29] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -229,6 +229,65 @@ const THE_PROGRAMME: [i64; 27] = [
     20261208120000, // memberships                 the table
     20261208120100, // memberships_mirrored        the trigger that keeps it true
     20261208120200, // memberships_backfill        everybody already here
+    // ── the mail layer ──────────────────────────────────────────────────
+    //
+    // Two files, extracted from #565 and renumbered — they were
+    // `20261129100000` and `20261129140000` there, which now sorts *before*
+    // migrations that have already shipped. Audited for the same three
+    // questions, measured on PostgreSQL 17 against a migrated schema.
+    //
+    // **Can they refuse?** No, and there is very little in them that could.
+    // The first is one `create table` with no `references` anywhere, so it
+    // reads no existing row, validates nothing against one, and depends on no
+    // other table existing. The second is `add column proven_at timestamptz`
+    // — nullable, no default, so a catalogue write with no scan. There is no
+    // gate, no count, no `set not null` and no constraint validated against
+    // data.
+    //
+    // **They land *after* `row_level_security` (20261206120000), and that is
+    // correct rather than an oversight.** The note on the limit switcher's
+    // five says ordering before it is what makes a table inherit
+    // `org_isolation`, so the opposite choice has to be argued. It is argued
+    // by the table carrying no `org_id`: that migration's loop is driven by
+    // the catalogue's `org_id` column, so `mail_settings` would have been
+    // outside the perimeter whichever side of it the file sat on. One relay
+    // sends for every organisation on a deployment, so there is no
+    // organisation to hold a row of this to — `isolation::inventory` records
+    // it in `UNREACHED` with that reason, and
+    // `inventory::every_table_is_assessed` fails if it is ever dropped.
+    //
+    // What the table *does* inherit is the **grant**, through that
+    // migration's `alter default privileges`, and this is where that was
+    // first measured: `has_table_privilege('firetower_tenant',
+    // 'mail_settings', 'SELECT')` is true on a freshly migrated schema, with
+    // `relrowsecurity = false` and zero policies. So the tenant role can read
+    // and write this table unfiltered, and the only thing between a tenant
+    // and it is that nothing reaches it on a guarded handle. Harmless here —
+    // it is the deployment's and holds no tenant's data, and the password is
+    // not in it — but it is the general shape of the gap, and
+    // `isolation::inventory`'s module note and `docs/org-scoping.md` now say
+    // so for all 28 of the tables with no `org_id`.
+    //
+    // **What do they lock?** `AccessExclusive` on `mail_settings` and its
+    // primary-key index, plus a `Share` on the table while the index is
+    // built — read out of `pg_locks` inside each transaction rather than
+    // assumed. Nothing else, in either file: there is no foreign-key target
+    // to take `ShareRowExclusive` on, and no existing table is named. The
+    // first file's locks are on a relation no other session can see yet,
+    // because the same transaction created it. 8.7 ms and 1.7 ms.
+    // `events` and `agent_lines` are untouched, as is everything else.
+    //
+    // **May they share a transaction?** Each with itself. The second must
+    // follow the first, since it alters the table the first creates, and
+    // nothing in either wants to be split — neither can refuse, so there is
+    // no failure to isolate and no lock to avoid holding. They are **two
+    // files rather than one** for provenance: each was a separate decision in
+    // #565 and carries its own argument, and the second's is the reasoning
+    // behind `mail::available` being stricter than `mail::configured`, which
+    // would be buried if it were folded into a column list. Merging them
+    // would also have been defensible; neither has shipped.
+    20261209120000, // mail_settings  how this deployment hands over a message
+    20261209120100, // mail_proven    when a test send last got through
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -1239,6 +1298,8 @@ fn a_published_migration_is_never_edited() {
         20261208120000, // memberships
         20261208120100, // memberships_mirrored
         20261208120200, // memberships_backfill
+        20261209120000, // mail_settings
+        20261209120100, // mail_proven
     ];
 
     let mut accounted: Vec<i64> = PUBLISHED
