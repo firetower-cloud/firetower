@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.73.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.72.0...firetower-v0.73.0) (2026-12-04)
+
+
+### Features
+
+* **server:** a mail layer, where no mail configured is a state ([#626](https://github.com/firetower-cloud/firetower/issues/626)) ([00c6395](https://github.com/firetower-cloud/firetower/commit/00c639569a5385af9c272e63e81fe441a58e1582))
+
 ## [0.72.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.71.0...firetower-v0.72.0) (2026-12-04)
 
 
