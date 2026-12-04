@@ -17,7 +17,7 @@ server it already uses for permissions:
 
 | Tool | Does |
 | --- | --- |
-| `spawn` | Starts a child. `placement: "here"` is another agent in this workspace, sharing its directory and branch — a reviewer, a second pair of eyes. `placement: "new"` is a workspace of its own, on its own branch, cut from the lead's first repository. Returns the child's id and name at once. |
+| `spawn` | Starts a child. `placement: "here"` is another agent in this workspace, sharing its directory and branch — a reviewer, a second pair of eyes. `placement: "new"` is a workspace of its own, on its own branch, cut from the lead's first repository. `role` names one position under this session; `team` names a whole team it is not in, and starts that team's lead. Returns the child's id and name at once. |
 | `children` | `list` what each child is doing and whether it is waiting on someone; `steer` sends a message into one child's conversation mid-run; `stop` ends the turn a child is in. |
 
 When a child hands back, its last turn is delivered **into the lead's
@@ -57,6 +57,41 @@ never a default that something else may quietly outrank.
 The `@mention` half is not here: a person picks a profile from the composer, and
 a lead picks one by name.
 
+### Handing the whole task to a team
+
+`spawn`'s `team` argument names a team this session is **not** in. The child
+starts as that team's lead — its profile, standing on its lead position — so
+from there it reaches everything under it, and the shape it leads is the shape
+somebody drew.
+
+This is a second verb, not a looser check. `role` still resolves strictly
+against the positions under the position this session occupies, and a session
+inside one team gains nothing but the ability to start another team's *lead*:
+that team's individual members are still names it cannot pass as `role`. The
+two arguments are a contradiction rather than a precedence — one says "a
+position under me", the other "a whole team I am not in" — so a call carrying
+both is refused in words instead of resolved in some order.
+
+**Nothing structural authorises starting a team you are not in, so a person
+does.** The call takes the road `request_deletion` takes: the control plane
+resolves the name and refuses there if it cannot (`plan_team_spawn`), the
+worker puts one card to the person, and on a yes it comes back to start it from
+the resolved ids (`commit_team_spawn`) — by id, because a team could be renamed
+or redrawn between the question and the answer.
+
+**It asks every time.** The card never touches the worker's `settled` set and
+writes no allow rule, so an existing "always allow spawn" does not reach it and
+there is no "always" to press for it either. Starting a team starts an agent
+that can start several more and spends real allowance doing it, which is worth
+a card each time in a way a card per file edit is not. It also sidesteps
+something that cannot be written down: an allow rule is a tool name and nothing
+else, so "always allow spawn, but ask about teams" has no expressible form.
+
+A scheduled run inherits `request_deletion`'s behaviour here: the card reaches
+nobody while nobody is watching, and the call waits. Pinning stays what it
+was — a schedule fingerprints the team it was approved with, and what a running
+session later hands out has never been part of that.
+
 ## How it travels
 
 No new frame. A call to `spawn` goes down the road a permission question
@@ -93,8 +128,9 @@ Every check a person starting a session meets, a lead meets.
 and a child had nowhere to stand. It stands on a position now, so depth is a
 property of the team that was drawn: at most six levels and fifty positions
 (`agent_teams::MAX_DEPTH`, `MAX_POSITIONS`). A session with no position still
-cannot spawn, and that is the ordinary case for anything started as a bare
-profile.
+reaches nobody by `role`, which is the ordinary case for anything started as a
+bare profile — and is why `team` exists, since otherwise there was no path to
+acquire reach after the session had started.
 
 There is no cap on how many children a lead starts, nor on how many of them run
 at once; the spawn tool says so, and asks the agent to dispatch what the work

@@ -57,7 +57,7 @@ a lead's persona and a child's brief alike, and a child that leads anything is
 also told to wait for its own children before handing back.
 
 
-The children of the position the session occupies. Nothing else.
+The children of the position the session occupies. Nothing else, for `role`.
 
 `sessions.position_id` says where a session stands. A child is started standing
 on the position it was spawned into, which is how a team gets depth: the old
@@ -66,6 +66,15 @@ model could only ever be one level deep because a child had nowhere to stand.
 `sessions::persona_for` composes the prompt from the same tree — so a profile
 that is not under this position is not named in the prompt and is refused by
 name if the agent asks for it anyway.
+
+`spawn`'s **`team`** argument is the one thing beside that, and it is a second
+verb rather than a hole in this one. It names a whole team the session is not
+in and starts that team's lead; `reach_of` is not consulted and is not
+widened, so a session inside Platform can start Product and still cannot name
+anybody *inside* Product. Nothing in the data can authorise that, so a person
+does, on a card, every time — see
+[delegation.md](delegation.md#handing-the-whole-task-to-a-team) for the three
+legs and why there is no "always".
 
 Three refusals are their own sentences rather than "no subagent called that":
 

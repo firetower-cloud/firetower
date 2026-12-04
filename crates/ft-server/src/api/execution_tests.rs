@@ -12012,6 +12012,285 @@ async fn reach_comes_from_the_position_and_nowhere_else() {
     state.fleet.stop_supervising(&host.id).await;
 }
 
+/// A session in no team at all hands a whole team the work, and the child
+/// stands on that team's lead.
+///
+/// **The case the `team` argument exists for.** Reach is the children of the
+/// position a session occupies, and a session started as "Just an agent" has
+/// no position — so before this it could never hand work to anybody and there
+/// was no way to acquire reach later. `team` is a different verb rather than
+/// a looser check: it starts the team's lead, which is what a person does from
+/// the composer, and reach itself is untouched.
+#[tokio::test]
+async fn a_session_in_no_team_starts_a_whole_team_as_its_child() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let org = state.db.org().await.unwrap();
+    let slug = state.access.personal_root(&owner).await.unwrap();
+    let boss = a_profile(&state, &owner, "Boss").await;
+    let writer = a_profile(&state, &owner, "Writer").await;
+    let designer = a_profile(&state, &owner, "Designer").await;
+
+    let team: crate::agent_teams::NewAgentTeam = serde_json::from_value(serde_json::json!({
+        "name": "Product",
+        "positions": [
+            { "key": "lead", "profile": boss },
+            { "key": "w", "parent": "lead", "profile": writer },
+            { "key": "d", "parent": "lead", "profile": designer },
+        ],
+    }))
+    .unwrap();
+    let team = state
+        .agent_teams
+        .create(&org, &owner, &slug, None, &team)
+        .await
+        .unwrap();
+    let read = state
+        .agent_teams
+        .one(&owner, team.as_str(), crate::access::Level::Viewer)
+        .await
+        .unwrap()
+        .unwrap();
+    let lead_position = read.lead().unwrap().clone();
+
+    // Just an agent: no profile, no position, nothing to hand work to.
+    let bare = ft_core::SessionId::new();
+    state
+        .db
+        .insert_session(
+            &bare,
+            &host.id,
+            &owner,
+            None,
+            "Just an agent",
+            "do a thing",
+            Some("agent/bare"),
+            Some("main"),
+            "ClaudeCode",
+            ft_core::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &ft_core::Step::plan(true, false),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // `role` is unchanged: with no position there is no reach, and naming one
+    // of Product's members is still refused.
+    let refused = crate::delegate::handle(
+        &state,
+        &asks(
+            &host,
+            &bare,
+            "r1",
+            "spawn",
+            serde_json::json!({ "goal": "x", "role": "Writer" }),
+        ),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refused.contains("not in a team"),
+        "reach is untouched — got {refused}"
+    );
+
+    /* The plan leg: it resolves the name, and says what starting it would
+    run. These are the words that reach the person on the card, so they are
+    asserted here rather than taken on trust. */
+    let plan = crate::delegate::handle(
+        &state,
+        &asks(
+            &host,
+            &bare,
+            "p1",
+            "plan_team_spawn",
+            // Lower case on purpose: a name resolves the way `role` does.
+            serde_json::json!({ "goal": "ship it", "team": "product" }),
+        ),
+    )
+    .await
+    .unwrap();
+    let plan: serde_json::Value = serde_json::from_str(&plan).expect("the plan is json");
+    assert_eq!(plan["teamId"].as_str(), Some(team.as_str()));
+    assert_eq!(plan["positionId"].as_str(), Some(lead_position.id.as_str()));
+    let starting = plan["starting"].as_str().unwrap_or_default();
+    assert!(starting.contains("Product"), "{starting}");
+    assert!(starting.contains("Boss"), "{starting}");
+    let agents = plan["agents"].as_str().unwrap_or_default();
+    assert!(
+        agents.contains("Boss starts now") && agents.contains("2 more"),
+        "the card says what it would run — got {agents}"
+    );
+
+    // And the commit starts it, by the ids the plan resolved.
+    let started = crate::delegate::handle(
+        &state,
+        &asks(
+            &host,
+            &bare,
+            "c1",
+            "commit_team_spawn",
+            serde_json::json!({
+                "goal": "ship it",
+                "teamId": team.as_str(),
+                "positionId": lead_position.id,
+            }),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(started.starts_with("Started"), "it started — got {started}");
+
+    let child = child_of(&state, &bare, "c1").await;
+    assert_eq!(
+        child.profile_id.as_deref(),
+        Some(boss.as_str()),
+        "the child is the team's lead profile"
+    );
+    assert_eq!(
+        child.position_id.as_deref(),
+        Some(lead_position.id.as_str()),
+        "standing on the team's lead position, which is what hands it the tree"
+    );
+    assert_eq!(child.team_id.as_deref(), Some(team.as_str()));
+
+    /* **The brief names Product's members**, which it can only do by reading
+    Product and Product's lead. The session that asked stands nowhere, so a
+    brief composed from *its* standing would tell the child it leads nobody
+    while `reach_of` quietly handed it Product's whole first level. */
+    let brief = child.prompt.clone();
+    assert!(brief.contains("Product team"), "{brief}");
+    assert!(brief.contains("Writer"), "{brief}");
+    assert!(brief.contains("Designer"), "{brief}");
+    assert!(
+        brief.contains("`role`"),
+        "and told how to hand to them — got {brief}"
+    );
+    let _ = (writer, designer);
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// Starting team B's lead is all a session inside team A gains. B's own
+/// members are still not names it can pass as `role`.
+#[tokio::test]
+async fn a_team_launch_does_not_widen_what_role_resolves_against() {
+    let (state, _principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let org = state.db.org().await.unwrap();
+    let slug = state.access.personal_root(&owner).await.unwrap();
+    let manager = a_profile(&state, &owner, "Engineering Manager").await;
+    let engineer = a_profile(&state, &owner, "Engineer").await;
+    let boss = a_profile(&state, &owner, "Boss").await;
+    let writer = a_profile(&state, &owner, "Writer").await;
+
+    let a: crate::agent_teams::NewAgentTeam = serde_json::from_value(serde_json::json!({
+        "name": "Platform",
+        "positions": [
+            { "key": "lead", "profile": manager },
+            { "key": "e", "parent": "lead", "profile": engineer },
+        ],
+    }))
+    .unwrap();
+    let a = state
+        .agent_teams
+        .create(&org, &owner, &slug, None, &a)
+        .await
+        .unwrap();
+    let b: crate::agent_teams::NewAgentTeam = serde_json::from_value(serde_json::json!({
+        "name": "Product",
+        "positions": [
+            { "key": "lead", "profile": boss },
+            { "key": "w", "parent": "lead", "profile": writer },
+        ],
+    }))
+    .unwrap();
+    let b = state
+        .agent_teams
+        .create(&org, &owner, &slug, None, &b)
+        .await
+        .unwrap();
+    let read_a = state
+        .agent_teams
+        .one(&owner, a.as_str(), crate::access::Level::Viewer)
+        .await
+        .unwrap()
+        .unwrap();
+    let a_lead = read_a.lead().unwrap().clone();
+
+    // Standing on Platform's lead: it reaches Engineer and nobody else.
+    let inside = ft_core::SessionId::new();
+    state
+        .db
+        .insert_session(
+            &inside,
+            &host.id,
+            &owner,
+            None,
+            "Leading Platform",
+            "do a thing",
+            Some("agent/inside"),
+            Some("main"),
+            "ClaudeCode",
+            ft_core::WorkspaceSize::Medium,
+            ft_core::Share::Equal,
+            &ft_core::Step::plan(true, false),
+            None,
+        )
+        .await
+        .unwrap();
+    state.db.set_profile(&inside, &manager).await.unwrap();
+    state
+        .db
+        .set_position(&inside, a.as_str(), &a_lead.id)
+        .await
+        .unwrap();
+
+    // **Writer is in Product, which this session is not in.** It reads as
+    // absent, exactly as it did before `team` existed, and the refusal names
+    // what is actually reachable.
+    let refused = crate::delegate::handle(
+        &state,
+        &asks(
+            &host,
+            &inside,
+            "r1",
+            "spawn",
+            serde_json::json!({ "goal": "x", "role": "Writer" }),
+        ),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refused.contains("no subagent called \"Writer\""),
+        "a member of another team is absent, not refused — got {refused}"
+    );
+    assert!(
+        refused.contains("Engineer") && !refused.contains("Boss"),
+        "and only this position's children are named — got {refused}"
+    );
+
+    // Product's *lead* is the one thing it gained, and only through `team`.
+    let plan = crate::delegate::handle(
+        &state,
+        &asks(
+            &host,
+            &inside,
+            "p1",
+            "plan_team_spawn",
+            serde_json::json!({ "goal": "ship it", "team": "Product" }),
+        ),
+    )
+    .await
+    .unwrap();
+    let plan: serde_json::Value = serde_json::from_str(&plan).expect("the plan is json");
+    assert_eq!(plan["teamId"].as_str(), Some(b.as_str()));
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
 /// Naming your own lead gets its own refusal, rather than "no subagent called
 /// that" — which tells an agent a profile does not exist when it plainly does.
 #[tokio::test]
