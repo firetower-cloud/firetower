@@ -20835,14 +20835,16 @@
           "forbidden",
           "requireProvenEmail",
           "googleDomains",
-          "trustedProxy",
-          "accountsWithoutAnAddress"
+          "trustedProxy"
         ],
         "properties": {
           "accountsWithoutAnAddress": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "How many accounts here have no email address.\n\n**Reported rather than only logged, because a log is the wrong\naudience for a standing weakness.** An operator reads logs when\nsomething has already gone wrong; this is a fact about the deployment\nthat matters *while somebody is deciding*, and it is wanted in the\nsame place the decision is made: a deployment that asks for a code\nand holds accounts that cannot receive one.\n\nZero on almost every installation. Non-zero means either the first\nadministrator — `create_first_admin` is the only path in the product\nthat makes an addressless account, and `create_user` refuses an empty\naddress — or accounts made before one was asked for.\n\nWhat it is *for* is the exception in `api::auth::login`: an account\nwith no address signs in on its password alone even where the policy\nasks for a code, because refusing would shut out the one account that\ncould add the address. This number is how an administrator finds out\nthat is happening."
+            "description": "How many accounts here have no email address.\n\n**Reported rather than only logged, because a log is the wrong\naudience for a standing weakness.** An operator reads logs when\nsomething has already gone wrong; this is a fact about the deployment\nthat matters *while somebody is deciding*, and it is wanted in the\nsame place the decision is made: a deployment that asks for a code\nand holds accounts that cannot receive one.\n\nZero on almost every installation. Non-zero means either the first\nadministrator — `create_first_admin` is the only path in the product\nthat makes an addressless account, and `create_user` refuses an empty\naddress — or accounts made before one was asked for.\n\nWhat it is *for* is the exception in `api::auth::login`: an account\nwith no address signs in on its password alone even where the policy\nasks for a code, because refusing would shut out the one account that\ncould add the address. This number is how an administrator finds out\nthat is happening.\n\n**Absent means the count could not be taken, which is not zero.** The\nrest of this payload comes from a cache and is answerable without the\ndatabase, so a failed count returns the policy with no answer to this\nrather than failing the read. It is an `Option` and not a `-1`\nbecause a sentinel inside a namespace of real values is the mistake\n`db::pool` already paid for with `const UNKNOWN: &str = \"unknown\"` —\nan installation whose organisation was called `unknown` was treated as\nhaving none, for ever."
           },
           "allowlist": {
             "type": [

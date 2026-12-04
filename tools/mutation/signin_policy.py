@@ -8,20 +8,92 @@ a time, runs only the tests that claim to cover it, and reports:
     caught        the tests failed. The assertion is real.
     MISSED        the tests passed against the broken build. The assertion
                   cannot fail and is worth nothing.
-    inconclusive  the build did not compile, or the run did not finish. Says
-                  nothing either way, and is reported separately rather than
-                  being quietly counted as caught — which is the failure mode
-                  of every mutation harness that reports two outcomes.
+    inconclusive  the build did not compile, the named tests did not run, or
+                  the run did not finish. Says nothing either way, and is
+                  reported separately rather than quietly counted as caught.
 
     ./tools/mutation/signin_policy.py            every mutation
     ./tools/mutation/signin_policy.py 3 7        only those
     ./tools/mutation/signin_policy.py --list     what they are
+    ./tools/mutation/signin_policy.py --repair   put a killed run's edits back
+    ./tools/mutation/signin_policy.py --audit    is the tree free of mutations?
+    ./tools/mutation/signin_policy.py --selftest can --audit actually fail?
+
+## Read this first
+
+**The first version of `--audit` in this very file could not fail.** Its
+invariant for `set_email` was the phrase `email_proven_at = NULL`, and that
+phrase also appears in the doc comment two lines above the statement it was
+checking — so deleting the statement left the check green, against the exact
+defect it was written for. **Trap 3 inside the tool written to catch trap 3.**
+
+It was found by planting a mutation by hand rather than by trusting it, and
+that is the whole lesson: **a check you have not watched fail is not a
+check.** `--selftest` exists because of it — it plants all of the mutations
+below and reports which ones `--audit` can actually see, so the coverage is a
+measured number and not an assumption.
+
+## Five traps, every one of which has been walked into in this programme
+
+**This harness is the fifth of its kind here and the four before it all
+failed silently** — every one found by somebody noticing rather than by
+anything going red, which is the same defect the product code keeps being
+audited for, reproduced in the tool built to find it. They are written down
+here because the next person will otherwise build a sixth:
+
+1. **Reading the wrong exit code.** A harness with `set -o pipefail`
+   returned *cargo's* status rather than grep's and reported **every** arm
+   MISSED, including the ones it caught. → This one never looks at
+   `returncode`. It classifies on cargo's own `N passed; N failed` line, and
+   treats the absence of that line as inconclusive.
+2. **A filter that matches no test.** `--exact` against a name that does not
+   exist runs nothing, reports zero failures, and reads as MISSED — testing
+   that a test which does not exist does not fail. → `run()` requires
+   `passed + failed` to equal the number of tests named, and calls a
+   mismatch inconclusive with "a name is wrong".
+3. **An anchor that matches nothing, or twice.** A mutation whose `from`
+   string has drifted (a `cargo fmt` reflow is enough) silently edits
+   nothing, the tests pass, and it reads as MISSED. → Checked before
+   applying; a count other than 1 is inconclusive and says what it found.
+4. **Being killed with a mutation applied.** A `try/finally` does not run on
+   a signal, and one harness left its edit in the working tree — *the exact
+   defect that ticket existed to fix*, reading as somebody's uncommitted
+   work. → Three layers: signal handlers, `atexit`, and a **journal written
+   to disk before each edit**, which is the only one that survives
+   `SIGKILL`. `--repair` replays it; `--audit` answers the question without
+   consulting it at all, because a tool that has surprised you once should
+   not be what certifies itself.
+5. **A filter mistaken for a result.** Piping a run through `grep` and
+   reading silence as success — which hid a real suite failure from the
+   author of this file within an hour of them writing it. → Nothing here
+   needs an external filter: every mutation prints its own line, and the
+   summary is the last thing on stdout.
+
+## `--audit` is the second net, and it is meant to see less
+
+It sees **15 of the 32** mutations below. That is not a gap to close. The
+journal and `--repair` are what restore a killed run; the audit exists to
+catch what the journal cannot know about, which is why it must not consult
+it — and a second check that shares *none* of the first one's assumptions is
+worth more than one that sees everything by reusing its bookkeeping. The
+failure being defended against is the journal being wrong, and a check that
+trusts the journal cannot see that.
+
+What makes the 15 trustworthy is that the other 17 are **named** by
+`--selftest` rather than assumed. Whoever needs them can decide to pay for
+them.
+
+**What this file deliberately does not do** is generalise. There is one
+consumer, so a shared engine with per-ticket mutation tables would be an
+abstraction guessed at rather than derived. The traps above are the part
+worth copying; take them and leave the rest.
 """
+import atexit
 import json
 import os
 import pathlib
 import re
-import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,6 +101,123 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TIMEOUT = 1500
+
+# **What has to be true of the tree, independent of the journal.**
+#
+# A count and not a presence check. The first version of this list asked only
+# whether `email_proven_at = NULL` appeared *somewhere* in `accounts.rs`, and
+# the doc comment two lines above the statement said it too — so deleting the
+# statement left the check green. Trap 3 from the header, inside the thing
+# written to catch it.
+#
+# Deliberately **not** derived from `MUTATIONS`: a list computed from the
+# thing it checks agrees with it by construction. `--selftest` is what ties
+# the two together, by planting each mutation and requiring this to notice.
+INVARIANTS: list[tuple[str, str, int, str]] = [
+    (
+        "crates/ft-server/src/accounts.rs",
+        "SET email = $2, email_proven_at = NULL",
+        1,
+        "set_email clears the proof",
+    ),
+    (
+        "crates/ft-server/src/accounts.rs",
+        "SET email_proven_at = now()",
+        1,
+        "finishing a code writes the proof",
+    ),
+    (
+        "crates/ft-server/src/auth/policy.rs",
+        "matches!(s, Step::Code | Step::Google)",
+        2,
+        "only a code or Google proves an address (the rule, and the test that "
+        "re-derives it)",
+    ),
+    (
+        "crates/ft-server/src/auth/policy.rs",
+        "unwrap_or(if narrowed { true } else { *w == Way::Password })",
+        1,
+        "silence means a password",
+    ),
+    (
+        "crates/ft-server/src/auth/policy.rs",
+        "ways.contains(w) && w.completable(there)",
+        1,
+        "password_way only offers a way that can be walked",
+    ),
+    (
+        "crates/ft-server/src/auth/policy.rs",
+        "mail: mail_is_available(state).await",
+        1,
+        "the mail arm is read rather than hardcoded",
+    ),
+    (
+        "crates/ft-server/src/auth/challenge.rs",
+        "held.remove(&user_id);",
+        1,
+        "a correct code is consumed",
+    ),
+    (
+        "crates/ft-server/src/auth/challenge.rs",
+        "if entry.issued >= ISSUED {",
+        1,
+        "codes are rationed",
+    ),
+    (
+        "crates/ft-server/src/auth/challenge.rs",
+        "if Instant::now() >= live.expires {",
+        1,
+        "a code expires",
+    ),
+    (
+        "crates/ft-server/src/auth/challenge.rs",
+        "fold(0u8, |acc, (x, y)| acc | (x ^ y))",
+        1,
+        "a code is compared in constant time, by value",
+    ),
+    (
+        "crates/ft-server/src/api/auth.rs",
+        "copy::NO_WAY_IN",
+        3,
+        "a locked door is refused (the check, and two tests)",
+    ),
+    (
+        "crates/ft-server/src/api/auth.rs",
+        '.filter(|u| !u.disabled)',
+        1,
+        "a switched-off account is not let in by a code in flight",
+    ),
+    (
+        "crates/ft-server/src/auth/challenge.rs",
+        "g.live.as_ref().is_some_and(|l| l.id == id)",
+        1,
+        "a challenge is reachable only with its handle",
+    ),
+    (
+        "crates/ft-server/src/api/auth.rs",
+        'if user.role != "admin" {',
+        1,
+        "only an administrator changes the policy",
+    ),
+    (
+        "crates/ft-server/src/auth/copy.rs",
+        'format!("{first}\u2022\u2022\u2022@{domain}")',
+        1,
+        "an address is masked",
+    ),
+    (
+        "migrations/server/20261212120000_auth_policy.sql",
+        "insert into auth_policy (singleton) values (true);",
+        1,
+        "the seeded row has no opinion about anything",
+    ),
+    (
+        "migrations/server/20261212120100_email_proven.sql",
+        "add column email_proven_at timestamptz",
+        1,
+        "the proof column exists",
+    ),
+]
 
 # (name, file, what it breaks, from, to, tests that should notice)
 MUTATIONS = [
@@ -52,8 +241,8 @@ MUTATIONS = [
         "a password claims to prove an address",
         "crates/ft-server/src/auth/policy.rs",
         "require_proven_email can be switched on over a bare password",
-        ".any(|s| matches!(s, Step::Code | Step::Google))",
-        ".any(|s| matches!(s, Step::Password | Step::Code | Step::Google))",
+        "    pub fn proves_email(self) -> bool {\n        self.steps()\n            .iter()\n            .any(|s| matches!(s, Step::Code | Step::Google))",
+        "    pub fn proves_email(self) -> bool {\n        self.steps()\n            .iter()\n            .any(|s| matches!(s, Step::Password | Step::Code | Step::Google))",
         [
             "auth::policy::tests::a_way_proves_an_address_when_one_of_its_steps_does",
             "api::auth::tests::requiring_a_proven_address_is_refused_while_a_password_stands",
@@ -101,8 +290,8 @@ MUTATIONS = [
         "login signs a bare password in where a code is required",
         "crates/ft-server/src/api/auth.rs",
         "a deployment that asks for two steps admits people on one",
-        "if state.sign_in.password_way(&there).await == Some(Way::PasswordCode) {\n        return Err(ApiError::new(ErrorCode::Unauthorized, copy::NEEDS_A_CODE));\n    }",
-        "if false {\n        return Err(ApiError::new(ErrorCode::Unauthorized, copy::NEEDS_A_CODE));\n    }",
+        "    let may_ask_for_a_code = state.sign_in.ways().await.contains(&Way::PasswordCode);",
+        "    let may_ask_for_a_code = false;",
         ["api::auth::tests::a_password_alone_is_not_a_session_where_a_code_is_asked_for"],
     ),
     (
@@ -305,9 +494,20 @@ MUTATIONS = [
         "an account with no address is refused rather than admitted",
         "crates/ft-server/src/api/auth.rs",
         "a hosted container shuts out the one account that could add an address",
-        'if user.email.as_deref().map(str::trim).unwrap_or("").is_empty() {\n            tracing::error!(',
-        'if false {\n            tracing::error!(',
+        '        if user\n            .email\n            .as_deref()\n            .map(str::trim)\n            .unwrap_or("")\n            .is_empty()\n        {',
+        '        if true {',
         ["api::auth::tests::an_account_with_no_address_still_gets_in_and_is_told_why"],
+    ),
+    (
+        "/bootstrap reports what policy permits rather than what works",
+        "crates/ft-server/src/api.rs",
+        "a client draws a code form on a deployment that cannot send one",
+        "        auth_modes: state.sign_in.modes(&there).await,",
+        "        auth_modes: state.sign_in.ways().await.into_iter().map(crate::auth::Way::name).collect(),",
+        [
+            "api::auth::tests::a_deployment_that_configures_nothing_signs_in_with_a_password",
+            "api::auth::tests::a_trusted_proxy_is_reported_beside_the_ways_and_is_not_one_of_them",
+        ],
     ),
     (
         "the email_proven_at column is never added",
@@ -324,6 +524,183 @@ MUTATIONS = [
 
 RESET, BOLD = "\033[0m", "\033[1m"
 GREEN, RED, YELLOW, DIM = "\033[32m", "\033[31m", "\033[33m", "\033[2m"
+
+# **What is currently edited, and how to put it back.**
+#
+# This harness writes mutations into the product's own source, so being
+# interrupted while one is applied leaves a broken build in the working tree —
+# and worse, one that reads as somebody's uncommitted work. A `try/finally` is
+# not enough: it does not run when the process is signalled, which is how
+# `Ctrl-C`, a harness timeout and a `kill` all arrive. So the restore is
+# registered three ways and is idempotent.
+_APPLIED: dict[pathlib.Path, str] = {}
+
+# **Written to disk before the edit, which is the only layer that survives a
+# `SIGKILL`.** Handlers and `atexit` cover every interruption that lets the
+# process run one more instruction; nothing covers `kill -9`, an OOM kill, or
+# the machine going away. So the undo is on the filesystem before the damage
+# is, and `--repair` replays it.
+JOURNAL = pathlib.Path(tempfile.gettempdir()) / "signin-policy-mutation-journal.json"
+
+
+def _journal(entries: dict[pathlib.Path, str]) -> None:
+    if entries:
+        JOURNAL.write_text(
+            json.dumps({str(k): v for k, v in entries.items()}, indent=1)
+        )
+    else:
+        JOURNAL.unlink(missing_ok=True)
+
+
+def _restore_everything():
+    for path, original in list(_APPLIED.items()):
+        try:
+            path.write_text(original)
+        except OSError as e:
+            print(f"{RED}could not restore {path}: {e}{RESET}", file=sys.stderr)
+            continue
+        _APPLIED.pop(path, None)
+    _journal(_APPLIED)
+
+
+def repair() -> int:
+    """Put a killed run's edits back, from the journal on disk."""
+    if not JOURNAL.exists():
+        print("nothing to repair — no journal. Check `--audit`.")
+        return 0
+    held = json.loads(JOURNAL.read_text())
+    for name, original in held.items():
+        pathlib.Path(name).write_text(original)
+        print(f"{GREEN}put back{RESET} {name}")
+    JOURNAL.unlink()
+    return 0
+
+
+def audit() -> int:
+    """**Is the tree free of mutations?** Asked without the journal.
+
+    The journal is this tool's own record, and a tool that has already
+    surprised you once should not be the thing that certifies itself. So this
+    asks git what has changed since the last commit and classifies every
+    file, and then checks a handful of invariants that would catch a leftover
+    mutation even if the journal were missing, wrong, or deleted.
+
+    Run it before pushing. It is cheap and it is the check that would have
+    caught the one this programme shipped.
+    """
+    changed = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.splitlines()
+    touched = [l[3:] for l in changed if l[3:].strip()]
+
+    broken = [
+        (rel, why) for rel, needle, held, why in INVARIANTS
+        if (ROOT / rel).read_text().count(needle) != held
+    ]
+
+    if broken:
+        print(f"{RED}{BOLD}a mutation is still applied{RESET}")
+        for rel, why in broken:
+            print(f"  {rel}: {why}")
+        print("\n  Run --repair, or `git checkout --` the files above.")
+        return 1
+
+    if touched:
+        print(f"{YELLOW}{len(touched)} file(s) differ from the last commit:{RESET}")
+        for name in touched:
+            print(f"  {name}")
+        print(
+            "\n  No mutation invariant is broken, so these are your own "
+            "changes — but read the list before pushing."
+        )
+        return 0
+
+    print(f"{GREEN}clean{RESET} — no mutation applied, nothing uncommitted.")
+    return 0
+
+
+def selftest() -> int:
+    """**Can the audit fail?** Asked of every mutation, in seconds.
+
+    For each one: apply it, run the invariant check, and require it to go
+    red. A mutation the audit cannot see is reported rather than hidden —
+    the audit does not have to cover all of them, but which ones it covers
+    has to be a fact rather than an assumption.
+
+    This exists because the first version of `audit` could not fail. Its
+    invariant for `set_email` was the phrase `email_proven_at = NULL`, which
+    also appears in the doc comment two lines above the statement — so
+    deleting the statement left the phrase, and the check passed against the
+    exact defect it was written for. That is the third trap in this file's
+    header, reproduced inside the thing meant to catch it, and found by
+    planting a mutation by hand rather than by anything going red.
+
+    No compiling and no database: it is string edits and a catalogue read, so
+    there is no reason not to run it.
+    """
+    print(f"{BOLD}can the audit see each mutation?{RESET}\n")
+    unseen = []
+    for n, (name, rel, _breaks, old_s, new_s, _tests) in enumerate(MUTATIONS, 1):
+        path = ROOT / rel
+        original = path.read_text()
+        if original.count(old_s) != 1:
+            print(f"{YELLOW}  ?{RESET} {n:3}. {name} {DIM}— anchor is stale{RESET}")
+            unseen.append((n, name, "anchor is stale"))
+            continue
+        _APPLIED[path] = original
+        _journal(_APPLIED)
+        path.write_text(original.replace(old_s, new_s))
+        try:
+            seen = any(
+                (ROOT / r).read_text().count(needle) != held
+                for r, needle, held, _w in INVARIANTS
+            )
+        finally:
+            _restore_everything()
+        if seen:
+            print(f"{GREEN} ok{RESET} {n:3}. {name}")
+        else:
+            print(f"{DIM}  -  {n:3}. {name} — not covered by an invariant{RESET}")
+            unseen.append((n, name, "no invariant covers it"))
+
+    covered = len(MUTATIONS) - len(unseen)
+    print(
+        f"\n{BOLD}{covered} of {len(MUTATIONS)} mutations are visible to "
+        f"--audit{RESET}"
+    )
+    stale = [u for u in unseen if u[2] == "anchor is stale"]
+    if stale:
+        print(f"{RED}{len(stale)} anchor(s) are stale and would report "
+              f"inconclusive:{RESET}")
+        for n, name, _ in stale:
+            print(f"  {n:3}. {name}")
+    uncovered = [u for u in unseen if u[2] != "anchor is stale"]
+    if uncovered:
+        print(
+            f"{DIM}{len(uncovered)} are not covered, which is allowed: "
+            f"--audit is a cheap net for the edits most worth catching, not a "
+            f"second copy of the mutation table. Named so it is a fact:{RESET}"
+        )
+        for n, name, _ in uncovered:
+            print(f"  {n:3}. {name}")
+    # A stale anchor is a failure. An uncovered mutation is not.
+    return 1 if stale else 0
+
+
+atexit.register(_restore_everything)
+for _sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(
+        _sig,
+        lambda n, _f: (
+            print(f"\n{YELLOW}interrupted — putting the source back{RESET}"),
+            _restore_everything(),
+            sys.exit(130),
+        ),
+    )
 
 
 def run(tests, env):
@@ -360,6 +737,12 @@ def run(tests, env):
 
 def main():
     argv = sys.argv[1:]
+    if "--repair" in argv:
+        return repair()
+    if "--audit" in argv:
+        return audit()
+    if "--selftest" in argv:
+        return selftest()
     if "--list" in argv:
         for i, m in enumerate(MUTATIONS, 1):
             print(f"{i:3}. {m[0]}\n     → {m[2]}")
@@ -384,16 +767,14 @@ def main():
             print(f"{YELLOW}  ?{RESET} {n:3}. {name} {DIM}— anchor matches {original.count(old)} times{RESET}")
             continue
 
-        backup = tempfile.NamedTemporaryFile(delete=False, suffix=path.suffix)
-        backup.write(original.encode())
-        backup.close()
+        _APPLIED[path] = original
+        _journal(_APPLIED)
         path.write_text(original.replace(old, new))
         started = time.time()
         try:
             outcome, detail = run(tests, env)
         finally:
-            shutil.copyfile(backup.name, path)
-            os.unlink(backup.name)
+            _restore_everything()
         took = int(time.time() - started)
 
         mark = {"caught": f"{GREEN} ok{RESET}", "MISSED": f"{RED}!!{RESET} ", "inconclusive": f"{YELLOW}  ?{RESET}"}[outcome]

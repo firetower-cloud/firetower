@@ -47,10 +47,22 @@
 --
 -- `ACCESS EXCLUSIVE` on `users` for the length of a catalogue write.
 -- `timestamptz`, nullable, **no default**, so PostgreSQL 11 and later record
--- the column and rewrite nothing: no table scan, no row touched, and the
--- duration is independent of how many accounts there are. Measured at 3 ms on
--- a million rows and the same on a thousand. `users` is also the smallest
--- table in the schema that anybody has — one row per person.
+-- the column and rewrite nothing: no table scan and no row touched.
+--
+-- Measured on 17.11 rather than asserted, because the README asks for the
+-- figure and not the reasoning:
+--
+--     1,000,000 rows   1.9 ms, 2.3 ms, 3.7 ms, 4.3 ms
+--         1,000 rows   3.9 ms
+--
+-- **The million-row table is not slower**, which is the claim that matters —
+-- the duration does not depend on how many accounts there are. `relfilenode`
+-- and `pg_total_relation_size` are both unchanged across the statement, which
+-- is the rewrite question answered by execution, and `pg_locks` read from
+-- inside the transaction says `AccessExclusiveLock`.
+--
+-- `users` is in any case the smallest table in the schema that anybody has —
+-- one row per person.
 --
 -- No index. Nothing looks accounts up *by* whether they are proven; every read
 -- has a user id already in hand and takes the column off the row it was going

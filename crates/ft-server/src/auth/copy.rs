@@ -187,11 +187,19 @@ pub fn would_not_prove(ways: &[Way]) -> String {
 pub const NO_ADDRESS_OF_YOUR_OWN: &str =
     "A code goes to your own address, and your account has none. Add one in Account first.";
 
-/// Other accounts that would be left without a way in.
+/// Other accounts that no code can reach.
 ///
 /// A warning rather than a refusal. Refusing on their behalf would make the
 /// change impossible to make on an installation with one dormant account, and
 /// an administrator can set an address for each of them.
+///
+/// **It says what actually happens, which is not what the first draft said.**
+/// That one read "will not be able to sign in", and they can: `api::auth::login`
+/// admits an account with no address on its password alone, because refusing
+/// would shut out the one account that could add the address. What an
+/// administrator needs to know is that the second step does not apply to
+/// those accounts — a warning that overstates the consequence is one they
+/// act on wrongly.
 pub fn others_without_an_address(count: i64) -> String {
     let (people, have) = if count == 1 {
         ("person", "has")
@@ -199,8 +207,8 @@ pub fn others_without_an_address(count: i64) -> String {
         ("people", "have")
     };
     format!(
-        "{count} {people} here {have} no email address and will not be able to sign in \
-         until one is set."
+        "{count} {people} here {have} no email address, so they will sign in with a \
+         password and no code until one is set."
     )
 }
 

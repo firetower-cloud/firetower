@@ -636,7 +636,16 @@ pub struct SignInPolicy {
     /// asks for a code, because refusing would shut out the one account that
     /// could add the address. This number is how an administrator finds out
     /// that is happening.
-    pub accounts_without_an_address: i64,
+    ///
+    /// **Absent means the count could not be taken, which is not zero.** The
+    /// rest of this payload comes from a cache and is answerable without the
+    /// database, so a failed count returns the policy with no answer to this
+    /// rather than failing the read. It is an `Option` and not a `-1`
+    /// because a sentinel inside a namespace of real values is the mistake
+    /// `db::pool` already paid for with `const UNKNOWN: &str = "unknown"` —
+    /// an installation whose organisation was called `unknown` was treated as
+    /// having none, for ever.
+    pub accounts_without_an_address: Option<i64>,
 }
 
 /// What an administrator is changing. **A change, not a replacement.**
@@ -700,17 +709,16 @@ async fn said(state: &AppState) -> SignInPolicy {
     // anybody is added or given an address, which is not an event this
     // module hears about, and a stale zero here is the one value that would
     // read as *nothing to worry about*. It is one `count(*)` over `users`.
-    let without_an_address = state
-        .accounts
-        .people_without_an_address()
-        .await
-        .unwrap_or_else(|e| {
-            // Not a refusal: the rest of the policy is readable and the pane
-            // needs it. `-1` rather than `0`, because zero is a claim and
-            // this is the absence of one.
+    let without_an_address = match state.accounts.people_without_an_address().await {
+        Ok(count) => Some(count),
+        // Not a refusal: the rest of this payload comes from a cache and the
+        // pane needs it. `None` rather than `0`, because zero is a claim and
+        // this is the absence of one.
+        Err(e) => {
             tracing::warn!("could not count the accounts with no address: {e:#}");
-            -1
-        });
+            None
+        }
+    };
     SignInPolicy {
         accounts_without_an_address: without_an_address,
         effective: state.sign_in.ways().await,
@@ -1498,6 +1506,18 @@ mod tests {
             "an installation nobody has configured must look exactly as it \
              did before this release"
         );
+
+        // **Through `/bootstrap` itself**, not only through the method it
+        // calls. What a client reads is the handler, and a test one layer
+        // underneath it would pass against a handler that had been wired to
+        // something else — which is the failure this programme has produced
+        // three times.
+        let said = super::super::bootstrap(State(f.state.clone())).await.0;
+        assert_eq!(
+            said.auth_modes,
+            vec!["password"],
+            "the unauthenticated answer a client actually reads"
+        );
         assert_eq!(
             f.state.sign_in.password_way(&Reachable::all()).await,
             Some(Way::Password)
@@ -1530,6 +1550,12 @@ mod tests {
         assert_eq!(said.allowlist, None);
         assert!(!said.require_proven_email);
         assert!(!said.trusted_proxy);
+        assert_eq!(
+            said.accounts_without_an_address,
+            Some(0),
+            "both accounts in this fixture have an address, so nobody is \
+             relying on the exception in `login`"
+        );
         assert_eq!(
             said.effective,
             vec![Way::Password],
@@ -2089,6 +2115,16 @@ mod tests {
         // The control: this is still a deployment that asks for a code, so
         // the fallback below is the account's state and not the relay's.
         assert_eq!(f.modes().await, vec!["password+code"]);
+
+        // **And the pane can see it.** The number is the only thing in the
+        // product that says this exception is in use on this deployment, so
+        // it is asserted where the state it reports actually exists rather
+        // than only where it is zero.
+        let said = sign_in_policy(State(f.state.clone()), Extension(f.admin.clone()))
+            .await
+            .expect("an administrator may read it")
+            .0;
+        assert_eq!(said.accounts_without_an_address, Some(1));
 
         // Asking for a code says what is missing, and says the password works.
         assert_eq!(

@@ -35,8 +35,18 @@ export interface SignInPolicy {
      * asks for a code, because refusing would shut out the one account that
      * could add the address. This number is how an administrator finds out
      * that is happening.
+     *
+     * **Absent means the count could not be taken, which is not zero.** The
+     * rest of this payload comes from a cache and is answerable without the
+     * database, so a failed count returns the policy with no answer to this
+     * rather than failing the read. It is an `Option` and not a `-1`
+     * because a sentinel inside a namespace of real values is the mistake
+     * `db::pool` already paid for with `const UNKNOWN: &str = "unknown"` —
+     * an installation whose organisation was called `unknown` was treated as
+     * having none, for ever.
+     * @nullable
      */
-  accountsWithoutAnAddress: number;
+  accountsWithoutAnAddress?: number | null;
   /**
      * What the operator permits, where they named anything.
      *

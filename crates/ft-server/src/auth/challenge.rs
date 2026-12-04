@@ -290,11 +290,20 @@ pub fn answer(id: &str, code: &str) -> Result<Answered, Refused> {
     Err(Refused::Wrong)
 }
 
-/// Forget everything about this account's attempts.
+/// Forget everything about this account's attempts, challenge and counters
+/// alike.
 ///
-/// Called when a session opens by any other route, so that signing in with a
-/// password after five fumbled codes is not refused by a counter about a
-/// different act.
+/// **One caller: a send that failed.** Nothing reached a mailbox, so nothing
+/// was spent — somebody retrying against a relay that has just been fixed
+/// should not find they have used up their allowance on sends that never
+/// happened.
+///
+/// It resets the wrong-guess counter too, which is only safe because the
+/// trigger is not something a caller can arrange: reaching it takes a
+/// correct password *and* a relay that refuses, and a relay that refuses is
+/// sending nobody a code to guess at.
+///
+/// Tests also use it to put the process-wide store back between cases.
 pub fn forget(user_id: &str) {
     held().lock().unwrap().remove(user_id);
 }
