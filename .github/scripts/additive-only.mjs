@@ -53,15 +53,30 @@ function resolve(doc, node, seen = new Set()) {
  * arrays, because a field removed three levels inside a response is removed
  * just as thoroughly as one at the top. A cycle stops at the node that closes
  * it — the contract has several, and a reader does not read forever either.
+ *
+ * **`seen` is the chain of ancestors on *this* path, not every schema the
+ * walk has ever touched**, and the difference is not a nicety. Shared across
+ * siblings, the first field of a given type claims that type's properties
+ * and every later field of the same type is walked as if it had none — so
+ * whether `a.id` is "visible" depends on whether some sibling `b` of the
+ * same type happens to sort before `a`. Adding a second field of an existing
+ * type then reads as the *removal* of the first one's contents, which is a
+ * false alarm on exactly the additive change this script exists to permit:
+ * `/auth/me` gaining `current: Organization` beside `organization:
+ * Organization` reported `organization.id` and `organization.name` as gone.
+ *
+ * A per-path chain still terminates. A cycle has to revisit a node that is
+ * already an ancestor of itself, which is what this catches; two siblings of
+ * one type are not that.
  */
 export function fields(doc, schema, prefix = "", seen = new Set(), out = new Map(), always = true) {
   const at = resolve(doc, schema);
   if (!at || typeof at !== "object") return out;
   if (seen.has(at)) return out;
-  seen.add(at);
+  const chain = new Set(seen).add(at);
 
   for (const key of ["allOf", "oneOf", "anyOf"]) {
-    for (const part of at[key] ?? []) fields(doc, part, prefix, seen, out, always);
+    for (const part of at[key] ?? []) fields(doc, part, prefix, chain, out, always);
   }
   if (at.properties) {
     const required = new Set(at.required ?? []);
@@ -78,14 +93,14 @@ export function fields(doc, schema, prefix = "", seen = new Set(), out = new Map
         // that distinction decides whether a new required field is a breach.
         always: always && isRequired,
       });
-      fields(doc, value, where, seen, out, always && isRequired);
+      fields(doc, value, where, chain, out, always && isRequired);
     }
   }
   // Inside an array element or a free-form map, nothing is "always" present:
   // the array can be empty and the map can have no keys.
-  if (at.items) fields(doc, at.items, `${prefix}[]`, seen, out, false);
+  if (at.items) fields(doc, at.items, `${prefix}[]`, chain, out, false);
   if (at.additionalProperties && typeof at.additionalProperties === "object") {
-    fields(doc, at.additionalProperties, `${prefix}{}`, seen, out, false);
+    fields(doc, at.additionalProperties, `${prefix}{}`, chain, out, false);
   }
   return out;
 }
