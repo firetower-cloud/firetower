@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 36] = [
+const THE_PROGRAMME: [i64; 38] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -452,6 +452,46 @@ const THE_PROGRAMME: [i64; 36] = [
     // is a property of the planner rather than of anything written down. The
     // long form says what every existing row gets.
     20261211120000, // the_installation_has_an_identity  not an organisation's
+    // ── the sign-in policy's two ────────────────────────────────────────
+    //
+    // Not multi-tenancy work. They are in this list because the list is what
+    // the audit covers and `the_programme_is_the_migrations_it_claims` holds
+    // it to the directory — a migration that joins the set without joining
+    // the list is a failing test, and that is worth more than the list being
+    // thematically tidy.
+    //
+    // **Can they refuse?** No. Neither has a gate, a count, or a constraint
+    // validated against existing rows. `20261212120000` creates a table and
+    // inserts one row into it; `20261212120100` adds a nullable column with
+    // no default. There is nothing in either that an installation's data can
+    // make untrue.
+    //
+    // **What do they lock?** `20261212120000` locks nothing that exists — a
+    // `CREATE TABLE` takes `ACCESS EXCLUSIVE` on a relation nobody else can
+    // see yet, and the `references principals(id)` takes a brief `SHARE ROW
+    // EXCLUSIVE` on `principals`, which is one row per person and per agent.
+    // `20261212120100` takes `ACCESS EXCLUSIVE` on `users` for a catalogue
+    // write: `timestamptz`, nullable, **no default**, so PostgreSQL 11 and
+    // later record the column and rewrite nothing. Measured on 17.11 at
+    // 1.9/2.3/3.7/4.3 ms over a million rows and 3.9 ms over a thousand —
+    // the big table is not slower, which is the claim that matters — with
+    // `relfilenode` and `pg_total_relation_size` unchanged across the
+    // statement. The migration carries the figures and how they were taken.
+    //
+    // **May they share a transaction?** Yes, and they are separate anyway,
+    // for the reason the rest of this list is: no transaction here holds
+    // `ACCESS EXCLUSIVE` on one table while waiting for a lock on another.
+    //
+    // **And what does an installation that takes them see?** Nothing. The
+    // seeded row is two empty arrays, which is *no opinion about anything*,
+    // and with no `FIRETOWER_AUTH_METHODS` in the environment a way nobody
+    // has an opinion about falls to `password` — exactly what every
+    // installation did before they existed.
+    // `an_installation_that_configures_nothing_signs_in_exactly_as_it_did`
+    // is that claim driven through the real policy over an upgraded database
+    // rather than a fresh one.
+    20261212120000, // auth_policy                   the ways, and the row
+    20261212120100, // email_proven                  the fact M4 will read
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -1090,6 +1130,194 @@ async fn the_programme_is_the_migrations_it_claims() {
         "the migrations at or after {PROGRAMME_STARTS_AT} are not the ones this \
          file lists. Anything added to the set has to be audited for whether it \
          can refuse and what it locks — see the pull request that added this test."
+    );
+}
+
+/// **An installation that configures nothing signs in exactly as it did.**
+///
+/// The acceptance criterion for the sign-in policy, and it has to be asked of
+/// a database with *history* rather than a fresh one. Every other test in the
+/// crate starts from `Db::open_for_test`, which runs the whole migration set
+/// into an empty schema — and on an empty schema the seeded `auth_policy` row
+/// and a row an upgrade produced are indistinguishable, because they are the
+/// same statement. What this adds is that the installation existed first: it
+/// has people, a browser somebody left open, and a database that predates the
+/// table.
+///
+/// Four controls, because without them this could pass against a build that
+/// did nothing:
+///
+/// 1. `auth_policy` genuinely does not exist on the schema before the
+///    upgrade, asked of the catalogue rather than assumed;
+/// 2. `Reachable::all()` rather than nothing, so the claim is *the default is
+///    a password* and not *this deployment happens to be able to do only
+///    that*. A build that offered every completable way would pass against an
+///    empty `Reachable` and fail here;
+/// 3. the person who was there before the upgrade is the person who signs in
+///    after it, by username;
+/// 4. the session that opens is a real one — it is sent through
+///    `auth::admit`, which is what every later request does with it.
+#[tokio::test]
+async fn an_installation_that_configures_nothing_signs_in_exactly_as_it_did() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // Control 1. The table the policy is read from does not exist yet, so
+    // what is asserted below is genuinely the result of an upgrade.
+    let table: Option<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.tables
+          WHERE table_schema = current_schema() AND table_name = 'auth_policy'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        table.is_none(),
+        "`auth_policy` already exists, so this installation is not older than \
+         the migration that adds it and this test cannot fail"
+    );
+
+    // A password this test knows, on the person the seed planted. The seed
+    // writes `'x'` as the hash, which is not a hash of anything.
+    const PASSWORD: &str = "the password they have always used";
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = 'org_one_p'")
+        .bind(crate::accounts::hash_password(PASSWORD).expect("hashing"))
+        .execute(&pool)
+        .await
+        .expect("a password they chose before any of this existed");
+
+    and_then_the_upgrade(&pool).await;
+
+    let db = crate::db::Db::adopt(pool.clone());
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+
+    // The row the migration seeded: an opinion about nothing.
+    let sign_in = crate::auth::SignIn::opened(crate::auth::Policy::signing_in(), db.pool().clone())
+        .await
+        .expect("the policy an upgraded installation holds");
+    let stored = sign_in.stored().await;
+    assert_eq!(
+        (&*stored.permitted, &*stored.forbidden),
+        (&[][..], &[][..]),
+        "an upgrade must not write an opinion on anybody's behalf"
+    );
+    assert!(
+        !stored.require_proven_email,
+        "and must not require something no account on this installation has"
+    );
+
+    // Control 2, and the claim. `Reachable::all()` is a deployment that could
+    // complete every way there is; the answer is still a password, because
+    // that is what silence means with no allowlist set.
+    let everything = crate::auth::policy::Reachable::all();
+    assert_eq!(
+        sign_in.modes(&everything).await,
+        vec!["password"],
+        "a client asking how to sign in after an upgrade has to be told \
+         exactly what it was told before it"
+    );
+    assert_eq!(
+        sign_in.password_way(&everything).await,
+        Some(crate::auth::Way::Password),
+        "and the branch `api::auth::login` takes is the one that opens a \
+         session rather than the one that asks for a code"
+    );
+
+    // **Signing in, as the handler does it.** `api::auth::login` is these
+    // three calls and the branch above, in this order; what it adds is an
+    // HTTP envelope and a failure counter.
+    let (user, home) = accounts
+        .authenticate_person("kevin", PASSWORD)
+        .await
+        .expect("the lookup ran")
+        .expect("the password that worked before the upgrade still works");
+    // Control 3.
+    assert_eq!(user.username, "kevin");
+    assert!(
+        !user.email_proven,
+        "nothing has proven anything here and the new field says so rather \
+         than defaulting to yes"
+    );
+    let token = accounts
+        .open_session(&user.id, home.as_ref())
+        .await
+        .expect("a session opens");
+
+    // Control 4. A token is only worth what the gate makes of it.
+    let gate = crate::auth::Gate {
+        policy: crate::auth::Policy::signing_in(),
+        accounts,
+    };
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("a header value"),
+    );
+    let principal = crate::auth::admit(
+        &gate,
+        &headers,
+        None,
+        std::net::IpAddr::from([203, 0, 113, 9]),
+    )
+    .await
+    .expect("the gate answered")
+    .expect("the session that was just opened admits its holder");
+    assert_eq!(
+        principal.org.as_ref().map(|o| o.as_str()),
+        Some("org_one"),
+        "and acts in the organisation this installation has always been"
+    );
+}
+
+/// **The column the next ticket reads, on an installation that has one.**
+///
+/// `email_proven_at` is added to a `users` table that already has rows in it,
+/// so the thing worth asserting is what those rows say afterwards: null, for
+/// everybody, which reads as *not proven* and refuses nothing.
+#[tokio::test]
+async fn an_upgrade_leaves_every_existing_address_unproven_and_nothing_refused() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // An address they set years ago, before anybody could have proved one.
+    sqlx::query("UPDATE users SET email = 'kevin@westlabs.com' WHERE id = 'org_one_p'")
+        .execute(&pool)
+        .await
+        .expect("an address from before the column existed");
+
+    let column: Option<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'users' AND column_name = 'email_proven_at'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        column.is_none(),
+        "`users.email_proven_at` already exists, so the row below is not \
+         being planted before the migration that adds it"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM users WHERE email_proven_at IS NOT NULL"
+        )
+        .await,
+        0,
+        "an upgrade cannot prove an address, and must not pretend to"
+    );
+    // And the control that there was something to be unproven: an empty
+    // table would satisfy the line above.
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM users WHERE email IS NOT NULL").await,
+        1,
+        "there has to be an address here or the assertion above is vacuous"
     );
 }
 
@@ -1748,6 +1976,8 @@ fn a_published_migration_is_never_edited() {
         20261210120300, // users_by_email_global
         20261210120400, // a_username_is_a_persons
         20261211120000, // the_installation_has_an_identity
+        20261212120000, // auth_policy
+        20261212120100, // email_proven
     ];
 
     let mut accounted: Vec<i64> = PUBLISHED

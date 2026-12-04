@@ -1089,6 +1089,100 @@
         }
       }
     },
+    "/api/v1/auth/challenge": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Check a password and email a code.",
+        "description": "**The same password check `POST /auth/login` does**, including the shared\nlockout: ten wrong passwords leaves a username alone for fifteen minutes\nwhichever of the two endpoints they arrived at, so adding this step did\nnot add a way round the first one.",
+        "operationId": "open_challenge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "A code is on its way",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeSent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No address to send to, or nothing to send with",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong, or too many tries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/challenge/answer": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Answer a challenge with the code, and be signed in.",
+        "description": "**This is also what proves the address.** The code went to\n`users.email` and came back, which is the only demonstration of control\nover a mailbox this build can make, so the same request that opens the\nsession stamps `users.email_proven_at`.",
+        "operationId": "answer_challenge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong, expired, or out of guesses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/email": {
       "put": {
         "tags": [
@@ -1278,6 +1372,84 @@
           },
           "400": {
             "description": "Too short, or the current one is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/policy": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "sign_in_policy",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInPolicy"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "change_sign_in_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSignInPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInPolicy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No way in, one the operator forbids, or one that cannot prove an address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
             "content": {
               "application/json": {
                 "schema": {
@@ -11949,7 +12121,7 @@
             "items": {
               "type": "string"
             },
-            "description": "How to sign in here: `password`, `proxy`, or `open`.\n\nA native client cannot see the deployment's configuration and must not\nguess: a password form shown to an SSO deployment is a dead end, and a\nbrowser round trip demanded of a laptop install is rude."
+            "description": "How to sign in here: a way, `proxy`, or `open`.\n\nA native client cannot see the deployment's configuration and must not\nguess: a password form shown to an SSO deployment is a dead end, and a\nbrowser round trip demanded of a laptop install is rude.\n\n**A way travels as one token.** `password+code` means *a password,\nthen a code emailed to the address on the account* — one entry with\ntwo steps, which a client walks through `POST /auth/challenge` and\nthen `POST /auth/challenge/answer`. It is not `password` or `code`,\nand a client that splits it on the `+` has read it wrong.\n\n**Only what can actually be completed is listed.** A way the\nadministrator permits that this deployment cannot finish — a code with\nno working relay — is left out, because a door that draws a control\nnobody can use is worse than one that draws fewer. `GET /auth/policy`\nis the wider list, for the administrator who needs to see their own\ndecision.\n\n`proxy` is appended where a trusted proxy names people, which is not\none of the ways and never has been. `open` is the answer when nothing\nis asked of anybody.\n\n**An installation that configures nothing answers `[\"password\"]`**,\nwhich is what it has always answered.\n\nA client is expected to tolerate a value it does not know: a way added\nin a later release will appear here on a server that is ahead of it."
           },
           "build": {
             "type": [
@@ -12340,6 +12512,42 @@
           "grants",
           "neverAsks"
         ]
+      },
+      "ChangeSignInPolicy": {
+        "type": "object",
+        "description": "What an administrator is changing. **A change, not a replacement.**\n\nA whole-set `PUT` is what this replaces, and it is dangerous by\nconstruction rather than by accident: the pane is shown the *effective*\npolicy, so writing a whole set back folds the operator's allowlist into\nstorage — toggling Google on a narrowed deployment would delete `password`\nfrom the stored row, invisibly, until the variable left the container.\n\n**There is no field here for a whole set**, so a client that cannot see a\nway has no way to touch it.",
+        "properties": {
+          "forbid": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "Ways to forbid. Every way not named keeps the opinion it had."
+          },
+          "googleDomains": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "permit": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "Ways to permit. Every way not named keeps the opinion it had.\n\n`password+code` is one entry. A typed list rather than strings, so the\ngenerated clients cannot send a name that is not a way in and the\nsequence cannot arrive split in two."
+          },
+          "requireProvenEmail": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Absent leaves it as it was — a caller that does not draw a field must\nnot be able to clear it."
+          }
+        }
       },
       "ChangedWhat": {
         "type": "string",
@@ -12835,6 +13043,48 @@
           "clientId": {
             "type": "string",
             "description": "GitHub's looks like `Ov23li…`. Public by design: a device-flow\napplication has no paired secret."
+          }
+        }
+      },
+      "CodeAnswer": {
+        "type": "object",
+        "description": "The code, and which challenge it answers.",
+        "required": [
+          "challenge",
+          "code"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "Eight digits. Spaces are trimmed, because the message groups them."
+          }
+        }
+      },
+      "CodeSent": {
+        "type": "object",
+        "description": "What a correct password gets on a deployment that sends a code.",
+        "required": [
+          "challenge",
+          "sentTo",
+          "expiresInSeconds"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string",
+            "description": "Sent back beside the code. 24 bytes of randomness, so the endpoint\nthat answers a challenge cannot be reached by somebody who did not\ncomplete the password step."
+          },
+          "expiresInSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the code is good for.",
+            "minimum": 0
+          },
+          "sentTo": {
+            "type": "string",
+            "description": "Where it went, with most of the address hidden. `k•••@gmail.com`.\n\nShown so somebody can tell a code that is on its way from one that\nwent to an address they no longer read. Masked because whoever got the\npassword right is not necessarily the owner of the mailbox."
           }
         }
       },
@@ -20576,6 +20826,73 @@
           }
         }
       },
+      "SignInPolicy": {
+        "type": "object",
+        "description": "How people sign in here, for the pane that changes it.\n\n**Four fields and four different questions**, and they are reported apart\nbecause conflating any two of them is how a whole-set write comes to fold\nthe operator's allowlist into storage.",
+        "required": [
+          "effective",
+          "permitted",
+          "forbidden",
+          "requireProvenEmail",
+          "googleDomains",
+          "trustedProxy"
+        ],
+        "properties": {
+          "accountsWithoutAnAddress": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many accounts here have no email address.\n\n**Reported rather than only logged, because a log is the wrong\naudience for a standing weakness.** An operator reads logs when\nsomething has already gone wrong; this is a fact about the deployment\nthat matters *while somebody is deciding*, and it is wanted in the\nsame place the decision is made: a deployment that asks for a code\nand holds accounts that cannot receive one.\n\nZero on almost every installation. Non-zero means either the first\nadministrator — `create_first_admin` is the only path in the product\nthat makes an addressless account, and `create_user` refuses an empty\naddress — or accounts made before one was asked for.\n\nWhat it is *for* is the exception in `api::auth::login`: an account\nwith no address signs in on its password alone even where the policy\nasks for a code, because refusing would shut out the one account that\ncould add the address. This number is how an administrator finds out\nthat is happening.\n\n**Absent means the count could not be taken, which is not zero.** The\nrest of this payload comes from a cache and is answerable without the\ndatabase, so a failed count returns the policy with no answer to this\nrather than failing the read. It is an `Option` and not a `-1`\nbecause a sentinel inside a namespace of real values is the mistake\n`db::pool` already paid for with `const UNKNOWN: &str = \"unknown\"` —\nan installation whose organisation was called `unknown` was treated as\nhaving none, for ever."
+          },
+          "allowlist": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "What the operator permits, where they named anything.\n\n`None` means they named nothing, so every way is available and the\npane says nothing about a floor."
+          },
+          "effective": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "What is accepted right now, before dropping what cannot be completed.\n\nRead, never written. The pane draws each row's state from this.\n\n**Not the same list as `/bootstrap`'s `authModes`**, which is this\nnarrowed to what the deployment can actually finish and with `proxy`\nappended. An administrator needs to see their own decision even where\nit cannot currently be walked; a client needs to know what to draw."
+          },
+          "forbidden": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "Ways the administrator has forbidden.\n\nA way in neither list has no opinion recorded, so the default decides.\nThe pane does not need to know which — it reads `effective` — but a\ncaller changing policy does, because that is what makes a change\nnameable one way at a time."
+          },
+          "googleDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "permitted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Way"
+            },
+            "description": "Ways the administrator has permitted. **Not what is in force** — a way\nhere that the allowlist forbids is still refused, and is deliberately\nkept rather than quietly dropped, so removing the allowlist restores\nit."
+          },
+          "requireProvenEmail": {
+            "type": "boolean",
+            "description": "Whether every way in has to prove the address on the account.\n\nSwitching this on is refused while a way that cannot prove one is\nstanding, which is what stops it being a lock-out. See\n`auth::policy::SignIn::would_not_prove`."
+          },
+          "trustedProxy": {
+            "type": "boolean",
+            "description": "Whether a trusted proxy also names people on this deployment.\n\n**Reported because it is not one of the ways above and nothing else\nhere would say so.** A request a proxy identifies opens no session and\nwalks no sequence, so forbidding every way would still leave that door\nopen — an administrator reading this pane should be able to see that."
+          }
+        }
+      },
       "SignedIn": {
         "type": "object",
         "description": "What a browser gets for a correct password.",
@@ -22749,6 +23066,10 @@
             ],
             "description": "Where to write to them. Absent on accounts made before one was asked\nfor, and never filled in with a guess: a placeholder address cannot be\ntold apart from a real one that bounces."
           },
+          "emailProven": {
+            "type": "boolean",
+            "description": "Whether this person has demonstrated that they can read mail sent to\n[`User::email`].\n\nFalse where there is no address at all, and false on every account on\na deployment that has never sent a sign-in code — which is every\ndeployment that has not configured one. It is not a quality of the\naccount and nothing refuses anything on the strength of it today.\n\n**What it will be read for** is membership that follows an address:\ninviting `kevin@gmail.com` and having whoever signs in at that address\nsee the organisation is only safe if the address was proven, because\notherwise anybody could set theirs to somebody else's and inherit the\ninvitation.\n\nFinishing `password+code` is what sets it — the code went to the\naddress and came back — and **changing the address clears it**.\n`auth::policy::Way::proves_email` is the one place the list of ways\nthat prove lives."
+          },
           "id": {
             "$ref": "#/components/schemas/UserId"
           },
@@ -22881,6 +23202,15 @@
             "description": "The ephemeral client secret, `ek_…`. Not the key, and not a secret this\ninstall stores: it is minted, handed over and forgotten."
           }
         }
+      },
+      "Way": {
+        "type": "string",
+        "description": "One way in, from first step to last.\n\n**A way is a sequence, not a method, and that distinction is the feature.**\n[`Way::PasswordCode`] is a single way meaning *a password, then a code\nemailed to the address on the account*. It is not \"password or code\". A set\nof interchangeable methods cannot say the difference, so there is no type\nhere that can hold `password` and `code` as peers and no name on the wire\nthat splits in two. The whole sequence travels as one token, in storage, in\n`/bootstrap` and in the interface.\n\nWhat a way is made of is [`Way::steps`], which is ordered. Nothing asks\n\"is a password permitted\" — that question has no answer worth having. It\nasks which ways are permitted, and each answer carries its own order.",
+        "enum": [
+          "password",
+          "password+code",
+          "google"
+        ]
       },
       "Weekday": {
         "type": "string",

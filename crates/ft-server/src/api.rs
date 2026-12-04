@@ -274,11 +274,34 @@ pub struct Bootstrap {
     /// What the people who run it call it. For a client that is about to ask
     /// somebody to hand over a password, and should say whose.
     pub organization: Option<String>,
-    /// How to sign in here: `password`, `proxy`, or `open`.
+    /// How to sign in here: a way, `proxy`, or `open`.
     ///
     /// A native client cannot see the deployment's configuration and must not
     /// guess: a password form shown to an SSO deployment is a dead end, and a
     /// browser round trip demanded of a laptop install is rude.
+    ///
+    /// **A way travels as one token.** `password+code` means *a password,
+    /// then a code emailed to the address on the account* — one entry with
+    /// two steps, which a client walks through `POST /auth/challenge` and
+    /// then `POST /auth/challenge/answer`. It is not `password` or `code`,
+    /// and a client that splits it on the `+` has read it wrong.
+    ///
+    /// **Only what can actually be completed is listed.** A way the
+    /// administrator permits that this deployment cannot finish — a code with
+    /// no working relay — is left out, because a door that draws a control
+    /// nobody can use is worse than one that draws fewer. `GET /auth/policy`
+    /// is the wider list, for the administrator who needs to see their own
+    /// decision.
+    ///
+    /// `proxy` is appended where a trusted proxy names people, which is not
+    /// one of the ways and never has been. `open` is the answer when nothing
+    /// is asked of anybody.
+    ///
+    /// **An installation that configures nothing answers `["password"]`**,
+    /// which is what it has always answered.
+    ///
+    /// A client is expected to tolerate a value it does not know: a way added
+    /// in a later release will appear here on a server that is ahead of it.
     pub auth_modes: Vec<&'static str>,
 }
 
@@ -293,6 +316,11 @@ async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
     // are not meant to be here.
     let org = state.accounts.organization().await.ok().flatten();
 
+    // What this deployment can actually finish, asked here rather than
+    // cached: a relay proved a minute ago changes the answer, and a client
+    // that is told about a code nobody can send has nowhere to go.
+    let there = crate::auth::policy::Reachable::of(&state).await;
+
     Json(Bootstrap {
         version: env!("CARGO_PKG_VERSION").to_string(),
         build: crate::web::interface_build(),
@@ -300,7 +328,7 @@ async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
         server_id: org.as_ref().map(|o| o.id.as_str().to_string()),
         installation_id: state.accounts.installation_id().await.ok().flatten(),
         organization: org.map(|o| o.name),
-        auth_modes: state.policy.modes(),
+        auth_modes: state.sign_in.modes(&there).await,
     })
 }
 
@@ -714,6 +742,7 @@ async fn credential_on(
         crate::projects::ProjectEdit,
         crate::roles::import::ProfileDrop,
         crate::roles::import::ImportPlan,
+        crate::auth::Way,
         crate::mail::Security,
         crate::mail::Proof,
         crate::mail::Field,
@@ -846,6 +875,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(mail::mail_settings, mail::set_mail_settings))
         .routes(routes!(mail::send_test_mail))
         .routes(routes!(auth::login))
+        .routes(routes!(auth::open_challenge))
+        .routes(routes!(auth::answer_challenge))
+        .routes(routes!(auth::sign_in_policy, auth::change_sign_in_policy))
         .routes(routes!(auth::logout))
         .routes(routes!(auth::me))
         .routes(routes!(auth::switch_org))

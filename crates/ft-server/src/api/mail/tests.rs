@@ -7,19 +7,23 @@
 //! assertion is that carrying it changes nothing about the message that
 //! arrives.
 //!
-//! **What is deliberately not here.** The original of this file ended with a
-//! section called "the seam between mail and policy", which drove
+//! **The seam between mail and policy is next door now.** This file used to
+//! say that section was missing, and it was: it drove
 //! `auth::policy::Reachable` through a real `AppState` and asserted that a
-//! door does not offer a sign-in code on a deployment that cannot send one.
-//! Those are the right assertions and they are the ones that caught a real
-//! defect — but they are the *policy* half of #565, which this extraction
-//! deliberately leaves behind, and there is no `Reachable` on `main` for them
-//! to drive. They belong with whichever ticket brings the sign-in sequence
-//! across, and the thing they prove is why: the two branches each passed on
-//! their own while the production caller between them answered from a
-//! literal. `mail::available` is the predicate that section was built on and
-//! it is proven here; what is missing is a test of its *caller*, which does
-//! not exist yet.
+//! door does not offer a sign-in code on a deployment that cannot send one,
+//! and the mail extraction left it behind because there was no `Reachable` on
+//! `main` for it to drive. There is, so it is back — in
+//! `api::auth::tests`, where the caller lives:
+//! `a_way_that_needs_mail_may_be_permitted_before_mail_exists`,
+//! `a_code_asked_for_where_there_is_none_is_refused` and
+//! `a_relay_that_stops_working_falls_back_rather_than_locking_everybody_out`.
+//!
+//! **The thing it proves is why it had to be a test of the caller.** The two
+//! branches each passed on their own while the production caller between them
+//! answered from a literal — `Reachable::of`'s `mail` arm shipped hardcoded
+//! `true` with the real call in a comment, and nothing failed, because every
+//! test set the field directly. `mail::available` is the predicate and it is
+//! proven here; that it is *read* is proven over there.
 
 use super::*;
 use crate::mail::sink::Sink;
@@ -69,6 +73,11 @@ async fn fixture() -> Fixture {
         limits: crate::limits::Limits::new(db.pool().clone()),
         updates: crate::updates::Updates::new(db.pool().clone()),
         policy: crate::auth::Policy::open(),
+        // Not read: these fixtures stand up components rather than a
+        // door. The default row is what every installation has, so a
+        // fixture that reached the database for it would be asserting
+        // about a value it did not set.
+        sign_in: crate::auth::SignIn::new(crate::auth::Policy::open(), db.pool().clone()),
         access: crate::access::Access::new(db.pool().clone()),
         connections,
         db,

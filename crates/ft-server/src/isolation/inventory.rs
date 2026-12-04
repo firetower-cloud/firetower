@@ -595,6 +595,35 @@ pub(super) const UNREACHED: &[Unreached] = &[
               schema's rather than a tenant's.",
     },
     Unreached {
+        table: "auth_policy",
+        holds: "What this Firetower asks of somebody signing in: which ways \
+                in the administrator permits, which it forbids, whether an \
+                address has to have been proven, which email domains may join \
+                by Google, and how long a session lasts.",
+        why: "**One door lets everybody into one installation, so this is the \
+              deployment's and an `org_id` here would be a column that is \
+              always the same value.** A singleton row, like `installation`, \
+              `update_checks` and `mail_settings` — and `mail_settings` is the \
+              closest twin, because the two halves of configuring a deployment \
+              are the same kind of thing: the operator's plumbing and the \
+              administrator's policy. A tenant that could change one would be \
+              changing how somebody else gets in. \
+              \
+              **Nothing sensitive is in it.** It holds names of ways in and \
+              two booleans; there is no credential, no address and no person \
+              but `updated_by`, which is a `principals(id)` reference kept so \
+              a change has an author. \
+              \
+              Both statements against it are on `Pool::unguarded`: there is no \
+              policy for them to be outside of, and what the guard would do is \
+              refuse \"how does anybody sign in here\" — asked at start-up \
+              before an installation has claimed itself, and from the door, \
+              which has no principal at all. `auth/policy.rs` carries the \
+              reason on each one and \
+              `the_guard_is_only_turned_off_where_it_is_meant_to_be` counts \
+              them.",
+    },
+    Unreached {
         table: "blobs",
         holds: "The bytes of a file inside a bundle, content-addressed.",
         why: "Keyed by the sha256 of its own contents and **shared between \

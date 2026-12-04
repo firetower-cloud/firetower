@@ -122,7 +122,28 @@ pub struct AppState {
     /// A copy rather than a reference to the gate's: the gate enforces it and
     /// this only reports it, and a client that has to guess how to sign in
     /// guesses wrong on exactly the deployments that are hardest to debug.
+    ///
+    /// **The environment's half only** — the proxy header, the trusted
+    /// blocks, whether authentication is off, and the operator's allowlist of
+    /// ways. The administrator's half is [`AppState::sign_in`], which is read
+    /// from the database and changes without a restart.
     pub policy: auth::Policy,
+    /// Which ways in this organisation permits, and whether an address has to
+    /// be proven.
+    ///
+    /// The `auth_policy` row, cached and replaced whole when it is written —
+    /// [`providers::Connections`]'s shape, so a reader holding the old value
+    /// is never looking at a half-written policy.
+    ///
+    /// **Only the door consults it.** `auth::Gate` does not: by the time a
+    /// token reaches it, somebody has already satisfied whatever this
+    /// deployment required, so changing the policy cannot change what an open
+    /// session is worth.
+    ///
+    /// Carries a clone of [`AppState::policy`], because the answer is the
+    /// intersection of the two and computing it anywhere else would be a
+    /// second place for the ordering to go wrong.
+    pub sign_in: auth::SignIn,
     /// What this deployment's environment says about sending email.
     ///
     /// Beside `policy` because it is the same kind of thing: configuration
@@ -334,11 +355,17 @@ pub async fn run(config: Config) -> Result<()> {
     // that cannot be read at all — which is worth refusing to start over.
     let connections = providers::Connections::opened(db_pool.clone()).await?;
 
+    // The stored half, read once here. A failure is a database that cannot be
+    // read at all, which start-up would rather hear about now than the door
+    // would at the first knock.
+    let sign_in = auth::SignIn::opened(policy.clone(), db_pool.clone()).await?;
+
     let state = AppState {
         db,
         fleet,
         vault,
         policy: policy.clone(),
+        sign_in: sign_in.clone(),
         key_source,
         home: config.home.clone(),
         pending: Default::default(),
@@ -435,7 +462,38 @@ pub async fn run(config: Config) -> Result<()> {
         tokio::spawn(telemetry::watch(state.clone()));
     }
 
-    announce(&policy, admin.as_ref(), &ssh_identity, &config);
+    // **Said at boot, where an operator reads it while deploying.** A
+    // deployment where nothing the operator permits can be finished — only
+    // Google on a build with no Google client, only a code with no relay — is
+    // a locked door, and the first person to find out should not be whoever
+    // tries to sign in.
+    //
+    // A warning rather than a refusal to start. The write path refuses to
+    // *create* this, so reaching it means a variable changed or a relay
+    // stopped answering, and a container that will not come up is one nobody
+    // can get into to fix it. `SignIn::modes` falls back to a way that works
+    // where there is one.
+    let there = auth::policy::Reachable::of(&state).await;
+    if let Some(blocked) = sign_in.locked_out(&there).await {
+        for (way, step) in &blocked {
+            tracing::error!(
+                way = way.name(),
+                needs = step.needs().unwrap_or("nothing"),
+                "this way in cannot be completed on this deployment"
+            );
+        }
+        tracing::error!(
+            "nobody can sign in to this Firetower. Every way in needs something \
+             that is not configured here."
+        );
+    }
+
+    announce(
+        &sign_in.describe().await,
+        admin.as_ref(),
+        &ssh_identity,
+        &config,
+    );
 
     let app = build_router(state, config.dev, policy, accounts);
 
@@ -641,12 +699,12 @@ fn invent_password() -> String {
 
 /// Say where it is and, on the very first start, how to get in.
 fn announce(
-    policy: &auth::Policy,
+    said: &str,
     admin: Option<&FirstAdmin>,
     ssh_identity: &sshkey::PublicIdentity,
     config: &Config,
 ) {
-    tracing::info!("authentication: {}", policy.describe());
+    tracing::info!("authentication: {said}");
 
     eprintln!();
     eprintln!("  Firetower");

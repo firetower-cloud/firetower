@@ -27,11 +27,15 @@ import type {
 
 import type {
   ApiError,
+  ChangeSignInPolicy,
+  CodeAnswer,
+  CodeSent,
   Credentials,
   Me,
   NewEmail,
   NewPassword,
   Rotated,
+  SignInPolicy,
   SignedIn,
   SwitchTo,
   User
@@ -59,7 +63,189 @@ const withQueryKey = <T extends object, K>(query: T, queryKey: K): T & { queryKe
   return result;
 };
 
-export const getChangeEmailUrl = () => {
+export const getOpenChallengeUrl = () => {
+
+
+
+
+  return `/api/v1/auth/challenge`
+}
+
+/**
+ * **The same password check `POST /auth/login` does**, including the shared
+ * lockout: ten wrong passwords leaves a username alone for fifteen minutes
+ * whichever of the two endpoints they arrived at, so adding this step did
+ * not add a way round the first one.
+ * @summary Check a password and email a code.
+ */
+export const openChallenge = async (credentials: Credentials, options?: Parameters<typeof http>[1]): Promise<CodeSent> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<CodeSent>(getOpenChallengeUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(credentials)
+  }
+);}
+
+
+
+
+
+export const getOpenChallengeMutationKey = () => ['openChallenge'] as const;
+
+export const getOpenChallengeMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof openChallenge>>, TError,OpenChallengeMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof openChallenge>>, TError,OpenChallengeMutationVariables, TContext> => {
+
+const mutationKey = getOpenChallengeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof openChallenge>>, OpenChallengeMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  openChallenge(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type OpenChallengeMutationResult = NonNullable<Awaited<ReturnType<typeof openChallenge>>>
+    export type OpenChallengeMutationBody = Credentials
+    export type OpenChallengeMutationError = ApiError
+    export type OpenChallengeMutationVariables = {data: Credentials}
+
+    /**
+ * @summary Check a password and email a code.
+ */
+export const useOpenChallenge = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof openChallenge>>, TError,OpenChallengeMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof openChallenge>>,
+        TError,
+        OpenChallengeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getOpenChallengeMutationOptions(options), queryClient);
+    }
+    export const getAnswerChallengeUrl = () => {
+
+
+
+
+  return `/api/v1/auth/challenge/answer`
+}
+
+/**
+ * **This is also what proves the address.** The code went to
+ * `users.email` and came back, which is the only demonstration of control
+ * over a mailbox this build can make, so the same request that opens the
+ * session stamps `users.email_proven_at`.
+ * @summary Answer a challenge with the code, and be signed in.
+ */
+export const answerChallenge = async (codeAnswer: CodeAnswer, options?: Parameters<typeof http>[1]): Promise<SignedIn> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<SignedIn>(getAnswerChallengeUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(codeAnswer)
+  }
+);}
+
+
+
+
+
+export const getAnswerChallengeMutationKey = () => ['answerChallenge'] as const;
+
+export const getAnswerChallengeMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof answerChallenge>>, TError,AnswerChallengeMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof answerChallenge>>, TError,AnswerChallengeMutationVariables, TContext> => {
+
+const mutationKey = getAnswerChallengeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof answerChallenge>>, AnswerChallengeMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  answerChallenge(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AnswerChallengeMutationResult = NonNullable<Awaited<ReturnType<typeof answerChallenge>>>
+    export type AnswerChallengeMutationBody = CodeAnswer
+    export type AnswerChallengeMutationError = ApiError
+    export type AnswerChallengeMutationVariables = {data: CodeAnswer}
+
+    /**
+ * @summary Answer a challenge with the code, and be signed in.
+ */
+export const useAnswerChallenge = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof answerChallenge>>, TError,AnswerChallengeMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof answerChallenge>>,
+        TError,
+        AnswerChallengeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getAnswerChallengeMutationOptions(options), queryClient);
+    }
+    export const getChangeEmailUrl = () => {
 
 
 
@@ -593,4 +779,190 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
         TContext
       > => {
       return useMutation(getChangePasswordMutationOptions(options), queryClient);
+    }
+    export const getSignInPolicyUrl = () => {
+
+
+
+
+  return `/api/v1/auth/policy`
+}
+
+export const signInPolicy = async ( options?: Parameters<typeof http>[1]): Promise<SignInPolicy> => {
+
+  return http<SignInPolicy>(getSignInPolicyUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSignInPolicyQueryKey = () => {
+    return [
+    `/api/v1/auth/policy`
+    ] as const;
+    }
+
+
+export const getSignInPolicyQueryOptions = <TData = Awaited<ReturnType<typeof signInPolicy>>, TError = ApiError>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof signInPolicy>>, TError, TData>>, request?: SecondParameter<typeof http>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSignInPolicyQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof signInPolicy>>> = ({ signal }) => signInPolicy({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof signInPolicy>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SignInPolicyQueryResult = NonNullable<Awaited<ReturnType<typeof signInPolicy>>>
+export type SignInPolicyQueryError = ApiError
+
+
+export function useSignInPolicy<TData = Awaited<ReturnType<typeof signInPolicy>>, TError = ApiError>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof signInPolicy>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof signInPolicy>>,
+          TError,
+          Awaited<ReturnType<typeof signInPolicy>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSignInPolicy<TData = Awaited<ReturnType<typeof signInPolicy>>, TError = ApiError>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof signInPolicy>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof signInPolicy>>,
+          TError,
+          Awaited<ReturnType<typeof signInPolicy>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSignInPolicy<TData = Awaited<ReturnType<typeof signInPolicy>>, TError = ApiError>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof signInPolicy>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+
+export function useSignInPolicy<TData = Awaited<ReturnType<typeof signInPolicy>>, TError = ApiError>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof signInPolicy>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSignInPolicyQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+export const useSetSignInPolicyQueryData = () => {
+  const queryClient = useQueryClient();
+  return (updater: Awaited<ReturnType<typeof signInPolicy>> | undefined | ((old: Awaited<ReturnType<typeof signInPolicy>> | undefined) => Awaited<ReturnType<typeof signInPolicy>> | undefined), $exactMatch: boolean = true) => {
+    queryClient.setQueriesData<Awaited<ReturnType<typeof signInPolicy>>>({ exact: $exactMatch, queryKey: getSignInPolicyQueryKey() }, updater);
+  };
+}
+
+export const useGetSignInPolicyQueryData = () => {
+  const queryClient = useQueryClient();
+  return () =>
+    queryClient.getQueryData<Awaited<ReturnType<typeof signInPolicy>>>(getSignInPolicyQueryKey());
+}
+
+
+export const getChangeSignInPolicyUrl = () => {
+
+
+
+
+  return `/api/v1/auth/policy`
+}
+
+export const changeSignInPolicy = async (changeSignInPolicyBody: ChangeSignInPolicy, options?: Parameters<typeof http>[1]): Promise<SignInPolicy> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<SignInPolicy>(getChangeSignInPolicyUrl(),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(changeSignInPolicyBody)
+  }
+);}
+
+
+
+
+
+export const getChangeSignInPolicyMutationKey = () => ['changeSignInPolicy'] as const;
+
+export const getChangeSignInPolicyMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof changeSignInPolicy>>, TError,ChangeSignInPolicyMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof changeSignInPolicy>>, TError,ChangeSignInPolicyMutationVariables, TContext> => {
+
+const mutationKey = getChangeSignInPolicyMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof changeSignInPolicy>>, ChangeSignInPolicyMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  changeSignInPolicy(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ChangeSignInPolicyMutationResult = NonNullable<Awaited<ReturnType<typeof changeSignInPolicy>>>
+    export type ChangeSignInPolicyMutationBody = ChangeSignInPolicy
+    export type ChangeSignInPolicyMutationError = ApiError
+    export type ChangeSignInPolicyMutationVariables = {data: ChangeSignInPolicy}
+
+    export const useChangeSignInPolicy = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof changeSignInPolicy>>, TError,ChangeSignInPolicyMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof changeSignInPolicy>>,
+        TError,
+        ChangeSignInPolicyMutationVariables,
+        TContext
+      > => {
+      return useMutation(getChangeSignInPolicyMutationOptions(options), queryClient);
     }

@@ -102,6 +102,26 @@ pub struct User {
     /// Switched off by an administrator: cannot sign in, keeps what they made.
     #[serde(default)]
     pub disabled: bool,
+    /// Whether this person has demonstrated that they can read mail sent to
+    /// [`User::email`].
+    ///
+    /// False where there is no address at all, and false on every account on
+    /// a deployment that has never sent a sign-in code — which is every
+    /// deployment that has not configured one. It is not a quality of the
+    /// account and nothing refuses anything on the strength of it today.
+    ///
+    /// **What it will be read for** is membership that follows an address:
+    /// inviting `kevin@gmail.com` and having whoever signs in at that address
+    /// see the organisation is only safe if the address was proven, because
+    /// otherwise anybody could set theirs to somebody else's and inherit the
+    /// invitation.
+    ///
+    /// Finishing `password+code` is what sets it — the code went to the
+    /// address and came back — and **changing the address clears it**.
+    /// `auth::policy::Way::proves_email` is the one place the list of ways
+    /// that prove lives.
+    #[serde(default)]
+    pub email_proven: bool,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -415,6 +435,8 @@ impl Accounts {
             role: "admin".into(),
             must_change_password: true,
             disabled: false,
+            // No address, so nothing to have proven.
+            email_proven: false,
         })
     }
 
@@ -582,6 +604,11 @@ impl Accounts {
                 role: role.to_string(),
                 must_change_password: true,
                 disabled: false,
+                // An administrator typed this address. Nobody at it has done
+                // anything to show they can read it, which is the whole of
+                // what proven means — and `email_proven_at` has no default,
+                // so the row agrees.
+                email_proven: false,
             },
             password,
         ))
@@ -607,8 +634,22 @@ impl Accounts {
         );
 
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
+        // **`email_proven_at = NULL` in the same statement, and this is the
+        // load-bearing half of the whole proven-address idea.**
+        //
+        // A proof is about an address, not about an account. Without this
+        // line somebody proves `a@example.com` with a sign-in code, changes
+        // their address to `b@example.com`, and carries the proof to an
+        // address nobody has ever checked — which is exactly the attack the
+        // column exists to prevent, performed through the product's own
+        // account screen. An administrator setting somebody else's address
+        // comes through here too, so it clears there as well.
+        //
+        // Unconditional rather than `WHERE email IS DISTINCT FROM $2`: saving
+        // the same address again is a no-op worth nothing, and a condition
+        // here would be one more thing that has to stay correct.
         let row = sqlx::query(&format!(
-            "UPDATE users u SET email = $2 FROM principals p
+            "UPDATE users u SET email = $2, email_proven_at = NULL FROM principals p
               WHERE p.id = u.id AND u.id = $1 AND {}
           RETURNING u.*, p.slug",
             member_of(3)
@@ -624,6 +665,84 @@ impl Accounts {
                 .map(|r| user_from_row(r, &viewed_in))
                 .context("there is nobody here with that id"),
         }
+    }
+
+    /// Record that this person has demonstrated they can read mail sent to
+    /// the address on their account.
+    ///
+    /// **Only ever called in the same request that consumed a sign-in code.**
+    /// The code went to `users.email` and came back, which is a
+    /// demonstration of control over that mailbox and the only one this build
+    /// can make. Google will be the second, with somebody else doing the
+    /// asking — `auth::policy::Way::proves_email` is where that list lives.
+    ///
+    /// **The address is bound into the statement rather than taken off the
+    /// row**, and that is not defensive tidiness. The code was sent to a
+    /// particular address; between the sending and the answering somebody can
+    /// change it, through `PUT /auth/email` on a session they already have or
+    /// through an administrator's `PATCH /users/{id}`. Stamping `now()`
+    /// against whatever the column holds at the moment the code comes back
+    /// would file a proof of the *old* address against the *new* one, which
+    /// is the exact carry-over `set_email` clearing the column exists to
+    /// prevent, arriving through a race instead of an edit.
+    ///
+    /// So it proves the address it was given or it proves nothing, and
+    /// nothing is the right answer: the code was for an address that is no
+    /// longer this person's. `false` means the session still opens — they got
+    /// the password right and read the code — and the new address is
+    /// unproven, which it is.
+    ///
+    /// **Not filtered by organisation.** `users.id` is a ULID, so there is
+    /// nothing to filter away, and the id here came from a challenge this
+    /// process minted for a password it checked rather than from anything a
+    /// caller sent. The sign-in path has no organisation yet in any case: it
+    /// names a person, and `authenticate_person` is argued at length for the
+    /// same reason.
+    pub async fn prove_email(&self, id: &UserId, address: &str) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE users SET email_proven_at = now() \
+              WHERE id = $1 AND lower(email) = lower($2)",
+        )
+        .bind(id.as_str())
+        .bind(address.trim())
+        .execute(&self.pool)
+        .await
+        .context("recording a proven address")?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// How many accounts here have no email address.
+    ///
+    /// Asked before a policy is stored that would send everybody a code: an
+    /// account with nowhere to send one cannot complete that way, and an
+    /// administrator should hear the number before they find out one person
+    /// at a time.
+    ///
+    /// **A warning and not a refusal**, except for the administrator making
+    /// the change — `api::auth::change_sign_in_policy` is where that split
+    /// lives. Refusing on a dormant account's behalf would make the change
+    /// impossible to make on any installation that has one.
+    ///
+    /// Switched-off accounts are not counted: they cannot sign in by any
+    /// route, so an address would not help them.
+    ///
+    /// **Deployment-wide and deliberately not scoped.** The question is
+    /// about the door, which is the installation's — one `auth_policy` row
+    /// lets everybody in — so narrowing it to the asker's organisation would
+    /// undercount the people a change is about to affect. It is a count and
+    /// no row leaves it. It is on the guarded path regardless: `users`
+    /// carries `org_id` and a policy, so what this answers is the count in
+    /// the organisation the handle resolved, which on every installation
+    /// that exists is all of them. The day that stops being true this becomes
+    /// a per-organisation question and the policy becomes one too.
+    pub async fn people_without_an_address(&self) -> Result<i64> {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM users \
+              WHERE disabled IS NOT TRUE AND coalesce(trim(email), '') = ''",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .context("counting the accounts with no address")
     }
 
     /// Admin or member. The last administrator cannot be made a member —
@@ -1886,6 +2005,15 @@ fn user_from_row(r: sqlx::postgres::PgRow, viewed_in: &OrgId) -> User {
         role: r.get("role"),
         must_change_password: r.get("must_change_password"),
         disabled: r.try_get("disabled").unwrap_or(false),
+        // `try_get`, like `disabled` above: not every statement in the crate
+        // selects `u.*`, and a row built from a narrower projection should
+        // read as "not proven" rather than panic. A row that genuinely has
+        // the column and a null in it is the same answer.
+        email_proven: r
+            .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("email_proven_at")
+            .ok()
+            .flatten()
+            .is_some(),
     }
 }
 

@@ -1,0 +1,1257 @@
+//! What this deployment asks of somebody signing in, and who decided it.
+//!
+//! Two layers, in a fixed order, and the order is the whole design:
+//!
+//! 1. **The operator's allowlist**, from `FIRETOWER_AUTH_METHODS`, read before
+//!    the database is open and carried on [`crate::auth::Policy`] beside the
+//!    rest of what the environment fixes. What whoever runs the container
+//!    permits.
+//! 2. **The administrator's choice**, in the `auth_policy` row. What the
+//!    organisation requires of its people, changed in the interface with no
+//!    restart.
+//!
+//! The effective policy is the **intersection**, computed by [`effective`] on
+//! every evaluation and never written back into the row. A floor folded into
+//! storage would survive a restart that removed it from the environment, which
+//! is the failure this ordering exists to prevent — so removing the allowlist
+//! removes it from behaviour, immediately and everywhere.
+//!
+//! ## What this does not decide
+//!
+//! **A trusted proxy is not a way in, and deliberately so.** A request
+//! identified by `FIRETOWER_TRUSTED_PROXY_HEADER` opens no session, walks no
+//! sequence and is never asked for a password — identity came from something
+//! in front, which is the whole point of the mode. So nothing here can permit
+//! or forbid it, and `FIRETOWER_AUTH_METHODS` narrows the password door only.
+//! `/bootstrap` reports `proxy` beside the ways for exactly that reason: it is
+//! a second answer to "how do I get in", not one of these.
+//!
+//! The same is true of `FIRETOWER_AUTH=none`, which names nobody.
+//!
+//! ## Why it is swappable at all
+//!
+//! It was not. Everything about authentication was read from the environment
+//! once at start-up, so a way in configured in the database would have been
+//! invisible to the door. [`SignIn`] follows the in-house precedent of
+//! [`crate::providers::Connections`] instead: the stored half is read once and
+//! then **replaced whole** rather than mutated, so a reader holding the old
+//! `Arc` is never looking at a half-written policy, and the write path is the
+//! only thing that refreshes it.
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use utoipa::ToSchema;
+
+/// Which ways in the operator permits. Optional; naming none permits all.
+///
+/// `FIRETOWER_AUTH_METHODS=password+code,google` is what a hosted deployment
+/// sets. The administrator chooses within it and cannot step outside it.
+pub const METHODS_ENV: &str = "FIRETOWER_AUTH_METHODS";
+
+/// One way in, from first step to last.
+///
+/// **A way is a sequence, not a method, and that distinction is the feature.**
+/// [`Way::PasswordCode`] is a single way meaning *a password, then a code
+/// emailed to the address on the account*. It is not "password or code". A set
+/// of interchangeable methods cannot say the difference, so there is no type
+/// here that can hold `password` and `code` as peers and no name on the wire
+/// that splits in two. The whole sequence travels as one token, in storage, in
+/// `/bootstrap` and in the interface.
+///
+/// What a way is made of is [`Way::steps`], which is ordered. Nothing asks
+/// "is a password permitted" — that question has no answer worth having. It
+/// asks which ways are permitted, and each answer carries its own order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+pub enum Way {
+    /// A username and a password, and nothing else. What every installation
+    /// has today, and what an operator can forbid.
+    #[serde(rename = "password")]
+    Password,
+    /// A password, **then** an emailed code. One way in with two steps.
+    #[serde(rename = "password+code")]
+    PasswordCode,
+    /// Google, which proves the address as a side effect of working.
+    ///
+    /// **Modelled and not wired.** There is no OIDC exchange, no `id_token`
+    /// handling and no registered-client table anywhere in this build, so
+    /// [`Reachable::of`] answers `false` for it and it is never advertised.
+    /// The ticket after this one replaces that one arm; everything else it
+    /// needs — a name, a place in the stored row, a refusal that can name
+    /// it — is already here.
+    #[serde(rename = "google")]
+    Google,
+}
+
+/// What a person is asked for, at one step of a [`Way`].
+///
+/// Separate from `Way` because a step is not a way. `Code` is the one that
+/// makes the distinction load-bearing: it is the second step of
+/// [`Way::PasswordCode`] and it is not a way in at all, so a type that held
+/// both meanings would be the set-of-methods model again under a new name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// A username and a password, kept here. Needs nothing to exist first.
+    Password,
+    /// Eight digits, emailed to the address on the account.
+    ///
+    /// Never the first step of anything. *No link and no code ever signs
+    /// anybody in on its own* — signing in is a password and then a code, or
+    /// Google — so there is no `Way` whose first step is this one.
+    Code,
+    Google,
+}
+
+impl Step {
+    /// What has to exist before this step can be completed.
+    ///
+    /// `None` for a password, which is kept here and asks nothing of the
+    /// outside world. The other two are the whole of why [`Way::completable`]
+    /// exists: a code needs something to send it with, and Google needs an
+    /// application registered with Google.
+    pub const fn needs(self) -> Option<&'static str> {
+        match self {
+            Step::Password => None,
+            Step::Code => Some("a way to send mail"),
+            Step::Google => Some("a registered Google client"),
+        }
+    }
+
+    /// Whether what this step needs is here.
+    fn reached(self, there: &Reachable) -> bool {
+        match self {
+            Step::Password => true,
+            Step::Code => there.mail,
+            Step::Google => there.google,
+        }
+    }
+}
+
+/// What this deployment has, for deciding which ways in can be completed.
+///
+/// **One struct and one rule, rather than a check per way.** The emailed code
+/// is gated on a mail path and Google will be gated on a registered client,
+/// and both are the same question — *can somebody actually finish this?* —
+/// asked of a different step. Written separately they would be ad-hoc checks
+/// in separate tickets, which is how a list of ways ends up honest about one
+/// and lying about another.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Reachable {
+    /// Whether mail can be relied on: configured **and** proven by a test
+    /// send that got through. A relay that looks right and delivers nothing
+    /// is a locked door on a deployment whose sequence needs a code.
+    pub mail: bool,
+    /// Whether there is a Google application registered for this
+    /// installation.
+    pub google: bool,
+}
+
+impl Reachable {
+    /// What this deployment can complete, right now.
+    ///
+    /// **The only place either question is answered**, so adding a provider
+    /// is one arm here rather than a new check wherever ways in are listed.
+    ///
+    /// Each arm is its own function, and each has a test that drives the real
+    /// thing rather than the field — a hardcoded arm is invisible to a test
+    /// that supplies its own value.
+    pub async fn of(state: &crate::AppState) -> Self {
+        Self {
+            mail: mail_is_available(state).await,
+            google: google_client_registered(state).await,
+        }
+    }
+
+    /// Everything is here. For tests, and for the day both arms are real.
+    pub fn all() -> Self {
+        Self {
+            mail: true,
+            google: true,
+        }
+    }
+
+    /// A deployment that can send email and has no Google client — which is
+    /// every deployment with a working relay, in this build.
+    pub fn with_mail() -> Self {
+        Self {
+            mail: true,
+            google: false,
+        }
+    }
+}
+
+/// Whether mail can be relied on: configured **and** proved by a test send.
+///
+/// [`crate::mail::available`]'s own doc comment named this caller before
+/// either half existed — *"what a later ticket asks before offering a method
+/// that needs mail, so the door never draws a control that cannot work"*.
+///
+/// **An error reads as unavailable, and is said out loud.** The question is
+/// whether to offer somebody a code; offering one we cannot confirm we can
+/// send is the harm, and a database this cannot read is a database
+/// `/bootstrap` has worse problems with.
+async fn mail_is_available(state: &crate::AppState) -> bool {
+    match crate::mail::available(state.db.pool(), &state.vault, &state.mail).await {
+        Ok(yes) => yes,
+        Err(e) => {
+            tracing::warn!("could not tell whether mail works, so assuming not: {e:#}");
+            false
+        }
+    }
+}
+
+/// Whether there is a Google application registered for this installation.
+///
+/// **`false`, and knowably so.** There is no registered-client table, no
+/// ID-token validation and no code path that could complete a Google sign-in
+/// anywhere in this build, so answering anything else would advertise a button
+/// that does nothing. The next ticket replaces the body; the tests either side
+/// of it are what say the arm is read.
+async fn google_client_registered(_state: &crate::AppState) -> bool {
+    false
+}
+
+impl Way {
+    /// Every way this build knows, in the order a door should offer them.
+    ///
+    /// Canonical rather than cosmetic: it is the order `/bootstrap` reports
+    /// and the order the interface lists, so the answer never depends on how
+    /// somebody happened to type an environment variable or on what order a
+    /// `text[]` came back in.
+    pub const EVERY: &'static [Way] = &[Way::Password, Way::PasswordCode, Way::Google];
+
+    /// The one name for this way, everywhere.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Way::Password => "password",
+            Way::PasswordCode => "password+code",
+            Way::Google => "google",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        Way::EVERY.iter().copied().find(|w| w.name() == text)
+    }
+
+    /// What this way asks for, in order.
+    pub const fn steps(self) -> &'static [Step] {
+        match self {
+            Way::Password => &[Step::Password],
+            Way::PasswordCode => &[Step::Password, Step::Code],
+            Way::Google => &[Step::Google],
+        }
+    }
+
+    /// Whether a password is the first thing this way asks for.
+    ///
+    /// Asked by the door, which checks one password for however many
+    /// password-bearing ways are permitted. Deliberately not `contains
+    /// Step::Password` spelt at the call site: that spelling invites
+    /// `contains Step::Code` beside it, and the pair of them is the set model.
+    pub fn starts_with_password(self) -> bool {
+        self.steps().first() == Some(&Step::Password)
+    }
+
+    /// Whether finishing this way proves the person holds the address on
+    /// their account.
+    ///
+    /// **This is what `require_proven_email` is a statement about.** A code
+    /// that arrived in a mailbox and came back is a demonstration of control
+    /// over that mailbox; Google asserting an address is the same thing with
+    /// somebody else doing the asking. A password is not — it proves an
+    /// account, and says nothing at all about the address written beside it.
+    ///
+    /// Expressed over the steps rather than per way, for [`Way::completable`]'s
+    /// reason: a way added later is a step with an answer, not a third branch
+    /// that has to agree with two others.
+    pub fn proves_email(self) -> bool {
+        self.steps()
+            .iter()
+            .any(|s| matches!(s, Step::Code | Step::Google))
+    }
+
+    /// Whether somebody could actually finish this way in.
+    ///
+    /// **A way is advertised only if it can be completed**, and a way is
+    /// completable only if every one of its steps is. That is the whole rule,
+    /// and expressing it over [`Step`] rather than over `Way` is what makes it
+    /// general: `password+code` is gated on a mail path without this function
+    /// ever naming mail.
+    pub fn completable(self, there: &Reachable) -> bool {
+        self.steps().iter().all(|s| s.reached(there))
+    }
+
+    /// The first step of this way that cannot be completed, if any.
+    ///
+    /// For a refusal that has to say *what* is missing rather than that
+    /// something is. The first rather than all of them because a way is
+    /// walked in order, and the first thing somebody would hit is the thing
+    /// to fix.
+    pub fn blocked_by(self, there: &Reachable) -> Option<Step> {
+        self.steps().iter().copied().find(|s| !s.reached(there))
+    }
+}
+
+/// Put ways into [`Way::EVERY`]'s order, with no repeats.
+pub fn canonical(ways: impl IntoIterator<Item = Way>) -> Vec<Way> {
+    let asked: Vec<Way> = ways.into_iter().collect();
+    Way::EVERY
+        .iter()
+        .copied()
+        .filter(|w| asked.contains(w))
+        .collect()
+}
+
+/// Read the operator's allowlist out of the environment.
+///
+/// Called by [`crate::auth::from_env`], which is the one place this
+/// deployment's authentication environment is read — so the two settings that
+/// interact with each other are refused together, before the process has done
+/// anything.
+pub(super) fn allowed_from_env(list: Option<String>) -> Result<Option<Arc<[Way]>>> {
+    let Some(list) = list.filter(|l| !l.trim().is_empty()) else {
+        return Ok(None);
+    };
+
+    let ways = list
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|name| {
+            Way::parse(name).with_context(|| {
+                format!(
+                    "{METHODS_ENV}: `{name}` is not a way in. The ways are {}. \
+                     `password+code` is one entry — a password and then an emailed \
+                     code — rather than two.",
+                    names(Way::EVERY)
+                )
+            })
+        })
+        .collect::<Result<Vec<Way>>>()?;
+
+    // Fail closed, the way a header trusted from nowhere already does. A
+    // variable that parsed to nothing is a deployment that thinks it has
+    // restricted sign-in and has instead described a door nobody can open.
+    if ways.is_empty() {
+        bail!("{METHODS_ENV} is set and names no way in. Unset it to permit all of them.");
+    }
+    Ok(Some(Arc::from(canonical(ways))))
+}
+
+/// The `auth_policy` row, as the administrator last wrote it.
+///
+/// Held behind one `Arc` and replaced whole — see [`SignIn`].
+///
+/// **An opinion per way, not one exclusive set.** A way in neither list has no
+/// opinion recorded, and the default decides. That third state is what lets a
+/// write name one way without disturbing another, which makes a whole-set
+/// write unrepresentable rather than merely discouraged.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stored {
+    /// Ways the administrator has permitted.
+    pub permitted: Arc<[Way]>,
+    /// Ways the administrator has forbidden.
+    ///
+    /// Kept apart from `permitted` rather than inferred from its absence,
+    /// because *absent* has to keep meaning **no opinion**: a deployment whose
+    /// administrator has said nothing is signed into by whatever the operator
+    /// permits, and that default must never be written down here.
+    pub forbidden: Arc<[Way]>,
+    /// Whether every way in has to prove the address on the account.
+    ///
+    /// Read by [`standing`]'s caller at the write path rather than by the
+    /// door — see [`SignIn::would_not_prove`] for why it is a constraint on
+    /// the policy and not a gate on a person.
+    pub require_proven_email: bool,
+    pub google_domains: Arc<[String]>,
+    /// In hours. `None` is the built-in lifetime.
+    ///
+    /// **Stored and not yet read.** Honouring it needs the sliding expiry in
+    /// `accounts::session_holder` decided as well as the lifetime at
+    /// `open_session`, and a setting honoured in one of those two and not the
+    /// other is worse than one that is not offered: shortening it would give a
+    /// short session that slid back out to thirty days on its first request.
+    /// The column is here because the row is being created once; nothing
+    /// draws a control for it.
+    pub session_hours: Option<i32>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Stored {
+    /// What this row becomes once a change is applied.
+    ///
+    /// **The one place a change is turned into a row**, used both to preview
+    /// it for the handler's refusals and to write it — so what is validated
+    /// and what is stored cannot drift apart.
+    pub fn with(&self, change: &Change) -> Stored {
+        let keep = |held: &[Way], added: &[Way], removed: &[Way]| -> Arc<[Way]> {
+            Arc::from(canonical(
+                held.iter()
+                    .chain(added)
+                    .copied()
+                    .filter(|w| !removed.contains(w)),
+            ))
+        };
+        Stored {
+            permitted: keep(&self.permitted, &change.permit, &change.forbid),
+            forbidden: keep(&self.forbidden, &change.forbid, &change.permit),
+            require_proven_email: change
+                .require_proven_email
+                .unwrap_or(self.require_proven_email),
+            google_domains: match &change.google_domains {
+                Some(domains) => Arc::from(domains.clone()),
+                None => self.google_domains.clone(),
+            },
+            session_hours: self.session_hours,
+            updated_by: self.updated_by.clone(),
+            updated_at: self.updated_at,
+        }
+    }
+
+    /// What the administrator has said about this way, if anything.
+    pub fn opinion(&self, way: Way) -> Option<bool> {
+        if self.forbidden.contains(&way) {
+            Some(false)
+        } else if self.permitted.contains(&way) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+}
+
+/// What is actually accepted: the operator's allowlist and the
+/// administrator's opinions, in that order.
+///
+/// A free function over plain values, so the rule can be read and tested
+/// without a database — which is what it is for. Every question about what
+/// this deployment accepts comes through here.
+///
+/// **The allowlist is the ceiling.** Nothing outside it is ever accepted,
+/// whatever the row says, and the row is never rewritten to match — so
+/// removing the allowlist from the environment removes it from behaviour, with
+/// the same row in place. That ordering is the whole reason this is computed
+/// rather than stored.
+///
+/// **Inside the ceiling, each way is decided on its own**, which is what makes
+/// a one-row change in the pane a one-way change here:
+///
+/// | The administrator | |
+/// |---|---|
+/// | forbade it | no |
+/// | permitted it | yes |
+/// | said nothing | the default below |
+///
+/// **And the default turns on whether an allowlist exists at all**, which is
+/// what makes both deployment shapes work from a cold start:
+///
+/// - **No allowlist** — `password` and nothing else, which is exactly what
+///   every installation did before any of this existed. **This is the whole
+///   upgrade story**: a deployment that configures nothing has an empty row,
+///   no allowlist, and signs in with a password.
+/// - **An allowlist** — everything it permits. A freshly provisioned hosted
+///   container is signed into before its administrator has opened a screen,
+///   and the default is never written into the row to achieve it.
+///
+/// If that leaves nothing, the allowlist wins and says so. Reachable only by
+/// an operator changing `FIRETOWER_AUTH_METHODS` under a running deployment —
+/// the write path refuses to *create* it — and the alternative was refusing to
+/// start, which would brick the container at the moment the operator is least
+/// able to get in and undo it.
+pub fn effective(allowed: Option<&[Way]>, disabled: bool, stored: &Stored) -> Vec<Way> {
+    let standing = standing(allowed, disabled, stored);
+    if !standing.is_empty() || disabled {
+        return standing;
+    }
+
+    let ceiling: &[Way] = allowed.unwrap_or(Way::EVERY);
+    tracing::warn!(
+        permitted = %names(ceiling),
+        forbidden = %names(&stored.forbidden),
+        "nothing this deployment permits is left standing. Falling back to what \
+         {METHODS_ENV} permits — open Sign-in and choose again.",
+    );
+    canonical(ceiling.iter().copied())
+}
+
+/// The same answer, **without the last-resort fallback**.
+///
+/// What the write path checks, and it has to be this rather than
+/// [`effective`]: the fallback exists so a deployment cannot be bricked from
+/// outside, and validating against it would let an administrator forbid every
+/// way in, be told it was fine, and have the fallback quietly un-forbid them.
+/// A locked door has to be refused where it is created, where somebody can
+/// still choose otherwise.
+pub fn standing(allowed: Option<&[Way]>, disabled: bool, stored: &Stored) -> Vec<Way> {
+    // Nothing stands in front of this Firetower, so there is no way in to
+    // describe. `modes` answers `open` for this and the gate admits anyone.
+    if disabled {
+        return Vec::new();
+    }
+
+    let ceiling: &[Way] = allowed.unwrap_or(Way::EVERY);
+    let narrowed = allowed.is_some();
+
+    canonical(ceiling.iter().copied().filter(|w| {
+        stored
+            .opinion(*w)
+            .unwrap_or(if narrowed { true } else { *w == Way::Password })
+    }))
+}
+
+fn names(ways: &[Way]) -> String {
+    ways.iter().map(|w| w.name()).collect::<Vec<_>>().join(", ")
+}
+
+/// What the deployment will accept, now — and after the next write, without a
+/// restart.
+///
+/// Cloned freely: the stored half is one `Arc` behind one lock, and
+/// [`SignIn::apply`] replaces it rather than editing it. That is
+/// [`crate::providers::Connections`]'s shape, down to the write path being the
+/// only thing that refreshes the cache, and it is deliberately not an
+/// improvement on it — one cache pattern in this codebase is worth more than
+/// two good ones.
+///
+/// **Named for what it governs rather than called `Policy`.**
+/// [`crate::auth::Policy`] is the environment's half — what the gate enforces
+/// on every request, fixed for the life of the process. This is the stored
+/// half, which only the door consults and which changes while the process
+/// runs. Two types called `Policy` in one module tree is how somebody reaches
+/// for the one that cannot answer their question.
+#[derive(Clone)]
+pub struct SignIn {
+    /// The environment's half, carried whole rather than copied field by
+    /// field: `disabled` and the allowlist are read together in
+    /// `auth::from_env`, where the refusals that relate them live.
+    policy: super::Policy,
+    pool: crate::db::Pool,
+    stored: Arc<tokio::sync::RwLock<Arc<Stored>>>,
+}
+
+impl SignIn {
+    pub fn new(policy: super::Policy, pool: crate::db::Pool) -> Self {
+        Self {
+            policy,
+            pool,
+            stored: Arc::new(tokio::sync::RwLock::new(Arc::new(Stored::default()))),
+        }
+    }
+
+    /// Made and filled in one step.
+    ///
+    /// The migration guarantees the row is there, so a failure here is a
+    /// database that cannot be read at all — which start-up would rather hear
+    /// about now than the door would at the first knock.
+    pub async fn opened(policy: super::Policy, pool: crate::db::Pool) -> Result<Self> {
+        let it = Self::new(policy, pool);
+        it.refresh().await?;
+        Ok(it)
+    }
+
+    /// Read the row and replace the cached value.
+    pub async fn refresh(&self) -> Result<()> {
+        let stored = self.read().await?;
+        *self.stored.write().await = Arc::new(stored);
+        Ok(())
+    }
+
+    /// The row.
+    async fn read(&self) -> Result<Stored> {
+        use sqlx::Row;
+
+        // **Unguarded: this is the question "how does anybody get into this
+        // deployment", asked of a table with no organisation on it.**
+        //
+        // `auth_policy` carries no `org_id`, so the row-level-security loop
+        // wrote no policy for this read to be outside of — one door lets
+        // everybody into one installation. What the guard *would* do is
+        // refuse it: the default path holds every statement to a resolved
+        // organisation and declines the ones it cannot resolve, and this is
+        // read at start-up before an installation has necessarily claimed
+        // itself, and from the door, which has no principal at all. Refusing
+        // there would mean a brand-new deployment could not be told how to
+        // sign in to itself.
+        //
+        // Same shape and same reason as `mail::read`, which is the neighbour
+        // this follows.
+        let row = sqlx::query(
+            "SELECT ways, ways_forbidden, require_proven_email, google_domains,
+                    session_hours, updated_by, updated_at
+               FROM auth_policy
+              WHERE singleton",
+        )
+        .fetch_optional(&self.pool.unguarded())
+        .await
+        .context("reading the sign-in policy")?;
+
+        // No row is the same answer as a row nobody has written: no opinion
+        // about anything. The migration seeds one, so this is a database
+        // somebody has edited.
+        let Some(row) = row else {
+            return Ok(Stored::default());
+        };
+
+        Ok(Stored {
+            permitted: Arc::from(parse_stored(&row.get::<Vec<String>, _>("ways"))),
+            forbidden: Arc::from(parse_stored(&row.get::<Vec<String>, _>("ways_forbidden"))),
+            require_proven_email: row.get("require_proven_email"),
+            google_domains: Arc::from(row.get::<Vec<String>, _>("google_domains")),
+            session_hours: row.get("session_hours"),
+            updated_by: row.get("updated_by"),
+            updated_at: row.get("updated_at"),
+        })
+    }
+
+    /// The operator's half, which never changes while the process is running.
+    pub fn floor(&self) -> &super::Policy {
+        &self.policy
+    }
+
+    /// The administrator's half, as last read.
+    pub async fn stored(&self) -> Arc<Stored> {
+        self.stored.read().await.clone()
+    }
+
+    /// Which ways in are accepted, right now.
+    pub async fn ways(&self) -> Vec<Way> {
+        let stored = self.stored().await;
+        effective(self.policy.allowed(), self.policy.is_disabled(), &stored)
+    }
+
+    /// The password-bearing way this door walks, if it has one.
+    ///
+    /// **One way, not a set, and that is what the door needs.** A password
+    /// arrives at `POST /auth/login` with nothing to say which sequence it is
+    /// the first step of, so the deployment decides: if `password+code` is
+    /// standing it is the sequence, and a bare password is not a way in here.
+    /// Offering both at once would mean the stricter one could always be
+    /// skipped by asking for the weaker, which is not two ways in — it is one,
+    /// with a decoration.
+    ///
+    /// `password+code` wins over `password` for that reason, and because it
+    /// is the only ordering under which permitting it changes anything.
+    ///
+    /// **Only what can be completed, and this is the line that stops a broken
+    /// relay from being a locked building.** A deployment that permits
+    /// `password+code` and whose mail stops working would otherwise refuse
+    /// every bare password *and* be unable to send a code — every account
+    /// shut at once, by something nobody changed, with the remedy behind the
+    /// door. So an incompletable sequence falls through to the step that can
+    /// be walked, which is what [`SignIn::modes`] already advertises in the
+    /// same state.
+    ///
+    /// It is a weakening and it is **loud**: `api::auth::login` says so on
+    /// every sign-in it affects. The alternative is not a stricter deployment,
+    /// it is no deployment.
+    pub async fn password_way(&self, there: &Reachable) -> Option<Way> {
+        let ways = self.ways().await;
+        [Way::PasswordCode, Way::Password]
+            .into_iter()
+            .find(|w| ways.contains(w) && w.completable(there))
+    }
+
+    /// How a client may sign in here, for `/bootstrap`.
+    ///
+    /// Said out loud so a native client can choose its path without guessing:
+    /// a password form shown to a deployment that holds no passwords is a dead
+    /// end, and a browser round trip demanded of a laptop install is rude. The
+    /// client asks before it asks *you* for anything.
+    ///
+    /// Each entry is a whole way, so `password+code` arrives as one string and
+    /// a client cannot read the sequence as two choices.
+    ///
+    /// **Only what can actually be completed.** A way that is permitted and
+    /// cannot be finished — Google with no registered client, a code with no
+    /// mail path — is left out, because a door that draws a control nobody can
+    /// use is worse than one that draws fewer. This is the difference between
+    /// this and [`SignIn::ways`]: `ways` is what policy permits, and the pane
+    /// shows that so an administrator sees their own decision; this is what
+    /// the door can offer, and it is what the clients render.
+    ///
+    /// **`proxy` is appended rather than being one of these.** It is a second
+    /// answer to "how do I get in" and not a way — see the module
+    /// documentation — and it has always been reported here.
+    pub async fn modes(&self, there: &Reachable) -> Vec<&'static str> {
+        let mut said = self.ways_offered(there).await;
+        if self.policy.names_a_proxy() {
+            said.push("proxy");
+        }
+        if said.is_empty() {
+            said.push("open");
+        }
+        said
+    }
+
+    /// The ways half of [`SignIn::modes`], without the proxy or the fallback.
+    async fn ways_offered(&self, there: &Reachable) -> Vec<&'static str> {
+        if self.policy.is_disabled() {
+            return Vec::new();
+        }
+        let ways = self.ways().await;
+        let offered: Vec<Way> = ways
+            .iter()
+            .copied()
+            .filter(|w| w.completable(there))
+            .collect();
+
+        if !offered.is_empty() {
+            return offered.into_iter().map(Way::name).collect();
+        }
+
+        // **Nothing the administrator left standing can be completed.** The
+        // write path refuses to *create* this, so reaching it means something
+        // a policy depended on went away under a running process — a relay
+        // that stopped being proved, a client that was removed.
+        //
+        // Fall back to a way the **operator** permits that does work, if
+        // there is one, rather than to what is merely permitted. Advertising
+        // an unfinishable way is a door that asks for a password and then a
+        // code that can never be sent, with nothing else offered, which locks
+        // every account out at once. A way the administrator narrowed away but
+        // the operator still allows is at least a door somebody can walk
+        // through, and it is loud.
+        let ceiling: &[Way] = self.policy.allowed().unwrap_or(Way::EVERY);
+        let works: Vec<Way> = canonical(ceiling.iter().copied())
+            .into_iter()
+            .filter(|w| w.completable(there))
+            .collect();
+        if !works.is_empty() {
+            tracing::warn!(
+                standing = %names(&ways),
+                offering = %names(&works),
+                "nothing this organisation permits can be completed. Offering what \
+                 {METHODS_ENV} permits and this deployment can finish — open Sign-in \
+                 and choose again."
+            );
+            return works.into_iter().map(Way::name).collect();
+        }
+
+        // Nothing anywhere works. Start-up refuses to boot into this, so it is
+        // only reachable by a change under a running process. An empty list is
+        // not a smaller answer, it is no answer — the clients fall through to
+        // drawing a password form, and that guess is the one thing
+        // `/bootstrap` exists to stop — so what is permitted is said, and the
+        // door will fail at the step that is missing with a true sentence.
+        tracing::error!(
+            permitted = %names(&ways),
+            "no way in to this Firetower can be completed. Nobody can sign in."
+        );
+        if ways.is_empty() {
+            return vec![Way::Password.name()];
+        }
+        ways.into_iter().map(Way::name).collect()
+    }
+
+    /// Whether anybody could sign in at all, for start-up to refuse.
+    ///
+    /// Said at boot, where an operator reads it while deploying, rather than
+    /// discovered by the first person who tries to sign in.
+    ///
+    /// **The ceiling rather than what is standing**, because the fallback in
+    /// [`SignIn::modes`] will reach for the ceiling — so a deployment is only
+    /// genuinely shut if nothing the operator permits can be finished either.
+    /// And `None` whenever a proxy names people, for the same reason `proxy`
+    /// is in `modes`: that is a door, and it is not one of these.
+    pub async fn locked_out(&self, there: &Reachable) -> Option<Vec<(Way, Step)>> {
+        if self.policy.is_disabled() || self.policy.names_a_proxy() {
+            return None;
+        }
+        let ceiling: &[Way] = self.policy.allowed().unwrap_or(Way::EVERY);
+        let blocked: Vec<(Way, Step)> = canonical(ceiling.iter().copied())
+            .into_iter()
+            .filter_map(|w| w.blocked_by(there).map(|s| (w, s)))
+            .collect();
+        (blocked.len() == ceiling.len()).then_some(blocked)
+    }
+
+    /// The standing ways that would not prove the address, if this row were
+    /// in force.
+    ///
+    /// **`require_proven_email` is a constraint on the policy, not a gate on
+    /// a person, and this function is the whole of that decision.**
+    ///
+    /// The alternative — refusing to sign somebody in whose address is not
+    /// yet proven — was considered and rejected. Nothing in Firetower has
+    /// ever proven an address, so on the day an administrator turned the
+    /// setting on *every* account would fail that check at once, including
+    /// theirs, with the remedy on the far side of the door. That is the
+    /// failure the mail layer already argued about an unproven relay, and a
+    /// setting whose first use locks a company out of its own Firetower is
+    /// not a setting.
+    ///
+    /// So the requirement is enforced one layer up, where there is somebody
+    /// present who can choose otherwise: **a way that cannot prove an address
+    /// may not stand while it is on**, and the write path refuses the
+    /// combination. What is left is self-discharging — the only standing ways
+    /// prove as they work, so everybody becomes proven on their next sign-in
+    /// and nobody is ever refused for not being proven yet.
+    ///
+    /// `users.email_proven_at` is where the fact lands, and is what a later
+    /// ticket reads to decide whether an invitation may follow an address.
+    ///
+    /// ## This is one of two halves, and the next person will find the other
+    ///
+    /// **What is enforced here is the API.** An administrator cannot store a
+    /// policy that would shut anybody out, because this refuses it.
+    ///
+    /// **`FIRETOWER_AUTH_METHODS` goes around it**, and nothing can stop it:
+    /// an operator who sets `password+code` has narrowed the ceiling without
+    /// calling any handler, so `standing` answers `[PasswordCode]` over an
+    /// untouched row and no write path was involved. Two states follow, and
+    /// both are *tolerated* rather than refused, because refusing either
+    /// shuts a container nobody can then get into:
+    ///
+    /// | | what happens |
+    /// |---|---|
+    /// | the relay stops being proved | [`SignIn::password_way`] falls back to the password, loudly |
+    /// | an account has no address | `api::auth::login` admits it on the password, loudly |
+    ///
+    /// The second is bounded by a fact rather than by care:
+    /// `accounts::create_user` refuses an empty address and
+    /// `accounts::set_email` refuses one too, so **`create_first_admin` is
+    /// the only path in the product that can produce an addressless
+    /// account** — at most one per installation, at first boot, and it stops
+    /// being addressless the moment anybody sets one. An addressless account
+    /// cannot be created deliberately, and the set can only shrink.
+    ///
+    /// The residual is real and is written down rather than argued away: on a
+    /// deployment configured for `password+code`, that one account signs in
+    /// on a password alone until it is given an address, and whoever holds
+    /// that password bypasses the second step. `api::auth::SignInPolicy`'s
+    /// `accountsWithoutAnAddress` is how an administrator sees it. Closing it
+    /// at the source means `create_first_admin` asking for an address, which
+    /// is the setup flow and a separate ticket.
+    pub fn would_not_prove(&self, next: &Stored) -> Vec<Way> {
+        if !next.require_proven_email {
+            return Vec::new();
+        }
+        standing(self.policy.allowed(), self.policy.is_disabled(), next)
+            .into_iter()
+            .filter(|w| !w.proves_email())
+            .collect()
+    }
+
+    /// In words, for the log line at start-up.
+    pub async fn describe(&self) -> String {
+        let said = self.policy.describe_identity();
+        let ways = names(&self.ways().await);
+        match (said, self.policy.allowed().is_some()) {
+            (Some(proxy), _) if ways.is_empty() => proxy,
+            (Some(proxy), true) => format!("{ways} (limited by {METHODS_ENV}), or {proxy}"),
+            (Some(proxy), false) => format!("{ways}, or {proxy}"),
+            (None, _) if ways.is_empty() => {
+                "nothing — anyone who can reach the port is in".to_string()
+            }
+            (None, true) => format!("{ways} (limited by {METHODS_ENV})"),
+            (None, false) => ways,
+        }
+    }
+
+    /// Apply a change, and replace the cached policy.
+    ///
+    /// The writer refreshes, rather than every caller remembering to — which
+    /// is `Connections::create`'s shape and the reason a stale cache is not a
+    /// thing anybody can cause from a handler.
+    ///
+    /// **Read, modify and write in one transaction**, with the row locked.
+    /// A change names only the ways it means, so two administrators editing
+    /// different rows of the pane at the same time both land rather than one
+    /// silently overwriting the other.
+    ///
+    /// **Not where the allowlist is enforced.** That is the handler's, because
+    /// a refusal needs an `ApiError` with a code the interface can switch on.
+    /// See `api::auth::change_sign_in_policy`.
+    pub async fn apply(&self, change: &Change, by: Option<&str>) -> Result<()> {
+        use sqlx::Row;
+
+        // Unguarded for [`SignIn::read`]'s reason: the row is the
+        // deployment's, carries no organisation, and has no policy to be held
+        // to. The transaction is for the `FOR UPDATE` below rather than for
+        // the guard.
+        let unguarded = self.pool.unguarded();
+        let mut tx = unguarded
+            .begin()
+            .await
+            .context("saving the sign-in policy")?;
+
+        let row = sqlx::query(
+            "SELECT ways, ways_forbidden, require_proven_email, google_domains
+               FROM auth_policy
+              WHERE singleton
+                FOR UPDATE",
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .context("reading the sign-in policy to change it")?;
+
+        let held = match row {
+            Some(row) => Stored {
+                permitted: Arc::from(parse_stored(&row.get::<Vec<String>, _>("ways"))),
+                forbidden: Arc::from(parse_stored(&row.get::<Vec<String>, _>("ways_forbidden"))),
+                require_proven_email: row.get("require_proven_email"),
+                google_domains: Arc::from(row.get::<Vec<String>, _>("google_domains")),
+                ..Default::default()
+            },
+            None => Stored::default(),
+        };
+
+        // **The same function the handler validated with.** What is checked
+        // and what is stored cannot drift apart because there is one of them.
+        let next = held.with(change);
+        let spelt =
+            |ways: &[Way]| -> Vec<String> { ways.iter().map(|w| w.name().to_string()).collect() };
+
+        sqlx::query(
+            "INSERT INTO auth_policy
+                 (singleton, ways, ways_forbidden, require_proven_email,
+                  google_domains, updated_by, updated_at)
+             VALUES (true, $1, $2, $3, $4, $5, now())
+             ON CONFLICT (singleton) DO UPDATE
+                SET ways = $1,
+                    ways_forbidden = $2,
+                    require_proven_email = $3,
+                    google_domains = $4,
+                    updated_by = $5,
+                    updated_at = now()",
+        )
+        .bind(spelt(&next.permitted))
+        .bind(spelt(&next.forbidden))
+        .bind(next.require_proven_email)
+        .bind(&*next.google_domains)
+        .bind(by)
+        .execute(&mut *tx)
+        .await
+        .context("saving the sign-in policy")?;
+
+        tx.commit().await.context("saving the sign-in policy")?;
+
+        self.refresh().await
+    }
+}
+
+/// What an administrator is changing about the ways in.
+///
+/// **A change, not a replacement, and that is the whole shape.** The pane is
+/// shown the *effective* policy — already narrowed by the operator's
+/// allowlist — so a whole-set write from it would fold the allowlist into
+/// storage: toggling Google on a narrowed deployment would delete `password`
+/// from the row, invisibly, until the variable left the container.
+///
+/// There is no field here for a whole set. A caller names the ways it means,
+/// every other way keeps whatever opinion it had, and **a client that cannot
+/// see a way cannot touch it** — which is a property of the type rather than
+/// of any particular screen being careful.
+#[derive(Debug, Clone, Default)]
+pub struct Change {
+    pub permit: Vec<Way>,
+    pub forbid: Vec<Way>,
+    /// `None` leaves it as it was, for the same reason: a caller that does not
+    /// show a field must not be able to clear it.
+    pub require_proven_email: Option<bool>,
+    pub google_domains: Option<Vec<String>>,
+}
+
+/// Stored names, with anything this build does not know skipped and said.
+///
+/// `providers::Connections::reload`'s rule: refusing to start would make a
+/// downgrade unrecoverable for somebody who had turned on a way a later
+/// version offered.
+fn parse_stored(names: &[String]) -> Vec<Way> {
+    let mut out = Vec::new();
+    for name in names {
+        match Way::parse(name) {
+            Some(way) => out.push(way),
+            None => tracing::warn!(
+                way = %name,
+                "the sign-in policy names a way in this build does not know; skipping it"
+            ),
+        }
+    }
+    canonical(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An administrator who has said yes to these and no to the rest.
+    fn chose(ways: &[Way]) -> Stored {
+        Stored::default().with(&Change {
+            permit: ways.to_vec(),
+            forbid: Way::EVERY
+                .iter()
+                .copied()
+                .filter(|w| !ways.contains(w))
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    /// Signing in, with nobody having narrowed anything.
+    fn plain() -> (Option<&'static [Way]>, bool) {
+        (None, false)
+    }
+
+    /// **The whole point of the type.** A way is one token however it
+    /// travels, so nothing downstream can split `password+code` into two
+    /// choices.
+    #[test]
+    fn a_sequence_is_one_name_and_survives_a_round_trip() {
+        for way in Way::EVERY {
+            assert_eq!(Way::parse(way.name()), Some(*way), "{}", way.name());
+            let json = serde_json::to_string(way).expect("a way serialises");
+            assert_eq!(
+                json,
+                format!("\"{}\"", way.name()),
+                "the name on the wire and the name in storage are one name"
+            );
+        }
+
+        assert_eq!(Way::PasswordCode.name(), "password+code");
+        assert_eq!(Way::parse("password+code"), Some(Way::PasswordCode));
+        // The misreading this spelling exists to prevent.
+        assert_eq!(Way::parse("code"), None, "a code is a step, not a way in");
+        assert_eq!(
+            Way::PasswordCode.steps(),
+            &[Step::Password, Step::Code],
+            "and the order is part of it"
+        );
+    }
+
+    /// **The upgrade story, as one assertion.** A deployment that has
+    /// configured nothing signs in with a password and nothing else — not
+    /// with everything, and not with nothing.
+    #[test]
+    fn an_installation_that_has_configured_nothing_signs_in_with_a_password() {
+        let (allowed, off) = plain();
+        let nothing = Stored::default();
+        assert_eq!(standing(allowed, off, &nothing), vec![Way::Password]);
+        assert_eq!(effective(allowed, off, &nothing), vec![Way::Password]);
+    }
+
+    /// The three states a way can be in, and the third one is the useful one.
+    #[test]
+    fn a_way_with_no_opinion_recorded_falls_to_the_default() {
+        let (allowed, off) = plain();
+
+        // Permitted explicitly.
+        let said_yes = Stored::default().with(&Change {
+            permit: vec![Way::PasswordCode],
+            ..Default::default()
+        });
+        assert_eq!(said_yes.opinion(Way::PasswordCode), Some(true));
+        assert_eq!(
+            standing(allowed, off, &said_yes),
+            vec![Way::Password, Way::PasswordCode],
+            "password still has no opinion, so it still falls to the default"
+        );
+
+        // Forbidden explicitly.
+        let said_no = said_yes.with(&Change {
+            forbid: vec![Way::Password],
+            ..Default::default()
+        });
+        assert_eq!(said_no.opinion(Way::Password), Some(false));
+        assert_eq!(standing(allowed, off, &said_no), vec![Way::PasswordCode]);
+
+        // Nothing said at all.
+        assert_eq!(Stored::default().opinion(Way::Google), None);
+    }
+
+    /// **A change names one way and leaves the others alone**, which is what
+    /// makes a whole-set write unrepresentable rather than merely
+    /// discouraged.
+    #[test]
+    fn a_change_touches_only_the_ways_it_names() {
+        let held = chose(&[Way::Password, Way::PasswordCode]);
+        assert_eq!(held.opinion(Way::Google), Some(false));
+
+        let next = held.with(&Change {
+            permit: vec![Way::Google],
+            ..Default::default()
+        });
+        assert_eq!(
+            next.opinion(Way::Password),
+            Some(true),
+            "turning Google on must not take password with it — the defect this \
+             shape exists to make impossible"
+        );
+        assert_eq!(next.opinion(Way::PasswordCode), Some(true));
+        assert_eq!(next.opinion(Way::Google), Some(true));
+    }
+
+    /// **The allowlist is a ceiling and is never written down**, so removing
+    /// it from the environment removes it from behaviour with the same row in
+    /// place.
+    #[test]
+    fn an_allowlist_narrows_without_being_stored() {
+        // An administrator who permitted everything, on a deployment whose
+        // operator allows only a password.
+        let open_minded = chose(&[Way::Password, Way::PasswordCode, Way::Google]);
+        let narrow: &[Way] = &[Way::Password];
+
+        assert_eq!(
+            standing(Some(narrow), false, &open_minded),
+            vec![Way::Password],
+            "nothing outside the allowlist is accepted, whatever the row says"
+        );
+
+        // The variable leaves the container. The row has not changed.
+        assert_eq!(
+            standing(None, false, &open_minded),
+            vec![Way::Password, Way::PasswordCode, Way::Google],
+            "the administrator's choice was kept rather than folded away"
+        );
+    }
+
+    /// With an allowlist, a way nobody has an opinion about is permitted —
+    /// which is what makes a freshly provisioned container usable before an
+    /// administrator has opened a screen.
+    #[test]
+    fn an_allowlist_also_moves_what_silence_means() {
+        let silent = Stored::default();
+        let hosted: &[Way] = &[Way::PasswordCode, Way::Google];
+        assert_eq!(
+            standing(Some(hosted), false, &silent),
+            vec![Way::PasswordCode, Way::Google]
+        );
+        assert_eq!(
+            standing(None, false, &silent),
+            vec![Way::Password],
+            "and with no allowlist the same silence means today's behaviour"
+        );
+    }
+
+    /// **`standing` refuses a locked door where `effective` cannot afford
+    /// to.** The write path checks the first so an administrator is stopped
+    /// before they create one; a running process falls back rather than
+    /// bricking.
+    #[test]
+    fn forbidding_everything_stands_at_nothing_and_falls_back_anyway() {
+        let shut = chose(&[]);
+        assert!(
+            standing(None, false, &shut).is_empty(),
+            "the write path has to be able to see a locked door"
+        );
+        assert_eq!(
+            effective(None, false, &shut),
+            vec![Way::Password, Way::PasswordCode, Way::Google],
+            "a running process offers what the operator permits rather than nothing"
+        );
+
+        // And the fallback is the *ceiling*, not everything.
+        let narrow: &[Way] = &[Way::Password];
+        assert_eq!(effective(Some(narrow), false, &shut), vec![Way::Password]);
+    }
+
+    /// Nothing stands in front of an open deployment, and the fallback does
+    /// not invent a way in for it.
+    #[test]
+    fn authentication_being_off_leaves_no_way_to_describe() {
+        let shut = chose(&[]);
+        assert!(standing(None, true, &shut).is_empty());
+        assert!(
+            effective(None, true, &shut).is_empty(),
+            "`open` is the answer, and a fallback here would describe a door \
+             that is not there"
+        );
+    }
+
+    /// **Which ways prove an address, expressed over steps.** This is what
+    /// `require_proven_email` is a statement about.
+    #[test]
+    fn a_way_proves_an_address_when_one_of_its_steps_does() {
+        assert!(
+            !Way::Password.proves_email(),
+            "a password proves an account and says nothing about the address \
+             written beside it"
+        );
+        assert!(Way::PasswordCode.proves_email());
+        assert!(Way::Google.proves_email());
+
+        // Which is the same question the steps answer, so a way added later
+        // cannot disagree with this list.
+        for way in Way::EVERY {
+            assert_eq!(
+                way.proves_email(),
+                way.steps()
+                    .iter()
+                    .any(|s| matches!(s, Step::Code | Step::Google)),
+                "{}",
+                way.name()
+            );
+        }
+    }
+
+    /// A way is only offered if every one of its steps can be completed, and
+    /// the refusal names the first step that cannot.
+    #[test]
+    fn a_way_is_completable_only_if_every_step_is() {
+        let nothing = Reachable::default();
+        assert!(Way::Password.completable(&nothing));
+        assert!(!Way::PasswordCode.completable(&nothing));
+        assert_eq!(Way::PasswordCode.blocked_by(&nothing), Some(Step::Code));
+        assert_eq!(Way::Google.blocked_by(&nothing), Some(Step::Google));
+
+        let with_mail = Reachable::with_mail();
+        assert!(Way::PasswordCode.completable(&with_mail));
+        assert_eq!(Way::PasswordCode.blocked_by(&with_mail), None);
+        assert!(
+            !Way::Google.completable(&with_mail),
+            "Google is modelled and not wired in this build"
+        );
+
+        assert!(Way::EVERY.iter().all(|w| w.completable(&Reachable::all())));
+    }
+
+    /// Ways come back in one order whatever order they went in, with no
+    /// repeats.
+    #[test]
+    fn ways_are_canonical_however_they_arrive() {
+        assert_eq!(
+            canonical([Way::Google, Way::Password, Way::Google]),
+            vec![Way::Password, Way::Google]
+        );
+        assert_eq!(canonical([]), Vec::<Way>::new());
+    }
+
+    /// The environment, including the two refusals it can make.
+    #[test]
+    fn the_operators_allowlist_is_read_or_refused() {
+        assert!(allowed_from_env(None).expect("unset is fine").is_none());
+        assert!(allowed_from_env(Some("  ".into()))
+            .expect("empty is unset")
+            .is_none());
+
+        let read = allowed_from_env(Some(" password+code , google ".into()))
+            .expect("a list a hosted deployment sets")
+            .expect("named");
+        assert_eq!(&*read, &[Way::PasswordCode, Way::Google]);
+
+        let misspelt = allowed_from_env(Some("password,code".into()))
+            .expect_err("`code` is a step, not a way in");
+        let said = format!("{misspelt:#}");
+        assert!(
+            said.contains("password+code") && said.contains("rather than two"),
+            "the refusal has to say what the right spelling is: {said}"
+        );
+
+        // Fail closed. A variable that parsed to nothing is a deployment that
+        // thinks it has restricted sign-in and has described a door nobody
+        // can open.
+        assert!(allowed_from_env(Some(",,".into())).is_err());
+    }
+
+    /// A name a later release knows is skipped, not refused — a downgrade has
+    /// to be recoverable.
+    #[test]
+    fn a_way_this_build_does_not_know_is_skipped() {
+        assert_eq!(
+            parse_stored(&["password".into(), "passkey".into()]),
+            vec![Way::Password]
+        );
+    }
+}

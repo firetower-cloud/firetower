@@ -40,6 +40,38 @@
 //! user. Nothing had to be forged for that, only omitted. The two settings now
 //! stop start-up when they appear together, and a request that does not
 //! satisfy a configured header is refused rather than made anonymous.
+//!
+//! ## What a password is the first step of
+//!
+//! Signing in is the first of those two and it is no longer always one step.
+//! [`policy`] holds what a deployment asks for before it opens a session — a
+//! password, a password and then a code emailed to the address on the account,
+//! or Google — and the two halves of that question live in two places on
+//! purpose:
+//!
+//! * **[`Policy`] is the environment's**, read once by [`load`] and fixed for
+//!   the life of the process. The proxy header, the trusted blocks, whether
+//!   authentication is off at all, and the operator's allowlist of ways. This
+//!   is what the gate below enforces.
+//! * **[`policy::SignIn`] is the administrator's**, read from `auth_policy`
+//!   and replaced whole when it changes. Only the door consults it.
+//!
+//! **The gate asks nothing of the second**, and that is deliberate rather than
+//! an oversight: by the time a token reaches [`admit`], somebody has already
+//! satisfied whatever this deployment required, so there is nothing left to
+//! consult. Changing the stored policy cannot change what an open session is
+//! worth.
+//!
+//! **And a trusted proxy is not a way.** It opens no session and is never
+//! asked for a password, so `FIRETOWER_AUTH_METHODS` narrows the password door
+//! and says nothing about it. `/bootstrap` reports `proxy` beside the ways for
+//! that reason, exactly as it always has.
+
+pub mod challenge;
+pub mod copy;
+pub mod policy;
+
+pub use policy::{SignIn, Step, Way};
 
 use crate::accounts::{Accounts, User};
 use anyhow::{bail, Context, Result};
@@ -146,13 +178,33 @@ pub enum Via {
     Open,
 }
 
-/// What the deployment will accept.
+/// What the deployment's **environment** will accept.
+///
+/// Everything in here is read once by [`load`] and cannot change while the
+/// process runs. The administrator's half — which ways in this organisation
+/// permits, whether an address has to be proven — is [`policy::SignIn`], which
+/// is read from the database and replaced whole.
 #[derive(Clone)]
 pub struct Policy {
     /// True when `FIRETOWER_AUTH=none`. Sessions are then not consulted.
     disabled: bool,
     header: Option<HeaderName>,
     upstreams: Arc<[Cidr]>,
+    /// Which ways in the operator permits, where they named any.
+    ///
+    /// `None` is "they named none", which is *every* way rather than no way.
+    /// Never `Some(empty)` — [`from_env`] refuses a variable set to nothing
+    /// usable rather than reading it as a locked door.
+    ///
+    /// **The ceiling, never the floor that gets stored.** `policy::effective`
+    /// intersects this with the `auth_policy` row on every evaluation and
+    /// never writes it back, so removing the variable removes it from
+    /// behaviour with the same row in place.
+    ///
+    /// Here rather than on [`policy::SignIn`] because it is read from the
+    /// environment, beside two settings it interacts with, in the one function
+    /// that can refuse to start.
+    allowed: Option<Arc<[Way]>>,
 }
 
 impl Policy {
@@ -167,6 +219,32 @@ impl Policy {
             disabled: false,
             header: None,
             upstreams: Arc::from(Vec::new()),
+            allowed: None,
+        }
+    }
+
+    /// Signing in, with the operator having named which ways are permitted.
+    ///
+    /// For tests outside this module, which cannot reach the fields.
+    #[cfg(test)]
+    pub(crate) fn permitting(ways: &[Way]) -> Self {
+        Self {
+            allowed: Some(Arc::from(policy::canonical(ways.iter().copied()))),
+            ..Self::signing_in()
+        }
+    }
+
+    /// Signing in, with something in front that also names people.
+    ///
+    /// For tests outside this module, which cannot reach the fields. The
+    /// address block matters: `admit` believes the header only from inside
+    /// it, so a test that wanted it ignored would pass a peer outside.
+    #[cfg(test)]
+    pub(crate) fn behind_a_proxy() -> Self {
+        Self {
+            header: Some(HeaderName::from_static("x-forwarded-email")),
+            upstreams: Arc::from(vec![Cidr::parse("10.0.0.0/8").expect("a block")]),
+            ..Self::signing_in()
         }
     }
 
@@ -176,6 +254,7 @@ impl Policy {
             disabled: true,
             header: None,
             upstreams: Arc::from(Vec::new()),
+            allowed: None,
         }
     }
 
@@ -187,34 +266,38 @@ impl Policy {
         self.disabled && self.header.is_none()
     }
 
-    /// How a client may sign in here, for `/bootstrap`.
+    /// Whether `FIRETOWER_AUTH=none` is set.
     ///
-    /// Said out loud so a native client can choose its path without guessing:
-    /// a password form in the app when that is all there is, and a browser
-    /// round trip when identity comes from something in front of us. The
-    /// client asks before it asks *you* for anything.
-    pub fn modes(&self) -> Vec<&'static str> {
-        let mut modes = Vec::new();
-        if !self.disabled {
-            modes.push("password");
-        }
-        if self.header.is_some() {
-            modes.push("proxy");
-        }
-        if modes.is_empty() {
-            modes.push("open");
-        }
-        modes
+    /// Narrower than [`Policy::is_open`], which also asks whether a proxy is
+    /// naming people. This one answers "is there a sequence to describe at
+    /// all", which is what `policy::standing` wants.
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
     }
 
-    /// In words, for the log line at start-up.
-    pub fn describe(&self) -> String {
-        match (self.disabled, &self.header) {
-            (false, Some(h)) => format!("signing in, or {} from a trusted proxy", h.as_str()),
-            (false, None) => "signing in".to_string(),
-            (true, Some(h)) => format!("{} from a trusted proxy", h.as_str()),
-            (true, None) => "nothing — anyone who can reach the port is in".to_string(),
-        }
+    /// Whether something in front of this Firetower names who a request is
+    /// from.
+    pub fn names_a_proxy(&self) -> bool {
+        self.header.is_some()
+    }
+
+    /// Which ways the operator permits, where they named any.
+    ///
+    /// The interface reads this to know whether to say so: a pane that drew
+    /// *not on its own* with no allowlist set would be explaining a constraint
+    /// nobody had imposed.
+    pub fn allowed(&self) -> Option<&[Way]> {
+        self.allowed.as_deref()
+    }
+
+    /// How identity arrives other than by signing in, in words, or `None`.
+    ///
+    /// The ways half of the start-up log line is `policy::SignIn::describe`'s,
+    /// because only that half can read the database. This is the rest.
+    pub fn describe_identity(&self) -> Option<String> {
+        self.header
+            .as_ref()
+            .map(|h| format!("{} from a trusted proxy", h.as_str()))
     }
 }
 
@@ -224,6 +307,7 @@ pub fn load() -> Result<Policy> {
         std::env::var(MODE_ENV).ok(),
         std::env::var(HEADER_ENV).ok(),
         std::env::var(UPSTREAM_ENV).ok(),
+        std::env::var(policy::METHODS_ENV).ok(),
     )
 }
 
@@ -235,6 +319,7 @@ fn from_env(
     mode: Option<String>,
     header: Option<String>,
     upstreams: Option<String>,
+    methods: Option<String>,
 ) -> Result<Policy> {
     let header = match header {
         Some(name) if !name.trim().is_empty() => Some(
@@ -298,10 +383,34 @@ fn from_env(
         );
     }
 
+    // Read after the two refusals above, so an operator who set everything is
+    // told which setting contradicts which before being told a way in is
+    // misspelt. It can refuse on its own account: a variable that names no
+    // way in at all is a deployment that thinks it has restricted sign-in and
+    // has instead described a door nobody can open.
+    let allowed = policy::allowed_from_env(methods)?;
+
+    // **Not a contradiction, and worth saying so where somebody will look for
+    // it.** `FIRETOWER_AUTH=none` with an allowlist is an operator who has
+    // written down which ways they would permit and then turned the door off
+    // — which is the ordinary shape of a development `.env` copied from a
+    // deployment's. Unlike the proxy header above, nothing is weakened by it:
+    // `policy::standing` answers nothing at all while `disabled` is set, so
+    // the allowlist is inert rather than half-honoured, and `modes` says
+    // `open`. Refusing would make a development environment fail to start
+    // over a variable that changes nothing.
+    if disabled && allowed.is_some() {
+        tracing::info!(
+            "{MODE_ENV} turns authentication off, so {} is not consulted.",
+            policy::METHODS_ENV
+        );
+    }
+
     Ok(Policy {
         disabled,
         header,
         upstreams: Arc::from(upstreams),
+        allowed,
     })
 }
 
@@ -346,9 +455,21 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
     // caller without one gets a page saying so and nothing else happens; a
     // replayed one finds the row already gone. Narrower than a session, and
     // bound to one authorization rather than to everything that person can do.
+    //
+    // `auth/challenge` and `auth/challenge/answer` are the two steps of
+    // `password+code`, and they are holes for exactly `login`'s reason:
+    // signing in cannot require being signed in. **Neither is weaker than
+    // `login`.** The first checks the same password `login` does and hands
+    // back a handle instead of a session; the second takes a handle nobody
+    // was given unless they got that password right, and gives five guesses
+    // at eight digits before the attempt is over. See `auth::challenge`.
     if matches!(
         request.uri().path(),
-        "/api/v1/auth/login" | "/api/v1/bootstrap" | "/api/v1/connectors/callback"
+        "/api/v1/auth/login"
+            | "/api/v1/auth/challenge"
+            | "/api/v1/auth/challenge/answer"
+            | "/api/v1/bootstrap"
+            | "/api/v1/connectors/callback"
     ) {
         return next.run(request).await;
     }
@@ -777,7 +898,21 @@ mod tests {
             disabled: false,
             header: None,
             upstreams: Arc::from(Vec::new()),
+            allowed: None,
         }
+    }
+
+    /// What `/bootstrap` would report for this gate.
+    ///
+    /// Through the real [`policy::SignIn`] over the gate's own database,
+    /// rather than a value assembled here: the answer depends on the stored
+    /// row as well as the environment, and a helper that skipped the row
+    /// would be asserting about half the question.
+    async fn modes_of(policy: Policy, db: &Db) -> Vec<&'static str> {
+        let sign_in = policy::SignIn::opened(policy, db.pool().clone())
+            .await
+            .expect("the policy row the migration seeds");
+        sign_in.modes(&policy::Reachable::default()).await
     }
 
     /// `append`, and deliberately not `insert`.
@@ -939,6 +1074,7 @@ mod tests {
             disabled: false,
             header: Some(HeaderName::from_static("x-forwarded-email")),
             upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
+            allowed: None,
         };
         let gate = gate(policy).await;
         gate.accounts
@@ -997,6 +1133,7 @@ mod tests {
             disabled: false,
             header: Some(HeaderName::from_static("x-forwarded-email")),
             upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
+            allowed: None,
         };
         let gate = gate(policy).await;
         let admin = gate
@@ -1148,6 +1285,7 @@ mod tests {
             disabled: false,
             header: Some(HeaderName::from_static("x-forwarded-email")),
             upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
+            allowed: None,
         };
         let gate = gate(policy).await;
 
@@ -1247,6 +1385,7 @@ mod tests {
             disabled: true,
             header: Some(HeaderName::from_static("x-forwarded-email")),
             upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
+            allowed: None,
         };
         let gate = gate(policy).await;
         gate.accounts
@@ -1340,7 +1479,7 @@ mod tests {
     async fn authentication_off_with_no_proxy_header_still_admits_everyone() {
         // Through `from_env` rather than a literal, so this covers the whole
         // path a laptop takes: `FIRETOWER_AUTH=none` and nothing else set.
-        let policy = from_env(Some("none".to_string()), None, None)
+        let policy = from_env(Some("none".to_string()), None, None, None)
             .expect("the setup this project is developed on must still start");
         assert!(policy.disabled);
         assert!(policy.header.is_none());
@@ -1348,9 +1487,18 @@ mod tests {
             policy.is_open(),
             "nothing is configured, so nothing stands in front of the API"
         );
-        assert_eq!(policy.modes(), vec!["open"]);
 
-        let gate = gate(policy).await;
+        let db = Db::open_for_test().await.unwrap();
+        assert_eq!(
+            modes_of(policy.clone(), &db).await,
+            vec!["open"],
+            "a client asking how to sign in has to be told there is nothing to do"
+        );
+
+        let gate = Gate {
+            policy,
+            accounts: Accounts::new(db.pool().clone()),
+        };
 
         for peer in [SOMEWHERE, IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)] {
             let who = admit(&gate, &HeaderMap::new(), None, peer)
@@ -1381,6 +1529,7 @@ mod tests {
                 Some(mode.to_string()),
                 Some("X-Forwarded-Email".to_string()),
                 Some("172.16.0.0/12".to_string()),
+                None,
             ) {
                 Ok(_) => panic!(
                     "asking for proxy identity and for no authentication is not a \
@@ -1402,24 +1551,25 @@ mod tests {
             None,
             Some("X-Forwarded-Email".to_string()),
             Some("172.16.0.0/12".to_string()),
+            None,
         )
         .expect("proxy authentication beside signing in is the supported deployment");
         assert!(!proxy.disabled);
         assert!(proxy.header.is_some());
 
-        let open = from_env(Some("none".to_string()), None, None)
+        let open = from_env(Some("none".to_string()), None, None, None)
             .expect("authentication off with no header named is a laptop");
         assert!(open.is_open());
 
         let passwords =
-            from_env(None, None, None).expect("nothing set at all is an ordinary install");
+            from_env(None, None, None, None).expect("nothing set at all is an ordinary install");
         assert!(!passwords.disabled);
         assert!(passwords.header.is_none());
 
         // The refusal this one was added beside, which moved below it and
         // must still fire.
         assert!(
-            from_env(None, Some("X-Forwarded-Email".to_string()), None).is_err(),
+            from_env(None, Some("X-Forwarded-Email".to_string()), None, None).is_err(),
             "a header with nothing to believe it from still stops start-up"
         );
     }

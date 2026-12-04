@@ -11,11 +11,34 @@
  */
 export interface Bootstrap {
   /**
-     * How to sign in here: `password`, `proxy`, or `open`.
+     * How to sign in here: a way, `proxy`, or `open`.
      *
      * A native client cannot see the deployment's configuration and must not
      * guess: a password form shown to an SSO deployment is a dead end, and a
      * browser round trip demanded of a laptop install is rude.
+     *
+     * **A way travels as one token.** `password+code` means *a password,
+     * then a code emailed to the address on the account* — one entry with
+     * two steps, which a client walks through `POST /auth/challenge` and
+     * then `POST /auth/challenge/answer`. It is not `password` or `code`,
+     * and a client that splits it on the `+` has read it wrong.
+     *
+     * **Only what can actually be completed is listed.** A way the
+     * administrator permits that this deployment cannot finish — a code with
+     * no working relay — is left out, because a door that draws a control
+     * nobody can use is worse than one that draws fewer. `GET /auth/policy`
+     * is the wider list, for the administrator who needs to see their own
+     * decision.
+     *
+     * `proxy` is appended where a trusted proxy names people, which is not
+     * one of the ways and never has been. `open` is the answer when nothing
+     * is asked of anybody.
+     *
+     * **An installation that configures nothing answers `["password"]`**,
+     * which is what it has always answered.
+     *
+     * A client is expected to tolerate a value it does not know: a way added
+     * in a later release will appear here on a server that is ahead of it.
      */
   authModes: string[];
   /**

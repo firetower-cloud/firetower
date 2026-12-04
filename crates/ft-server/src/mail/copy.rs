@@ -113,3 +113,45 @@ pub fn test_message(organization: Option<&str>, origin: &Origin) -> TestMessage 
         ),
     }
 }
+
+/// What a sign-in code says.
+///
+/// **Written to be read in a notification preview**, which is where most of
+/// these are read: the code is in the subject line, grouped, so somebody can
+/// often finish without opening the message.
+///
+/// Three facts and nothing else. It expires, it works once, and **receiving
+/// it means somebody got the password right** — a code is only ever sent
+/// after a password has matched, so this message arriving unasked is not a
+/// nuisance, it is evidence. The last line says so and says what to do,
+/// because nothing else in the product ever will.
+pub struct SignInCode {
+    pub subject: String,
+    pub body: String,
+}
+
+pub fn sign_in_code(organization: Option<&str>, code: &str, minutes: u64) -> SignInCode {
+    // `1234 5678` rather than `12345678`. Eight digits is past what somebody
+    // holds in their head in one go, and the gap is where they look back.
+    let grouped = match code.len() {
+        8 => format!("{} {}", &code[..4], &code[4..]),
+        _ => code.to_string(),
+    };
+    let whose = match organization {
+        Some(name) => format!("{name} on Firetower"),
+        // Before the setup wizard has been finished there is no name to use,
+        // and inventing one would put a word in the subject line that appears
+        // nowhere else in the product.
+        None => "Firetower".to_string(),
+    };
+    SignInCode {
+        subject: format!("Sign-in code for {whose}: {grouped}"),
+        body: format!(
+            "Your sign-in code for {whose}:\n\n\
+             {grouped}\n\n\
+             It expires in {minutes} minutes and works once.\n\n\
+             If you did not just sign in, somebody else has your password. \
+             Change it.\n",
+        ),
+    }
+}

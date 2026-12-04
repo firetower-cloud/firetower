@@ -662,12 +662,20 @@ have failed together, against exactly the failure the second one is for. It
 would have read as defence in depth in every review from then on.
 
 So **forgetting is safe, and looking at the whole deployment is the thing you
-have to write down.** `grep -n 'unguarded()'` is the complete list. There are
-eighteen in the product and each carries its reason at the call site; a
-nineteenth is a failing test
+have to write down.** `grep -n 'unguarded()'` is the complete list, and
+`DELIBERATELY_UNGUARDED` in `isolation/rls.rs` is where each one's reason is
+recorded per file. It sums to **twenty-four** today, every one carrying its
+reason at the call site as well; a twenty-fifth is a failing test
 (`isolation::rls::the_guard_is_only_turned_off_where_it_is_meant_to_be`),
 because the way a default dies is that its opt-out becomes the cheapest way to
 make a test pass, one reasonable call site at a time.
+
+**Read the number off that list rather than off this sentence.** This
+paragraph said "eighteen" for several releases while the list it describes
+summed to twenty-two, because the list is what a failing test holds and a
+figure in prose is not — M2's and M3's additions to `accounts.rs` moved one
+and not the other. It is corrected here and it will drift again; the list is
+the thing to trust, and it is one `grep` away.
 
 The number is allowed to move, and the test exists so that moving it costs a
 pull request saying which query and why rather than a line in a diff. It went
@@ -678,6 +686,17 @@ organisation to be held to. They are listed per statement rather than as one
 table, because "it is deployment-wide" is weaker than saying what each
 statement is for — and `read` in particular is answerable before an
 installation has been claimed, which is the state the guard refuses.
+
+It went up by two with the sign-in policy, and for the same reason read
+twice: `auth_policy` is the second singleton of that pair —
+`mail_settings` is the operator's plumbing and this is the administrator's
+policy — so `auth::policy::SignIn`'s `read` and `apply` are two more
+statements with no organisation to be held to. **One door lets everybody into
+one installation**, so the table carries no `org_id` and the policy loop
+skipped it. `read` is the one worth naming: it is answered at start-up before
+an installation has claimed itself, and again from the door, which has no
+principal at all — so a guard that refuses what it cannot resolve would mean a
+brand-new deployment could not be told how to sign in to itself.
 
 Three shapes qualify and nothing else should:
 
@@ -764,17 +783,18 @@ consequence is the thing to write down:
 > against it happens to join a filtered parent or be keyed by something
 > unguessable.
 
-Asked of the catalogue on a freshly migrated schema, that is **28 tables**,
+Asked of the catalogue on a freshly migrated schema, that is **29 tables**,
 every one of them `relrowsecurity = false` with zero policies and both
 `has_table_privilege(…, 'SELECT')` and `has_table_privilege(…, 'UPDATE')`
-true: the nineteen in `INHERITED` and the nine in `UNREACHED`.
+true: the nineteen in `INHERITED` and the ten in `UNREACHED`.
 
 So the gap P1 recorded is **not** "those tables are unreachable from the
 tenant role". It is "those tables are fully reachable by it, and their
 protection is entirely the query discipline above". For the nine in
 `UNREACHED` that is correct and there is nothing to protect — `blobs` is
 shared on purpose, `settings` and `mail_settings` are the operator's,
-`_sqlx_migrations` is sqlx's. For the nineteen in `INHERITED` it is the real
+`auth_policy` is the administrator's, `_sqlx_migrations` is sqlx's. For the
+nineteen in `INHERITED` it is the real
 statement of the risk, and `user_sessions`, `grants`, `team_members`,
 `skill_files` and `git_identities` are the ones to look at first.
 
@@ -787,7 +807,7 @@ covering more than it does.
 ### What it costs
 
 Four round trips where there was one — which is to say, on every query that
-is not one of the eighteen: `BEGIN`, the one statement that sets the role and
+is not one of the twenty-four: `BEGIN`, the one statement that sets the role and
 the organisation, the query, `COMMIT`.
 `db::tx_overhead` prices it — ticket D0 measured it before any of this was
 written, and the arms are still there.
@@ -913,7 +933,7 @@ raising it takes a pull request that says which table and why.
 
 ### The tables that carry no organisation
 
-Twenty-eight of them, and until the inventory landed nothing had looked at
+Twenty-nine of them, and until the inventory landed nothing had looked at
 them at all. `inventory` holds them with the same catalogue-derived check, in
 both directions:
 
@@ -924,12 +944,21 @@ both directions:
   directly by its parent's id is held only by the id being unguessable. One
   read with no key at all is held by nothing — `connectors` was that one,
   which is the defect the ticket beside this fixed.
-- **nine reach none**, each with a reason: `blobs` is content-addressed and
+- **ten reach none**, each with a reason: `blobs` is content-addressed and
   shared between organisations on purpose; `settings` is the operator's and is
   the deliberate twin of `org_settings`; `git_connections`,
-  `telemetry_digests`, `update_checks`, `mail_settings` and
+  `telemetry_digests`, `update_checks`, `mail_settings`, `auth_policy` and
   `org_backfill_progress` are the deployment's; `organizations` is keyed by
   `id`; `_sqlx_migrations` is sqlx's.
+
+  `auth_policy` is the newest and is the twin of `mail_settings`: the two
+  halves of configuring a deployment, one singleton row each. **Plumbing is
+  the operator's** — how a message is handed to a mail server — and **policy
+  is the administrator's**: which ways in are permitted, and whether an
+  address has to have been proven. Neither is a tenant's, because a
+  deployment has one relay and one door. Nothing sensitive is on the policy
+  row: names of ways, two booleans, and `updated_by` so a change has an
+  author.
 
   `mail_settings` is the newest of them and the one worth reading as a worked
   example, because it has both halves of this question in one place. The row
