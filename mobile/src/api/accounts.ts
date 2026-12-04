@@ -21,9 +21,17 @@ export const updateAccount = (id: string, data: { name?: string; isDefault?: boo
 export const switchAccount = (session: string, accountId: string, acceptPermissionChange = false) =>
   http<{ sessionId: string }>(`/api/v1/sessions/${session}/account`, { method: "POST", body: JSON.stringify({ accountId, acceptPermissionChange }) });
 
-/** Exhaustion is explicit. Unknown statuses and temporary throttling are not exhaustion. */
+/**
+ * Whether the provider is refusing. A full meter is not a refusal.
+ *
+ * `reached` was on this list and is not, because the server decides and
+ * `quota::blocked` is explicit that only a refusal halts an agent — a window
+ * reading 100% is a measurement. Counting it here drew accounts as spent that
+ * the control plane will happily keep running on. The desk had the same bug
+ * and lost it; this copy was missed.
+ */
 export function exhausted(limit: Limit, now = Date.now() / 1000): boolean {
-  return ["rejected", "blocked", "reached"].includes(limit.status) && (limit.resetsAt == null || limit.resetsAt > now);
+  return ["rejected", "blocked"].includes(limit.status) && (limit.resetsAt == null || limit.resetsAt > now);
 }
 
 /**
@@ -50,7 +58,7 @@ function window(scope: string): string {
  */
 export function quota(account: Account): string {
   if (account.mode === "ApiKey") return "Metered API usage";
-  if (account.limits.some((l) => exhausted(l))) return "Limit reached · try after reset";
+  if (account.limits.some((l) => exhausted(l))) return "Nothing left · try after reset";
   if (account.limits.length === 0) return "Connected · quota unknown";
   const said = account.limits
     .map((l) => (l.usedPercent != null ? `${window(l.scope)} ${l.usedPercent}%` : l.status === "allowed" ? "" : `${window(l.scope)} ${l.status}`))

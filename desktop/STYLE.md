@@ -391,3 +391,56 @@ Two were missing and the file viewer simply would not scroll.
 Four, because wanting the file under discussion is the commonest thing anybody
 does here: the tree, the diff list's open-file control, a `read` in the
 transcript, and `⌘P`.
+
+## Two quantities on the composer bar
+
+Plan headroom and the context window sit on the same row and must never read as
+the same thing. Headroom drains on the provider's clock and is shared with
+everything else running on that plan; the context window fills inside one
+conversation and resets when it ends. They are drawn with different geometry,
+different direction and different granularity, because they are not siblings.
+
+**The context window is a shape, not a figure.** Five upright segments filling
+left to right (`.ctxbar`), which is the only use of that shape in the product.
+It answers *am I near the edge* without anybody reading a token count. A bare
+percentage on this bar is what started the work that replaced it: nobody could
+tell the number was the context rather than the plan.
+
+**Plan headroom is two lying-down bars in a fixed order**, shortest window on
+top, the binding one a pixel taller. Position is the window and height is the
+answer, so the control spends no word naming which window it is talking about.
+
+### Amber, widened by one use
+
+Rule 2 above says Usage draws amber on its **quota meters**. The context
+segments now take amber at 75% used and brick at 90% — the same two thresholds
+`tone()` already uses for plan headroom — so *getting tight* looks the same
+wherever the product says it.
+
+This is a deliberate widening of amber beyond quota meters and it contradicts
+the comment that previously sat on the old context meter. It was taken
+knowingly: amber is not a new hue, and it exists to say *still working, but not
+for much longer*, which is exactly what this is.
+
+**It has never been machine-checked**, and the reason is deeper than a missing
+route. `assert:design` is the ember-budget and contrast gate; five separate
+things in `desktop/scripts/mock-server.mjs` keep these states unreachable, so
+they are undrawn rather than merely unchecked:
+
+- Accounts carry `state: "ready"`. The server emits `"connected"`, which is what
+  `usable()` tests, so the pool is empty and the plan control draws its no-plan
+  face in every scene.
+- No account carries `switchable` or `canReportLimits`, and none is a Kimi
+  account, so `plan-no-signal` has nothing that could raise it.
+- Every `observedAt` is a frozen past timestamp, so a reading is permanently
+  stale and the *fresh* half of `plan-observed` has never rendered.
+- The session-account route returns no `chain`, nothing answers `/limit-policy`
+  at all, and the `limit-hit` scene sends `status: "exhausted"`, which is not a
+  value the server emits.
+- Every mock `TurnCompleted` carries `usage: null`, and the context strip reads
+  `conversation.usage.contextWindow` — so the strip itself has never rendered in
+  any state, which is why the amber on it is unreachable rather than untested.
+
+`assert-design.mjs` takes `ONLY=` to filter to named states, so these can be
+proven without first repairing the gate's unrelated pre-existing failures. These
+are the first states to put through it.
