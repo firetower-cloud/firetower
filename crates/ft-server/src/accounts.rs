@@ -1175,6 +1175,25 @@ impl Accounts {
     /// `u.org_id = $1`, a column saying which single organisation an account
     /// belonged to. It is now a membership, which is the same set of rows
     /// today and the right question when somebody is in two.
+    ///
+    /// **It does not filter `disabled`, and whoever is signing somebody in
+    /// has to.** Being switched off is not a fact about which rows exist, it
+    /// is a decision about who may come in, and this is a lookup — the
+    /// distinction [`Self::user_by_id`] draws. Both callers outside the tests
+    /// were checked rather than assumed:
+    ///
+    /// - `auth::admit`'s trusted-proxy branch, which is a sign-in and does
+    ///   filter, beside the `password_opens` check both password paths share
+    ///   and the one in [`Self::session_holder`]. It did not until the
+    ///   disabled-through-a-proxy fix, and an account an administrator had
+    ///   switched off went on being admitted behind `forward_auth`;
+    /// - `ft set-password`, run from a shell on the control plane's own
+    ///   machine, which **wants** the switched-off row. "There is no user
+    ///   called dana" to an operator holding a shell, about an account that
+    ///   exists, is a worse answer than the password change they asked for.
+    ///
+    /// A third caller that signs somebody in belongs with the first, and
+    /// filtering here instead would have made the second one lie.
     pub async fn user_by_name(
         &self,
         org: &crate::org::Org,
@@ -3735,6 +3754,246 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "nor does a name nobody has"
+        );
+    }
+
+    // ── a switched-off account does not sign in, on any path ────────────
+    //
+    // Three paths reach a `Principal`, and all three refuse a switched-off
+    // account in the same place: `password_opens` for a password,
+    // [`Accounts::session_holder`] for a token, and `auth::admit` for a
+    // trusted proxy header. The third of those was a hole, fixed in the
+    // change that added these two tests. The first two were *correct and
+    // unpinned* — measured, by deleting both checks and running the whole
+    // `--lib` suite, which stayed green.
+    //
+    // That is the same defect as the hole, one step earlier: a behaviour
+    // nothing holds is a behaviour anybody can delete, and nobody would see
+    // anything go red. So each of the two below exists to fail, and each has
+    // been watched failing against its check removed. `tools/mutation/
+    // disabled_proxy.py` is where that is kept.
+
+    /// **The right password does not open a session for a switched-off
+    /// account, and does not say that is why.**
+    ///
+    /// `password_opens` is the check, shared by [`Accounts::authenticate`]
+    /// and [`Accounts::authenticate_person`], and asserted here through both
+    /// because the point of it being shared is that neither caller can be
+    /// the one that forgets.
+    ///
+    /// **The fixture is one where a switched-off account and a switched-on
+    /// one are treated differently**, which is what makes it able to fail:
+    /// `dana` signs in on both methods first, with the same password from the
+    /// same call, and is then switched off and refused by both. Asserted the
+    /// obvious way round — a switched-off account is refused, with nothing
+    /// showing it was ever admitted — this would pass against a build with
+    /// the check deleted, because a name nothing has is refused too.
+    #[tokio::test]
+    async fn a_switched_off_account_is_refused_by_both_password_paths() {
+        let accounts = accounts().await;
+        accounts
+            .create_first_admin("kevin", "a long enough password")
+            .await
+            .unwrap();
+        let org = home(&accounts).await;
+        // A member, not a second administrator: `set_disabled` refuses to
+        // switch off the last one, and a fixture that cannot be switched off
+        // is a fixture that proves nothing.
+        let (dana, _) = accounts
+            .create_user(&org, "dana", "dana@example.com", "member")
+            .await
+            .unwrap();
+        const HERS: &str = "a password of her own";
+        accounts.set_password(&org, &dana.id, HERS).await.unwrap();
+
+        // The control, on both methods. Everything that could refuse the
+        // assertions below for some other reason — a wrong password, a name
+        // nothing has, a membership that is not there — is ruled out by these
+        // two passing first.
+        assert_eq!(
+            accounts
+                .authenticate_person("dana", HERS)
+                .await
+                .unwrap()
+                .expect("her password is right and she is switched on")
+                .0
+                .id,
+            dana.id
+        );
+        assert_eq!(
+            accounts
+                .authenticate(&org, "dana", HERS)
+                .await
+                .unwrap()
+                .expect("and the organisation-scoped method agrees")
+                .id,
+            dana.id
+        );
+
+        accounts.set_disabled(&org, &dana.id, true).await.unwrap();
+
+        // And she is still the row both statements find. Neither filters
+        // `disabled` — which is why the check is in `password_opens` and why
+        // deleting it changes no query — so without this the refusals below
+        // could be "no such user" and would hold against a tree where
+        // nothing works.
+        assert!(
+            accounts
+                .user_by_name(&org, "dana")
+                .await
+                .unwrap()
+                .is_some_and(|u| u.disabled),
+            "the lookup still answers with her; what changed is who may come in"
+        );
+
+        assert!(
+            accounts
+                .authenticate_person("dana", HERS)
+                .await
+                .unwrap()
+                .is_none(),
+            "the right password must not open a session for a switched-off account"
+        );
+        assert!(
+            accounts
+                .authenticate(&org, "dana", HERS)
+                .await
+                .unwrap()
+                .is_none(),
+            "nor through the organisation-scoped method, which shares the check"
+        );
+
+        // The same answer as a wrong password and as a name nobody has, which
+        // is what `api::auth::login` turns into its one message. `Option` is
+        // the whole of that: there is no variant for *why*, so nothing
+        // downstream can tell the three apart even if it wanted to.
+        assert!(accounts
+            .authenticate_person("dana", "not her password")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(accounts
+            .authenticate_person("nobody-called-this", HERS)
+            .await
+            .unwrap()
+            .is_none());
+
+        // And switching her back on is a way back in, so what is refused is
+        // the state rather than the account.
+        accounts.set_disabled(&org, &dana.id, false).await.unwrap();
+        assert!(
+            accounts
+                .authenticate_person("dana", HERS)
+                .await
+                .unwrap()
+                .is_some(),
+            "switched back on, her password works again"
+        );
+    }
+
+    /// **A token minted for a switched-off account opens nothing.**
+    ///
+    /// [`Accounts::session_holder`] calls this belt and braces, because
+    /// `set_disabled` deletes every `user_sessions` row in the same
+    /// transaction as the column — so the obvious route to a live token for a
+    /// switched-off account does not exist, and nothing held the filter.
+    ///
+    /// **There is a route, and it is two public methods in sequence.**
+    /// [`Accounts::set_password`] deletes the sessions and then *mints one*,
+    /// and it does not look at `disabled`. So `ft set-password dana` on an
+    /// account an administrator has switched off hands back a live token, and
+    /// this filter is the only thing between that token and a signed-in
+    /// request. Which is a real sequence rather than a contrived state: an
+    /// operator with a shell resetting a password for somebody who has been
+    /// offboarded.
+    ///
+    /// The fixture is the same shape as the one above. The token is minted
+    /// twice — once while she is switched on, which is the control, and once
+    /// while she is switched off — because the first proves the mechanism
+    /// works at all, and reusing it would not, since `set_disabled` deletes
+    /// the row underneath it.
+    #[tokio::test]
+    async fn a_token_minted_for_a_switched_off_account_opens_nothing() {
+        let accounts = accounts().await;
+        accounts
+            .create_first_admin("kevin", "a long enough password")
+            .await
+            .unwrap();
+        let org = home(&accounts).await;
+        let (dana, _) = accounts
+            .create_user(&org, "dana", "dana@example.com", "member")
+            .await
+            .unwrap();
+
+        // The control: the same call, on the same account, while she is
+        // switched on. Without it every assertion below would hold against a
+        // `session_holder` that refused every token there is.
+        let while_on = accounts
+            .set_password(&org, &dana.id, "a password of her own")
+            .await
+            .unwrap();
+        assert_eq!(
+            accounts
+                .session_holder(&while_on)
+                .await
+                .unwrap()
+                .expect("a password change hands back a working session")
+                .0
+                .id,
+            dana.id
+        );
+
+        accounts.set_disabled(&org, &dana.id, true).await.unwrap();
+
+        // `set_password` again, now that she is switched off. It deletes the
+        // session the control used and inserts a fresh one.
+        let while_off = accounts
+            .set_password(&org, &dana.id, "a different password")
+            .await
+            .unwrap();
+
+        // **The row really is there**, which is the whole of why this can
+        // fail. `session_holder` refuses a token with no row, so without this
+        // the assertion below would pass against a build with the filter
+        // deleted — the session having been swept would look exactly like the
+        // account having been switched off.
+        let rows: i64 = sqlx::query("SELECT count(*) AS n FROM user_sessions WHERE user_id = $1")
+            .bind(dana.id.as_str())
+            .fetch_one(&accounts.pool)
+            .await
+            .unwrap()
+            .get("n");
+        assert_eq!(
+            rows, 1,
+            "set_password mints a session without looking at `disabled`, and \
+             that live row is what this test is about"
+        );
+
+        assert!(
+            accounts.session_holder(&while_off).await.unwrap().is_none(),
+            "a token minted for a switched-off account must not identify anybody"
+        );
+
+        // The same answer as a token nothing issued, so nothing learns from
+        // the refusal that the account exists and has been switched off.
+        assert!(accounts
+            .session_holder("not-a-token-anybody-minted")
+            .await
+            .unwrap()
+            .is_none());
+
+        // And switched back on, that same token works — so what was refused
+        // is the state and not the token, and the row was never the problem.
+        accounts.set_disabled(&org, &dana.id, false).await.unwrap();
+        assert_eq!(
+            accounts
+                .session_holder(&while_off)
+                .await
+                .unwrap()
+                .expect("switched back on, the session she already had is hers")
+                .0
+                .id,
+            dana.id
         );
     }
 }
