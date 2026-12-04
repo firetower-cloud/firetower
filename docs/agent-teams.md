@@ -88,10 +88,13 @@ Three refusals are their own sentences rather than "no subagent called that":
 * **Naming your own lead** — it is who you report to, not somebody you can hand
   work to.
 * **Naming yourself** — a position cannot hand work to itself.
-* **A session with no position** — it does the work itself, and the refusal
-  names the teams its owner can see, each with its lead, so the agent can say
-  which one would have done the work. With none to name it says where to make
-  one instead. A team whose lead sits on a profile that owner cannot see is
+* **A session with no position** — `role` reaches nobody, and the refusal
+  names the teams its owner can see, each with its lead, and points at `team`
+  as the way to hand the whole task to one. That last part matters: this is
+  the sentence a bare "Just an agent" session reads at the moment it wants to
+  delegate, so a refusal that sent it to the person instead would make `team`
+  invisible exactly where it is needed. With no teams to name it says where to
+  make one. A team whose lead sits on a profile that owner cannot see is
   listed by name alone rather than left out: a gap would under-report what
   they have.
 

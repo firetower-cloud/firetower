@@ -764,9 +764,15 @@ async fn teams_to_start(state: &AppState, owner: &str) -> String {
         // "you can see", not "there are": the list is what this owner can
         // reach, and saying otherwise would claim to speak for the whole
         // installation. The same words `list_teams` answers with.
+        /* **It points at the thing it can do.** This sentence used to end
+        "ask the person to start it", which was true while a session with no
+        position had no way to start one itself. `team` is that way, and this
+        refusal is exactly what a bare "Just an agent" session reads at the
+        moment it wants to hand work out — so a sentence that sends it to the
+        person makes the feature invisible at the only moment it is needed. */
         false => format!(
-            "Teams you can see: {}. A session joins a team when it starts, so name the one that \
-             fits and ask the person to start it.",
+            "Teams you can see: {}. To hand the whole task to one, call `spawn` again with \
+             `team`. A person is asked before any team starts.",
             named.join(", ")
         ),
     }
@@ -6413,7 +6419,18 @@ mod tests {
         );
         assert!(refused.contains("Product (led by Boss)"), "{refused}");
         assert!(refused.contains("Teams you can see:"), "{refused}");
-        assert!(refused.contains("ask the person to start it"), "{refused}");
+        /* **It points at `team`, not at the person.** This is the sentence a
+        bare session reads at the moment it wants to delegate, so what it
+        names is the whole of what that session learns it can do. */
+        assert!(
+            refused.contains("call `spawn` again with `team`"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("A person is asked before any team starts"),
+            "{refused}"
+        );
+        assert!(!refused.contains("ask the person to start it"), "{refused}");
         // A team is named by its lead, not by everybody in it.
         assert!(!refused.contains("Writer"), "{refused}");
     }

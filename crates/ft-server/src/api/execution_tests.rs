@@ -12204,6 +12204,15 @@ async fn a_scheduled_run_for(
         .unwrap()
         .expect("the run was claimed");
     state.db.set_run_session(&run, session).await.unwrap();
+    /* **The premise, asserted.** `set_run_session` is an unconditional
+    `UPDATE` that reports nothing, so a run this did not actually attach to
+    would leave the caller testing a session no schedule owns — and a refusal
+    that never fired would look exactly like a refusal that did. The same
+    guard the child helper carries, for the same reason. */
+    assert!(
+        state.db.started_by_a_schedule(session).await.unwrap(),
+        "the premise: a schedule really did start this session"
+    );
     run
 }
 
