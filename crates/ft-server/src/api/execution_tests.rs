@@ -12025,7 +12025,7 @@ async fn reach_comes_from_the_position_and_nowhere_else() {
 async fn a_session_in_no_team_starts_a_whole_team_as_its_child() {
     let (state, _principal, host, ready, owner) = fixture().await;
     ready.store(true, Ordering::SeqCst);
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(&owner).await.unwrap();
     let boss = a_profile(&state, &owner, "Boss").await;
     let writer = a_profile(&state, &owner, "Writer").await;
@@ -12230,7 +12230,7 @@ async fn a_scheduled_run_for(
 async fn only_a_top_level_session_starts_a_team() {
     let (state, principal, host, ready, owner) = fixture().await;
     ready.store(true, Ordering::SeqCst);
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(&owner).await.unwrap();
     let boss = a_profile(&state, &owner, "Boss").await;
     let writer = a_profile(&state, &owner, "Writer").await;
@@ -12393,7 +12393,7 @@ async fn only_a_top_level_session_starts_a_team() {
 async fn a_team_redrawn_after_the_card_starts_nothing() {
     let (state, _principal, host, ready, owner) = fixture().await;
     ready.store(true, Ordering::SeqCst);
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(&owner).await.unwrap();
     let boss = a_profile(&state, &owner, "Boss").await;
     let writer = a_profile(&state, &owner, "Writer").await;
@@ -12592,7 +12592,7 @@ async fn a_team_redrawn_after_the_card_starts_nothing() {
 async fn a_team_launch_does_not_widen_what_role_resolves_against() {
     let (state, _principal, host, ready, owner) = fixture().await;
     ready.store(true, Ordering::SeqCst);
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(&owner).await.unwrap();
     let manager = a_profile(&state, &owner, "Engineering Manager").await;
     let engineer = a_profile(&state, &owner, "Engineer").await;
