@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.44.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.43.0...desktop-v0.44.0) (2026-12-04)
+
+
+### Features
+
+* **desktop:** one plan control, a context shape, and one place the setting lives ([22012e8](https://github.com/firetower-cloud/firetower/commit/22012e82d0014606fc4d4e5f7a8239c519be3197))
+
+
+### Bug Fixes
+
+* **ci:** a squashed pull request must still say what it changes ([4fdd63e](https://github.com/firetower-cloud/firetower/commit/4fdd63e5a5006731426e96602548e7cad72d33e2))
+
 ## [0.43.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.42.0...desktop-v0.43.0) (2026-12-01)
 
 
