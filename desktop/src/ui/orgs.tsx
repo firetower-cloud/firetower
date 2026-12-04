@@ -157,6 +157,28 @@ export function arrived(cache: QueryClient, backendId: string, path: string) {
   navigate(landing(path));
 }
 
+/**
+ * Whether `current` moved **under** this page rather than because of it.
+ *
+ * `user_sessions.current_org_id` is one row per sign-in, and two tabs of one
+ * browser share a token — so a switch in either moves both. That is the
+ * honest consequence of the organisation being session state rather than
+ * client state, and it is what makes a reload survive; it also means a tab
+ * nobody touched can find itself in another organisation.
+ *
+ * What it must not do is find itself there **quietly**. Every request from
+ * that tab already resolves from the moved column, so leaving the chrome
+ * naming the old organisation over the new one's rows is exactly the defect
+ * the switcher exists to prevent, arriving by the back door.
+ *
+ * `actedOn` is the organisation this page has settled into, set by a switch
+ * it performed itself and by the first `current` it ever read. Null means it
+ * has not settled anywhere yet, which is not a move.
+ */
+export function movedUnderneath(actedOn: string | null, current: string | null): boolean {
+  return !!actedOn && !!current && actedOn !== current;
+}
+
 /** What the switcher offers and what pressing a row does. */
 export type Orgs = {
   chrome: OrgChrome;
@@ -221,7 +243,11 @@ export function OrgProvider({
   reach: "live" | "unreachable";
   children: ReactNode;
 }) {
-  const me = useMe();
+  /* **Re-read on focus**, which `backend.tsx` turns off for everything else.
+     The organisation a session is looking at can move while this tab is in
+     the background — another tab of this browser shares the token — and this
+     is the one read where finding out late is the defect. */
+  const me = useMe({ query: { refetchOnWindowFocus: true } });
   /* `refetch` rather than the query object: `useMe()` answers a new object
      every render, so depending on it would rebuild `switchTo` — and with it
      the context value — on every one of them. `refetch` is stable. */
@@ -237,6 +263,9 @@ export function OrgProvider({
   /* A ref rather than state: it is read while deciding what to draw and
      never drawn on its own, so writing it must not cause a render. */
   const lastSeen = useRef<Org | null>(null);
+  /* Which organisation this page has settled into. Written by a switch it
+     performed itself, so its own move is not read as somebody else's. */
+  const actedOn = useRef<string | null>(null);
   const current = me.data?.current ?? null;
   const orgs = useMemo(() => me.data?.organizations ?? [], [me.data]);
   const seen = current ? (orgs.find((o) => o.id === current.id) ?? null) : null;
@@ -260,6 +289,9 @@ export function OrgProvider({
       move({ data: { orgId: org.id } })
         .then(() => {
           setPending(null);
+          /* Before `arrived`, so the re-read that follows does not look like
+             another tab having moved us. */
+          actedOn.current = org.id;
           arrived(cache, backendId, path);
         })
         .catch((e: unknown) => {
@@ -284,6 +316,20 @@ export function OrgProvider({
   /* In an effect rather than during the render: writing a module value while
      rendering is the one thing React asks components not to do. */
   useEffect(() => setSeveralOrganisations(chrome.at === "here"), [chrome.at]);
+
+  /* **Another tab switched.** Same path as a local switch and no copy of its
+     own: the cache goes, and this window lands on the href of the
+     destination it was in. See `movedUnderneath`. */
+  useEffect(() => {
+    const now = current?.id ?? null;
+    if (!now) return;
+    if (movedUnderneath(actedOn.current, now)) {
+      actedOn.current = now;
+      arrived(cache, backendId, path);
+      return;
+    }
+    actedOn.current = now;
+  }, [backendId, cache, current?.id, path]);
 
   const value = useMemo<Orgs>(
     () => ({

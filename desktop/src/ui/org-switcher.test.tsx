@@ -24,7 +24,7 @@ import { getMeQueryKey } from "~/api/generated/auth/auth";
 import { getListSessionsQueryKey } from "~/api/generated/sessions/sessions";
 import { getGetUpdatesQueryKey, getListRunsQueryKey } from "~/api/generated/updates/updates";
 import type { Backend, Fleet } from "~/fleet";
-import { landing, orgChrome, setSeveralOrganisations, type Org } from "~/ui/orgs";
+import { landing, movedUnderneath, orgChrome, setSeveralOrganisations, type Org } from "~/ui/orgs";
 
 const shell = vi.hoisted(() => ({
   bridge: {
@@ -337,6 +337,34 @@ describe("what survives a switch", () => {
     expect(c.getQueryCache().getAll()).toHaveLength(0);
     expect(c.getQueryData(getListSessionsQueryKey(undefined))).toBeUndefined();
     expect(c.getQueryData(getMeQueryKey())).toBeUndefined();
+  });
+});
+
+/* ── 9 · A switch made somewhere else ─────────────────────────────────── */
+
+describe("another tab of this browser switched", () => {
+  /**
+   * **The property is per sign-in, not per browser tab.**
+   * `user_sessions.current_org_id` is one row per sign-in and two tabs share
+   * a token, so a switch in either moves both. That is the honest reading of
+   * session state and it is what makes a reload survive — and it means a tab
+   * nobody touched can find itself in another organisation.
+   *
+   * What it must not do is find itself there quietly. Every request from that
+   * tab already resolves from the moved column, so a chrome still naming the
+   * old organisation over the new one's rows is the defect the switcher
+   * exists to prevent arriving by the back door.
+   */
+  it("is a move, and this page's own switch is not", () => {
+    expect(movedUnderneath("o_acme", "o_north")).toBe(true);
+    /* Settled nowhere yet: the first `current` this page ever reads is not
+       somebody else having moved it. */
+    expect(movedUnderneath(null, "o_acme")).toBe(false);
+    /* Unchanged, which is every other re-read of `/auth/me`. */
+    expect(movedUnderneath("o_acme", "o_acme")).toBe(false);
+    /* Revoked: `current` empties, and that is the revoked surface's state
+       rather than an arrival somewhere. */
+    expect(movedUnderneath("o_acme", null)).toBe(false);
   });
 });
 

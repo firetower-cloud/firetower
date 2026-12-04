@@ -15,7 +15,7 @@
  * after somebody has moved to Northwind. These tests fail for both.
  */
 import { describe, expect, it } from "vitest";
-import { chipFace, markOf, orgChrome, type Org } from "~/api/orgs";
+import { chipFace, markOf, movedUnderneath, orgChrome, type Org } from "~/api/orgs";
 
 const ACME: Org = { id: "o_acme", name: "Acme", role: "admin" };
 const NORTHWIND: Org = { id: "o_north", name: "Northwind", role: "member" };
@@ -109,5 +109,18 @@ describe("a membership that ends while you are looking at it", () => {
 
   it("claims nothing when the one last seen is still a membership", () => {
     expect(chrome([ACME, NORTHWIND], null, ACME)).toEqual({ at: "nothing" });
+  });
+});
+
+describe("a switch made on another device on this sign-in", () => {
+  /* Same rule as the desktop's, and the same reason: the organisation is on
+     the session row, so a move made elsewhere on the same sign-in reaches
+     here — and the app has to notice rather than draw the old name over the
+     new organisation's work. */
+  it("is a move, and this app's own switch is not", () => {
+    expect(movedUnderneath("o_acme", "o_north")).toBe(true);
+    expect(movedUnderneath(null, "o_acme")).toBe(false);
+    expect(movedUnderneath("o_acme", "o_acme")).toBe(false);
+    expect(movedUnderneath("o_acme", null)).toBe(false);
   });
 });

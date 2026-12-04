@@ -19,7 +19,16 @@
  * you are looking at is your own session state rather than a grant, so the
  * phone keeps it.
  */
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { useMe, useSwitchOrg } from "~/api/generated/auth/auth";
@@ -121,6 +130,28 @@ export function arrived(cache: QueryClient, who: string) {
   router.replace("/");
 }
 
+/**
+ * Whether `current` moved **under** this page rather than because of it.
+ *
+ * `user_sessions.current_org_id` is one row per sign-in, and two tabs of one
+ * browser share a token — so a switch in either moves both. That is the
+ * honest consequence of the organisation being session state rather than
+ * client state, and it is what makes a reload survive; it also means a tab
+ * nobody touched can find itself in another organisation.
+ *
+ * What it must not do is find itself there **quietly**. Every request from
+ * that tab already resolves from the moved column, so leaving the chrome
+ * naming the old organisation over the new one's rows is exactly the defect
+ * the switcher exists to prevent, arriving by the back door.
+ *
+ * `actedOn` is the organisation this page has settled into, set by a switch
+ * it performed itself and by the first `current` it ever read. Null means it
+ * has not settled anywhere yet, which is not a move.
+ */
+export function movedUnderneath(actedOn: string | null, current: string | null): boolean {
+  return !!actedOn && !!current && actedOn !== current;
+}
+
 export type Orgs = {
   chrome: OrgChrome;
   pending: string | null;
@@ -145,6 +176,9 @@ export function OrgProvider({ reach, children }: { reach: "live" | "unreachable"
   const [trouble, setTrouble] = useState<Orgs["trouble"]>(null);
 
   const lastSeen = useRef<Org | null>(null);
+  /* Which organisation this app has settled into. Written by a switch it
+     performed itself, so its own move is not read as somebody else's. */
+  const actedOn = useRef<string | null>(null);
   const current = me.data?.current ?? null;
   const orgs = useMemo(() => me.data?.organizations ?? [], [me.data]);
   const seen = current ? (orgs.find((o) => o.id === current.id) ?? null) : null;
@@ -167,6 +201,9 @@ export function OrgProvider({ reach, children }: { reach: "live" | "unreachable"
       move({ data: { orgId: org.id } })
         .then(() => {
           setPending(null);
+          /* Before `arrived`, so the re-read that follows does not look like
+             another sign-in having moved us. */
+          actedOn.current = org.id;
           arrived(cache, currentIdentity());
         })
         .catch((e: unknown) => {
@@ -185,6 +222,19 @@ export function OrgProvider({ reach, children }: { reach: "live" | "unreachable"
     },
     [cache, move, pending, reread],
   );
+
+  /* **Another browser on this sign-in switched.** Same path as a local
+     switch: what was held belongs to the organisation being left. */
+  useEffect(() => {
+    const now = current?.id ?? null;
+    if (!now) return;
+    if (movedUnderneath(actedOn.current, now)) {
+      actedOn.current = now;
+      arrived(cache, currentIdentity());
+      return;
+    }
+    actedOn.current = now;
+  }, [cache, current?.id]);
 
   const value = useMemo<Orgs>(
     () => ({
