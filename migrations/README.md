@@ -1,7 +1,7 @@
 # Writing a migration here
 
-Three rules that are not obvious from the files. Each has cost an engineer a
-day, and the first has cost three of them.
+Three rules that are not obvious from the files, each of which has cost an
+engineer a day. The first has cost several, and goes first for that reason.
 
 ## Pick the version last, not first
 
@@ -9,13 +9,16 @@ day, and the first has cost three of them.
 check it again immediately before you push.** Not when you start the ticket —
 the gap between those two moments is the whole of the problem.
 
-This has happened three times:
+It keeps happening. Two that can be pointed at in this repository:
 
-- M1's `memberships` collided with P2's `20261207120000_connectors_org.sql`;
-- M2's `user_sessions_current_org` and `identity_is_already_a_persons`
-  collided with the mail layer's `20261209120000_mail_settings.sql` and
-  `20261209120100_mail_proven.sql`, landing on the same two timestamps;
-- and once before that, two engineers picked one timestamp on the same day.
+- **M1 and P2**, on 2026-12-03. `memberships` and `connectors_org` were
+  written from the same `main` on the same day; the renumbering is why
+  `20261207120000` and `20261208120000` are a day apart in a set where
+  everything else is minutes apart;
+- **M2 and the mail layer**, on 2026-12-04. `user_sessions_current_org` and
+  `identity_is_already_a_persons` were written as `20261209120000` and
+  `20261209120100`, which is exactly what `mail_settings` and `mail_proven`
+  landed on while M2 was in progress. Both of M2's moved to `20261210*`.
 
 Every time, the shape is identical: two people branch from the same `main`,
 both reach for the obvious timestamp — tomorrow's date at noon — and neither
