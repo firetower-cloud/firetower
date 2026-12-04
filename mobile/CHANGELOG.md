@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.26.0...mobile-v0.27.0) (2026-12-04)
+
+
+### Features
+
+* **server:** sign in as a person, and pick an organisation (M2) ([#631](https://github.com/firetower-cloud/firetower/issues/631)) ([565363e](https://github.com/firetower-cloud/firetower/commit/565363e2e7c6002b1b5f9c96ddfae92e4d757ea7))
+
 ## [0.26.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.25.1...mobile-v0.26.0) (2026-12-04)
 
 
