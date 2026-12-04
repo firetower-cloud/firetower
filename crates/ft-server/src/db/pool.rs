@@ -297,25 +297,29 @@ enum Key {
     /// Read once from the `installation` row and kept. It cannot change: a
     /// control plane belongs to one organisation for the life of its database.
     ///
-    /// **Slice E has to change what reaches this arm, and here is the exact
-    /// failure if it does not.** Since slice D this key decides more than a
+    /// **No request reaches this arm, and here is the exact failure if one
+    /// ever does again.** Since slice D this key decides more than a
     /// semaphore: it is also the organisation the row-level-security policies
-    /// are set to. Today that is right, because an installation has one
-    /// organisation and a request cannot act in another. The day one can, a
-    /// request acting in B that runs a query through a handle on this arm
-    /// gets the policy set to **A**, the installation's — and an unfiltered
-    /// read then returns A's rows to somebody acting in B. That is the leak
-    /// direction, not the safe one.
+    /// are set to. A request acting in B that runs a query through a handle
+    /// on this arm gets the policy set to **A**, the installation's — and an
+    /// unfiltered read then returns A's rows to somebody acting in B. That is
+    /// the leak direction, not the safe one, and it does not crash and does
+    /// not log.
     ///
-    /// The seam already exists and is one call: `Db::as_org(org)` moves both
-    /// the pool key and the `org::Home`, so the `WHERE org_id = $1` and the
-    /// policy follow the same resolved organisation and cannot disagree.
-    /// M3 resolves the organisation from `user_sessions.current_org_id`,
-    /// checked against `memberships`, and has to hand it in there before a
-    /// handler touches the database.
+    /// What keeps requests off it is `crate::AppState::acting_in`, called by
+    /// the `api::Acting` extractor before a handler is given anything: every
+    /// component in the state it hands over has been moved to
+    /// [`Key::Fixed`], and the `org::Home` beside it has moved with it, so
+    /// the `WHERE org_id = $1` and the policy follow one resolved answer.
+    /// `isolation::resolution::an_unfiltered_read_through_a_handlers_state_sees_one_organisation`
+    /// is that asserted with the only statement shape that can fail it.
+    ///
+    /// What legitimately stays here is work with **no request behind it** —
+    /// the fleet, session start-up, the schedule tick, the sweeps. None of
+    /// them has a principal to read an organisation off, and the
+    /// installation's is the only answer there is.
     /// `isolation::rls::the_default_handle_is_the_installations_organisation`
-    /// pins what happens today so the change is a failing test rather than a
-    /// memory.
+    /// pins that, so a change to it is a failing test rather than a memory.
     Installation(Arc<Resolver>),
     /// An organisation the caller already resolved — the request's own, via
     /// [`crate::org::Scoped`].

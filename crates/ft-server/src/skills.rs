@@ -2136,6 +2136,26 @@ impl Skills {
         }
     }
 
+    /// The same reads and writes, keyed to an organisation somebody has
+    /// resolved.
+    ///
+    /// **Both halves move, and leaving either behind is a defect that does
+    /// not crash.** The [`crate::org::Home`] decides the `WHERE org_id = $1`
+    /// the methods below bind; the pool key decides which organisation the
+    /// row-level-security policies are set to. A handle whose filter says B
+    /// and whose key says A answers nothing; one whose key says A and whose
+    /// statement has no filter hands back A's rows.
+    ///
+    /// Reached through [`crate::AppState::acting_in`], which is what an
+    /// `Acting<AppState>` handler is given. Taking an [`crate::org::Org`] is
+    /// the whole of the check: it has no public constructor.
+    pub fn as_org(&self, org: &crate::org::Org) -> Self {
+        Self {
+            pool: self.pool.as_org(org.as_str()),
+            home: crate::org::Home::fixed(org.clone()),
+        }
+    }
+
     /// Every skill this person may see, with their own defaults folded in.
     ///
     /// `filed_where` is the only definition of "may see this" and this pastes

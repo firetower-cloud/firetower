@@ -39,10 +39,12 @@
 //! org-bearing table asks. It answers the `installation` row once and keeps
 //! the answer — a control plane belongs to one organisation for the life of
 //! its database — and `Home::fixed` is the arm a request's own organisation
-//! will arrive through. There is deliberately no second way to work out which
-//! organisation a query is for: half the writers here are the fleet, session
-//! start-up and the sweeps, and a resolution path that only handlers could
-//! reach would leave all of that unfiltered.
+//! arrives through, built for every component in the state by
+//! `crate::AppState::acting_in` before a handler is handed one. There is
+//! deliberately no second way to work out which organisation a query is for:
+//! half the writers here are the fleet, session start-up and the sweeps, and
+//! a resolution path that only handlers could reach would leave all of that
+//! unfiltered.
 
 use std::sync::{Arc, RwLock};
 
@@ -246,8 +248,14 @@ pub async fn of_membership(pool: &Pool, who: &str, wanted: &str) -> Result<Optio
 /// ([`Accounts::org`](crate::accounts::Accounts::org)) and is the right
 /// answer where there is no request in front of it. Where there *is* one,
 /// [`Which::Fixed`] is the arm the request's own organisation arrives
-/// through — M3 hands it what [`of_membership`] resolved from the session,
-/// and `api::access::acting_in` is where a handler picks it up.
+/// through — M3 hands it what [`of_membership`] resolved from the session.
+///
+/// **A handler never has to ask.** `crate::AppState::acting_in` rebuilds
+/// every component in the state on [`Which::Fixed`] before the handler is
+/// given it, so `state.db.…` — the obvious thing to reach for — is already
+/// the request's organisation rather than the installation's. The handlers
+/// that are handed an unmoved state instead are seven, each with a written
+/// reason, in `isolation::resolution::WITHOUT_AN_ORGANISATION`.
 ///
 /// **Cached, and it is not an optimisation.** Ticket C3 puts an organisation
 /// on about a hundred query sites. Looking the `installation` row up at each

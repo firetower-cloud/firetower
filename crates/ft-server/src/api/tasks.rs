@@ -4,13 +4,10 @@
 //! `crate::tasks`, so adding a second tracker is implementing a trait and
 //! adding a line here rather than reworking a screen.
 
-use axum::{
-    extract::{Query as Params, State},
-    Extension, Json,
-};
+use axum::{extract::Query as Params, Extension, Json};
 use serde::Deserialize;
 
-use crate::api::{ApiError, ApiResult, ErrorCode};
+use crate::api::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::tasks::{self, Source, TaskKind, TaskState};
 use crate::trackers::{self, Resolved};
@@ -204,7 +201,7 @@ pub(super) struct Listing {
     ),
 )]
 pub(super) async fn list_tasks(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Params(ask): Params<Listing>,
 ) -> ApiResult<Json<tasks::Page>> {
@@ -284,7 +281,7 @@ pub(super) struct Locating {
     ),
 )]
 pub(super) async fn get_task(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Params(ask): Params<Locating>,
 ) -> ApiResult<Json<tasks::Task>> {

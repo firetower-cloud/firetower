@@ -11,6 +11,7 @@
 
 pub(crate) mod access;
 pub(crate) mod accounts;
+mod acting;
 pub(crate) mod agent_teams;
 pub(crate) mod agents;
 mod annotations;
@@ -65,6 +66,10 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 /// An authorization in flight, held by the control plane so that closing the
 /// browser tab doesn't abandon it.
 pub use providers::Pending;
+
+/// The state a handler is handed, keyed to the organisation its request
+/// resolved. See [`acting`] — it is the door this whole module goes through.
+pub(crate) use acting::Acting;
 
 /// Every non-success response, so failures are as typed as everything else.
 #[derive(Debug, Serialize, ToSchema)]

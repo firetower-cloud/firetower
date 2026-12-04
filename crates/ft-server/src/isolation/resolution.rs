@@ -72,6 +72,14 @@ struct Standing {
     db: Db,
     accounts: Accounts,
     access: Access,
+    /// The state the process holds, built from **installation-keyed**
+    /// components — which is what a running Firetower has and what
+    /// `AppState::acting_in` is given.
+    ///
+    /// Deliberately not keyed here. A fixture that handed over a state
+    /// somebody had already moved would never reach the door this file is
+    /// about, which is the mistake `docs/org-scoping.md` records three times.
+    state: crate::AppState,
     gate: crate::auth::Gate,
     /// The installation's own organisation.
     here: Org,
@@ -162,10 +170,44 @@ impl Standing {
             accounts: accounts.clone(),
         };
 
+        let vault = std::sync::Arc::new(crate::vault::Vault::new(
+            db.pool().clone(),
+            crate::vault::crypto::RootKey::generate(),
+        ));
+        let state = crate::AppState {
+            names: crate::preview::Names::from_vault(&vault, &here),
+            updates: crate::updates::Updates::new(db.pool().clone()),
+            policy: Policy::signing_in(),
+            sign_in: crate::auth::SignIn::new(Policy::signing_in(), db.pool().clone()),
+            access: access.clone(),
+            skills: crate::skills::Skills::new(db.pool().clone()),
+            roles: crate::roles::Roles::new(db.pool().clone()),
+            agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
+            projects: crate::projects::Projects::new(db.pool().clone()),
+            limits: crate::limits::Limits::new(db.pool().clone()),
+            connections: crate::providers::Connections::opened(db.pool().clone())
+                .await
+                .expect("the git hosts"),
+            accounts: accounts.clone(),
+            fleet: crate::fleet::Fleet::new(db.clone()),
+            db: db.clone(),
+            vault,
+            key_source: "test".into(),
+            home: std::env::temp_dir(),
+            pending: Default::default(),
+            renewals: Default::default(),
+            forwards: Default::default(),
+            previews: Default::default(),
+            mail: Default::default(),
+            public_url: "http://localhost".into(),
+            api_url: "http://localhost".into(),
+        };
+
         let standing = Self {
             db,
             accounts,
             access,
+            state,
             gate,
             here,
             next_door,
@@ -266,6 +308,29 @@ impl Standing {
             .into_iter()
             .map(|t| t.name)
             .collect())
+    }
+
+    /// The state a handler is handed, through the extractor the router
+    /// uses.
+    ///
+    /// **Not `state.acting_in(org)`**, which would be the test deciding the
+    /// organisation and then checking its own answer. Everything here is the
+    /// shipped path: a bearer token, `auth::admit`, the `Principal` in the
+    /// request extensions where `auth::require` puts it, and
+    /// `Acting::<AppState>::from_request_parts` reading it back out.
+    async fn as_a_handler_is_handed(&self) -> Result<crate::AppState, crate::api::ApiError> {
+        use axum::extract::FromRequestParts as _;
+
+        let principal = self.as_a_request().await.expect("admitted");
+        let (mut parts, ()) = axum::http::Request::builder()
+            .uri("/api/v1/sessions")
+            .body(())
+            .expect("a request")
+            .into_parts();
+        parts.extensions.insert(principal);
+        crate::api::Acting::<crate::AppState>::from_request_parts(&mut parts, &self.state)
+            .await
+            .map(|crate::api::Acting(state)| state)
     }
 
     /// Move the session, the way `POST /auth/org/switch` does.
@@ -505,6 +570,135 @@ async fn an_unfiltered_read_through_the_resolved_handle_sees_one_organisation() 
     );
 }
 
+/// **The same question asked of a handler's whole state, which is the gap
+/// this ticket closes.**
+///
+/// [`an_unfiltered_read_through_the_resolved_handle_sees_one_organisation`]
+/// above proves that a handle somebody *keyed* holds. It says nothing about
+/// where a handler gets one, and until this ticket the answer was: it did
+/// not. A handler took `State<AppState>`, and `state.db`, `state.access`,
+/// `state.skills`, `state.projects` and `state.limits` all resolved through
+/// `org::Home::of_installation` — about a hundred and fifty call sites in
+/// `api/` acting as the installation whatever the request had resolved.
+///
+/// **The statement has no filter in it on purpose, and that is the whole
+/// design of this test.** Every other assertion in this file is about a
+/// `WHERE org_id = $1` and would pass with the gap wide open, because the
+/// filter is what answers it. `SELECT org_id FROM teams` is answered by the
+/// row-level-security policy, the policy is set from `db::pool::Key`, and
+/// the key is what `AppState::acting_in` moves. It is the careless line a
+/// handler writes next year, run through the state a handler is actually
+/// handed.
+///
+/// Three controls, because a negative assertion about an unfiltered read is
+/// exactly the shape that passes for the wrong reason:
+///
+/// 1. the state the *process* holds answers with the installation's
+///    organisation, so the two states are distinguishable at all — and so a
+///    build where `acting_in` did nothing fails here rather than passing
+///    twice;
+/// 2. every read is non-empty, so none of them is passing against nothing;
+/// 3. [`Standing::audit`] has already counted both organisations' teams
+///    straight at the pool, outside the filter and outside the guard.
+#[tokio::test]
+async fn an_unfiltered_read_through_a_handlers_state_sees_one_organisation() {
+    let it = Standing::built().await;
+    it.switch_to(&it.next_door).await;
+
+    /// The line a handler writes when it forgets, and the only shape that
+    /// tells the two layers apart.
+    async fn unfiltered(pool: &crate::db::Pool) -> Vec<String> {
+        sqlx::query_scalar::<_, String>("SELECT org_id FROM teams")
+            .fetch_all(pool)
+            .await
+            .expect("an unfiltered read")
+    }
+
+    // Control 1. The state this process holds is the installation's, which is
+    // right for the sweeps and the fleet and is the thing a request must not
+    // be left with.
+    for (field, pool) in it.state.handles() {
+        let seen = unfiltered(pool).await;
+        assert!(
+            !seen.is_empty() && seen.iter().all(|o| o == it.here.as_str()),
+            "state.{field} does not answer with the installation's \
+             organisation, so this test cannot tell the two states apart: \
+             {seen:?}"
+        );
+    }
+
+    let handed = it
+        .as_a_handler_is_handed()
+        .await
+        .expect("a request acting next door is handed a state");
+
+    for (field, pool) in handed.handles() {
+        let seen = unfiltered(pool).await;
+        assert!(
+            !seen.is_empty(),
+            "state.{field} answered an unfiltered read with nothing, so the \
+             assertion below is passing because there is nothing there"
+        );
+        assert!(
+            seen.iter().all(|o| o == NEXT_DOOR),
+            "a statement with no filter in it, through the `state.{field}` a \
+             handler acting next door was handed, returned the \
+             installation's rows: {seen:?}. That is the leak direction — it \
+             does not crash, it does not log, and it looks exactly like \
+             working software"
+        );
+    }
+}
+
+/// **The door refuses, and it refuses the way `acting_in` always has.**
+///
+/// The other half of the extractor, and the one that keeps `/auth/me` and
+/// `/auth/logout` reachable: a session whose organisation has gone is still
+/// *admitted*, so the refusal has to happen one layer in and has to be
+/// `Forbidden`. An `Unauthorized` here is read by the interface as a session
+/// that has ended, and would sign somebody out of every organisation because
+/// one of theirs went away.
+///
+/// The control is the assertion before the revocation — the same token, the
+/// same door, handing over a state.
+#[tokio::test]
+async fn a_request_acting_in_no_organisation_is_refused_at_the_door() {
+    let it = Standing::built().await;
+    it.switch_to(&it.next_door).await;
+    assert!(
+        it.as_a_handler_is_handed().await.is_ok(),
+        "the control: this request is handed a state before anything is revoked"
+    );
+
+    let gone = sqlx::query("DELETE FROM memberships WHERE user_id = $1 AND org_id = $2")
+        .bind(it.kevin.as_str())
+        .bind(NEXT_DOOR)
+        .execute(&it.db.pool().unguarded())
+        .await
+        .expect("revoking a membership");
+    assert_eq!(gone.rows_affected(), 1, "nothing was revoked");
+
+    // `expect_err` is not available: `AppState` has no `Debug`, deliberately
+    // — it holds the vault.
+    let Err(refusal) = it.as_a_handler_is_handed().await else {
+        panic!("a request acting in no organisation was handed a state anyway");
+    };
+    assert_eq!(
+        refusal.code,
+        crate::api::ErrorCode::Forbidden,
+        "the extractor must refuse the way `api::access::acting_in` does. \
+         `Unauthorized` is what the interface reads as a session that has \
+         ended"
+    );
+    assert!(
+        it.as_a_request().await.is_some(),
+        "they are still signed in. The refusal belongs at the door of the \
+         handlers that need an organisation, not at the gate — `/auth/me` \
+         and `/auth/logout` keep `State<AppState>` so that somebody in this \
+         state can find out and get out of it"
+    );
+}
+
 /// **An artifact belongs to the workspace it came out of, not to the
 /// organisation its owner signed up in.**
 ///
@@ -605,11 +799,12 @@ async fn an_artifacts_organisation_is_its_sessions_and_not_its_owners() {
 // ── the class, rather than the instances ──────────────────────────────
 //
 // Everything above is about *a* request. This is about the set of places a
-// request's organisation can fail to reach, and it is here because the four
-// tests above were each found by hitting one.
+// request's organisation can fail to reach, and it is here because the tests
+// above were each found by hitting one.
 
 /// Every component that may hold an organisation resolved from the
-/// `installation` row, with what it is for.
+/// `installation` row, with what it is for and the [`crate::AppState`] field
+/// it sits on.
 ///
 /// **The default is the deployment's, and that is the whole reason this
 /// needs a list.** `org::Home::default()` is `Home::of_installation()`: a
@@ -621,38 +816,52 @@ async fn an_artifacts_organisation_is_its_sessions_and_not_its_owners() {
 /// organisation and returns its rows. That second shape is the leak direction
 /// `db::pool::Key::Installation` writes down.
 ///
-/// So the set of components that can be in that state is written here, with
-/// a count per file, and a new one cannot join it silently. What the count
-/// does **not** do is catch a *handler* reaching one of these — see
-/// [`every_component_that_can_be_installation_keyed_is_named`] for the part
-/// of this that is a ticket rather than a test.
-const INSTALLATION_KEYED: &[(&str, usize, &str)] = &[
+/// **What the count is, and what it stopped being.** It counts the two
+/// constructors that resolve the *installation* — `Home::default()` and
+/// `Home::of_installation()` — and nothing else. It used to count
+/// `Home::fixed(` beside them, which was right while `db.rs` held the only
+/// one: the seam was a curiosity worth pinning. It is now the ordinary
+/// thing. Every component below has a `Home::fixed` in its `as_org`, because
+/// that is what this ticket added, so counting it would have raised each of
+/// these numbers by one as a reward for closing the gap. A ratchet whose
+/// number goes **up** when the code gets better is a ratchet nobody can
+/// read, and the thing it would be pinning is already held by the type:
+/// `Home::fixed` takes an [`crate::org::Org`], which has no public
+/// constructor.
+const INSTALLATION_KEYED: &[(&str, usize, &str, &str)] = &[
     (
         "access.rs",
         1,
+        "access",
         "Access, whose reads are decided by path and whose paths are built \
          from slugs unique within an organisation. The org-taking methods go \
          through Access::acting_in instead",
     ),
     (
         "db.rs",
-        3,
-        "Db, three times: `Home::default()` in `migrated` for the handle the \
-         process starts with, the same in `adopt`, which is `migrated` for a \
-         schema somebody else has already brought up to date, and \
-         `Home::fixed` in `as_org`, which is the seam a resolved \
-         organisation is handed in through",
+        2,
+        "db",
+        "Db, twice: `Home::default()` in `migrated` for the handle the \
+         process starts with, and the same in `adopt`, which is `migrated` \
+         for a schema somebody else has already brought up to date",
     ),
     (
         "limits.rs",
         1,
+        "limits",
         "Limits, which resolves a workspace's plan policy and is reached by \
          the scheduler as well as by a request",
     ),
-    ("projects.rs", 1, "Projects, same shape as Access"),
+    (
+        "projects.rs",
+        1,
+        "projects",
+        "Projects, same shape as Access",
+    ),
     (
         "skills.rs",
         1,
+        "skills",
         "Skills, which the built-in seed walks at start-up with nobody \
          signed in",
     ),
@@ -667,18 +876,104 @@ const INSTALLATION_KEYED: &[(&str, usize, &str)] = &[
 /// a failing test on the day it lands, and its author has to say in the pull
 /// request how a request's organisation reaches it.
 ///
-/// **What this does not close, stated plainly so nobody reads it as more
-/// than it is.** It pins which *components* can be installation-keyed. It
-/// does not pin which *handlers* reach one: `state.db.…` in a request
-/// handler resolves the installation's organisation, and there are around
-/// 150 such call sites. Nothing in the source distinguishes a component
-/// method reached from a request from the same method reached from a sweep,
-/// so there is no cheap test for it — the fix is structural, and it is to
-/// key the handle at the door rather than at the call site. See
-/// `docs/org-scoping.md`, "What a request's organisation does not reach
-/// yet".
+/// **What this did not close, and what now does.** It pins which
+/// *components* can be installation-keyed. It never pinned which *handlers*
+/// reach one — `state.db.…` in a request handler resolved the installation's
+/// organisation, at around a hundred and fifty call sites, and nothing in the
+/// source tells a component method reached from a request apart from the same
+/// method reached from a sweep. That is no longer a ticket:
+/// [`every_installation_keyed_component_is_moved_by_acting_in`] is the other
+/// half, and between them they say that a component **may** resolve the
+/// installation *and* must be moved off it at the door.
 #[test]
 fn every_component_that_can_be_installation_keyed_is_named() {
+    let mut found = installation_keyed();
+
+    for (file, expected, _, why) in INSTALLATION_KEYED {
+        let got = found.remove(*file).unwrap_or(0);
+        assert_eq!(
+            got, *expected,
+            "{file} holds {got} organisation(s) resolved outside a request \
+             and this test expects {expected}.\n\nWhat the {expected} are \
+             for: {why}.\n\nIf you have added one, say in the pull request \
+             how a request's organisation reaches that component, then move \
+             the number."
+        );
+    }
+
+    assert!(
+        found.is_empty(),
+        "{:?} hold an organisation resolved outside a request and are not on \
+         the list. A component built with `org::Home::default()` answers with \
+         the *installation's* organisation, which is the right answer for the \
+         fleet and the sweeps and the wrong one for a request acting in a \
+         second organisation — so joining that set has to be written down",
+        found.keys().collect::<Vec<_>>()
+    );
+}
+
+/// **And every one of them is moved off the installation at the door.**
+///
+/// The invariant this ticket creates, and the half that makes the list above
+/// safe rather than merely written down. A component may resolve the
+/// installation — the fleet, the sweeps and session start-up need it to — so
+/// long as `AppState::acting_in` hands a request a copy that does not.
+///
+/// Three things have to line up for that, and a component that has two of
+/// them and not the third fails silently:
+///
+/// 1. the component defines `as_org`, which moves **both** the `org::Home`
+///    and the pool key;
+/// 2. `AppState::acting_in` names its field and calls it;
+/// 3. `AppState::handles` reaches its pool, so
+///    [`an_unfiltered_read_through_a_handlers_state_sees_one_organisation`]
+///    actually asks about it.
+///
+/// Source inspection, like the ratchet above and like
+/// `rls::the_guard_is_only_turned_off_where_it_is_meant_to_be`. It is a
+/// coarse instrument and it is the right one here: what it is checking is
+/// that a *line exists*, and the behaviour behind the line is checked by
+/// execution one screen up.
+#[test]
+fn every_installation_keyed_component_is_moved_by_acting_in() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let lib = std::fs::read_to_string(src.join("lib.rs")).expect("the crate root");
+
+    for (file, _, field, why) in INSTALLATION_KEYED {
+        let body = std::fs::read_to_string(src.join(file)).expect("a source file");
+        assert!(
+            // Not the whole signature: `Db::as_org` predates this and takes
+            // its `Org` by value, which is the one place the shape differs
+            // and is not worth a churn of call sites to make uniform.
+            body.contains("pub fn as_org(&self, org:"),
+            "{file} can resolve the installation's organisation and has no \
+             `as_org`, so a request acting elsewhere has no way to be handed \
+             one that cannot. What it is for: {why}"
+        );
+        assert!(
+            lib.contains(&format!("{field}: self.{field}.as_org(")),
+            "`AppState::acting_in` does not move `state.{field}`, so every \
+             handler acting in a second organisation is handed the \
+             installation's {file}. A filtered read through it answers \
+             nothing and an unfiltered one answers with the installation's \
+             rows"
+        );
+        assert!(
+            lib.contains(&format!("(\"{field}\", self.{field}")),
+            "`AppState::handles` does not reach `state.{field}`, so \
+             `an_unfiltered_read_through_a_handlers_state_sees_one_organisation` \
+             never asks about it and the line above is unmeasured"
+        );
+    }
+}
+
+/// Every file under `src` that builds an installation-keyed `org::Home`, by
+/// how many it builds.
+///
+/// Its own function so that what counts as "installation-keyed" is written
+/// once. The two constructors below are the whole rule, and the obvious place
+/// to get it wrong is to add a third and only change one caller.
+fn installation_keyed() -> std::collections::BTreeMap<String, usize> {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
 
     /// Everything above a file's `mod tests` block, which is the crate's
@@ -719,33 +1014,11 @@ fn every_component_that_can_be_installation_keyed_is_named() {
             }
             let code = product(&body);
             let held = code.matches("Home::default()").count()
-                + code.matches("Home::of_installation()").count()
-                + code.matches("Home::fixed(").count();
+                + code.matches("Home::of_installation()").count();
             if held > 0 {
                 found.insert(name, held);
             }
         }
     }
-
-    for (file, expected, why) in INSTALLATION_KEYED {
-        let got = found.remove(*file).unwrap_or(0);
-        assert_eq!(
-            got, *expected,
-            "{file} holds {got} organisation(s) resolved outside a request \
-             and this test expects {expected}.\n\nWhat the {expected} are \
-             for: {why}.\n\nIf you have added one, say in the pull request \
-             how a request's organisation reaches that component, then move \
-             the number."
-        );
-    }
-
-    assert!(
-        found.is_empty(),
-        "{:?} hold an organisation resolved outside a request and are not on \
-         the list. A component built with `org::Home::default()` answers with \
-         the *installation's* organisation, which is the right answer for the \
-         fleet and the sweeps and the wrong one for a request acting in a \
-         second organisation — so joining that set has to be written down",
-        found.keys().collect::<Vec<_>>()
-    );
+    found
 }
