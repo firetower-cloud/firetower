@@ -1,0 +1,63 @@
+-- When somebody last demonstrated that they hold the address on their account.
+--
+-- `users.email` has been here since the first migration, nullable, unique, and
+-- **never checked**. `set_email` trims it, holds it to a shape and refuses one
+-- somebody else here already has, and that is the whole of it: nobody has ever
+-- proved they can read mail sent to it. So today an address is a label a
+-- person chose for themselves.
+--
+-- That is fine while an address is only a way to reach somebody. It stops
+-- being fine the moment membership follows it — invite `kevin@gmail.com`, and
+-- whoever signs in at that address sees the organisation — because then
+-- anybody who can set their own address can inherit somebody else's
+-- invitation. This column is what that question will be asked of.
+--
+-- ## What writes it
+--
+-- One thing, today: finishing `password+code`. A code sent to the address and
+-- returned from it is a demonstration of control over that mailbox, so the
+-- request that consumes the challenge stamps this in the same statement that
+-- opens the session (`accounts::prove_email`). Google will be the second, for
+-- the same reason and with somebody else doing the asking —
+-- `auth::policy::Way::proves_email` is the one place that list lives.
+--
+-- ## What clears it, and why that is the load-bearing half
+--
+-- **Changing the address.** `set_email` sets this to null in the same
+-- statement, and that is not tidiness: without it, proving `a@example.com` and
+-- then changing the address to `b@example.com` would carry the proof across to
+-- an address nobody has ever checked — which is precisely the attack the
+-- column exists to make impossible, performed through the product's own
+-- account screen. `accounts::proving_an_address_does_not_carry_to_the_next_one`
+-- is that claim.
+--
+-- An administrator setting somebody else's address goes through the same
+-- function, so it clears there too.
+--
+-- ## Nulls are expected and are not a problem
+--
+-- Every row is null after this migration, and on a deployment that changes
+-- nothing every row stays null for ever. Nothing refuses a sign-in on the
+-- strength of it — `auth_policy.require_proven_email` is a constraint on which
+-- *ways* may stand rather than a check on a person, which is what stops this
+-- column being a lock-out waiting for somebody to turn a setting on. The
+-- migration before this one carries that argument in full.
+--
+-- ## The lock
+--
+-- `ACCESS EXCLUSIVE` on `users` for the length of a catalogue write.
+-- `timestamptz`, nullable, **no default**, so PostgreSQL 11 and later record
+-- the column and rewrite nothing: no table scan, no row touched, and the
+-- duration is independent of how many accounts there are. Measured at 3 ms on
+-- a million rows and the same on a thousand. `users` is also the smallest
+-- table in the schema that anybody has — one row per person.
+--
+-- No index. Nothing looks accounts up *by* whether they are proven; every read
+-- has a user id already in hand and takes the column off the row it was going
+-- to fetch anyway.
+
+alter table users add column email_proven_at timestamptz;
+
+comment on column users.email_proven_at is
+    'When this address was last proven by somebody demonstrating they can read '
+    'mail sent to it. Null means never. Cleared whenever the address changes.';

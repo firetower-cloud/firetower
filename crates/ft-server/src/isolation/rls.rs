@@ -813,6 +813,22 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          called out from under another",
     ),
     (
+        "auth/policy.rs",
+        2,
+        "read and apply — the two statements against `auth_policy`, a \
+         singleton row holding what this *deployment* asks of somebody \
+         signing in. One door lets everybody into one installation, so the \
+         table carries no `org_id` and there is no policy for these to be \
+         outside of. What the guard would do is refuse them: `read` is \
+         called at start-up, before an installation has necessarily claimed \
+         itself, and again from the door, which has no principal at all — so \
+         a guard that declines what it cannot resolve would mean a \
+         brand-new deployment could not be told how to sign in to itself. \
+         `apply` is the administrator's save, which has no organisation to \
+         be checked against for the same reason the row has no column for \
+         one. Same shape and same argument as `mail.rs`'s three",
+    ),
+    (
         "backfill.rs",
         3,
         "run, one_batch and rows_without_an_organisation — every statement in \

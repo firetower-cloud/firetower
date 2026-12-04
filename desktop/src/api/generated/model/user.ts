@@ -21,6 +21,27 @@ export interface User {
      * @nullable
      */
   email?: string | null;
+  /**
+     * Whether this person has demonstrated that they can read mail sent to
+     * [`User::email`].
+     *
+     * False where there is no address at all, and false on every account on
+     * a deployment that has never sent a sign-in code — which is every
+     * deployment that has not configured one. It is not a quality of the
+     * account and nothing refuses anything on the strength of it today.
+     *
+     * **What it will be read for** is membership that follows an address:
+     * inviting `kevin@gmail.com` and having whoever signs in at that address
+     * see the organisation is only safe if the address was proven, because
+     * otherwise anybody could set theirs to somebody else's and inherit the
+     * invitation.
+     *
+     * Finishing `password+code` is what sets it — the code went to the
+     * address and came back — and **changing the address clears it**.
+     * `auth::policy::Way::proves_email` is the one place the list of ways
+     * that prove lives.
+     */
+  emailProven?: boolean;
   id: UserId;
   /**
      * True while the password in use was chosen by somebody other than its

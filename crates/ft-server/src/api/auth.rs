@@ -6,7 +6,9 @@
 
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::accounts::User;
-use crate::auth::Principal;
+use crate::auth::copy;
+use crate::auth::policy::{standing, Change, Reachable, Step, Way};
+use crate::auth::{challenge, Principal};
 use crate::AppState;
 use axum::{extract::State, http::StatusCode, Extension, Json};
 use serde::{Deserialize, Serialize};
@@ -189,6 +191,110 @@ pub(super) async fn login(
             "that username and password don't match",
         ));
     };
+
+    // **Where the second step is insisted on, and the only behaviour
+    // `POST /auth/login` has that it did not have before this release.**
+    //
+    // The password was right. On a deployment whose standing password way is
+    // `password+code`, right is not enough: `POST /auth/challenge` is the
+    // same check followed by a code, and this endpoint cannot do the second
+    // half. A client that read `/bootstrap` never arrives here; one too old
+    // to know about the step does, and is told what the deployment wants
+    // rather than being signed in on half of it.
+    //
+    // **Deliberately the only condition.** Everything else — no policy row, a
+    // policy that permits a bare password, `FIRETOWER_AUTH=none`, a relay
+    // that has stopped working — falls straight through to the lines below,
+    // which are the ones that were already here. That is what makes this
+    // release behaviourally identical for an installation that configures
+    // nothing.
+    //
+    // **The cached row is asked first, and the database only if the answer
+    // could matter.** `ways()` clones an `Arc`; `Reachable::of` is a read of
+    // `mail_settings`. An installation that permits no code never reaches the
+    // second, so signing in costs exactly what it cost before this release —
+    // and, more usefully, `POST /auth/login` on such an installation cannot
+    // be affected by the mail subsystem at all, however it misbehaves.
+    //
+    // It is a short-circuit and not a second rule: `password_way` is still
+    // the only thing that decides, and a `ways` without `password+code` in it
+    // cannot make it answer `password+code`.
+    let may_ask_for_a_code = state.sign_in.ways().await.contains(&Way::PasswordCode);
+    if may_ask_for_a_code
+        && state
+            .sign_in
+            .password_way(&Reachable::of(&state).await)
+            .await
+            == Some(Way::PasswordCode)
+    {
+        // **Unless there is nowhere to send a code, in which case this is the
+        // only door this account has.**
+        //
+        // `create_first_admin` never asks for an address — the first
+        // administrator on every self-hosted install comes out of
+        // `ADMIN_USERNAME`/`ADMIN_INITIAL_PASSWORD` with none — so a hosted
+        // container started with `FIRETOWER_AUTH_METHODS=password+code` would
+        // otherwise refuse a password, be unable to send a code, and have
+        // locked out the one account that could add an address. Nobody has
+        // changed anything; the deployment simply never comes up.
+        //
+        // **It is not an escape hatch, and that is what makes it safe.**
+        // `set_email` is the only thing in the crate that writes the column
+        // and it refuses an empty value, so an account cannot be *moved* into
+        // this state — it can only never have left it. The accounts this
+        // admits are the ones that predate anybody asking for an address, and
+        // the remedy puts them back under the sequence immediately.
+        //
+        // Same shape as the relay fallback in `policy::password_way`: a step
+        // that cannot be walked falls through to one that can, loudly, rather
+        // than shutting the building.
+        //
+        // **It is one of the two ways round the write path's enforcement, and
+        // both are listed in one place** — `policy::SignIn::would_not_prove`
+        // — so that somebody who finds this exception does not read it as the
+        // whole story. The residual it leaves, and why closing it belongs to
+        // the setup flow rather than here, is written down there.
+        if user
+            .email
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            tracing::error!(
+                user = %user.username,
+                "signed in on a password alone. This deployment asks for a code \
+                 and this account has no address to send one to, so the second \
+                 step was skipped. Set an address for them in People."
+            );
+        } else {
+            return Err(ApiError::new(ErrorCode::Unauthorized, copy::NEEDS_A_CODE));
+        }
+    }
+
+    // **A deployment that asked for proven addresses and is not getting
+    // them.** `change_sign_in_policy` refuses to store this combination, so
+    // reaching it means something moved underneath a running process: the
+    // operator narrowed `FIRETOWER_AUTH_METHODS`, or the relay stopped being
+    // proved and `password_way` fell back to the step that can be walked.
+    //
+    // Said rather than enforced, and the choice is argued in
+    // `policy::SignIn::would_not_prove`. Refusing here would shut every
+    // account out of a deployment whose mail is already broken, which is the
+    // one state in which nobody can fix it from inside. What it costs is that
+    // sign-ins in this window do not prove an address — they do not claim to
+    // either, because `email_proven_at` is only ever written by a code that
+    // came back.
+    if state.sign_in.stored().await.require_proven_email {
+        tracing::error!(
+            user = %user.username,
+            "signing in with a password on a deployment that requires a proven \
+             address. No way in that proves one can be completed, so this \
+             session's address is unproven. Check the mail settings and \
+             {}.",
+            crate::auth::policy::METHODS_ENV
+        );
+    }
 
     forget_failures(&username);
 
@@ -457,6 +563,637 @@ pub(super) async fn change_email(
     Ok(Json(user))
 }
 
+// ── Sign-in policy ────────────────────────────────────────────────────────
+//
+// Which ways in this organisation permits. `crate::auth::policy` is where the
+// rule these enforce is written, and `crate::auth::copy` holds every string
+// they return.
+
+/// How people sign in here, for the pane that changes it.
+///
+/// **Four fields and four different questions**, and they are reported apart
+/// because conflating any two of them is how a whole-set write comes to fold
+/// the operator's allowlist into storage.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInPolicy {
+    /// What is accepted right now, before dropping what cannot be completed.
+    ///
+    /// Read, never written. The pane draws each row's state from this.
+    ///
+    /// **Not the same list as `/bootstrap`'s `authModes`**, which is this
+    /// narrowed to what the deployment can actually finish and with `proxy`
+    /// appended. An administrator needs to see their own decision even where
+    /// it cannot currently be walked; a client needs to know what to draw.
+    pub effective: Vec<Way>,
+    /// Ways the administrator has permitted. **Not what is in force** — a way
+    /// here that the allowlist forbids is still refused, and is deliberately
+    /// kept rather than quietly dropped, so removing the allowlist restores
+    /// it.
+    pub permitted: Vec<Way>,
+    /// Ways the administrator has forbidden.
+    ///
+    /// A way in neither list has no opinion recorded, so the default decides.
+    /// The pane does not need to know which — it reads `effective` — but a
+    /// caller changing policy does, because that is what makes a change
+    /// nameable one way at a time.
+    pub forbidden: Vec<Way>,
+    /// What the operator permits, where they named anything.
+    ///
+    /// `None` means they named nothing, so every way is available and the
+    /// pane says nothing about a floor.
+    pub allowlist: Option<Vec<Way>>,
+    /// Whether every way in has to prove the address on the account.
+    ///
+    /// Switching this on is refused while a way that cannot prove one is
+    /// standing, which is what stops it being a lock-out. See
+    /// `auth::policy::SignIn::would_not_prove`.
+    pub require_proven_email: bool,
+    pub google_domains: Vec<String>,
+    /// Whether a trusted proxy also names people on this deployment.
+    ///
+    /// **Reported because it is not one of the ways above and nothing else
+    /// here would say so.** A request a proxy identifies opens no session and
+    /// walks no sequence, so forbidding every way would still leave that door
+    /// open — an administrator reading this pane should be able to see that.
+    pub trusted_proxy: bool,
+    /// How many accounts here have no email address.
+    ///
+    /// **Reported rather than only logged, because a log is the wrong
+    /// audience for a standing weakness.** An operator reads logs when
+    /// something has already gone wrong; this is a fact about the deployment
+    /// that matters *while somebody is deciding*, and it is wanted in the
+    /// same place the decision is made: a deployment that asks for a code
+    /// and holds accounts that cannot receive one.
+    ///
+    /// Zero on almost every installation. Non-zero means either the first
+    /// administrator — `create_first_admin` is the only path in the product
+    /// that makes an addressless account, and `create_user` refuses an empty
+    /// address — or accounts made before one was asked for.
+    ///
+    /// What it is *for* is the exception in `api::auth::login`: an account
+    /// with no address signs in on its password alone even where the policy
+    /// asks for a code, because refusing would shut out the one account that
+    /// could add the address. This number is how an administrator finds out
+    /// that is happening.
+    pub accounts_without_an_address: i64,
+}
+
+/// What an administrator is changing. **A change, not a replacement.**
+///
+/// A whole-set `PUT` is what this replaces, and it is dangerous by
+/// construction rather than by accident: the pane is shown the *effective*
+/// policy, so writing a whole set back folds the operator's allowlist into
+/// storage — toggling Google on a narrowed deployment would delete `password`
+/// from the stored row, invisibly, until the variable left the container.
+///
+/// **There is no field here for a whole set**, so a client that cannot see a
+/// way has no way to touch it.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeSignInPolicy {
+    /// Ways to permit. Every way not named keeps the opinion it had.
+    ///
+    /// `password+code` is one entry. A typed list rather than strings, so the
+    /// generated clients cannot send a name that is not a way in and the
+    /// sequence cannot arrive split in two.
+    #[serde(default)]
+    pub permit: Vec<Way>,
+    /// Ways to forbid. Every way not named keeps the opinion it had.
+    #[serde(default)]
+    pub forbid: Vec<Way>,
+    /// Absent leaves it as it was — a caller that does not draw a field must
+    /// not be able to clear it.
+    #[serde(default)]
+    pub require_proven_email: Option<bool>,
+    #[serde(default)]
+    pub google_domains: Option<Vec<String>>,
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/auth/policy", tag = "auth",
+    responses(
+        (status = 200, body = SignInPolicy),
+        (status = 403, body = ApiError, description = "Not an administrator"),
+    ),
+)]
+pub(super) async fn sign_in_policy(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+) -> ApiResult<Json<SignInPolicy>> {
+    // **Administrators only, and there is no reduced shape for a member.**
+    // There is no reduced version of *how signing in is configured* that is
+    // both safe and useful. What a member may know about the door is what
+    // `/bootstrap` already tells anybody who can reach the port: which ways
+    // in exist, and nothing about what this organisation requires.
+    administrator(&principal)?;
+    Ok(Json(said(&state).await))
+}
+
+/// The policy, as both handlers report it.
+///
+/// One function rather than the same seven fields built twice, which is how a
+/// read and a write come to disagree about what they are describing.
+async fn said(state: &AppState) -> SignInPolicy {
+    let stored = state.sign_in.stored().await;
+    // **Counted on every read rather than cached.** It changes whenever
+    // anybody is added or given an address, which is not an event this
+    // module hears about, and a stale zero here is the one value that would
+    // read as *nothing to worry about*. It is one `count(*)` over `users`.
+    let without_an_address = state
+        .accounts
+        .people_without_an_address()
+        .await
+        .unwrap_or_else(|e| {
+            // Not a refusal: the rest of the policy is readable and the pane
+            // needs it. `-1` rather than `0`, because zero is a claim and
+            // this is the absence of one.
+            tracing::warn!("could not count the accounts with no address: {e:#}");
+            -1
+        });
+    SignInPolicy {
+        accounts_without_an_address: without_an_address,
+        effective: state.sign_in.ways().await,
+        permitted: stored.permitted.to_vec(),
+        forbidden: stored.forbidden.to_vec(),
+        allowlist: state.sign_in.floor().allowed().map(<[Way]>::to_vec),
+        require_proven_email: stored.require_proven_email,
+        google_domains: stored.google_domains.to_vec(),
+        trusted_proxy: state.sign_in.floor().names_a_proxy(),
+    }
+}
+
+#[utoipa::path(
+    patch, path = "/api/v1/auth/policy", tag = "auth",
+    request_body = ChangeSignInPolicy,
+    responses(
+        (status = 200, body = SignInPolicy),
+        (status = 400, body = ApiError, description = "No way in, one the operator forbids, or one that cannot prove an address"),
+        (status = 403, body = ApiError, description = "Not an administrator"),
+    ),
+)]
+pub(super) async fn change_sign_in_policy(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Json(body): Json<ChangeSignInPolicy>,
+) -> ApiResult<Json<SignInPolicy>> {
+    let who = administrator(&principal)?.clone();
+
+    // Saying both about one way is not a change, it is two contradictory
+    // changes. Refused rather than resolved by an order nobody can see.
+    if let Some(both) = body.permit.iter().find(|w| body.forbid.contains(w)) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            copy::both_ways(*both),
+        ));
+    }
+
+    // **Enforced here, not by the pane.** A screen that does not draw a
+    // control does not stop anybody calling the endpoint, so a crafted
+    // request asking to permit a way the operator forbids is refused by
+    // exactly this check and gets exactly the message the pane would have
+    // been given.
+    //
+    // **Only what is being newly permitted is checked.** A stored row may
+    // legitimately hold a way the allowlist now forbids — that is the whole
+    // point of never folding the floor into storage — so checking the result
+    // instead would make a narrowed deployment's policy unchangeable until
+    // somebody noticed why.
+    if let Some(allowed) = state.sign_in.floor().allowed() {
+        if let Some(refused) = body.permit.iter().find(|w| !allowed.contains(w)) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                copy::not_permitted_here(*refused, allowed),
+            ));
+        }
+    }
+
+    // What the change would make of the row, built with the same function
+    // that will write it, so what is refused and what is stored cannot
+    // differ.
+    let next = state.sign_in.stored().await.with(&Change {
+        permit: body.permit.clone(),
+        forbid: body.forbid.clone(),
+        require_proven_email: body.require_proven_email,
+        google_domains: body.google_domains.clone(),
+    });
+    // **`standing`, not `effective`.** `effective` has a last-resort fallback
+    // so that an operator cannot brick a running container by tightening the
+    // allowlist; checking against it here would let somebody forbid every way
+    // in, be told it was fine, and have the fallback quietly un-forbid them.
+    // A locked door is refused where it is created.
+    let would_be = standing(
+        state.sign_in.floor().allowed(),
+        state.sign_in.floor().is_disabled(),
+        &next,
+    );
+
+    // A policy with no way in is a locked door, and this endpoint is reachable
+    // by the one person who would then be unable to get back in and undo it.
+    // Checked against the result rather than the request, because a change
+    // that names one way can still leave nothing standing.
+    if would_be.is_empty() {
+        return Err(ApiError::new(ErrorCode::InvalidRequest, copy::NO_WAY_IN));
+    }
+
+    // **The same door, shut a different way.** A policy whose every way needs
+    // something this deployment has not got is as locked as an empty one:
+    // permitting only Google on a build with no Google client shuts everybody
+    // out, including whoever just did it.
+    //
+    // **Every way, not any.** A self-hoster who permits a password *and*
+    // turns the code on before configuring mail is not refused — the password
+    // still works, and the code becomes available when mail does. Refusing
+    // that would make turning the sequence on a thing you can only do in the
+    // right order.
+    let there = Reachable::of(&state).await;
+    let blocked: Vec<(Way, Step)> = would_be
+        .iter()
+        .filter_map(|w| w.blocked_by(&there).map(|s| (*w, s)))
+        .collect();
+    if blocked.len() == would_be.len() {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            copy::nothing_usable(&blocked),
+        ));
+    }
+
+    // **Requiring a proven address is a statement about the ways, and this is
+    // where it is held to.** Nothing in Firetower has ever proven an address,
+    // so a check at the door would refuse every account the moment this was
+    // first switched on. Instead the combination that would make that check
+    // bite is refused here, where somebody is present who can choose
+    // otherwise, and what is left is self-discharging: every standing way
+    // proves as it works. `SignIn::would_not_prove` is the argument in full.
+    let unproving = state.sign_in.would_not_prove(&next);
+    if !unproving.is_empty() {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            copy::would_not_prove(&unproving),
+        ));
+    }
+
+    // **And the one way a proving policy can still shut somebody out: an
+    // account with no address.** A code has nowhere to go. Refused only when
+    // it is the administrator making the change, because they are the person
+    // nobody else can let back in; for everybody else it is said and the
+    // change is allowed, since refusing on a dormant account's behalf would
+    // make the change impossible to ever make.
+    if would_be.iter().all(|w| w.proves_email()) {
+        if who.email.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                copy::NO_ADDRESS_OF_YOUR_OWN,
+            ));
+        }
+        // Said in the log *and* carried back on the response, which is the
+        // one that matters: `SignInPolicy::accounts_without_an_address` is
+        // what a pane draws, and a log line is read after something has gone
+        // wrong rather than while somebody is deciding.
+        let stranded = state.accounts.people_without_an_address().await?;
+        if stranded > 0 {
+            tracing::warn!(
+                by = %who.username,
+                "{}",
+                copy::others_without_an_address(stranded)
+            );
+        }
+    }
+
+    let google_domains = match &body.google_domains {
+        Some(domains) => Some(domains_of(domains)?),
+        None => None,
+    };
+
+    state
+        .sign_in
+        .apply(
+            &Change {
+                permit: body.permit,
+                forbid: body.forbid,
+                require_proven_email: body.require_proven_email,
+                google_domains,
+            },
+            Some(who.id.as_str()),
+        )
+        .await?;
+
+    let now = said(&state).await;
+    tracing::info!(
+        by = %who.username,
+        ways = %now.effective.iter().map(|w| w.name()).collect::<Vec<_>>().join(", "),
+        proven_email = now.require_proven_email,
+        "sign-in policy changed"
+    );
+    Ok(Json(now))
+}
+
+/// The signed-in administrator, or a refusal.
+///
+/// The same shape as `telemetry::admin`, which is the neighbour this follows:
+/// `rename_organization` and `set_telemetry_settings` are both `admin`, and
+/// which ways in are permitted is a larger decision than either.
+fn administrator(principal: &Principal) -> ApiResult<&User> {
+    let user = principal
+        .user
+        .as_ref()
+        .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))?;
+    if user.role != "admin" {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            copy::ONLY_AN_ADMINISTRATOR_MAY_CHANGE,
+        ));
+    }
+    Ok(user)
+}
+
+/// Domains, tidied and checked.
+///
+/// Lower-cased and de-duplicated because a domain is case-insensitive and two
+/// spellings of one domain is a list that cannot be reasoned about. An address
+/// is refused rather than trimmed down to its domain: somebody who typed one
+/// meant a person, and silently widening that to everybody at their company is
+/// the one mistake this list must not make quietly.
+fn domains_of(asked: &[String]) -> ApiResult<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for value in asked {
+        let domain = value.trim().trim_start_matches('@').to_ascii_lowercase();
+        if domain.is_empty() {
+            continue;
+        }
+        let shaped = domain.contains('.')
+            && !domain.contains('@')
+            && !domain.contains(char::is_whitespace)
+            && !domain.starts_with('.')
+            && !domain.ends_with('.');
+        if !shaped {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                copy::not_a_domain(value.trim()),
+            ));
+        }
+        if !out.contains(&domain) {
+            out.push(domain);
+        }
+    }
+    Ok(out)
+}
+
+// ── The second step of `password+code` ────────────────────────────────────
+//
+// Two endpoints rather than a second shape on `POST /auth/login`, and the
+// reason is the contract rather than taste: `SignedIn` has a required `token`
+// and a required `user`, and the API is additive-only — making either of them
+// optional is a response field narrowing, which `.github/scripts/
+// additive-only.mjs` refuses. So `login` keeps exactly the shape and exactly
+// the behaviour it had, and the sequence that needs two round trips gets two
+// paths.
+//
+// Both are holes in the gate (`auth::require`), for `login`'s reason: signing
+// in cannot require being signed in. Neither is weaker than `login` — the
+// first checks the same password, and the second takes a handle nobody is
+// given without that password having matched.
+
+/// What a correct password gets on a deployment that sends a code.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeSent {
+    /// Sent back beside the code. 24 bytes of randomness, so the endpoint
+    /// that answers a challenge cannot be reached by somebody who did not
+    /// complete the password step.
+    pub challenge: String,
+    /// Where it went, with most of the address hidden. `k•••@gmail.com`.
+    ///
+    /// Shown so somebody can tell a code that is on its way from one that
+    /// went to an address they no longer read. Masked because whoever got the
+    /// password right is not necessarily the owner of the mailbox.
+    pub sent_to: String,
+    /// How long the code is good for.
+    pub expires_in_seconds: u64,
+}
+
+/// The code, and which challenge it answers.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeAnswer {
+    pub challenge: String,
+    /// Eight digits. Spaces are trimmed, because the message groups them.
+    pub code: String,
+}
+
+/// Check a password and email a code.
+///
+/// **The same password check `POST /auth/login` does**, including the shared
+/// lockout: ten wrong passwords leaves a username alone for fifteen minutes
+/// whichever of the two endpoints they arrived at, so adding this step did
+/// not add a way round the first one.
+#[utoipa::path(
+    post, path = "/api/v1/auth/challenge", tag = "auth",
+    request_body = Credentials,
+    responses(
+        (status = 200, body = CodeSent, description = "A code is on its way"),
+        (status = 400, body = ApiError, description = "No address to send to, or nothing to send with"),
+        (status = 401, body = ApiError, description = "Wrong, or too many tries"),
+    ),
+)]
+pub(super) async fn open_challenge(
+    State(state): State<AppState>,
+    Json(credentials): Json<Credentials>,
+) -> ApiResult<Json<CodeSent>> {
+    let username = credentials.username.trim().to_string();
+
+    if locked_out(&username) {
+        return Err(ApiError::new(
+            ErrorCode::Unauthorized,
+            "too many attempts. Wait a few minutes and try again.",
+        ));
+    }
+
+    let Some((user, _)) = state
+        .accounts
+        .authenticate_person(&username, &credentials.password)
+        .await?
+    else {
+        record_failure(&username);
+        // Verbatim what `login` answers, because a caller that can tell these
+        // two endpoints' refusals apart can tell whether an account exists by
+        // asking the one that is less careful.
+        return Err(ApiError::new(
+            ErrorCode::Unauthorized,
+            "that username and password don't match",
+        ));
+    };
+
+    // **After the password, so this cannot be used to ask what a deployment
+    // is configured for without a credential.** `/bootstrap` answers that
+    // question on purpose and in less detail.
+    let there = Reachable::of(&state).await;
+    if state.sign_in.password_way(&there).await != Some(Way::PasswordCode) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            copy::NO_CODE_NEEDED,
+        ));
+    }
+
+    let Some(address) = user.email.clone().filter(|a| !a.trim().is_empty()) else {
+        // Not a 401. They got the password right; what is missing is on the
+        // account and only an administrator can put it there.
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            copy::NO_ADDRESS_TO_SEND_TO,
+        ));
+    };
+
+    // Read per send rather than carried, like every other send in the
+    // product: saving in the Mail pane takes effect at once and without a
+    // restart.
+    let Some(config) = crate::mail::configured(state.db.pool(), &state.vault, &state.mail).await?
+    else {
+        // `password_way` already said this way was completable, which asks
+        // `mail::available` — a stricter question than this one. Reaching
+        // here means the settings changed between the two reads.
+        tracing::error!("a code was asked for and this Firetower cannot send email");
+        return Err(ApiError::new(ErrorCode::Internal, copy::COULD_NOT_SEND));
+    };
+
+    let opened =
+        challenge::open(user.id.as_str(), &address).map_err(|challenge::NotSent::TooMany| {
+            ApiError::new(ErrorCode::Unauthorized, copy::TOO_MANY_CODES)
+        })?;
+
+    let organization = state.accounts.organization().await?;
+    let written = crate::mail::copy::sign_in_code(
+        organization.as_ref().map(|o| o.name.as_str()),
+        &opened.code,
+        opened.good_for.as_secs() / 60,
+    );
+    let message = lettre::Message::builder()
+        .from(config.from.clone())
+        .to(address
+            .parse()
+            .map_err(|_| ApiError::new(ErrorCode::InvalidRequest, copy::NO_ADDRESS_TO_SEND_TO))?)
+        .subject(written.subject)
+        .body(written.body)
+        .map_err(|e| {
+            tracing::error!("could not build a sign-in code message: {e}");
+            ApiError::new(ErrorCode::Internal, copy::COULD_NOT_SEND)
+        })?;
+
+    if let Err(e) = crate::mail::send(&config, message).await {
+        // **The challenge goes with it.** Nothing reached a mailbox, so
+        // nothing was spent: a person retrying against a relay that has just
+        // been fixed should not find they have used up their allowance on
+        // sends that never happened.
+        challenge::forget(user.id.as_str());
+        // The relay's own answer, which is what an administrator reading the
+        // log needs and what the person at the door must not be shown.
+        tracing::error!(user = %user.username, "a sign-in code could not be sent: {e}");
+        return Err(ApiError::new(ErrorCode::Internal, copy::COULD_NOT_SEND));
+    }
+
+    forget_failures(&username);
+    tracing::info!(user = %user.username, "a sign-in code was sent");
+
+    Ok(Json(CodeSent {
+        challenge: opened.id,
+        sent_to: copy::sent_to(&address),
+        expires_in_seconds: opened.good_for.as_secs(),
+    }))
+}
+
+/// Answer a challenge with the code, and be signed in.
+///
+/// **This is also what proves the address.** The code went to
+/// `users.email` and came back, which is the only demonstration of control
+/// over a mailbox this build can make, so the same request that opens the
+/// session stamps `users.email_proven_at`.
+#[utoipa::path(
+    post, path = "/api/v1/auth/challenge/answer", tag = "auth",
+    request_body = CodeAnswer,
+    responses(
+        (status = 200, body = SignedIn),
+        (status = 401, body = ApiError, description = "Wrong, expired, or out of guesses"),
+    ),
+)]
+pub(super) async fn answer_challenge(
+    State(state): State<AppState>,
+    Json(answer): Json<CodeAnswer>,
+) -> ApiResult<Json<SignedIn>> {
+    let answered = challenge::answer(&answer.challenge, &answer.code).map_err(|why| {
+        ApiError::new(
+            ErrorCode::Unauthorized,
+            match why {
+                challenge::Refused::Unknown => copy::CHALLENGE_UNKNOWN,
+                challenge::Refused::Expired => copy::CODE_EXPIRED,
+                challenge::Refused::Wrong => copy::WRONG_CODE,
+                challenge::Refused::OutOfGuesses => copy::OUT_OF_GUESSES,
+            },
+        )
+    })?;
+
+    let who = ft_core::UserId::from_stored(answered.user_id.clone());
+
+    // **Asked again rather than carried from the first step.** Ten minutes
+    // is long enough for an administrator to switch somebody off, and
+    // offboarding that completes while a code is in flight must not be
+    // undone by the code. `password_opens` makes the same check on the first
+    // step; this is the same check at the other end of the gap.
+    let Some(user) = state
+        .accounts
+        .user_by_id(&who)
+        .await?
+        .filter(|u| !u.disabled)
+    else {
+        return Err(ApiError::new(
+            ErrorCode::Unauthorized,
+            copy::CHALLENGE_UNKNOWN,
+        ));
+    };
+
+    // The address the code was *sent* to, not whatever the row holds now.
+    // `prove_email` writes nothing if they no longer match, which is the
+    // right answer: the proof is about an address, and that is not this
+    // person's address any more.
+    match state.accounts.prove_email(&who, &answered.address).await {
+        Ok(true) => {}
+        Ok(false) => tracing::warn!(
+            user = %user.username,
+            "a sign-in code was answered for an address that has since changed, \
+             so nothing was proven"
+        ),
+        // **Not a refusal.** They read a code out of their own mailbox; a
+        // failed write of the record of that should not cost them the
+        // session. The address stays unproven, which is a true statement.
+        Err(e) => tracing::error!(
+            user = %user.username,
+            "could not record a proven address: {e:#}"
+        ),
+    }
+
+    let home = state.accounts.home_org(&who).await?;
+    if home.is_none() {
+        // `login` says the same thing in the same state and for the same
+        // reason — see the comment there.
+        tracing::error!(
+            user = %user.username,
+            "signed in, but belongs to no organisation. The session will not \
+             be looking at one"
+        );
+    }
+    let token = state.accounts.open_session(&who, home.as_ref()).await?;
+
+    // The password lockout is keyed by username and is a different counter
+    // from the challenge's. Somebody who has just signed in should not be
+    // carrying either.
+    forget_failures(&user.username);
+    tracing::info!(user = %user.username, "signed in with a code");
+
+    // Read back, so the `emailProven` the client gets is what was just
+    // written rather than what was true before it.
+    let user = state.accounts.user_by_id(&who).await?.unwrap_or(user);
+    Ok(Json(SignedIn { token, user }))
+}
+
 fn bearer(headers: &axum::http::HeaderMap) -> Option<String> {
     let value = headers
         .get(axum::http::header::AUTHORIZATION)?
@@ -510,6 +1247,954 @@ fn forget_failures(username: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::auth::policy::SignIn;
+    use crate::mail::sink::Sink;
+    use std::sync::Arc;
+
+    /// Everything these tests act on: a deployment, its administrator, and a
+    /// member for the refusals.
+    struct Fixture {
+        state: AppState,
+        admin: Principal,
+        member: Principal,
+        /// The one `create_user` invented for the member. They have not
+        /// replaced it, which is true of anybody who has just been added.
+        member_password: String,
+        org: crate::org::Org,
+    }
+
+    impl Fixture {
+        /// What a client would be told at `/bootstrap`.
+        async fn modes(&self) -> Vec<&'static str> {
+            let there = Reachable::of(&self.state).await;
+            self.state.sign_in.modes(&there).await
+        }
+
+        /// Point this deployment's mail at a sink, and prove the relay the
+        /// way the pane does — a test send that got through.
+        ///
+        /// **Through `mail::write` and `mail::mark_proven`, which is the
+        /// product's own path.** `mail::available` is what gates the code
+        /// way, and it asks both halves; a fixture that wrote the row and
+        /// skipped the proof would leave `password+code` incompletable and
+        /// every test below would be asserting about the fallback.
+        async fn sends_through(&self, sink: &Sink) {
+            crate::mail::write(
+                self.state.db.pool(),
+                &self.state.vault,
+                &crate::mail::Written {
+                    host: Some("127.0.0.1".into()),
+                    port: Some(sink.port),
+                    security: Some(crate::mail::Security::None),
+                    username: None,
+                    from: Some("Westlabs Firetower <no-reply@westlabs.com>".into()),
+                    public_url: Some("https://ft-e1.tail9c2b.ts.net".into()),
+                },
+                None,
+                "dan",
+            )
+            .await
+            .expect("the relay the pane would have saved");
+            crate::mail::mark_proven(self.state.db.pool(), &self.state.mail)
+                .await
+                .expect("a test send that got through");
+
+            // **The control, and this fixture is useless without it.** The
+            // claim every test below rests on is that the deployment can
+            // finish `password+code`; a relay that is configured and not
+            // proven looks identical from the outside and silently turns
+            // every one of them into a test of the fallback.
+            assert!(
+                Reachable::of(&self.state).await.mail,
+                "the fixture did not make mail available, so nothing below is \
+                 testing the code way"
+            );
+        }
+
+        /// Make a change as the administrator.
+        async fn change(&self, body: ChangeSignInPolicy) -> ApiResult<SignInPolicy> {
+            change_sign_in_policy(
+                State(self.state.clone()),
+                Extension(self.admin.clone()),
+                Json(body),
+            )
+            .await
+            .map(|Json(it)| it)
+        }
+
+        /// Sign in with a password alone, as `POST /auth/login`.
+        async fn sign_in(&self, username: &str, password: &str) -> ApiResult<SignedIn> {
+            login(
+                State(self.state.clone()),
+                Json(Credentials {
+                    username: username.into(),
+                    password: password.into(),
+                }),
+            )
+            .await
+            .map(|Json(it)| it)
+        }
+
+        /// Ask for a code, as `POST /auth/challenge`.
+        async fn ask_for_a_code(&self, username: &str, password: &str) -> ApiResult<CodeSent> {
+            open_challenge(
+                State(self.state.clone()),
+                Json(Credentials {
+                    username: username.into(),
+                    password: password.into(),
+                }),
+            )
+            .await
+            .map(|Json(it)| it)
+        }
+
+        /// Answer one, as `POST /auth/challenge/answer`.
+        async fn answer(&self, challenge: &str, code: &str) -> ApiResult<SignedIn> {
+            answer_challenge(
+                State(self.state.clone()),
+                Json(CodeAnswer {
+                    challenge: challenge.into(),
+                    code: code.into(),
+                }),
+            )
+            .await
+            .map(|Json(it)| it)
+        }
+
+        async fn user(&self, id: &ft_core::UserId) -> User {
+            self.state
+                .accounts
+                .user_by_id(id)
+                .await
+                .expect("reading a user")
+                .expect("they exist")
+        }
+    }
+
+    async fn fixture() -> Fixture {
+        with_policy(crate::auth::Policy::signing_in()).await
+    }
+
+    async fn with_policy(policy: crate::auth::Policy) -> Fixture {
+        let db = crate::db::Db::open_for_test().await.unwrap();
+        let accounts = crate::accounts::Accounts::new(db.pool().clone());
+        let admin_user = accounts
+            .create_first_admin("dan", "first-password")
+            .await
+            .unwrap();
+        let org = crate::org::of_installation(db.pool()).await.unwrap();
+        let admin_user = accounts
+            .set_email(&org, &admin_user.id, "dan@westlabs.com")
+            .await
+            .unwrap();
+        let (member_user, member_password) = accounts
+            .create_user(&org, "ana", "ana@westlabs.com", "member")
+            .await
+            .unwrap();
+
+        let vault = Arc::new(crate::vault::Vault::new(
+            db.pool().clone(),
+            crate::vault::crypto::RootKey::generate(),
+        ));
+        let names = crate::preview::Names::from_vault(&vault, &org);
+        let connections = crate::providers::Connections::opened(db.pool().clone())
+            .await
+            .unwrap();
+        let fleet = crate::fleet::Fleet::new(db.clone());
+        // **The real thing, over the row the migration seeded.** Not
+        // `SignIn::new`, which starts from a default and never reads the
+        // database: every claim below is about what the stored policy does,
+        // and a cache that was never filled would answer the default to all
+        // of them.
+        let sign_in = SignIn::opened(policy.clone(), db.pool().clone())
+            .await
+            .expect("the policy row the migration seeds");
+
+        let state = AppState {
+            skills: crate::skills::Skills::new(db.pool().clone()),
+            roles: crate::roles::Roles::new(db.pool().clone()),
+            agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
+            projects: crate::projects::Projects::new(db.pool().clone()),
+            limits: crate::limits::Limits::new(db.pool().clone()),
+            updates: crate::updates::Updates::new(db.pool().clone()),
+            policy,
+            sign_in,
+            access: crate::access::Access::new(db.pool().clone()),
+            connections,
+            db,
+            accounts,
+            fleet,
+            vault,
+            names,
+            key_source: "test".into(),
+            home: std::env::temp_dir(),
+            pending: Default::default(),
+            renewals: Default::default(),
+            forwards: Default::default(),
+            previews: Default::default(),
+            mail: Default::default(),
+            public_url: "http://localhost:3000".into(),
+            api_url: "http://localhost:4400".into(),
+        };
+
+        Fixture {
+            admin: Principal {
+                subject: "dan".into(),
+                via: crate::auth::Via::Session,
+                user: Some(admin_user),
+                org: Some(org.clone()),
+            },
+            member: Principal {
+                subject: "ana".into(),
+                via: crate::auth::Via::Session,
+                user: Some(member_user),
+                org: Some(org.clone()),
+            },
+            member_password,
+            state,
+            org,
+        }
+    }
+
+    /// The eight digits out of the message that actually went down the wire.
+    ///
+    /// Read off the delivered bytes rather than returned by anything, which
+    /// is the whole reason the sink exists: a test that took the code from
+    /// the product could not notice a message built with the wrong one.
+    fn code_in(delivered: &crate::mail::sink::Delivered) -> String {
+        let subject = delivered.header("Subject").expect("a subject line");
+        let digits: String = subject.chars().filter(|c| c.is_ascii_digit()).collect();
+        assert_eq!(
+            digits.len(),
+            8,
+            "the subject should carry the code so it is readable in a \
+             notification: {subject}"
+        );
+        digits
+    }
+
+    fn refusal(e: ApiError) -> String {
+        e.message
+    }
+
+    /* ── What an installation that configures nothing sees ──────────── */
+
+    /// **The release's central claim, at the API.** A deployment with a
+    /// freshly migrated database and no environment signs in with a password
+    /// and is told so.
+    ///
+    /// `Reachable::all()` rather than nothing: the point is that the default
+    /// is `password`, not "whatever this deployment happens to be able to
+    /// do". A build that offered every completable way would pass against a
+    /// bare `Reachable::default()` and fail here.
+    #[tokio::test]
+    async fn a_deployment_that_configures_nothing_signs_in_with_a_password() {
+        let f = fixture().await;
+
+        assert_eq!(
+            f.state.sign_in.modes(&Reachable::all()).await,
+            vec!["password"],
+            "an installation nobody has configured must look exactly as it \
+             did before this release"
+        );
+        assert_eq!(
+            f.state.sign_in.password_way(&Reachable::all()).await,
+            Some(Way::Password)
+        );
+
+        let in_now = f
+            .sign_in("dan", "first-password")
+            .await
+            .expect("the password that has always worked still works");
+        assert!(!in_now.token.is_empty());
+        assert_eq!(in_now.user.username, "dan");
+        assert!(
+            !in_now.user.email_proven,
+            "nothing has proven anything, and the field says so rather than \
+             guessing"
+        );
+    }
+
+    /// The stored row an upgrade leaves behind: an opinion about nothing.
+    #[tokio::test]
+    async fn the_seeded_policy_has_no_opinion_about_anything() {
+        let f = fixture().await;
+        let said = sign_in_policy(State(f.state.clone()), Extension(f.admin.clone()))
+            .await
+            .expect("an administrator may read it")
+            .0;
+
+        assert_eq!(said.permitted, Vec::<Way>::new());
+        assert_eq!(said.forbidden, Vec::<Way>::new());
+        assert_eq!(said.allowlist, None);
+        assert!(!said.require_proven_email);
+        assert!(!said.trusted_proxy);
+        assert_eq!(
+            said.effective,
+            vec![Way::Password],
+            "silence means today's behaviour, not everything and not nothing"
+        );
+    }
+
+    /// **A trusted proxy is not a way, and it does not disappear into one.**
+    ///
+    /// The ways govern the password door. A request the proxy identifies
+    /// opens no session and walks no sequence, so nothing in the policy can
+    /// permit or forbid it — and `/bootstrap` has always said `proxy` beside
+    /// whatever else is on offer. A rebase that quietly dropped the mode
+    /// would show up here.
+    #[tokio::test]
+    async fn a_trusted_proxy_is_reported_beside_the_ways_and_is_not_one_of_them() {
+        let f = with_policy(crate::auth::Policy::behind_a_proxy()).await;
+
+        assert_eq!(
+            f.modes().await,
+            vec!["password", "proxy"],
+            "both doors, in that order, exactly as before this release"
+        );
+
+        // It is reported on the policy payload too, because nothing else
+        // there would tell an administrator that forbidding every way would
+        // still leave that door open.
+        let said = sign_in_policy(State(f.state.clone()), Extension(f.admin.clone()))
+            .await
+            .expect("an administrator may read it")
+            .0;
+        assert!(said.trusted_proxy);
+        assert!(
+            !said.effective.iter().any(|w| w.name() == "proxy"),
+            "and it is not in the list of ways, because it is not one"
+        );
+
+        // And the policy cannot reach it. Forbidding every way is still
+        // refused — the refusal is about the password door, which is the only
+        // thing these ways describe.
+        assert_eq!(
+            refusal(
+                f.change(ChangeSignInPolicy {
+                    forbid: Way::EVERY.to_vec(),
+                    ..Default::default()
+                })
+                .await
+                .expect_err("a locked password door is still refused")
+            ),
+            crate::auth::copy::NO_WAY_IN
+        );
+    }
+
+    /// Start-up does not report a deployment as shut when something in front
+    /// of it is letting people in.
+    #[tokio::test]
+    async fn a_deployment_behind_a_proxy_is_never_reported_as_locked_out() {
+        let f = with_policy(crate::auth::Policy::behind_a_proxy()).await;
+        assert!(
+            f.state
+                .sign_in
+                .locked_out(&Reachable::default())
+                .await
+                .is_none(),
+            "there is a door and people are coming through it"
+        );
+
+        // The control: the same deployment without the proxy, where nothing
+        // the operator permits can be completed, *is* reported as shut.
+        let shut = with_policy(crate::auth::Policy::permitting(&[Way::Google])).await;
+        assert!(
+            shut.state
+                .sign_in
+                .locked_out(&Reachable::default())
+                .await
+                .is_some(),
+            "or the assertion above is about nothing"
+        );
+    }
+
+    /* ── Changing it ────────────────────────────────────────────────── */
+
+    #[tokio::test]
+    async fn only_an_administrator_may_read_or_change_it() {
+        let f = fixture().await;
+        assert_eq!(
+            refusal(
+                sign_in_policy(State(f.state.clone()), Extension(f.member.clone()))
+                    .await
+                    .expect_err("a member may not read it")
+            ),
+            crate::auth::copy::ONLY_AN_ADMINISTRATOR_MAY_CHANGE
+        );
+        assert_eq!(
+            refusal(
+                change_sign_in_policy(
+                    State(f.state.clone()),
+                    Extension(f.member.clone()),
+                    Json(ChangeSignInPolicy::default()),
+                )
+                .await
+                .expect_err("nor change it")
+            ),
+            crate::auth::copy::ONLY_AN_ADMINISTRATOR_MAY_CHANGE
+        );
+    }
+
+    /// **The defect the two-list shape exists to make unrepresentable.**
+    /// Turning one way on must not take another off.
+    #[tokio::test]
+    async fn a_change_names_one_way_and_leaves_the_rest_alone() {
+        let sink = Sink::open().await;
+        let f = fixture().await;
+        f.sends_through(&sink).await;
+
+        let after = f
+            .change(ChangeSignInPolicy {
+                permit: vec![Way::PasswordCode],
+                ..Default::default()
+            })
+            .await
+            .expect("permitting a second way");
+
+        assert_eq!(after.permitted, vec![Way::PasswordCode]);
+        assert_eq!(after.forbidden, Vec::<Way>::new());
+        assert_eq!(
+            after.effective,
+            vec![Way::Password, Way::PasswordCode],
+            "password had no opinion recorded and still falls to the default"
+        );
+    }
+
+    /// A locked door is refused where it is created, with the consequence
+    /// before the remedy.
+    #[tokio::test]
+    async fn a_policy_with_no_way_in_is_refused() {
+        let f = fixture().await;
+        let said = refusal(
+            f.change(ChangeSignInPolicy {
+                forbid: Way::EVERY.to_vec(),
+                ..Default::default()
+            })
+            .await
+            .expect_err("that is a locked building"),
+        );
+        assert_eq!(said, crate::auth::copy::NO_WAY_IN);
+        assert!(said.contains("including you"));
+
+        // And nothing was written: the policy still lets them back in.
+        assert_eq!(f.state.sign_in.ways().await, vec![Way::Password]);
+    }
+
+    /// Permitting only something nothing here can finish is the same locked
+    /// door wearing a different hat.
+    #[tokio::test]
+    async fn a_policy_nothing_here_can_finish_is_refused() {
+        let f = fixture().await;
+        let said = refusal(
+            f.change(ChangeSignInPolicy {
+                permit: vec![Way::Google],
+                forbid: vec![Way::Password, Way::PasswordCode],
+                ..Default::default()
+            })
+            .await
+            .expect_err("there is no Google client in this build"),
+        );
+        assert!(
+            said.contains("google needs a registered Google client"),
+            "the refusal has to name the way and the missing thing: {said}"
+        );
+    }
+
+    /// Permitting a way that needs mail *beside* one that works is allowed,
+    /// so turning the sequence on is not a thing you can only do in the right
+    /// order.
+    #[tokio::test]
+    async fn a_way_that_needs_mail_may_be_permitted_before_mail_exists() {
+        let f = fixture().await;
+        let after = f
+            .change(ChangeSignInPolicy {
+                permit: vec![Way::PasswordCode],
+                ..Default::default()
+            })
+            .await
+            .expect("the password still works, so nobody is shut out");
+        assert_eq!(after.effective, vec![Way::Password, Way::PasswordCode]);
+        assert_eq!(
+            f.modes().await,
+            vec!["password"],
+            "and the door does not advertise a code it cannot send"
+        );
+    }
+
+    /// The operator's ceiling is enforced at the endpoint, not by whichever
+    /// screen happens to be drawing it.
+    #[tokio::test]
+    async fn permitting_a_way_the_operator_forbids_is_refused() {
+        let f = with_policy(crate::auth::Policy::permitting(&[Way::Password])).await;
+        let said = refusal(
+            f.change(ChangeSignInPolicy {
+                permit: vec![Way::Google],
+                ..Default::default()
+            })
+            .await
+            .expect_err("the allowlist is a ceiling"),
+        );
+        assert!(
+            said.contains("google is not permitted on this deployment"),
+            "{said}"
+        );
+        assert!(said.contains("It permits password"), "{said}");
+        assert!(said.contains(crate::auth::policy::METHODS_ENV), "{said}");
+    }
+
+    #[tokio::test]
+    async fn one_way_cannot_be_permitted_and_forbidden_at_once() {
+        let f = fixture().await;
+        let said = refusal(
+            f.change(ChangeSignInPolicy {
+                permit: vec![Way::Password],
+                forbid: vec![Way::Password],
+                ..Default::default()
+            })
+            .await
+            .expect_err("that is two contradictory changes"),
+        );
+        assert_eq!(said, crate::auth::copy::both_ways(Way::Password));
+    }
+
+    #[tokio::test]
+    async fn a_google_domain_is_a_domain_and_not_an_address() {
+        let f = fixture().await;
+        assert_eq!(
+            refusal(
+                f.change(ChangeSignInPolicy {
+                    google_domains: Some(vec!["kevin@acme.test".into()]),
+                    ..Default::default()
+                })
+                .await
+                .expect_err("an address is a person, not a company")
+            ),
+            crate::auth::copy::not_a_domain("kevin@acme.test")
+        );
+
+        let after = f
+            .change(ChangeSignInPolicy {
+                google_domains: Some(vec!["  ACME.test ".into(), "acme.test".into()]),
+                ..Default::default()
+            })
+            .await
+            .expect("tidied and de-duplicated");
+        assert_eq!(after.google_domains, vec!["acme.test".to_string()]);
+    }
+
+    /* ── Requiring a proven address ─────────────────────────────────── */
+
+    /// **The decision this ticket turns on.** Switching the requirement on
+    /// while a bare password stands would make every existing account fail a
+    /// check nobody can discharge, so it is refused here instead — where
+    /// somebody is present who can choose otherwise.
+    #[tokio::test]
+    async fn requiring_a_proven_address_is_refused_while_a_password_stands() {
+        let f = fixture().await;
+        let said = refusal(
+            f.change(ChangeSignInPolicy {
+                require_proven_email: Some(true),
+                ..Default::default()
+            })
+            .await
+            .expect_err("a password proves an account, not an address"),
+        );
+        assert_eq!(said, crate::auth::copy::would_not_prove(&[Way::Password]));
+        assert!(said.contains("password+code"), "it names what would work");
+
+        assert!(
+            !f.state.sign_in.stored().await.require_proven_email,
+            "and nothing was written"
+        );
+    }
+
+    /// And it goes through once every standing way proves one — at which
+    /// point it cannot lock anybody out, because the way that gets them in is
+    /// the way that proves them.
+    #[tokio::test]
+    async fn requiring_a_proven_address_lands_once_only_a_proving_way_stands() {
+        let sink = Sink::open().await;
+        let f = fixture().await;
+        f.sends_through(&sink).await;
+
+        let after = f
+            .change(ChangeSignInPolicy {
+                permit: vec![Way::PasswordCode],
+                forbid: vec![Way::Password],
+                require_proven_email: Some(true),
+                ..Default::default()
+            })
+            .await
+            .expect("every standing way proves an address");
+
+        assert!(after.require_proven_email);
+        assert_eq!(after.effective, vec![Way::PasswordCode]);
+        assert_eq!(f.modes().await, vec!["password+code"]);
+
+        // **Nobody's address is proven at this moment, and that is fine.**
+        // The requirement discharges itself on the next sign-in, which is
+        // what makes it safe to turn on.
+        assert!(
+            !f.user(&f.admin.user.as_ref().unwrap().id)
+                .await
+                .email_proven
+        );
+    }
+
+    /// The one way a proving policy can still shut somebody out, refused for
+    /// the person who could not undo it.
+    #[tokio::test]
+    async fn an_administrator_with_no_address_cannot_make_a_code_the_only_way_in() {
+        let sink = Sink::open().await;
+        let f = fixture().await;
+        f.sends_through(&sink).await;
+
+        // An administrator as a fresh self-hosted install makes one: out of a
+        // file, never asked for an address.
+        let mut bare = f.admin.clone();
+        let mut user = bare.user.clone().unwrap();
+        user.email = None;
+        bare.user = Some(user);
+
+        let said = refusal(
+            change_sign_in_policy(
+                State(f.state.clone()),
+                Extension(bare),
+                Json(ChangeSignInPolicy {
+                    permit: vec![Way::PasswordCode],
+                    forbid: vec![Way::Password],
+                    ..Default::default()
+                }),
+            )
+            .await
+            .expect_err("a code would have nowhere to go"),
+        );
+        assert_eq!(said, crate::auth::copy::NO_ADDRESS_OF_YOUR_OWN);
+    }
+
+    /* ── The code itself ─────────────────────────────────────────────── */
+
+    /// A fixture whose only standing way is `password+code`, over a live
+    /// relay.
+    async fn needing_a_code() -> (Fixture, Sink) {
+        let sink = Sink::open().await;
+        let f = fixture().await;
+        f.sends_through(&sink).await;
+        f.change(ChangeSignInPolicy {
+            permit: vec![Way::PasswordCode],
+            forbid: vec![Way::Password],
+            ..Default::default()
+        })
+        .await
+        .expect("a deployment that sends a code");
+        assert_eq!(
+            f.modes().await,
+            vec!["password+code"],
+            "the fixture has to actually be a code deployment or nothing below \
+             is testing one"
+        );
+        (f, sink)
+    }
+
+    /// A correct password is not a session here, and the refusal says what
+    /// the deployment wants.
+    #[tokio::test]
+    async fn a_password_alone_is_not_a_session_where_a_code_is_asked_for() {
+        let (f, _sink) = needing_a_code().await;
+        assert_eq!(
+            refusal(
+                f.sign_in("dan", "first-password")
+                    .await
+                    .expect_err("right, and not enough")
+            ),
+            crate::auth::copy::NEEDS_A_CODE
+        );
+    }
+
+    /// **The whole way in, end to end, asserted on the bytes that reached a
+    /// mail server** — and the address comes out proven on the far side.
+    #[tokio::test]
+    async fn the_code_that_arrives_opens_a_session_and_proves_the_address() {
+        let (f, sink) = needing_a_code().await;
+
+        let sent = f
+            .ask_for_a_code("dan", "first-password")
+            .await
+            .expect("a correct password gets a code");
+        assert_eq!(sent.sent_to, "d•••@westlabs.com");
+        assert_eq!(sent.expires_in_seconds, 600);
+
+        let delivered = sink.only();
+        assert_eq!(delivered.rcpt_to, vec!["dan@westlabs.com".to_string()]);
+        let code = code_in(&delivered);
+        assert!(
+            delivered.carries(&format!("{} {}", &code[..4], &code[4..])),
+            "the body groups the digits so they can be read back"
+        );
+        assert!(
+            delivered.carries("works once"),
+            "and says what it is worth: {}",
+            delivered.data
+        );
+
+        // A session, and the proof, in the one request.
+        let in_now = f.answer(&sent.challenge, &code).await.expect("the code");
+        assert!(!in_now.token.is_empty());
+        assert_eq!(in_now.user.username, "dan");
+        assert!(
+            in_now.user.email_proven,
+            "returning a code from that mailbox is the demonstration, and the \
+             response has to carry what was just written"
+        );
+        assert!(
+            f.user(&in_now.user.id).await.email_proven,
+            "and so does the row"
+        );
+    }
+
+    /// Four refusals, four different things to do about them.
+    #[tokio::test]
+    async fn a_wrong_code_is_refused_and_so_is_a_used_one() {
+        let (f, sink) = needing_a_code().await;
+        let sent = f.ask_for_a_code("dan", "first-password").await.unwrap();
+        let code = code_in(&sink.only());
+
+        let wrong = if code.starts_with('0') {
+            "19999999"
+        } else {
+            "09999999"
+        };
+        assert_eq!(
+            refusal(f.answer(&sent.challenge, wrong).await.expect_err("wrong")),
+            crate::auth::copy::WRONG_CODE
+        );
+
+        f.answer(&sent.challenge, &code)
+            .await
+            .expect("the right one");
+        assert_eq!(
+            refusal(
+                f.answer(&sent.challenge, &code)
+                    .await
+                    .expect_err("a code that has been used is worth nothing")
+            ),
+            crate::auth::copy::CHALLENGE_UNKNOWN
+        );
+    }
+
+    /// **The carry-over this whole column exists to prevent.** Proving one
+    /// address and then changing to another must not carry the proof across.
+    #[tokio::test]
+    async fn changing_the_address_takes_the_proof_with_it() {
+        let (f, sink) = needing_a_code().await;
+        let sent = f.ask_for_a_code("dan", "first-password").await.unwrap();
+        let in_now = f
+            .answer(&sent.challenge, &code_in(&sink.only()))
+            .await
+            .unwrap();
+        assert!(in_now.user.email_proven);
+
+        let moved = f
+            .state
+            .accounts
+            .set_email(&f.org, &in_now.user.id, "dan@elsewhere.test")
+            .await
+            .expect("changing your own address");
+        assert!(
+            !moved.email_proven,
+            "the proof was about the old address and nobody has checked this one"
+        );
+        assert!(!f.user(&in_now.user.id).await.email_proven);
+    }
+
+    /// The same race, won the other way: the address moves while the code is
+    /// in flight. The session still opens — they read the code — and the new
+    /// address is unproven, which it is.
+    #[tokio::test]
+    async fn a_code_for_an_address_that_has_since_moved_proves_nothing() {
+        let (f, sink) = needing_a_code().await;
+        let sent = f.ask_for_a_code("dan", "first-password").await.unwrap();
+        let code = code_in(&sink.only());
+
+        let who = f.admin.user.as_ref().unwrap().id.clone();
+        f.state
+            .accounts
+            .set_email(&f.org, &who, "dan@elsewhere.test")
+            .await
+            .expect("an administrator changing it under them");
+
+        let in_now = f
+            .answer(&sent.challenge, &code)
+            .await
+            .expect("they still read the code, so they are still signed in");
+        assert!(
+            !in_now.user.email_proven,
+            "a proof of the old address must not be filed against the new one"
+        );
+    }
+
+    /// Offboarding that completes while a code is in flight is not undone by
+    /// the code.
+    #[tokio::test]
+    async fn an_account_switched_off_while_a_code_was_in_flight_is_not_let_in() {
+        let (f, sink) = needing_a_code().await;
+        // The member rather than the administrator, because the last
+        // administrator cannot be switched off — which is its own refusal and
+        // not the one under test here.
+        let sent = f
+            .ask_for_a_code("ana", &f.member_password)
+            .await
+            .expect("a correct password, temporary or not");
+        let code = code_in(&sink.only());
+
+        let who = f.member.user.as_ref().unwrap().id.clone();
+        f.state
+            .accounts
+            .set_disabled(&f.org, &who, true)
+            .await
+            .expect("switching somebody off");
+
+        assert_eq!(
+            refusal(
+                f.answer(&sent.challenge, &code)
+                    .await
+                    .expect_err("offboarding completed while the code was in flight")
+            ),
+            crate::auth::copy::CHALLENGE_UNKNOWN
+        );
+    }
+
+    /// **A hosted container must not shut out the only account that could fix
+    /// it.** The first administrator comes out of a file with no address, so a
+    /// deployment started with `FIRETOWER_AUTH_METHODS=password+code` has
+    /// nowhere to send their code. The password gets them in and the log says
+    /// why.
+    ///
+    /// Not an escape hatch: `set_email` refuses an empty value, so an account
+    /// cannot be *moved* into this state — only never have left it. This test
+    /// has to write the null directly for that very reason, which is why it
+    /// reaches past the product to do it.
+    #[tokio::test]
+    async fn an_account_with_no_address_still_gets_in_and_is_told_why() {
+        let (f, sink) = needing_a_code().await;
+        let who = f.admin.user.as_ref().unwrap().id.clone();
+        sqlx::query("UPDATE users SET email = NULL WHERE id = $1")
+            .bind(who.as_str())
+            .execute(f.state.db.pool().unguarded().raw())
+            .await
+            .expect("an account as a fresh self-hosted install makes one");
+
+        // The control: this is still a deployment that asks for a code, so
+        // the fallback below is the account's state and not the relay's.
+        assert_eq!(f.modes().await, vec!["password+code"]);
+
+        // Asking for a code says what is missing, and says the password works.
+        assert_eq!(
+            refusal(
+                f.ask_for_a_code("dan", "first-password")
+                    .await
+                    .expect_err("there is nowhere to send it")
+            ),
+            crate::auth::copy::NO_ADDRESS_TO_SEND_TO
+        );
+        assert!(sink.delivered().is_empty(), "and nothing was sent");
+
+        // And the password does.
+        let in_now = f
+            .sign_in("dan", "first-password")
+            .await
+            .expect("the one account that could add an address has to be able to get in");
+        assert!(!in_now.token.is_empty());
+        assert!(!in_now.user.email_proven);
+
+        // The control on the other side: an account that *does* have an
+        // address is still held to the sequence, so the fallback is about the
+        // missing address and not about the policy having stopped applying.
+        assert_eq!(
+            refusal(
+                f.sign_in("ana", &f.member_password)
+                    .await
+                    .expect_err("they have an address, so they get a code")
+            ),
+            crate::auth::copy::NEEDS_A_CODE
+        );
+    }
+
+    /// The two endpoints answer a wrong password identically, so neither can
+    /// be used to learn which usernames exist.
+    #[tokio::test]
+    async fn both_doors_answer_a_wrong_password_the_same_way() {
+        let (f, _sink) = needing_a_code().await;
+        let from_login = refusal(f.sign_in("nobody", "wrong").await.expect_err("no"));
+        let from_code = refusal(f.ask_for_a_code("nobody", "wrong").await.expect_err("no"));
+        assert_eq!(from_login, from_code);
+        assert_eq!(from_login, "that username and password don't match");
+    }
+
+    /// Asking for a code on a deployment that does not send them says so
+    /// rather than sending one.
+    #[tokio::test]
+    async fn a_code_asked_for_where_there_is_none_is_refused() {
+        let sink = Sink::open().await;
+        let f = fixture().await;
+        f.sends_through(&sink).await;
+
+        assert_eq!(
+            refusal(
+                f.ask_for_a_code("dan", "first-password")
+                    .await
+                    .expect_err("this deployment signs in with a password")
+            ),
+            crate::auth::copy::NO_CODE_NEEDED
+        );
+        assert!(sink.delivered().is_empty(), "and nothing was sent");
+    }
+
+    /// **The failure the mail layer argued about, applied to the door.** A
+    /// relay that stops being proved must not take every account with it.
+    #[tokio::test]
+    async fn a_relay_that_stops_working_falls_back_rather_than_locking_everybody_out() {
+        let (f, sink) = needing_a_code().await;
+
+        // The relay goes away, the way an operator rotating credentials makes
+        // it: the settings change, so the proof is cleared.
+        drop(sink);
+        crate::mail::write(
+            f.state.db.pool(),
+            &f.state.vault,
+            &crate::mail::Written {
+                host: Some("127.0.0.1".into()),
+                port: Some(1),
+                security: Some(crate::mail::Security::None),
+                username: None,
+                from: Some("Westlabs Firetower <no-reply@westlabs.com>".into()),
+                public_url: Some("https://ft-e1.tail9c2b.ts.net".into()),
+            },
+            None,
+            "dan",
+        )
+        .await
+        .expect("an operator editing the relay");
+
+        // The control: `password+code` is still what the policy says.
+        assert_eq!(f.state.sign_in.ways().await, vec![Way::PasswordCode]);
+        assert!(
+            !Reachable::of(&f.state).await.mail,
+            "and mail is genuinely unavailable, or this proves nothing"
+        );
+
+        assert_eq!(
+            f.modes().await,
+            vec!["password"],
+            "the door offers what the operator permits and this deployment can \
+             finish"
+        );
+        f.sign_in("dan", "first-password")
+            .await
+            .expect("a password gets in rather than nobody getting in at all");
+    }
 
     #[test]
     fn a_username_is_left_alone_after_enough_wrong_guesses() {

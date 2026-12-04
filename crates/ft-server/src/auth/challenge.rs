@@ -1,0 +1,528 @@
+//! The second step of `password+code`: eight digits, emailed, and what
+//! stops somebody guessing them.
+//!
+//! A correct password opens a **challenge** rather than a session. The code
+//! goes to the address on the account, and returning it does two things at
+//! once: it opens the session, and it proves the person holds that mailbox.
+//! The second is the whole reason this way exists —
+//! [`crate::auth::policy::Way::proves_email`] is where that is argued.
+//!
+//! ## In memory, like the authorizations beside it
+//!
+//! `AppState::pending` keeps half-finished OAuth authorizations in memory on
+//! the grounds that *"an authorization nobody finished should not survive a
+//! restart, and there is nothing here worth persisting"*, and the password
+//! lockout in `api::auth` keeps its counters there for a sharper reason —
+//! *"losing it on restart costs an attacker one restart's worth of
+//! patience"*. This is both of those.
+//!
+//! **What it costs is stated rather than discovered, because it happens on
+//! every upgrade.** A control plane that restarts while somebody is holding a
+//! code in their mailbox loses their challenge: the code they type is refused
+//! as unknown and they start again from the password. That is a few seconds
+//! for the person and it is bounded by how long an upgrade takes. The
+//! alternative is a table, a sweep, an entry in the isolation inventory and a
+//! row-level-security decision, for a value whose whole life is ten minutes —
+//! and a code that outlives a restart is also a code that outlives a restart
+//! for whoever is guessing at it.
+//!
+//! The one thing that must *not* be in memory is the proof. That is
+//! `users.email_proven_at`, a column, written in the same request that
+//! consumes the challenge.
+//!
+//! ## What stops it being guessed
+//!
+//! The password lockout in `api::auth` counts wrong *passwords* per username
+//! and cannot see any of this. Without its own limit a short numeric code is
+//! brute-forceable by whoever already has the password — which is precisely
+//! the person this step exists to stop — so there are four, and they are four
+//! rather than one because each closes a different way round:
+//!
+//! | | |
+//! |---|---|
+//! | [`WRONG`] guesses, then the challenge is dead | the direct attack |
+//! | [`GOOD_FOR`], then the code is | a code read off a screen later |
+//! | a correct code **consumes** the challenge | the same code used twice |
+//! | the counter is the **person's**, not the challenge's | asking for a new code to get fresh guesses |
+//!
+//! The fourth is the one that is easy to leave out. A fresh challenge with a
+//! fresh allowance turns five guesses into five per request, so wrong guesses
+//! and codes issued are both counted against the account for a whole
+//! [`WINDOW`], and a new code replaces the old one without touching either.
+//!
+//! **The limit is on the challenge, not on the account.** Running out means
+//! *this attempt* is over and the next one starts with a new code; it never
+//! means the account is shut, because that would turn somebody guessing at
+//! you into somebody able to keep you out. The window costs an attacker who
+//! already holds the password 285 years at eight digits, and costs a person
+//! who mistyped their code a second email.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// How many wrong codes before this attempt is over.
+const WRONG: usize = 5;
+
+/// How many codes one account may be sent inside a [`WINDOW`].
+///
+/// Higher than [`WRONG`] because asking again is the legitimate remedy for
+/// almost everything — a message that went to spam, a code that expired while
+/// somebody was looking for their phone — and because every one of them costs
+/// an email that somebody has to receive.
+const ISSUED: usize = 5;
+
+/// How long a code is good for.
+///
+/// Long enough to switch to a mail client, find the message and come back;
+/// short enough that a code left on a screen is not a credential.
+const GOOD_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// How long the counters above are remembered.
+///
+/// The same fifteen minutes the password lockout uses, so the two speed bumps
+/// on one door do not have two different ideas of how long "a while" is.
+const WINDOW: Duration = Duration::from_secs(15 * 60);
+
+/// Eight digits, which is what [`crate::auth::policy::Step::Code`] promises.
+const DIGITS: u32 = 8;
+
+/// One code, waiting to be returned.
+struct Live {
+    /// The id the client holds. Unguessable, so the endpoint that answers a
+    /// challenge cannot be reached at all by somebody who did not complete
+    /// the password step.
+    id: String,
+    code: String,
+    /// **The address this code was sent to**, carried rather than read off
+    /// the row again when it comes back.
+    ///
+    /// The ten minutes in between are long enough for the address to change —
+    /// through `PUT /auth/email` on a session this person already has, or an
+    /// administrator's `PATCH /users/{id}`. Proving whatever the column holds
+    /// at the moment the code returns would file a proof of the old address
+    /// against the new one. `accounts::prove_email` takes this and proves
+    /// nothing if it no longer matches.
+    address: String,
+    expires: Instant,
+}
+
+/// What one account has been doing at this door inside a [`WINDOW`].
+///
+/// Kept per person rather than per challenge, which is the whole of the
+/// fourth limit above.
+struct Guessing {
+    wrong: usize,
+    issued: usize,
+    since: Instant,
+    live: Option<Live>,
+}
+
+impl Guessing {
+    fn fresh() -> Self {
+        Self {
+            wrong: 0,
+            issued: 0,
+            since: Instant::now(),
+            live: None,
+        }
+    }
+
+    /// A window that has passed starts again, so a mistyped code this morning
+    /// is not half of this afternoon's allowance.
+    fn renewed(self) -> Self {
+        if self.since.elapsed() >= WINDOW {
+            Self::fresh()
+        } else {
+            self
+        }
+    }
+}
+
+/// Why a code was not accepted.
+///
+/// Four cases rather than one because the person reading them can do
+/// something different about each — see `auth::copy`, which is where they are
+/// turned into sentences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// No challenge with that id: never existed, already used, replaced by a
+    /// newer code, or lost to a restart.
+    Unknown,
+    /// The code was right once and is not any more.
+    Expired,
+    /// Wrong, and there are guesses left.
+    Wrong,
+    /// Wrong, and that was the last one. This attempt is over.
+    OutOfGuesses,
+}
+
+/// Why a code could not be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotSent {
+    /// Too many codes for this account inside the window.
+    TooMany,
+}
+
+/// A challenge answered correctly.
+pub struct Answered {
+    /// Whose account it was.
+    pub user_id: String,
+    /// The address the code went to, for the proof.
+    pub address: String,
+}
+
+/// A challenge that has just been opened.
+pub struct Opened {
+    /// What the client sends back beside the code.
+    pub id: String,
+    /// The eight digits, for the message. **Said once** — it is not kept
+    /// anywhere this can be read from again.
+    pub code: String,
+    /// How long they have, for the message and for the interface.
+    pub good_for: Duration,
+}
+
+/// Every live challenge, by the account it belongs to.
+///
+/// One lock rather than a map per index: there are at most a handful of these
+/// at a time on any deployment, every operation touches both halves, and a
+/// second lock would be a second thing to take in the right order.
+fn held() -> &'static Mutex<HashMap<String, Guessing>> {
+    static HELD: OnceLock<Mutex<HashMap<String, Guessing>>> = OnceLock::new();
+    HELD.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Open a challenge for this account, replacing any it already had.
+///
+/// **Replacing rather than returning the old one**, so that a second request
+/// is a second code and the first stops working — somebody who asked twice
+/// because the first message was slow must not have two live codes, and the
+/// person who reads the older message over their shoulder has nothing.
+pub fn open(user_id: &str, address: &str) -> Result<Opened, NotSent> {
+    open_for(user_id, address, GOOD_FOR)
+}
+
+/// [`open`], with the life of the code as a parameter.
+///
+/// Split out so that the expiry can be asserted on the path production
+/// takes rather than on a second one: `open` is this function with
+/// [`GOOD_FOR`] bound, so a test that passes zero is exercising the same
+/// comparison the real code does, not a branch written for it.
+fn open_for(user_id: &str, address: &str, good_for: Duration) -> Result<Opened, NotSent> {
+    let mut held = held().lock().unwrap();
+    let entry = held
+        .remove(user_id)
+        .map(Guessing::renewed)
+        .unwrap_or_else(Guessing::fresh);
+
+    if entry.issued >= ISSUED {
+        // Put it back: the window is what the refusal is about, and dropping
+        // the entry here would reset it.
+        held.insert(user_id.to_string(), entry);
+        return Err(NotSent::TooMany);
+    }
+
+    let id = mint_id();
+    let code = mint_code();
+    held.insert(
+        user_id.to_string(),
+        Guessing {
+            issued: entry.issued + 1,
+            live: Some(Live {
+                id: id.clone(),
+                code: code.clone(),
+                address: address.to_string(),
+                expires: Instant::now() + good_for,
+            }),
+            // Wrong guesses are deliberately carried over. See the module
+            // documentation: without this, asking for another code is a way
+            // to buy another five.
+            ..entry
+        },
+    );
+
+    Ok(Opened { id, code, good_for })
+}
+
+/// Answer a challenge. `Ok` is the account id, and the challenge is gone.
+///
+/// **Consumed on success**, which is the single-use half: the entry is
+/// removed entirely, so the same code cannot open a second session and the
+/// counters start clean for whatever this person does next.
+pub fn answer(id: &str, code: &str) -> Result<Answered, Refused> {
+    let mut held = held().lock().unwrap();
+
+    // The id is 32 characters of randomness, so this finds at most one and
+    // finds it only for somebody who completed the password step.
+    let Some(user_id) = held
+        .iter()
+        .find(|(_, g)| g.live.as_ref().is_some_and(|l| l.id == id))
+        .map(|(k, _)| k.clone())
+    else {
+        return Err(Refused::Unknown);
+    };
+
+    let entry = held.get_mut(&user_id).expect("just found it");
+    let live = entry.live.as_ref().expect("just matched on it");
+
+    if Instant::now() >= live.expires {
+        entry.live = None;
+        return Err(Refused::Expired);
+    }
+
+    // Constant time, so the wrong answer takes as long as the nearly-right
+    // one. Eight digits is a small enough space that a character-by-character
+    // oracle would be worth having.
+    if same(&live.code, code.trim()) {
+        let address = live.address.clone();
+        held.remove(&user_id);
+        return Ok(Answered { user_id, address });
+    }
+
+    entry.wrong += 1;
+    if entry.wrong >= WRONG {
+        // The code goes; the counters stay for the rest of the window, so
+        // asking for another one does not hand back a fresh allowance.
+        entry.live = None;
+        return Err(Refused::OutOfGuesses);
+    }
+    Err(Refused::Wrong)
+}
+
+/// Forget everything about this account's attempts.
+///
+/// Called when a session opens by any other route, so that signing in with a
+/// password after five fumbled codes is not refused by a counter about a
+/// different act.
+pub fn forget(user_id: &str) {
+    held().lock().unwrap().remove(user_id);
+}
+
+/// Whether two strings of equal length are the same, in constant time.
+///
+/// Length is compared first and leaks: both sides are eight digits by
+/// construction, so the only thing a length tells an attacker is that they
+/// typed the wrong number of characters, which they can already see.
+fn same(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.bytes()
+        .zip(b.bytes())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+/// The handle the client sends back. The same shape as a session token, and
+/// from the same place.
+fn mint_id() -> String {
+    use password_hash::rand_core::{OsRng, RngCore};
+
+    let mut bytes = [0u8; 24];
+    OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Eight digits, uniformly.
+///
+/// **Rejection sampling rather than `% 100_000_000`.** `u32::MAX` is not a
+/// multiple of a hundred million, so the remainder would make the first
+/// ninety-five million codes about 2% likelier than the rest. That is not
+/// enough to matter against five guesses, and it is the kind of thing that
+/// gets copied into somewhere it does matter.
+fn mint_code() -> String {
+    use password_hash::rand_core::{OsRng, RngCore};
+
+    let span = 10u32.pow(DIGITS);
+    let ceiling = (u32::MAX / span) * span;
+    loop {
+        let drawn = OsRng.next_u32();
+        if drawn < ceiling {
+            return format!("{:0width$}", drawn % span, width = DIGITS as usize);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A different account per test, because the store is process-wide and
+    /// the suite runs in parallel.
+    fn somebody() -> String {
+        ulid::Ulid::new().to_string()
+    }
+
+    const AT: &str = "kevin@example.test";
+
+    /// What `answer` is expected to give back for this account.
+    fn opens(who: &str) -> Result<Answered, Refused> {
+        Ok(Answered {
+            user_id: who.to_string(),
+            address: AT.to_string(),
+        })
+    }
+
+    #[test]
+    fn a_code_is_eight_digits_and_not_the_same_one_twice() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let code = mint_code();
+            assert_eq!(code.len(), 8, "{code} is not eight digits");
+            assert!(code.chars().all(|c| c.is_ascii_digit()), "{code}");
+            seen.insert(code);
+        }
+        // Two hundred draws from a hundred million should collide with
+        // probability about 1 in 5000. A generator that is stuck returns one.
+        assert!(seen.len() > 190, "only {} distinct codes", seen.len());
+    }
+
+    #[test]
+    fn the_right_code_opens_it_once_and_then_it_is_gone() {
+        let who = somebody();
+        let opened = open(&who, AT).expect("a first code");
+        assert_eq!(answer(&opened.id, &opened.code), opens(&who));
+        assert_eq!(
+            answer(&opened.id, &opened.code),
+            Err(Refused::Unknown),
+            "a code that has been used is worth nothing"
+        );
+    }
+
+    #[test]
+    fn five_wrong_guesses_end_the_attempt() {
+        let who = somebody();
+        let opened = open(&who, AT).expect("a code");
+        let wrong = wrong_code(&opened.code);
+
+        for n in 1..WRONG {
+            assert_eq!(answer(&opened.id, &wrong), Err(Refused::Wrong), "guess {n}");
+        }
+        assert_eq!(answer(&opened.id, &wrong), Err(Refused::OutOfGuesses));
+        assert_eq!(
+            answer(&opened.id, &opened.code),
+            Err(Refused::Unknown),
+            "the real code stops working too — the attempt is over, not the guess"
+        );
+        forget(&who);
+    }
+
+    /// **The limit that is easy to leave out.** A fresh challenge with a
+    /// fresh allowance makes the one above worth nothing: five guesses, ask
+    /// again, five more, for ever.
+    #[test]
+    fn asking_for_another_code_does_not_buy_more_guesses() {
+        let who = somebody();
+        let first = open(&who, AT).expect("a code");
+        let wrong = wrong_code(&first.code);
+
+        for _ in 1..WRONG {
+            assert_eq!(answer(&first.id, &wrong), Err(Refused::Wrong));
+        }
+
+        let second = open(&who, AT).expect("another code");
+        assert_eq!(
+            answer(&second.id, &wrong_code(&second.code)),
+            Err(Refused::OutOfGuesses),
+            "the counter is the account's, so a new code inherits what is left of it"
+        );
+        forget(&who);
+    }
+
+    #[test]
+    fn a_new_code_replaces_the_one_before_it() {
+        let who = somebody();
+        let first = open(&who, AT).expect("a code");
+        let second = open(&who, AT).expect("another");
+        assert_ne!(first.id, second.id);
+
+        assert_eq!(
+            answer(&first.id, &first.code),
+            Err(Refused::Unknown),
+            "the older message is worth nothing once a newer one has been sent"
+        );
+        assert_eq!(answer(&second.id, &second.code), opens(&who));
+    }
+
+    #[test]
+    fn only_so_many_codes_go_out_in_one_window() {
+        let who = somebody();
+        for n in 1..=ISSUED {
+            open(&who, AT).unwrap_or_else(|_| panic!("code {n} of {ISSUED}"));
+        }
+        assert_eq!(open(&who, AT), Err(NotSent::TooMany));
+        forget(&who);
+    }
+
+    /// A handle nobody was given reaches nothing, even while a challenge for
+    /// that very account is live.
+    #[test]
+    fn a_challenge_cannot_be_answered_without_its_handle() {
+        let who = somebody();
+        let opened = open(&who, AT).expect("a code");
+        assert_eq!(
+            answer(&mint_id(), &opened.code),
+            Err(Refused::Unknown),
+            "the right code under the wrong handle is not an answer"
+        );
+        forget(&who);
+    }
+
+    /// A code that has run out is refused as *expired* rather than as
+    /// wrong, and it does not cost a guess — somebody who waited too long has
+    /// not failed a check, they have missed a deadline.
+    #[test]
+    fn a_code_that_has_run_out_is_no_longer_an_answer() {
+        let who = somebody();
+        let opened = open_for(&who, AT, Duration::ZERO).expect("a code");
+        assert_eq!(answer(&opened.id, &opened.code), Err(Refused::Expired));
+
+        // And the attempt is not spent: the next code still has its full
+        // allowance.
+        let again = open(&who, AT).expect("another code");
+        assert_eq!(answer(&again.id, &again.code), opens(&who));
+    }
+
+    #[test]
+    fn comparing_codes_is_about_the_value_and_not_the_timing() {
+        assert!(same("12345678", "12345678"));
+        assert!(!same("12345678", "12345679"));
+        assert!(!same("12345678", "1234567"));
+        assert!(!same("", "0"));
+        assert!(same("", ""));
+    }
+
+    impl PartialEq for Answered {
+        fn eq(&self, other: &Self) -> bool {
+            self.user_id == other.user_id && self.address == other.address
+        }
+    }
+    impl std::fmt::Debug for Answered {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Answered")
+                .field("user_id", &self.user_id)
+                .field("address", &self.address)
+                .finish()
+        }
+    }
+
+    impl PartialEq for Opened {
+        fn eq(&self, other: &Self) -> bool {
+            self.id == other.id
+        }
+    }
+    impl std::fmt::Debug for Opened {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Opened").field("id", &self.id).finish()
+        }
+    }
+
+    fn wrong_code(right: &str) -> String {
+        let mut wrong = mint_code();
+        while wrong == right {
+            wrong = mint_code();
+        }
+        wrong
+    }
+}

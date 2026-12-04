@@ -1,0 +1,261 @@
+//! Every string a person reads out of the sign-in path, in one file.
+//!
+//! Here rather than beside the handler that returns it, for the reason the
+//! engineering brief gives: copy is reviewed and replaced as a set, and copy
+//! scattered through handlers is copy nobody can read as copy. `mail::copy`
+//! is the same file for the mail path and the precedent for this one.
+//!
+//! **Two audiences, and they are kept apart.** The first half is read by
+//! somebody trying to get in, who may have no idea how this deployment is
+//! configured and cannot be told to go and fix it. The second is read by an
+//! administrator in the Sign-in pane, who can — so those name the setting,
+//! the variable and the role.
+//!
+//! The message a code arrives in is in `mail::copy`, with the rest of what
+//! this Firetower sends.
+
+use super::policy::{Step, Way};
+
+/* ── Read by somebody signing in ──────────────────────────────────────── */
+
+/// A code asked for by an account with no address to send it to.
+///
+/// Reachable on a self-hosted install whose first administrator came from
+/// `ADMIN_USERNAME`/`ADMIN_INITIAL_PASSWORD` and was never asked for an
+/// address. It names who can fix it, because the person reading it cannot:
+/// they are not signed in, and `PUT /auth/email` is behind the door they are
+/// standing at.
+///
+/// **It says the password still works, because it does.** `api::auth::login`
+/// admits an account with no address rather than refusing one it cannot send
+/// a code to — otherwise this message would be a dead end on the one account
+/// that could add the address. A client that falls back from here to
+/// `POST /auth/login` gets in; so does one that never came here.
+pub const NO_ADDRESS_TO_SEND_TO: &str =
+    "This account has no email address, so no code can be sent. Your password \
+     alone will sign you in until an administrator adds one.";
+
+/// The relay refused, or was unreachable.
+///
+/// **The transport's own error is not in here.** `535 5.7.8 Error:
+/// authentication failed` is worth everything to the administrator reading
+/// the log and nothing to the person at the door, and it describes a server
+/// they have no access to. The log line beside this carries it verbatim.
+pub const COULD_NOT_SEND: &str =
+    "The code could not be sent. This Firetower's mail server is not working. \
+     Tell an administrator.";
+
+/// More codes than one window allows.
+///
+/// The same shape as the password lockout's message beside it, deliberately:
+/// two speed bumps on one door should not read as two different kinds of
+/// problem.
+pub const TOO_MANY_CODES: &str = "Too many codes sent. Wait a few minutes and try again.";
+
+/// A code that does not match, with guesses left.
+pub const WRONG_CODE: &str = "That isn't the code that was sent.";
+
+/// The last guess.
+///
+/// Says what to do rather than how long to wait, because starting again is
+/// the remedy and it works immediately: the account is not shut.
+pub const OUT_OF_GUESSES: &str = "Too many wrong codes. Enter your password again for a new one.";
+
+/// A code past its ten minutes.
+pub const CODE_EXPIRED: &str = "That code has expired. Enter your password again for a new one.";
+
+/// A challenge this process does not know about.
+///
+/// Four causes and one sentence: never existed, already used, replaced by a
+/// newer code, or lost to a restart. They are indistinguishable from the
+/// outside and the remedy is the same for all four, so naming them would be
+/// four ways of saying "start again".
+pub const CHALLENGE_UNKNOWN: &str = "This sign-in has expired. Enter your password again.";
+
+/// A password sent to `POST /auth/login` on a deployment that asks for a code.
+///
+/// Reached by a client too old to know about the second step. It says what
+/// the deployment wants rather than naming an endpoint, because a person
+/// reads this too.
+pub const NEEDS_A_CODE: &str =
+    "This Firetower sends a sign-in code by email. Update Firetower on this device to sign in.";
+
+/// A code asked for on a deployment that does not send them.
+///
+/// Reached by a client that did not read `/bootstrap`, or by one whose
+/// deployment changed under it. Says what this Firetower does rather than
+/// what the caller did wrong, because the second is not actionable.
+pub const NO_CODE_NEEDED: &str = "This Firetower signs in with a password. There is no code.";
+
+/// Where a code went, with enough of the address hidden to be worth hiding.
+///
+/// **The first character and the domain.** The question somebody is asking is
+/// *did it go where I think it did* — a wrong domain is the common mistake
+/// and the first letter settles which of two accounts it was. The rest is
+/// withheld because this is shown to whoever got the password right, who is
+/// not necessarily the owner of the mailbox.
+pub fn sent_to(address: &str) -> String {
+    match address.split_once('@') {
+        Some((local, domain)) => {
+            let first: String = local.chars().take(1).collect();
+            format!("{first}•••@{domain}")
+        }
+        // Not an address. `set_email` will not store one of these, so this is
+        // a row somebody wrote by hand; it is masked completely rather than
+        // shown.
+        None => "•••".to_string(),
+    }
+}
+
+/* ── Read by an administrator, in the Sign-in pane ────────────────────── */
+
+pub const ONLY_AN_ADMINISTRATOR_MAY_CHANGE: &str =
+    "only an administrator can change how people sign in";
+
+/// A way the operator's allowlist does not contain.
+///
+/// **Leads with what would work**, then says who can change the rest. The
+/// reader may have no shell and nobody to ask, so the live permitted list
+/// comes first, the **role** is named as well as the variable so somebody who
+/// cannot act knows who can, and the mechanism is last where a reader who
+/// does not need it can stop early.
+pub fn not_permitted_here(refused: Way, permitted: &[Way]) -> String {
+    format!(
+        "{} is not permitted on this deployment. It permits {}. An operator sets that in {}.",
+        refused.name(),
+        and_then(permitted),
+        super::policy::METHODS_ENV,
+    )
+}
+
+/// A policy with nothing left standing.
+///
+/// **The consequence before the remedy**, which is the entire reason this
+/// refusal exists: the person reading it is one request away from locking
+/// themselves out, and *including you* is what makes that land.
+pub const NO_WAY_IN: &str =
+    "That would leave nobody a way to sign in, including you. Permit at least one.";
+
+/// Everything permitted needs something this deployment has not got.
+///
+/// Names the way and the missing thing. "That will not work" with neither is
+/// a refusal somebody can only guess their way out of.
+pub fn nothing_usable(blocked: &[(Way, Step)]) -> String {
+    let said = blocked
+        .iter()
+        .filter_map(|(way, step)| {
+            step.needs()
+                .map(|needs| format!("{} needs {needs}", way.name()))
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("{said}. Permit a way that works, or set that up first.")
+}
+
+/// One way, permitted and forbidden in the same breath.
+pub fn both_ways(way: Way) -> String {
+    format!(
+        "{} is both permitted and forbidden here. Say one.",
+        way.name()
+    )
+}
+
+/// Requiring a proven address while a way that cannot prove one stands.
+///
+/// **The one refusal that explains the setting**, because the setting is the
+/// only one here whose name does not say what it does to the row below it.
+/// Somebody ticking *require a proven email address* on a deployment that
+/// signs in with a bare password is asking for two things that cannot both be
+/// true, and the useful answer names the way that is in the way and the one
+/// that would do instead.
+pub fn would_not_prove(ways: &[Way]) -> String {
+    let (subject, verb) = match ways.len() {
+        1 => (ways[0].name().to_string(), "doesn't"),
+        _ => (and_then(ways), "don't"),
+    };
+    format!(
+        "A proven address means every way in proves one, and {subject} {verb}. \
+         Permit {} instead, or leave this off.",
+        Way::PasswordCode.name(),
+    )
+}
+
+/// Permitting a way that needs an address, to an administrator who has none.
+///
+/// Refused rather than warned, because the person it would shut out is the
+/// person making the change: there is nobody else to notice and undo it.
+pub const NO_ADDRESS_OF_YOUR_OWN: &str =
+    "A code goes to your own address, and your account has none. Add one in Account first.";
+
+/// Other accounts that would be left without a way in.
+///
+/// A warning rather than a refusal. Refusing on their behalf would make the
+/// change impossible to make on an installation with one dormant account, and
+/// an administrator can set an address for each of them.
+pub fn others_without_an_address(count: i64) -> String {
+    let (people, have) = if count == 1 {
+        ("person", "has")
+    } else {
+        ("people", "have")
+    };
+    format!(
+        "{count} {people} here {have} no email address and will not be able to sign in \
+         until one is set."
+    )
+}
+
+pub fn not_a_domain(value: &str) -> String {
+    format!("{value} is not a domain")
+}
+
+/// A list, in the English the rest of the copy uses: *a*, *a and b*,
+/// *a, b and c*.
+///
+/// Lower-case names throughout, deliberately: they are the values a caller
+/// sent, quoted back, and that is what makes the message useful in a
+/// terminal.
+pub fn and_then(ways: &[Way]) -> String {
+    let said: Vec<&str> = ways.iter().map(|w| w.name()).collect();
+    match said.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_is_masked_to_its_first_letter_and_its_domain() {
+        assert_eq!(sent_to("kevin@gmail.com"), "k•••@gmail.com");
+        assert_eq!(sent_to("k@acme.test"), "k•••@acme.test");
+        assert_eq!(sent_to("not-an-address"), "•••");
+        assert_eq!(sent_to("@acme.test"), "•••@acme.test");
+    }
+
+    #[test]
+    fn a_list_reads_as_english() {
+        assert_eq!(and_then(&[]), "");
+        assert_eq!(and_then(&[Way::Password]), "password");
+        assert_eq!(
+            and_then(&[Way::Password, Way::Google]),
+            "password and google"
+        );
+        assert_eq!(
+            and_then(&[Way::Password, Way::PasswordCode, Way::Google]),
+            "password, password+code and google"
+        );
+    }
+
+    /// Singular and plural, because the refusal is read in both and a
+    /// `{n} way(s)` would be the only place in the product that did that.
+    #[test]
+    fn the_proven_address_refusal_agrees_with_itself() {
+        assert!(would_not_prove(&[Way::Password]).contains("password doesn't"));
+        assert!(
+            would_not_prove(&[Way::Password, Way::Google]).contains("password and google don't")
+        );
+    }
+}
