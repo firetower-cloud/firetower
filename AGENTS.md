@@ -9,7 +9,9 @@ are easy to get wrong.
 `main` is read by release-please: it decides the next version from the commits
 and writes `CHANGELOG.md` from their subjects. Pull requests here are merged
 with a **merge commit**, so every commit you write lands on `main` and every
-one of them is read — and the pull request's title is read by nothing.
+one of them is read. The pull request's **title** is read too: a squash
+merge takes it as the single commit's subject, and `commits.yml` checks it
+for that reason — a prose title ships no release at all (#618).
 
 So write [Conventional Commits], every commit, no exceptions:
 
