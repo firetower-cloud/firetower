@@ -391,3 +391,39 @@ Two were missing and the file viewer simply would not scroll.
 Four, because wanting the file under discussion is the commonest thing anybody
 does here: the tree, the diff list's open-file control, a `read` in the
 transcript, and `⌘P`.
+
+## Two quantities on the composer bar
+
+Plan headroom and the context window sit on the same row and must never read as
+the same thing. Headroom drains on the provider's clock and is shared with
+everything else running on that plan; the context window fills inside one
+conversation and resets when it ends. They are drawn with different geometry,
+different direction and different granularity, because they are not siblings.
+
+**The context window is a shape, not a figure.** Five upright segments filling
+left to right (`.ctxbar`), which is the only use of that shape in the product.
+It answers *am I near the edge* without anybody reading a token count. A bare
+percentage on this bar is what started the work that replaced it: nobody could
+tell the number was the context rather than the plan.
+
+**Plan headroom is two lying-down bars in a fixed order**, shortest window on
+top, the binding one a pixel taller. Position is the window and height is the
+answer, so the control spends no word naming which window it is talking about.
+
+### Amber, widened by one use
+
+Rule 2 above says Usage draws amber on its **quota meters**. The context
+segments now take amber at 75% used and brick at 90% — the same two thresholds
+`tone()` already uses for plan headroom — so *getting tight* looks the same
+wherever the product says it.
+
+This is a deliberate widening of amber beyond quota meters and it contradicts
+the comment that previously sat on the old context meter. It was taken
+knowingly: amber is not a new hue, and it exists to say *still working, but not
+for much longer*, which is exactly what this is.
+
+**It has never been machine-checked.** `assert:design` is the ember-budget and
+contrast gate, and it cannot see these states — the mock server has no
+`/limit-policy` route and the states were never added to the fixture. The
+widening was reviewed by a person and by nothing else. If that gate is ever
+repaired, these are the first states to put through it.
