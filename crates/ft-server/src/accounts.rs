@@ -267,9 +267,33 @@ impl Accounts {
     /// organisation to be confused with.
     ///
     /// `None` before `create_first_admin` has written the row, which is a
-    /// first boot that has not finished. `unguarded` for the same reason
-    /// [`Self::organization`] is: the row carries no `org_id` and is read
-    /// before there is an organisation to hold anything to.
+    /// first boot that has not finished.
+    ///
+    /// **`unguarded`, and it is on the list.** Three reasons, and the third
+    /// is this query's alone:
+    ///
+    /// * `installation` is the one table the row-level-security policies
+    ///   exclude by name — it is the row that *answers* which organisation
+    ///   this is, so a policy requiring one to be resolved already would make
+    ///   it unreadable and nothing could ever resolve one. There is no policy
+    ///   here to be outside of; what this would be outside of is the
+    ///   resolution the guard needs first. [`crate::org::of_installation`]
+    ///   makes the argument in full, one row over.
+    /// * Its only caller is `/bootstrap`, which is **unauthenticated**. No
+    ///   principal, no session, and on a first boot no administrator either —
+    ///   a guard that refuses what it cannot resolve would refuse every one
+    ///   of those.
+    /// * **No organisation could scope it.** The whole reason this column
+    ///   exists is that a deployment's identity is not an organisation's, so
+    ///   holding the read to an organisation would be the confusion it was
+    ///   added to undo. That is the part `organization()` above cannot say
+    ///   about itself.
+    ///
+    /// **A read, and only ever a read.** Nothing in this crate writes
+    /// `installation_id`: it is minted by the column's own default when the
+    /// row is inserted and backfilled once by the migration, so there is no
+    /// endpoint through which one organisation could move what the deployment
+    /// is called out from under another.
     pub async fn installation_id(&self) -> Result<Option<String>> {
         let row: Option<(String,)> = sqlx::query_as("SELECT installation_id FROM installation")
             .fetch_optional(&self.pool.unguarded())
