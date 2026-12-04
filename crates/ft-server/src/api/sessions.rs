@@ -524,8 +524,14 @@ impl Default for Launch {
 /// Resolved here rather than sent by the client: §8 of
 /// `docs/paths-and-ownership.md` is a list of what happens when a screen
 /// works out for itself what the server decides.
+/// `org` is the organisation the session is being started in — the one
+/// `create_session_as` was handed. It used to be looked up from the owner's
+/// `users.org_id`, a column M3 takes away; and a directory slug is unique
+/// only within an organisation, so which one it is resolved in has to come
+/// from the request rather than from the person.
 pub(super) async fn born_in(
     state: &AppState,
+    org: &crate::org::Org,
     owner: &str,
     req: &NewSession,
 ) -> ApiResult<Option<String>> {
@@ -544,15 +550,9 @@ pub(super) async fn born_in(
             let Some(slug) = at.as_ref().and_then(|p| p.directory_slug()) else {
                 return Ok(None);
             };
-            let org = state
-                .accounts
-                .user_by_id(&ft_core::UserId::from_stored(owner.to_string()))
-                .await?
-                .map(|u| u.org_id)
-                .ok_or_else(|| ApiError::not_found("person"))?;
             Ok(state
                 .access
-                .directory_by_slug(org.as_str(), slug)
+                .directory_by_slug(org, slug)
                 .await?
                 .map(|d| d.id.as_str().to_string()))
         }
@@ -1321,7 +1321,7 @@ pub(crate) async fn create_session_as(
     // After the place exists, for the same reason `bind_task` is here rather
     // than inside the insert. The failure is the safe one: a filing that does
     // not happen leaves the workspace private.
-    let into = born_in(&state, &owner, &req).await?;
+    let into = born_in(&state, &org, &owner, &req).await?;
 
     if let Some(directory) = &into {
         let target = state
@@ -2604,7 +2604,8 @@ pub(super) async fn destroy_session(
         .user
         .as_ref()
         .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))?;
-    destroy_as(state, me, SessionId::from_stored(id), req).await
+    let org = super::access::acting_in(&principal)?.clone();
+    destroy_as(state, org, me, SessionId::from_stored(id), req).await
 }
 
 /// End an agent, or the whole workspace, as somebody.
@@ -2619,6 +2620,10 @@ pub(super) async fn destroy_session(
 /// authorization path.
 pub(crate) async fn destroy_as(
     state: AppState,
+    // Which organisation this is being ended in. Owned for
+    // [`create_session_as`]'s reason: a schedule settling a run it started
+    // has no request in front of it.
+    org: crate::org::Org,
     me: &crate::accounts::User,
     id: SessionId,
     req: Removal,
@@ -2674,15 +2679,21 @@ pub(crate) async fn destroy_as(
             .as_ref()
             .map(|w| w.as_str().to_string())
             .unwrap_or_else(|| id.as_str().to_string());
-        super::access::may_share(&state, me, crate::access::FiledKind::Workspace, &place)
-            .await
-            .map_err(|_| {
-                ApiError::new(
-                    ErrorCode::Forbidden,
-                    "ending this workspace ends every agent in it, which is for \
+        super::access::may_share(
+            &state,
+            me,
+            &org,
+            crate::access::FiledKind::Workspace,
+            &place,
+        )
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                ErrorCode::Forbidden,
+                "ending this workspace ends every agent in it, which is for \
                      whoever it belongs to",
-                )
-            })?;
+            )
+        })?;
     } else if session.owner.as_str() != me.id.as_str() {
         return Err(ApiError::not_found("session"));
     }

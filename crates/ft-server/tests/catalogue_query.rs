@@ -31,14 +31,17 @@ async fn pool() -> Option<Pool> {
     Some(Pool::over(connected, Settings::chosen()))
 }
 
-/// Any organisation will do; the query is the subject, not the rows.
-async fn an_org(pool: &Pool) -> String {
-    sqlx::query_scalar::<_, String>("SELECT id FROM organizations LIMIT 1")
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "org_none".into())
+/// The installation's own organisation, resolved the way the product
+/// resolves it.
+///
+/// **Not a literal, and M3 is why.** `marketplace::entries` takes an
+/// `org::Org`, which has no public constructor — so a test outside this
+/// crate cannot name an organisation it was not given one of, which is the
+/// whole point of the type. `org::of_installation` is a resolution path and
+/// is public; a database with no `installation` row has nothing to ask
+/// about, and the caller skips.
+async fn an_org(pool: &Pool) -> Option<ft_server::org::Org> {
+    ft_server::org::of_installation(pool).await.ok()
 }
 
 #[tokio::test]
@@ -48,7 +51,10 @@ async fn every_shape_the_screen_can_ask_for_is_legal_sql() {
         eprintln!("no DATABASE_URL; skipped");
         return;
     };
-    let org = an_org(&pool).await;
+    let Some(org) = an_org(&pool).await else {
+        eprintln!("no installation row in this database; nothing to ask about");
+        return;
+    };
 
     // Each knob alone, and then together, because a filter that is only ever
     // bound as NULL is a filter nobody has run.
@@ -120,7 +126,10 @@ async fn paging_all_the_way_down_sees_everything_once_and_halts() {
         eprintln!("no DATABASE_URL; skipped");
         return;
     };
-    let org = an_org(&pool).await;
+    let Some(org) = an_org(&pool).await else {
+        eprintln!("no installation row in this database; nothing to ask about");
+        return;
+    };
 
     let first = marketplace::entries(&pool, &org, &Asked::default())
         .await

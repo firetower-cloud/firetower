@@ -156,7 +156,7 @@ users {
     plants(w) {
         // This organisation's second account, filed at `u.deputy`.
         let (deputy, _) = w.accounts
-            .create_user(&w.a.org_id, DEPUTY, "deputy@here.test", "member")
+            .create_user(&w.a.org, DEPUTY, "deputy@here.test", "member")
             .await
             .expect("a second account here");
         w.a.plant("deputy", deputy.id.as_str());
@@ -174,14 +174,14 @@ users {
         // `u.admin` still is, and that is the collision every assertion
         // below is about.
         let (admin, _) = w.accounts
-            .create_user(&w.b.org_id, ADMIN_NEXT_DOOR, "admin@next-door.test", "admin")
+            .create_user(&w.b.org, ADMIN_NEXT_DOOR, "admin@next-door.test", "admin")
             .await
             .expect("an administrator next door");
         w.b.plant("admin", admin.id.as_str());
         refile(w, admin.id.as_str(), ADMIN).await;
 
         let (deputy, password) = w.accounts
-            .create_user(&w.b.org_id, DEPUTY_NEXT_DOOR, "deputy@next-door.test", "member")
+            .create_user(&w.b.org, DEPUTY_NEXT_DOOR, "deputy@next-door.test", "member")
             .await
             .expect("a member next door");
         w.b.plant("deputy", deputy.id.as_str());
@@ -189,7 +189,7 @@ users {
         refile(w, deputy.id.as_str(), DEPUTY).await;
 
         let (solo, password) = w.accounts
-            .create_user(&w.b.org_id, SOLO, "solo@next-door.test", "member")
+            .create_user(&w.b.org, SOLO, "solo@next-door.test", "member")
             .await
             .expect("somebody only next door has");
         w.b.plant("solo", solo.id.as_str());
@@ -450,7 +450,7 @@ the_other_three_routes {
         // `team_members` — never sees it.
         for tenant in [&w.a, &w.b] {
             let team = w.access
-                .create_team(&tenant.org_id, REVIEWERS)
+                .create_team(&tenant.org, REVIEWERS)
                 .await
                 .expect("a team");
             if tenant.org.as_str() == w.a.org.as_str() {
@@ -910,13 +910,13 @@ offboarding {
         // names of their own, because `users_by_username` no longer permits
         // one name twice; `refile` puts the second under the colliding slug.
         let (ours, _) = w.accounts
-            .create_user(&w.a.org_id, KEVIN, "kevin@here.test", "member")
+            .create_user(&w.a.org, KEVIN, "kevin@here.test", "member")
             .await
             .expect("a kevin here");
         w.a.plant("kevin", ours.id.as_str());
 
         let (theirs, _) = w.accounts
-            .create_user(&w.b.org_id, KEVIN_NEXT_DOOR, "kevin@next-door.test", "member")
+            .create_user(&w.b.org, KEVIN_NEXT_DOOR, "kevin@next-door.test", "member")
             .await
             .expect("a kevin next door");
         w.b.plant("kevin", theirs.id.as_str());
@@ -1053,14 +1053,15 @@ agents {
         sqlx::query(
             "INSERT INTO agent_accounts
                  (id, user_id, org_id, kind, name, mode, credential_key, state, path)
-             SELECT $1, u.id, u.org_id, 'ClaudeCode', 'Next door''s plan', 'Subscription',
+             SELECT $1, p.id, $4, 'ClaudeCode', 'Next door''s plan', 'Subscription',
                     $3, 'connected', ('u.' || p.slug)::ltree
-               FROM users u JOIN principals p ON p.id = u.id
-              WHERE u.id = $2",
+               FROM principals p
+              WHERE p.id = $2",
         )
         .bind(NEXT_DOOR_ACCOUNT)
         .bind(w.b.id("admin"))
         .bind("agent/next-door")
+        .bind(w.b.org.as_str())
         .execute(w.b.db.pool())
         .await
         .expect("a subscription next door");
@@ -1197,8 +1198,8 @@ skills {
             sqlx::query(
                 "INSERT INTO skills (id, org_id, path, name, slug, description, kind)
                  SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $5, 'A skill.', 'skill'
-                   FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND p.slug = $4",
+                   FROM principals p
+                  WHERE p.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1398,8 +1399,8 @@ connectors {
             sqlx::query(
                 "INSERT INTO skills (id, org_id, path, name, slug, description, kind)
                  SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $5, 'A plugin.', 'plugin'
-                   FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND p.slug = $4",
+                   FROM principals p
+                  WHERE p.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1516,8 +1517,8 @@ profiles {
             sqlx::query(
                 "INSERT INTO roles (id, org_id, path, name, slug, does, created_by)
                  SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $5, 'Do the thing', p.id
-                   FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND p.slug = $4",
+                   FROM principals p
+                  WHERE p.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1569,8 +1570,8 @@ agent_teams {
             sqlx::query(
                 "INSERT INTO agent_teams (id, org_id, path, name, slug, created_by)
                  SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $5, p.id
-                   FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND p.slug = $4",
+                   FROM principals p
+                  WHERE p.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1655,8 +1656,8 @@ projects {
             sqlx::query(
                 "INSERT INTO projects (id, org_id, path, name, created_by)
                  SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, p.id
-                   FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND p.slug = $4",
+                   FROM principals p
+                  WHERE p.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1721,8 +1722,8 @@ artifacts {
                 "INSERT INTO artifacts
                      (id, org_id, owner_id, title, slug, path, created_by, from_project_id)
                  SELECT $1, $2, p.id, $3, $5, ('u.' || p.slug || '.' || $5)::ltree, p.id, $6
-                   FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND p.slug = $4",
+                   FROM principals p
+                  WHERE p.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1815,8 +1816,8 @@ spend {
                   input_tokens, output_tokens)
              SELECT $1, now(), ('u.' || p.slug)::ltree, $2, $2, $3, 'ClaudeCode', 'opus',
                     1000, 2000
-               FROM principals p JOIN users u ON u.id = p.id
-              WHERE u.org_id = $1 AND p.slug = $4",
+               FROM principals p
+              WHERE p.org_id = $1 AND p.slug = $4",
         )
         .bind(w.b.org.as_str())
         .bind(w.b.id("session"))

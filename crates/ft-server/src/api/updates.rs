@@ -4,7 +4,7 @@
 //! Administrators only. Recreating the control plane and every worker is the
 //! one action here that touches every person's work at once.
 
-use super::access::may_share;
+use super::access::{acting_in, may_share};
 use super::{ApiError, ApiResult, ErrorCode};
 use crate::access::FiledKind;
 use crate::auth::Principal;
@@ -91,9 +91,15 @@ async fn as_seen_by(
             .map(|theirs| version::is_newer(&version::current(), &theirs))
             .unwrap_or(true);
         h.may_upgrade = behind
-            && may_share(state, me, FiledKind::Machine, &h.host_id)
-                .await
-                .is_ok();
+            && may_share(
+                state,
+                me,
+                acting_in(principal)?,
+                FiledKind::Machine,
+                &h.host_id,
+            )
+            .await
+            .is_ok();
     }
 
     Ok(status)
@@ -431,7 +437,14 @@ pub(super) async fn create_run(
     }
     if let Some(me) = principal.user.as_ref() {
         for host_id in &req.host_ids {
-            may_share(&state, me, FiledKind::Machine, host_id).await?;
+            may_share(
+                &state,
+                me,
+                acting_in(&principal)?,
+                FiledKind::Machine,
+                host_id,
+            )
+            .await?;
         }
     }
 

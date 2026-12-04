@@ -321,7 +321,7 @@ async fn two_populated_orgs(rows: usize) -> Bench {
         .unwrap();
     let (theirs, _) = accounts
         .create_user(
-            &ft_core::OrgId::from_stored(NEXT_DOOR.to_string()),
+            &crate::org::Org::resolved(NEXT_DOOR),
             // A name of their own, re-filed below under the slug this
             // organisation already uses. Those were one thing until M2 made
             // `users_by_username` unique across the installation; the slug

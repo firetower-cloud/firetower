@@ -24,9 +24,16 @@
 //!
 //! [`of_membership`] is the second source, added by M2: the organisation a
 //! *request* named, turned into an [`Org`] only if `memberships` pairs it
-//! with the person asking. Today its one caller is
-//! `POST /auth/org/switch`; M3 is where every request comes through it,
-//! resolving from `user_sessions.current_org_id`.
+//! with the person asking. **M3 is where every request comes through it.**
+//! `auth::admit` reads `user_sessions.current_org_id` and hands it here on
+//! every request, so a membership revoked while somebody is signed in stops
+//! working on their next request rather than at their next sign-in.
+//!
+//! [`at_home`] is the third, and it names no organisation at all: the oldest
+//! of a person's memberships, which is where a sign-in opens a session and
+//! what `users.org_id` held before M3 took it away. It is the same question
+//! as `of_membership` with the answer unconstrained, rather than a new kind
+//! of claim — nothing a caller sends reaches it.
 //!
 //! **Who asks, and how often.** [`Home`] is what a component holding an
 //! org-bearing table asks. It answers the `installation` row once and keeps
@@ -129,6 +136,46 @@ pub async fn of_installation(pool: &Pool) -> Result<Org> {
     Ok(Org::resolved(row.0))
 }
 
+/// The organisation a person is at home in: the oldest of their
+/// memberships.
+///
+/// **The third source, and the one that answers when nothing named an
+/// organisation.** Signing in names a person, so there is nothing to check a
+/// claim against — what there is instead is the list of organisations that
+/// person belongs to, and the first of it. It is what `users.org_id` held,
+/// which M3 takes away, and `20261208120200_memberships_backfill.sql` is why
+/// those are the same value on every installation that exists.
+///
+/// **Deterministic**, and a one-to-many is why that has to be said out loud:
+/// `created_at` then `org_id`, which is the order [`Accounts::memberships_of`]
+/// lists them in, so this is always the first entry of the list a switcher
+/// draws rather than whichever row the planner reached first.
+///
+/// `None` for a person with no membership at all. The mirror trigger in
+/// `20261208120100_memberships_mirrored.sql` makes that unreachable through
+/// the product; it is still a branch rather than an `expect`, because the
+/// alternative is a control plane that panics on a row somebody deleted by
+/// hand.
+///
+/// **Unguarded, for [`of_membership`]'s reason**, and here it is sharper:
+/// this is asked at sign-in, *before* anybody has an organisation to be held
+/// to. On the default path it could only answer with the organisation the
+/// connection is already set to, which for somebody whose only membership is
+/// elsewhere is not a narrower answer but a wrong one. It is the fourth
+/// shape in `docs/org-scoping.md` — a question about a person, filtered by
+/// the id their session or their password proved.
+///
+/// [`Accounts::memberships_of`]: crate::accounts::Accounts::memberships_of
+pub async fn at_home(pool: &Pool, who: &str) -> Result<Option<Org>> {
+    let found: Option<(String,)> = sqlx::query_as(
+        "SELECT org_id FROM memberships WHERE user_id = $1 ORDER BY created_at, org_id LIMIT 1",
+    )
+    .bind(who)
+    .fetch_optional(&pool.unguarded())
+    .await?;
+    Ok(found.map(|(org,)| Org::resolved(org)))
+}
+
 /// The organisation a person named, if they are actually in it.
 ///
 /// **The second resolution source, and the one this module's table of them
@@ -195,11 +242,12 @@ pub async fn of_membership(pool: &Pool, who: &str, wanted: &str) -> Result<Optio
 /// is about not shipping. So every component that owns an org-bearing table
 /// holds one of these, and asks it.
 ///
-/// Today it answers the `installation` row, which is the established pattern
-/// ([`Accounts::org`](crate::accounts::Accounts::org)) and is correct until a
-/// request can act in an organisation other than the installation's own. When
-/// that lands, [`Which::Fixed`] is the arm it arrives through and this is the
-/// one function that changes.
+/// It answers the `installation` row, which is the established pattern
+/// ([`Accounts::org`](crate::accounts::Accounts::org)) and is the right
+/// answer where there is no request in front of it. Where there *is* one,
+/// [`Which::Fixed`] is the arm the request's own organisation arrives
+/// through — M3 hands it what [`of_membership`] resolved from the session,
+/// and `api::access::acting_in` is where a handler picks it up.
 ///
 /// **Cached, and it is not an optimisation.** Ticket C3 puts an organisation
 /// on about a hundred query sites. Looking the `installation` row up at each
@@ -220,11 +268,11 @@ enum Which {
     Installation(Arc<RwLock<Option<Org>>>),
     /// An organisation somebody already resolved.
     ///
-    /// The seam a request's own organisation will arrive through — M3 hands
-    /// it what [`of_membership`] resolved from the session — and what a test
+    /// The seam a request's own organisation arrives through — M3 hands it
+    /// what [`of_membership`] resolved from the session — and what a test
     /// uses to be two tenants against one database, the same shape
-    /// production will use rather than a test-only one that could drift from
-    /// it. See [`crate::db::Pool::as_org`], which is the same idea for the
+    /// production uses rather than a test-only one that could drift from it.
+    /// See [`crate::db::Pool::as_org`], which is the same idea for the
     /// connection limit.
     Fixed(Org),
 }

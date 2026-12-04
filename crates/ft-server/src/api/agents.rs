@@ -371,9 +371,15 @@ pub(super) async fn list_agents(
         None => administers.extend(hosts.iter().map(|h| h.id.as_str().to_string())),
         Some(me) => {
             for host in &hosts {
-                if may_share(&state, me, FiledKind::Machine, host.id.as_str())
-                    .await
-                    .is_ok()
+                if may_share(
+                    &state,
+                    me,
+                    acting_in(&principal)?,
+                    FiledKind::Machine,
+                    host.id.as_str(),
+                )
+                .await
+                .is_ok()
                 {
                     administers.insert(host.id.as_str().to_string());
                 }
@@ -859,15 +865,21 @@ pub(super) async fn install_agent(
     // the fleet-wide press and this button fetch the same binary onto the same
     // machine, and a member refused the first would simply press the second.
     if let Some(me) = principal.user.as_ref() {
-        may_share(&state, me, FiledKind::Machine, host.id.as_str())
-            .await
-            .map_err(|e| match e.code {
-                ErrorCode::NotFound => e,
-                _ => ApiError::new(
-                    ErrorCode::Forbidden,
-                    "that machine is somebody else's to change",
-                ),
-            })?;
+        may_share(
+            &state,
+            me,
+            acting_in(&principal)?,
+            FiledKind::Machine,
+            host.id.as_str(),
+        )
+        .await
+        .map_err(|e| match e.code {
+            ErrorCode::NotFound => e,
+            _ => ApiError::new(
+                ErrorCode::Forbidden,
+                "that machine is somebody else's to change",
+            ),
+        })?;
     }
 
     if !state.fleet.is_connected(&host.id).await {
@@ -986,9 +998,15 @@ pub(super) async fn update_agent(
         let may = match principal.user.as_ref() {
             // Development mode, nobody to be, nothing to withhold.
             None => true,
-            Some(me) => may_share(&state, me, FiledKind::Machine, host.id.as_str())
-                .await
-                .is_ok(),
+            Some(me) => may_share(
+                &state,
+                me,
+                acting_in(&principal)?,
+                FiledKind::Machine,
+                host.id.as_str(),
+            )
+            .await
+            .is_ok(),
         };
         if !may {
             continue;

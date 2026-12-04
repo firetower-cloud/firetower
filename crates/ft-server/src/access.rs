@@ -565,8 +565,24 @@ pub struct Access {
 
 impl Access {
     /// The pool, scoped to this installation's organisation.
+    ///
+    /// For the reads with no request in front of them. A read that *does*
+    /// have one goes through [`Self::acting_in`] instead, with the
+    /// organisation `auth::admit` resolved.
     async fn scoped(&self) -> Result<crate::org::Scoped> {
         self.home.scoped(&self.pool).await
+    }
+
+    /// The pool, **keyed to the organisation a request resolved**.
+    ///
+    /// `Accounts::acting_in` carries the argument in full. The short version:
+    /// the pool key is what the row-level-security policies are set from, so
+    /// a statement filtered on organisation B through a handle that resolved
+    /// the installation's A is held to A by the database and answers nothing.
+    /// Every method here that is handed an organisation runs through this, so
+    /// the filter and the policy follow one resolved answer.
+    fn acting_in(&self, org: &crate::org::Org) -> crate::org::Scoped {
+        crate::org::Scoped::new(&self.pool, org.clone())
     }
 
     pub fn new(pool: crate::db::Pool) -> Self {
@@ -602,11 +618,11 @@ impl Access {
     /// appears in `d.shared.…` and the migration wrote it into every path it
     /// backfilled. Renaming it changes what people read, never where things
     /// are.
-    pub async fn shared(&self, org: &str) -> Result<DirectoryId> {
+    pub async fn shared(&self, org: &crate::org::Org) -> Result<DirectoryId> {
         let id: Option<String> =
             sqlx::query_scalar("SELECT id FROM directories WHERE org_id = $1 AND slug = 'shared'")
-                .bind(org)
-                .fetch_optional(&self.pool)
+                .bind(org.as_str())
+                .fetch_optional(self.acting_in(org).pool())
                 .await
                 .context("looking for the shared directory")?;
 
@@ -615,11 +631,11 @@ impl Access {
     }
 
     /// The team that is everybody.
-    pub async fn everyone_team(&self, org: &str) -> Result<TeamId> {
+    pub async fn everyone_team(&self, org: &crate::org::Org) -> Result<TeamId> {
         let id: Option<String> =
             sqlx::query_scalar("SELECT id FROM teams WHERE org_id = $1 AND everyone")
-                .bind(org)
-                .fetch_optional(&self.pool)
+                .bind(org.as_str())
+                .fetch_optional(self.acting_in(org).pool())
                 .await
                 .context("looking for the everyone team")?;
 
@@ -630,19 +646,22 @@ impl Access {
     // ── teams ──────────────────────────────────────────────────────────
 
     /// Every team in the organisation, `Everyone` first, then by name.
-    pub async fn teams(&self, org: &str) -> Result<Vec<Team>> {
+    pub async fn teams(&self, org: &crate::org::Org) -> Result<Vec<Team>> {
         let rows = sqlx::query(
             "SELECT t.id, t.name, t.everyone,
                     CASE WHEN t.everyone
-                         THEN (SELECT count(*) FROM users u WHERE u.org_id = t.org_id)
+                         -- `memberships`, not `users.org_id`: who is in an
+                         -- organisation is the membership table's question
+                         -- after M3, and the column it used to be goes.
+                         THEN (SELECT count(*) FROM memberships m WHERE m.org_id = t.org_id)
                          ELSE (SELECT count(*) FROM team_members m WHERE m.team_id = t.id)
                     END AS members
                FROM teams t
               WHERE t.org_id = $1
               ORDER BY t.everyone DESC, lower(t.name)",
         )
-        .bind(org)
-        .fetch_all(&self.pool)
+        .bind(org.as_str())
+        .fetch_all(self.acting_in(org).pool())
         .await
         .context("reading the teams")?;
 
@@ -677,10 +696,15 @@ impl Access {
             .collect())
     }
 
-    pub async fn create_team(&self, org: &OrgId, name: &str) -> Result<Team> {
+    /// Takes an [`Org`](crate::org::Org) rather than an id: it writes a row
+    /// into one organisation, and the type is what says the request was
+    /// entitled to act in it. M3.
+    pub async fn create_team(&self, org: &crate::org::Org, name: &str) -> Result<Team> {
         let name = check_name(name, "a team")?;
+        let acting = self.acting_in(org);
+        let mut tx = acting.pool().begin().await?;
+        let org = &OrgId::from_stored(org.as_str().to_string());
         let id = TeamId::new();
-        let mut tx = self.pool.begin().await?;
 
         // The identity first: `teams.id` references it, and a team is a
         // principal like a person — it can be granted, it can be named in an
@@ -841,7 +865,11 @@ impl Access {
     /// nobody has granted them anything in — otherwise a directory whose last
     /// administrator left is invisible to the one person who could fix it.
     /// `level` is still their own, and still absent when they have none.
-    pub async fn directories_in(&self, org: &str, asker: &str) -> Result<Vec<Directory>> {
+    pub async fn directories_in(
+        &self,
+        org: &crate::org::Org,
+        asker: &str,
+    ) -> Result<Vec<Directory>> {
         let rows = sqlx::query(&format!(
             "SELECT {columns}, a.level
                    FROM directories d
@@ -850,9 +878,9 @@ impl Access {
                   ORDER BY lower(d.name)",
             columns = directory_columns(1)
         ))
-        .bind(org)
+        .bind(org.as_str())
         .bind(asker)
-        .fetch_all(&self.pool)
+        .fetch_all(self.acting_in(org).pool())
         .await
         .context("reading every directory")?;
 
@@ -879,20 +907,24 @@ impl Access {
     /// Anybody may make one. Sharing your own work is the reason the feature
     /// exists, and making that an administrator's errand means it does not
     /// happen.
+    /// Takes an [`Org`](crate::org::Org) for [`Self::create_team`]'s
+    /// reason.
     pub async fn create_directory(
         &self,
-        org: &OrgId,
+        org: &crate::org::Org,
         name: &str,
         by: &UserId,
         with: &[NewGrant],
     ) -> Result<Directory> {
         let name = check_name(name, "a directory")?;
+        let acting = self.acting_in(org);
+        let mut tx = acting.pool().begin().await?;
+        let org = &OrgId::from_stored(org.as_str().to_string());
         // The slug is derived once and never again. Renaming a directory must
         // not rewrite the path of everything filed under it — the display name
         // is free to change, the label in the path is not.
         let slug = ft_core::slug(&name);
         let id = DirectoryId::new();
-        let mut tx = self.pool.begin().await?;
 
         let done = sqlx::query(
             "INSERT INTO directories (id, org_id, name, slug, created_by)
@@ -1145,15 +1177,19 @@ impl Access {
     /// `level` is absent: this answers "which directory is `d/<slug>`", and what
     /// the person asking may do there is a second question their caller asks
     /// with their own id. Selected explicitly so the shape of the row says so.
-    pub async fn directory_by_slug(&self, org: &str, slug: &str) -> Result<Option<Directory>> {
+    pub async fn directory_by_slug(
+        &self,
+        org: &crate::org::Org,
+        slug: &str,
+    ) -> Result<Option<Directory>> {
         let row = sqlx::query(&format!(
             "SELECT {columns}, NULL::text AS level FROM directories d
               WHERE d.org_id = $1 AND d.slug = $2",
             columns = directory_columns(1)
         ))
-        .bind(org)
+        .bind(org.as_str())
         .bind(slug)
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.acting_in(org).pool())
         .await
         .context("looking up a directory by its slug")?;
         row.map(directory_from_row).transpose()
@@ -1268,7 +1304,9 @@ impl Access {
                FROM grants g
                JOIN directories d ON d.id = g.directory_id
                JOIN teams t ON t.id = g.subject_id AND t.everyone
-               JOIN users u ON u.org_id = t.org_id AND u.id = $1
+               -- Being in the everyone team is being in the organisation,
+               -- which `memberships` is what says after M3.
+               JOIN memberships mm ON mm.org_id = t.org_id AND mm.user_id = $1
               WHERE g.subject_kind = 'team'",
         )
         .bind(person)
@@ -2437,11 +2475,16 @@ mod tests {
 
     /// A database with an organisation, an administrator, and the two rows a
     /// first boot makes.
-    async fn set_up() -> (Db, Access, Accounts, OrgId, UserId) {
+    ///
+    /// The organisation comes back as an [`crate::org::Org`] — the proven
+    /// form — because that is what the scoped calls take after M3. It is
+    /// resolved from the `installation` row through `Db::org`, which is the
+    /// production path, rather than minted from a literal.
+    async fn set_up() -> (Db, Access, Accounts, crate::org::Org, UserId) {
         let (db, admin) = Db::open_for_test_owned().await.unwrap();
         let accounts = Accounts::new(db.pool().clone());
         let access = Access::new(db.pool().clone());
-        let org = OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         (db, access, accounts, org, UserId::from_stored(admin))
     }
 
@@ -2450,17 +2493,7 @@ mod tests {
         Vault::new(db.pool().clone(), RootKey::generate())
     }
 
-    /// The organisation these tests act in, as an entitlement.
-    ///
-    /// `set_up` hands back an `OrgId` because that is what the rows carry.
-    /// The scoped calls take an `Org`, which is the proven form — see
-    /// `crate::org` for why the two are not the same type. `Org::resolved` is
-    /// crate-visible so tests can stand in for the resolution paths.
-    fn acting_in(org: &OrgId) -> crate::org::Org {
-        crate::org::Org::resolved(org.as_str())
-    }
-
-    async fn person(accounts: &Accounts, org: &OrgId, name: &str) -> UserId {
+    async fn person(accounts: &Accounts, org: &crate::org::Org, name: &str) -> UserId {
         accounts
             .create_user(org, name, &format!("{name}@example.test"), "member")
             .await
@@ -2603,16 +2636,13 @@ mod tests {
         // There is no row to find, and that is the simplification paths bought:
         // nothing to create on the way in, nothing to clean up on the way out,
         // and no directory anybody can accidentally delete.
-        let all = access
-            .directories_in(org.as_str(), admin.as_str())
-            .await
-            .unwrap();
+        let all = access.directories_in(&org, admin.as_str()).await.unwrap();
         assert_eq!(all.len(), 1, "one directory exists: the shared one");
         assert_eq!(all[0].slug, "shared");
 
         // Reached through the team that is everybody — and `ana` was created
         // after both, with no membership row written for her.
-        let shared = access.shared(org.as_str()).await.unwrap();
+        let shared = access.shared(&org).await.unwrap();
         assert_eq!(
             access
                 .level_on(ana.as_str(), shared.as_str())
@@ -2650,7 +2680,7 @@ mod tests {
         assert!(seen(&ana).await.is_empty(), "and nobody else's");
 
         // Filed into the directory everybody works in, and now she has it.
-        let shared = access.shared(org.as_str()).await.unwrap();
+        let shared = access.shared(&org).await.unwrap();
         let to = host.path.moved_to(ft_core::path::DIRECTORY, "shared");
         access
             .transfer(&vault, FiledKind::Machine, host.id.as_str(), &to, "admin")
@@ -2857,7 +2887,7 @@ mod tests {
         .unwrap();
         vault
             .put(
-                crate::vault::Key::of(&acting_in(&org), crate::vault::AGENT, &key, admin.as_str()),
+                crate::vault::Key::of(&org, crate::vault::AGENT, &key, admin.as_str()),
                 "a-token",
                 "connecting",
             )
@@ -2883,8 +2913,8 @@ mod tests {
         // Sealed under the directory now, and it still opens — a transfer is
         // open-then-seal, not an `UPDATE`, because the owner is in the
         // associated data of both crypto layers.
-        let in_org = acting_in(&org);
-        let held = crate::vault::Key::of(&in_org, crate::vault::AGENT, &key, backend.id.as_str());
+        let in_org = &org;
+        let held = crate::vault::Key::of(in_org, crate::vault::AGENT, &key, backend.id.as_str());
         assert_eq!(
             vault
                 .get(held, "checking it followed")
@@ -2897,7 +2927,7 @@ mod tests {
         assert!(
             !vault
                 .holds(crate::vault::Key::of(
-                    &acting_in(&org),
+                    &org,
                     crate::vault::AGENT,
                     &key,
                     admin.as_str()
@@ -2931,7 +2961,7 @@ mod tests {
             .unwrap();
 
         let found = access
-            .directory_by_slug(org.as_str(), "ledger_work")
+            .directory_by_slug(&org, "ledger_work")
             .await
             .expect("looking one up is not an error")
             .expect("it is there");
@@ -2942,7 +2972,7 @@ mod tests {
             "nobody was named, so there is nothing to say about what they may do"
         );
         assert!(access
-            .directory_by_slug(org.as_str(), "nosuch")
+            .directory_by_slug(&org, "nosuch")
             .await
             .unwrap()
             .is_none());
@@ -3128,7 +3158,7 @@ mod tests {
 
         vault
             .put(
-                Key::of(&acting_in(&org), "global", "STRIPE_KEY", bob.as_str()),
+                Key::of(&org, "global", "STRIPE_KEY", bob.as_str()),
                 "sk_live_not_a_real_one",
                 "a test",
             )
@@ -3137,7 +3167,7 @@ mod tests {
 
         assert!(
             vault
-                .names_for(&acting_in(&org), lisa.as_str(), Level::Viewer)
+                .names_for(&org, lisa.as_str(), Level::Viewer)
                 .await
                 .unwrap()
                 .is_empty(),
@@ -3156,7 +3186,7 @@ mod tests {
 
         assert_eq!(
             vault
-                .names_for(&acting_in(&org), lisa.as_str(), Level::Viewer)
+                .names_for(&org, lisa.as_str(), Level::Viewer)
                 .await
                 .unwrap()
                 .len(),
@@ -3165,7 +3195,7 @@ mod tests {
         );
         assert!(
             vault
-                .names_for(&acting_in(&org), lisa.as_str(), Level::Writer)
+                .names_for(&org, lisa.as_str(), Level::Writer)
                 .await
                 .unwrap()
                 .is_empty(),
@@ -3181,7 +3211,7 @@ mod tests {
             .await
             .unwrap();
         assert!(vault
-            .names_for(&acting_in(&org), lisa.as_str(), Level::Viewer)
+            .names_for(&org, lisa.as_str(), Level::Viewer)
             .await
             .unwrap()
             .is_empty());
@@ -3206,7 +3236,7 @@ mod tests {
         for who in [&bob, &ana] {
             vault
                 .put(
-                    Key::of(&acting_in(&org), "global", "GITHUB_TOKEN", who.as_str()),
+                    Key::of(&org, "global", "GITHUB_TOKEN", who.as_str()),
                     "t",
                     "a test",
                 )
@@ -3225,7 +3255,7 @@ mod tests {
             .unwrap();
 
         let seen = vault
-            .names_for(&acting_in(&org), lisa.as_str(), Level::Viewer)
+            .names_for(&org, lisa.as_str(), Level::Viewer)
             .await
             .unwrap();
         assert_eq!(seen.len(), 1, "bob's, and not ana's");
@@ -3255,7 +3285,7 @@ mod tests {
         let vault = vault(&db);
         vault
             .put(
-                Key::shared(&acting_in(&org), "firetower", "ssh-identity"),
+                Key::shared(&org, "firetower", "ssh-identity"),
                 "k",
                 "a test",
             )
@@ -3288,11 +3318,7 @@ mod tests {
 
         for who in [&bob, &ana] {
             vault
-                .put(
-                    Key::of(&acting_in(&org), "git", "github", who.as_str()),
-                    "t",
-                    "a test",
-                )
+                .put(Key::of(&org, "git", "github", who.as_str()), "t", "a test")
                 .await
                 .unwrap();
         }
@@ -3367,7 +3393,7 @@ mod tests {
         let key = id.to_string();
         vault
             .put(
-                Key::of(&acting_in(&org), crate::vault::AGENT, &key, admin.as_str()),
+                Key::of(&org, crate::vault::AGENT, &key, admin.as_str()),
                 "t",
                 "a test",
             )
@@ -3425,19 +3451,14 @@ mod tests {
 
         vault
             .put(
-                Key::of(
-                    &acting_in(&org),
-                    crate::vault::TRACKER,
-                    "linear",
-                    ana.as_str(),
-                ),
+                Key::of(&org, crate::vault::TRACKER, "linear", ana.as_str()),
                 "lin_key",
                 "a test",
             )
             .await
             .unwrap();
 
-        let in_org = acting_in(&org);
+        let in_org = &org;
         let resolve = |who: String| {
             let vault = &vault;
             let in_org = &in_org;
@@ -3550,11 +3571,7 @@ mod tests {
 
         // Hers, so it is what a deletion would take.
         vault
-            .put(
-                Key::of(&acting_in(&org), "git", "github", ana.as_str()),
-                "t",
-                "a test",
-            )
+            .put(Key::of(&org, "git", "github", ana.as_str()), "t", "a test")
             .await
             .unwrap();
 
@@ -3882,7 +3899,7 @@ mod tests {
     async fn a_directory_with_no_administrator_can_still_be_given_one() {
         let (_db, access, accounts, org, admin) = set_up().await;
         let ana = person(&accounts, &org, "ana").await;
-        let shared = access.shared(org.as_str()).await.unwrap();
+        let shared = access.shared(&org).await.unwrap();
 
         access
             .set_grant(
@@ -4093,7 +4110,7 @@ mod tests {
 
         assert!(
             access
-                .directory_by_slug(org.as_str(), "ledger_rounding")
+                .directory_by_slug(&org, "ledger_rounding")
                 .await
                 .unwrap()
                 .is_none(),
@@ -4158,7 +4175,7 @@ mod tests {
     async fn nobody_is_added_to_the_team_that_is_everybody() {
         let (_db, access, accounts, org, _admin) = set_up().await;
         let ana = person(&accounts, &org, "ana").await;
-        let everyone = access.everyone_team(org.as_str()).await.unwrap();
+        let everyone = access.everyone_team(&org).await.unwrap();
 
         assert!(access
             .add_member(everyone.as_str(), ana.as_str())
@@ -4177,7 +4194,7 @@ mod tests {
         );
 
         // It still counts everybody, without a row each.
-        let teams = access.teams(org.as_str()).await.unwrap();
+        let teams = access.teams(&org).await.unwrap();
         let everybody = teams.iter().find(|t| t.everyone).unwrap();
         assert_eq!(everybody.members, 2, "the administrator and ana");
     }
@@ -4239,10 +4256,7 @@ mod tests {
             "her directory is not in what is granted to me"
         );
 
-        let all = access
-            .directories_in(org.as_str(), admin.as_str())
-            .await
-            .unwrap();
+        let all = access.directories_in(&org, admin.as_str()).await.unwrap();
         let hers_seen = all
             .iter()
             .find(|d| d.id.as_str() == hers.id.as_str())

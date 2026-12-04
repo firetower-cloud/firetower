@@ -909,7 +909,7 @@ pub(super) async fn add_from_url(
     let id = state
         .skills
         .create(
-            me.org_id.as_str(),
+            super::access::acting_in(&principal)?,
             me.id.as_str(),
             &me.slug,
             &new,
@@ -1006,7 +1006,7 @@ mod tests {
             async move {
                 accounts
                     .create_user(
-                        &ft_core::OrgId::from_stored(org),
+                        &crate::org::Org::resolved(org),
                         &username,
                         &format!("{username}@example.test"),
                         "admin",
@@ -1022,11 +1022,23 @@ mod tests {
         let bo = mine(next_door, "bo").await;
 
         let ours = skills
-            .create(&here, ana.as_str(), "ana", &plugin("linear"), false)
+            .create(
+                &crate::org::Org::resolved(here.clone()),
+                ana.as_str(),
+                "ana",
+                &plugin("linear"),
+                false,
+            )
             .await
             .unwrap();
         let theirs = skills
-            .create(next_door, bo.as_str(), "bo", &plugin("linear"), false)
+            .create(
+                &crate::org::Org::resolved(next_door),
+                bo.as_str(),
+                "bo",
+                &plugin("linear"),
+                false,
+            )
             .await
             .unwrap();
 

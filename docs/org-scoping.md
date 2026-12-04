@@ -35,7 +35,8 @@ pub struct Scoped { pool: Pool, org: Org }
 | Source | When |
 |---|---|
 | `org::of_installation(pool)` | the `installation` row, the bootstrap seed |
-| `org::of_membership(pool, who, wanted)` | the organisation a request named, checked against `memberships`. Added by M2 for `POST /auth/org/switch`; M3 is where every request goes through it |
+| `org::of_membership(pool, who, wanted)` | the organisation a request named, checked against `memberships`. **Every authenticated request goes through this**, from `auth::admit`, with the id off `user_sessions.current_org_id` |
+| `org::at_home(pool, who)` | the oldest of a person's memberships, where nothing named an organisation: signing in, and the handful of reads keyed by a user id alone. Added by M3, and it is what `users.org_id` used to hold |
 
 If you find yourself wanting to mint an `Org` from a string in a handler, the
 organisation you have has not been checked against anything. That is the bug
@@ -124,11 +125,14 @@ claim against membership on every request would make the claim decorative.
 takes from the caller is an organisation id that `org::of_membership` turns
 into an `Org` or into nothing.
 
-**Nothing resolves a query from that column yet.** Until M3, `users.org_id`
-is still where every organisation comes from, so switching changes what
-`/auth/me` reports and nothing else. The switcher is inert on purpose: M3
-moves the 55 readers onto the session and checks them against membership, and
-that is where the risk is.
+**M3 is what reads that column.** `auth::admit` resolves it through
+`org::of_membership` on every request and puts the answer on
+`Principal::org`, so switching changes what a query returns from the next
+request onward. The two fields that must *not* move are `/auth/me`'s
+`organization` and `/bootstrap`'s `serverId`: both name the installation,
+both are read from the `installation` row, and
+`execution_tests::switching_moves_current_and_leaves_the_server_where_it_was`
+holds them byte-identical across a switch.
 
 ## Signing in names a person, not an organisation
 
@@ -170,12 +174,20 @@ organisation, added by `migrations/server/20261208120000_memberships.sql`
 expand half of an expand/contract change, so the new shape exists and is kept
 true while every existing reader carries on unchanged.
 
-**`users.org_id` is the user's *original* organisation** — the one their
-account was created in — and nothing more. It is still `not null`, still
-referenced by `users_org_matches_principal`, and still what around 55 call
-sites and 6 migrations derive an organisation from. M3 moves resolution onto
-the session, checks it against this table, and drops the column then.
-`Home`'s `Which::Fixed` arm is the seam it arrives through.
+**`users.org_id` was the user's *original* organisation** — the one their
+account was created in — and nothing more. **Nothing in the product reads it
+any more.** M3a moved every one of those readers: the ones that took an
+organisation now take the request's, and the raw SQL that derived one from
+`u.org_id` asks `memberships` instead, which is the same set of rows today
+(`20261208120100`'s trigger and `20261208120200`'s backfill are why) and the
+right question when somebody is in two. The column is still `not null`,
+still written, and still referenced by `users_org_matches_principal`; M3b is
+the pull request that drops it, separately, because a migration cannot be
+reverted and a resolution change can.
+
+`Accounts::member_of` is the fragment that replaced `u.org_id = $n`, and
+`org::at_home` is what replaced reading the column to answer "which
+organisation is this person's".
 
 **`role` is on the membership, not on `users`,** because it is a fact about a
 person *in an organisation*. Somebody can run one organisation and be an
@@ -230,18 +242,99 @@ one of the other three shapes or it belongs on the default path.
 
 ## Where the organisation comes from on a request
 
-`Principal::org`, set in `auth::admit` once per request. Read it from there
-rather than calling `of_installation` again:
+`Principal::org`, set in `auth::admit` once per request, and `api::access::acting_in`
+is how a handler picks it up. Read it from there rather than calling
+`of_installation` again.
 
-- it is one lookup instead of one per query;
-- and when the organisation starts coming from the URL, every reader keeps
-  working without being touched. That is the whole reason it is on the
-  principal now rather than resolved where it is needed.
+**It comes off the session and is checked against membership on every
+request.** `user_sessions.current_org_id` says which organisation a browser
+is looking at; `org::of_membership` turns that into an `Org` only if
+`memberships` still pairs it with the person asking. Doing it per request
+rather than once at sign-in is the whole point: a membership revoked while
+somebody is signed in stops working on their next request, not at their next
+sign-in, and a session lives thirty days.
 
-`Principal::org` is `Option` for exactly one reason: first boot, between the
-migrations running and the first administrator being created, there is
-genuinely no organisation to act in. It is not optional in the sense of
-"sometimes we did not bother".
+Two paths have no session and fall back to the installation's own
+organisation, which is the only answer available to them:
+
+- **a trusted proxy.** There is no `user_sessions` row — `POST /auth/org/switch`
+  says so and refuses — so nothing could have moved. `user_by_name` still
+  checks that the person the header names is a member of it;
+- **`FIRETOWER_AUTH=none`**, which names no person at all.
+
+`Principal::org` is `Option`, and after M3 there are four ways to reach
+`None`. Every one of them is refused by `acting_in`, which is the one place
+the refusal is worded:
+
+1. first boot, between the migrations running and the first administrator
+   being created;
+2. the session names an organisation this person is no longer a member of;
+3. `current_org_id` is null, which is the same state reached another way —
+   `20261210120030_sessions_remember_where_they_were.sql` argues that at
+   length, and filled in every session that predates it so that no upgrade
+   lands anybody here;
+4. a trusted proxy naming somebody who is not a member of the installation's
+   organisation.
+
+A request in state 2 or 3 is still **admitted**. It has to be: `/auth/me`
+and `/auth/logout` are how somebody finds out and gets out of it, and
+refusing outright would be a sign-out dressed as a 401.
+
+### The pool key has to follow the same answer
+
+**A filter is only half of it.** `db::pool::Key` is also what the
+row-level-security policies are set from, so a statement filtered on
+organisation B running through a handle that resolved the installation's A is
+held to A by the database:
+
+- a query that *does* filter intersects to nothing and answers empty. Safe,
+  and it reads as the switcher being broken;
+- a query that does **not** filter gets A's rows handed back to somebody
+  acting in B. That is the leak direction, and `Key::Installation` has
+  carried the warning since slice D.
+
+So every component method that is *handed* an organisation runs through a
+`Scoped` keyed to it — `Accounts::acting_in`, `Access::acting_in`,
+`Skills::acting_in`, `Projects::acting_in`, and `marketplace::acting` are the
+same four lines each. Binding the id into the `WHERE` and reaching for
+`self.pool` is the shape that fails, and it is the shape every one of them
+had before M3.
+
+`isolation::resolution::an_unfiltered_read_through_the_resolved_handle_sees_one_organisation`
+is the assertion, and it is deliberately the only test in that file with no
+filter in its statement: every other one would pass with the policies
+dropped.
+
+## What a request's organisation does not reach yet
+
+**Stated plainly, because the next person will otherwise read M3 as having
+finished.** A handler reaches the request's organisation when the method it
+calls takes one. Around **150 call sites in `api/` reach `state.db.…`**, and
+`Db` resolves through `org::Home::of_installation` — so those act in the
+installation's organisation whatever the request resolved. The same is true
+of the `Access`, `Skills`, `Projects` and `Limits` methods that take no
+organisation.
+
+**Nothing is wrong on any installation that exists**, because no supported
+path creates a second organisation: `create_first_admin` refuses once any
+user exists and invitations are M4. The two organisations in
+`isolation::resolution` are a raw insert. **It has to be closed before slice
+E**, which is the ticket that makes a second organisation reachable.
+
+The fix is structural rather than per-call-site, and it is to key the handle
+at the door: an `AppState::acting_in(&Org)` returning a clone whose
+components are all `Home::fixed`, handed to handlers by an extractor in place
+of `State<AppState>`. That is one line per handler and about 230 of them, and
+it has the property this document keeps asking for — forgetting is safe,
+because the handle a handler is given is already the right one.
+
+What is pinned in the meantime is the **set of components that can be
+installation-keyed at all**:
+`isolation::resolution::every_component_that_can_be_installation_keyed_is_named`
+counts `org::Home::default()` per file with a reason each, in `Pool::unguarded`'s
+shape. A sixth component joining that set is a failing test; a handler
+reaching one of the five is not, and no cheap test can tell a component
+method reached from a request from the same method reached from a sweep.
 
 ## Where the organisation comes from when there is no request
 
@@ -465,6 +558,30 @@ wrong was a *count*, which invited the next reader to treat anything else they
 found as a defect, or to assume somebody had already been through it. Fixed
 in B2. The lesson is the one `vault::names` taught: a written reason has to be
 checked against the code, and that includes the reasons in this document.
+
+### `User.orgId` on the wire, which is a single-organisation field
+
+`User` carries `orgId`, and after M3 there is no column behind it. It is kept
+because the API is **additive-only** (`.github/scripts/additive-only.mjs`):
+removing a field a client may read is a breach, and the two generated clients
+declare it.
+
+So it is defined rather than dropped, and the definition is **the
+organisation this record was read in**:
+
+- a lookup that named an organisation answers with that one. `users_of`,
+  `user_by_name`, `user_of`, `authenticate` and every write keyed by an id
+  are handed the request's `Org`, and that is what comes back on the row;
+- the three that name none — by id, by session, and signing in — answer with
+  the organisation the session is looking at, and fall back to `org::at_home`,
+  which is deterministic: `ORDER BY created_at, org_id`, the same order
+  `memberships_of` lists them in.
+
+**Treat it as deprecated.** Nothing in either client reads it. `Me::current`
+is which organisation a session is looking at, `Me::organizations` is the
+ones a person belongs to, and `Me::organization` is the installation's —
+three organisation-shaped fields on one body, which is why `Me`'s field
+documentation says in full which is which.
 
 `accounts::sweep_sessions` is a second sweep of the same deployment-wide
 shape, and deliberately so — an expired session is refused everywhere, and
