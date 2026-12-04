@@ -6141,13 +6141,7 @@ mod tests {
         .unwrap();
         state
             .agent_teams
-            .create(
-                &org,
-                ana.as_str(),
-                &anas,
-                Some(shared.slug.as_str()),
-                &team,
-            )
+            .create(&org, ana.as_str(), &anas, Some(shared.slug.as_str()), &team)
             .await
             .unwrap();
 
