@@ -29,7 +29,9 @@ not `HandedBack`: nothing is for the person yet.
 The person's inbox stays what it was. A child's hand-back never notifies
 anybody — that is the lead's to hear. A child that needs a **permission**
 still reaches the person, because a lead may not approve on anybody's behalf.
-A child cannot `spawn`, cannot ask the person, and is told so.
+A child **can** `spawn`, to whatever sits under its own position — that is what
+gives a team depth. It cannot launch a whole team with `team`, and it cannot
+ask the person. It is told both.
 
 Ending a lead ends its children. A branch a child pushed stays on the remote.
 
@@ -72,12 +74,30 @@ two arguments are a contradiction rather than a precedence — one says "a
 position under me", the other "a whole team I am not in" — so a call carrying
 both is refused in words instead of resolved in some order.
 
+**Only from the top.** A child naming `team` is refused, and a scheduled run
+is too. One team is bounded by `MAX_DEPTH` and `MAX_POSITIONS`; teams that
+start teams are bounded by nothing, and relaxing that later adds something
+where discovering it in production does not. A scheduled run is refused for a
+different reason: nobody is watching it, so the card would wait until the run
+timed out. Both refusals sit in the first leg, so **no card is ever raised for
+a session that was going to be refused**. Neither touches what a child may
+`spawn` within its own team.
+
 **Nothing structural authorises starting a team you are not in, so a person
 does.** The call takes the road `request_deletion` takes: the control plane
 resolves the name and refuses there if it cannot (`plan_team_spawn`), the
 worker puts one card to the person, and on a yes it comes back to start it from
-the resolved ids (`commit_team_spawn`) — by id, because a team could be renamed
-or redrawn between the question and the answer.
+the resolved ids (`commit_team_spawn`).
+
+**What the person agreed to is a shape, not an id.** The commit carries the
+plan's `profile_fingerprint` — the lead's profile and the team's whole tree —
+and starts nothing if it no longer matches. The ids alone cannot carry this:
+`AgentTeams::replace` keeps the lead's row and swaps the profile it
+references, so a lead replaced between the card and the answer resolves to the
+same position, still parentless, and would start a profile nobody was shown.
+The count on the card goes stale the same way. It is the same mechanism a
+schedule uses to pin a team at approval, reused rather than re-derived, so a
+field added to `Role` or `Position` later is covered in both places at once.
 
 **It asks every time.** The card never touches the worker's `settled` set and
 writes no allow rule, so an existing "always allow spawn" does not reach it and
@@ -87,10 +107,11 @@ a card each time in a way a card per file edit is not. It also sidesteps
 something that cannot be written down: an allow rule is a tool name and nothing
 else, so "always allow spawn, but ask about teams" has no expressible form.
 
-A scheduled run inherits `request_deletion`'s behaviour here: the card reaches
-nobody while nobody is watching, and the call waits. Pinning stays what it
-was — a schedule fingerprints the team it was approved with, and what a running
-session later hands out has never been part of that.
+The card's **Always** button does not mean always here. The worker reads only
+the decision, so Always allows this one call and the next one asks again —
+`request_deletion`'s behaviour, which this follows rather than diverges from.
+The button over-promises on both; the failure direction is a question too many
+rather than one too few.
 
 ## How it travels
 

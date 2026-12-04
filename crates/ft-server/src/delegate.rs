@@ -1363,6 +1363,38 @@ async fn plan_team_spawn(state: &AppState, request: &AgentRequest) -> Result<Str
 
     let wanted = text(&request.input, "team")
         .context("say which team to start, in `team`. `list_teams` names the ones there are")?;
+
+    /* **A team is started at the top, and only at the top.** Checked before
+    the name is resolved, so a child is never handed the list of teams it
+    cannot start — `list_teams` refuses a child for the same reason.
+
+    The bound is the point. One team is bounded by `MAX_DEPTH` and
+    `MAX_POSITIONS`; teams that could start teams would chain past both, and
+    nothing in the model says how far. Relaxing this later adds something;
+    discovering it unbounded in production does not. */
+    if session.parent_id.is_some() {
+        bail!(
+            "a team is started at the top, and this session is a child. Teams that start teams \
+             have no bound on how many agents one task runs. Say in your hand-back that the \
+             work needs the \"{wanted}\" team, and the session that started you can start it. \
+             `role` still hands work to the positions under you."
+        );
+    }
+
+    /* **And only where somebody is there to agree.** A scheduled run is
+    top-level, so it is exactly the session that reaches this and then waits
+    for a card nobody will answer until the run times out. Refused here
+    instead, in the leg that refuses, so the run fails with a sentence rather
+    than burning its clock. */
+    if state.db.started_by_a_schedule(&session.id).await? {
+        bail!(
+            "a person has to agree before a team starts, and nobody is watching a scheduled \
+             run. Do the work with what you have, or say in your summary that it needs the \
+             \"{wanted}\" team. A schedule can name a team, and its runs start as that team's \
+             lead. `role` still hands work to the positions under you."
+        );
+    }
+
     let (team, here) = the_team_to_start(state, &owner, &wanted).await?;
 
     /* The profile the lead position sits on, resolved as the owner — which
@@ -1370,23 +1402,36 @@ async fn plan_team_spawn(state: &AppState, request: &AgentRequest) -> Result<Str
     case `create_session_as` refuses for them. A team can hold a position on
     a profile its owner cannot see; it is drawn redacted on the map, and
     there is nothing to start it as. */
-    if state
+    let Some(profile) = state
         .roles
         .one(&owner, &here.profile, crate::access::Level::Viewer)
         .await?
-        .is_none()
-    {
+    else {
         bail!(
             "the {} team is led by a profile you cannot start a workspace as, so there is \
              nobody to start it as. Nothing was started.",
             team.name
         );
-    }
+    };
 
     let under = team.size().saturating_sub(1);
     Ok(serde_json::json!({
         "teamId": team.id,
         "positionId": here.id,
+        /* **What the person is actually agreeing to**, hashed, so the commit
+        can tell whether it is still that.
+
+        The ids alone cannot. `AgentTeams::replace` keeps the lead's row and
+        swaps the profile it references — it says so itself — so a team
+        edited between the card and the answer resolves to the same
+        `positionId`, still parentless, on a profile nobody saw. The card's
+        count goes stale the same way, and so do the extra instructions the
+        child will be told.
+
+        `profile_fingerprint` is the mechanism that already answers this: a
+        schedule pins a team's whole shape at approval for exactly this
+        reason. One approval, one shape. */
+        "fingerprint": crate::api::schedules::profile_fingerprint(&profile, Some(&team)),
         /* What the card says. Written on this side because this is the side
         that knows the team's shape — and it says what will actually happen
         rather than a number on its own: one agent starts, and that one can
@@ -1454,9 +1499,11 @@ async fn the_team_to_start(
 
 /// Start it, having been told somebody said yes.
 ///
-/// **By id, never by name.** Between the question and the answer somebody
-/// could rename a team or redraw it, and what starts has to be what was
-/// described on the card — the same rule `commit_deletion` keeps.
+/// **By id, never by name**, and then only if the team is still the one that
+/// was described. Between the question and the answer somebody could rename a
+/// team or redraw it, and what starts has to be what was approved — the same
+/// rule `commit_deletion` keeps, with one more check than it needs because a
+/// team can change shape while its ids stay put.
 async fn commit_team_spawn(state: &AppState, request: &AgentRequest) -> Result<String> {
     let session = state
         .db
@@ -1492,6 +1539,48 @@ async fn commit_team_spawn(state: &AppState, request: &AgentRequest) -> Result<S
              longer its lead. Ask again. Nothing was started.",
             team.name,
             here.name
+        );
+    }
+
+    /* **The shape the person agreed to, or nothing.**
+
+    The two checks above see what they can see, and a team can change in ways
+    neither of them can. `AgentTeams::replace` keeps the lead's row and swaps
+    the profile it references, so a lead replaced between the card and the
+    answer resolves to the same `positionId`, still parentless, and starts a
+    profile nobody was shown. The count on the card goes stale the same way —
+    "it can hand work to 2 more" is a number the person weighed — and so do
+    the extra instructions the child will be told.
+
+    `profile_fingerprint` covers all three in one hash, which is what it was
+    built for: a schedule pins a team's whole tree at approval so the team
+    cannot change under it. Reused rather than re-derived here, so a field
+    added to `Role` or `Position` later is covered in both places at once.
+
+    The two checks stay above it because they can say *what* changed. This is
+    the backstop for everything they cannot name. */
+    let Some(profile) = state
+        .roles
+        .one(
+            session.owner.as_str(),
+            &here.profile,
+            crate::access::Level::Viewer,
+        )
+        .await?
+    else {
+        bail!(
+            "the {} team is no longer led by a profile you can start a workspace as. Nothing \
+             was started.",
+            team.name
+        );
+    };
+    let agreed = text(&request.input, "fingerprint").context("nothing to start")?;
+    if crate::api::schedules::profile_fingerprint(&profile, Some(&team)) != agreed {
+        bail!(
+            "the {} team changed after the person agreed to start it, so what would start now \
+             is not what they were shown. Nothing was started. Ask again, and they will see the \
+             team as it is.",
+            team.name
         );
     }
 

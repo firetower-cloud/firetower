@@ -72,9 +72,16 @@ verb rather than a hole in this one. It names a whole team the session is not
 in and starts that team's lead; `reach_of` is not consulted and is not
 widened, so a session inside Platform can start Product and still cannot name
 anybody *inside* Product. Nothing in the data can authorise that, so a person
-does, on a card, every time — see
-[delegation.md](delegation.md#handing-the-whole-task-to-a-team) for the three
-legs and why there is no "always".
+does, on a card, every time.
+
+**Only a top-level session may.** A child is refused, and so is a scheduled
+run: a team bounded by `MAX_DEPTH` and `MAX_POSITIONS` stops being bounded as
+soon as teams can start teams, and a scheduled run has nobody to answer the
+card. Neither changes what a child may `spawn` inside its own team. And what
+the person agrees to is pinned by `profile_fingerprint`, the same hash a
+schedule pins a team with, because a team redrawn between the card and the
+answer keeps its position ids — see
+[delegation.md](delegation.md#handing-the-whole-task-to-a-team).
 
 Three refusals are their own sentences rather than "no subagent called that":
 

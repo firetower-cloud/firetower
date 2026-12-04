@@ -178,7 +178,10 @@ everybody under it. Reach for `team` when the person names a team, or when the \
 work needs a shape nobody under you has — `list_teams` says what there is. \
 Pass one or the other, never both. Starting a team is put to the person every \
 time and waits for their answer, however many you have started before; a \
-refusal is their decision, so read what they said rather than trying again.";
+refusal is their decision, so read what they said rather than trying again. \
+Only a session a person started can use `team`. If you are yourself a child, \
+say in your hand-back that the work needs that team and the session that \
+started you can start it — your own `role` reach is unaffected either way.";
 
 /// What `list_compute` answers, and — as much of the point — when not to ask.
 ///
@@ -469,7 +472,7 @@ async fn answer(
                                 },
                                 "team": {
                                     "type": "string",
-                                    "description": "A whole agent team to hand this task to, by name — e.g. \"Product\". The child starts as that team's lead and can hand work on to everybody under it, so one call starts a team rather than one agent. Use this when the person names a team, or when the work needs a shape nobody under you has; use `role` for a single position under you, which is the ordinary case. The two cannot be combined. `list_teams` names the teams there are, and a name that does not resolve is refused with the ones that do. The person is asked before any team starts, every time, and the call waits for their answer.",
+                                    "description": "A whole agent team to hand this task to, by name — e.g. \"Product\". The child starts as that team's lead and can hand work on to everybody under it, so one call starts a team rather than one agent. Use this when the person names a team, or when the work needs a shape nobody under you has; use `role` for a single position under you, which is the ordinary case. The two cannot be combined. `list_teams` names the teams there are, and a name that does not resolve is refused with the ones that do. The person is asked before any team starts, every time, and the call waits for their answer. Only a session a person started can use this — a child is refused, and should say in its hand-back that the work needs the team.",
                                 },
                                 "placement": {
                                     "type": "string",
@@ -1109,10 +1112,15 @@ async fn request_team_spawn(session_id: &str, id: &Value, arguments: &Value) -> 
         return format!("The team was not started — {why}");
     }
 
-    // Approved. The ids are the plan's, so what starts is what was described.
+    /* Approved. The ids are the plan's, so what starts is what was described
+    — and the fingerprint with them, because the ids alone cannot say that.
+    A team can be redrawn while its ids stay put, so the commit compares the
+    shape this card was raised for against the shape that is there now and
+    starts nothing if they differ. Carried rather than recomputed: the point
+    is what the person was shown, not what is true at commit. */
     let mut input = arguments.clone();
     if let Some(object) = input.as_object_mut() {
-        for key in ["teamId", "positionId"] {
+        for key in ["teamId", "positionId", "fingerprint"] {
             object.insert(key.into(), plan.get(key).cloned().unwrap_or(json!(null)));
         }
     }
