@@ -78,6 +78,7 @@ use crate::access::Access;
 use crate::accounts::Accounts;
 use crate::agent_teams::AgentTeams;
 use crate::db::Db;
+use crate::limits::Limits;
 use crate::org::Org;
 use crate::projects::Projects;
 use crate::roles::Roles;
@@ -207,6 +208,9 @@ pub(crate) struct World {
     pub roles: Roles,
     pub agent_teams: AgentTeams,
     pub projects: Projects,
+    /// Which plans a workspace's work may be charged to, and what the next
+    /// workspace starts on.
+    pub limits: Limits,
     pub vault: std::sync::Arc<Vault>,
 
     /// Everything a surface found, raised together by [`World::finish`].
@@ -296,6 +300,7 @@ impl World {
         let roles = Roles::new(plain.clone());
         let agent_teams = AgentTeams::new(plain.clone());
         let projects = Projects::new(plain.clone());
+        let limits = Limits::new(plain.clone());
         let vault = std::sync::Arc::new(Vault::new(plain.clone(), RootKey::generate()));
 
         let theirs = Self::next_door(&db).await;
@@ -324,6 +329,7 @@ impl World {
             roles,
             agent_teams,
             projects,
+            limits,
             vault,
             leaks: std::sync::Mutex::new(Vec::new()),
         }
