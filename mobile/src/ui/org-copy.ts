@@ -8,6 +8,13 @@
  * `identity.ts` and `measure.ts` are ported the same way — so the rule is
  * written down rather than enforced.
  *
+ * **Two deliberate differences, and they are the whole of the divergence.**
+ * The desk has `switchTo`, which is a ⌘K command and there is no palette
+ * here. This has the sheet's title and the row under its rule, which the
+ * desk's popover does not carry — in a window the title bar already asks
+ * which Firetower and in a browser there is nothing to ask, while a phone has
+ * no title bar and this sheet is the only place that question has.
+ *
  * Here rather than inline so the set can be read, reviewed and replaced
  * without reading the components — and because an approved prototype declared
  * all but one of these, character for character, and a QA pass compares them
