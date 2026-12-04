@@ -228,7 +228,9 @@ export function OrgProvider({
   const reread = me.refetch;
   const cache = useQueryClient();
   const path = usePathname();
-  const moving = useSwitchOrg();
+  /* `mutateAsync` rather than the mutation object, for `refetch`'s reason:
+     `useSwitchOrg()` answers a new object every render too. */
+  const move = useSwitchOrg().mutateAsync;
   const [pending, setPending] = useState<string | null>(null);
   const [trouble, setTrouble] = useState<Orgs["trouble"]>(null);
 
@@ -240,20 +242,22 @@ export function OrgProvider({
   const seen = current ? (orgs.find((o) => o.id === current.id) ?? null) : null;
   if (seen) lastSeen.current = seen;
 
-  const chrome = orgChrome({
-    me: me.data,
-    answered: !!me.data,
-    lastSeen: lastSeen.current,
-    reach,
-  });
+  /* `lastSeen` is derived from `me.data` and changes only when it does, so
+     the two deps are the whole of what this reads. Memoised because the
+     value below is built from it, and a new object every render would
+     re-render everything drawing an organisation on every render of this. */
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const chrome = useMemo(
+    () => orgChrome({ me: me.data, answered: !!me.data, lastSeen: lastSeen.current, reach }),
+    [me.data, reach],
+  );
 
   const switchTo = useCallback(
     (org: Org) => {
       if (pending) return;
       setPending(org.id);
       setTrouble(null);
-      moving
-        .mutateAsync({ data: { orgId: org.id } })
+      move({ data: { orgId: org.id } })
         .then(() => {
           setPending(null);
           arrived(cache, backendId, path);
@@ -274,7 +278,7 @@ export function OrgProvider({
           setTrouble({ kind: "unreachable" });
         });
     },
-    [backendId, cache, moving, path, pending, reread],
+    [backendId, cache, move, path, pending, reread],
   );
 
   /* In an effect rather than during the render: writing a module value while

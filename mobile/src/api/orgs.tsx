@@ -138,7 +138,9 @@ export function OrgProvider({ reach, children }: { reach: "live" | "unreachable"
      the context value — on every one of them. `refetch` is stable. */
   const reread = me.refetch;
   const cache = useQueryClient();
-  const moving = useSwitchOrg();
+  /* `mutateAsync` rather than the mutation object, for `refetch`'s reason:
+     `useSwitchOrg()` answers a new object every render too. */
+  const move = useSwitchOrg().mutateAsync;
   const [pending, setPending] = useState<string | null>(null);
   const [trouble, setTrouble] = useState<Orgs["trouble"]>(null);
 
@@ -148,15 +150,21 @@ export function OrgProvider({ reach, children }: { reach: "live" | "unreachable"
   const seen = current ? (orgs.find((o) => o.id === current.id) ?? null) : null;
   if (seen) lastSeen.current = seen;
 
-  const chrome = orgChrome({ me: me.data, answered: !!me.data, lastSeen: lastSeen.current, reach });
+  /* `lastSeen` is derived from `me.data` and changes only when it does, so
+     the two deps are the whole of what this reads. Memoised because the
+     value below is built from it. */
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const chrome = useMemo(
+    () => orgChrome({ me: me.data, answered: !!me.data, lastSeen: lastSeen.current, reach }),
+    [me.data, reach],
+  );
 
   const switchTo = useCallback(
     (org: Org) => {
       if (pending) return;
       setPending(org.id);
       setTrouble(null);
-      moving
-        .mutateAsync({ data: { orgId: org.id } })
+      move({ data: { orgId: org.id } })
         .then(() => {
           setPending(null);
           arrived(cache, currentIdentity());
@@ -175,7 +183,7 @@ export function OrgProvider({ reach, children }: { reach: "live" | "unreachable"
           setTrouble({ kind: "unreachable" });
         });
     },
-    [cache, moving, pending, reread],
+    [cache, move, pending, reread],
   );
 
   const value = useMemo<Orgs>(
