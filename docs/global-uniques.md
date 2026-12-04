@@ -159,6 +159,42 @@ Listed so that nobody has to work out a second time whether they are bugs.
 
 ---
 
+## 4a. Two that were narrowed and have been widened back, on purpose
+
+**The only entries in this document that moved in the other direction**, and
+they are here so that the next reader does not file them as gaps. Ticket M2
+replaced `unique (org_id, username)` on `users` and
+`users_by_email (org_id, lower(email))` with `users_by_username (username)`
+and `users_by_email (lower(email))`, in
+`migrations/server/20261209120400_a_username_is_a_persons.sql`.
+
+| Table | Claim | Why it is global |
+| --- | --- | --- |
+| `users` | `users_by_username` | **Signing in no longer names an organisation.** You sign in as a person and then you are in an organisation and can switch, so a username has to identify one account on this installation — otherwise `admin` resolves to whichever `admin` the planner returned first, which is cross-tenant authentication. The scoped version existed because the column allowed several; the global one is the stronger claim and makes that class of defect structurally impossible rather than filtered away. |
+| `users` | `users_by_email` | The same, one act along. An address that reaches two accounts cannot say which person it is for, and every path that would resolve one — a password reset, an invitation — has to pick. Case-folded, as it already was. |
+
+**It changed nothing on real data**, which is what made it safe to do rather
+than something to stage. `create_first_admin` is the only statement in the
+crate that writes `organizations` and it is gated on `users` being empty, so
+every installation holds exactly one organisation — and
+`unique (org_id, username)` over one organisation already *is*
+`unique (username)`.
+`migrations/server/20261209120100_identity_is_already_a_persons.sql` checks
+that on every installation before anything is built, and refuses with the
+accounts named rather than letting the index build fail two files later.
+
+**What it cost is worth recording beside what it bought.** `principals_by_slug`
+is still `(org_id, slug)` and is not proposed for widening: a slug is what a
+*path* is built from, and `access::filed_where` matches on the path — so two
+organisations filing somebody at `u.admin` is still a collision the product
+has to defend against, and the tests for it still plant one. Before M2 those
+tests reached that collision through the username, because a slug is derived
+from one. They now plant it directly. Two tests in `accounts.rs` whose
+subject was the *username* collision itself are deleted, because the two rows
+they need can no longer both exist — see `docs/org-scoping.md`.
+
+---
+
 ## 5. One thing that is missing rather than too wide
 
 `organizations` has no unique index on `name`. Every other nameable thing in

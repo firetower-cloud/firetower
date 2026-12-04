@@ -583,7 +583,12 @@ mod tests {
         let them = accounts
             .create_user(
                 &ft_core::OrgId::from_stored(next_door.to_string()),
-                "admin",
+                // A name of their own. `users_by_username` is unique across
+                // the installation since M2, so two organisations cannot
+                // both hold an `admin`. Nothing here reads the name or the
+                // slug — this test is about `org_id` on `events` and
+                // `agent_lines` — so it only has to be distinct.
+                "admin.next-door",
                 "admin@second.test",
                 "admin",
             )

@@ -20,15 +20,18 @@
 //!
 //! **Where the organisation comes from today.** The `installation` row. It
 //! stops being "which org is this Firetower" and becomes the bootstrap seed
-//! answering "which org, when there is no request context". That is the only
-//! resolution source until a later ticket takes the organisation from the URL
-//! and checks it against membership; when that lands, [`Org::resolved`] gains
-//! a second caller and nothing else in this module changes.
+//! answering "which org, when there is no request context".
+//!
+//! [`of_membership`] is the second source, added by M2: the organisation a
+//! *request* named, turned into an [`Org`] only if `memberships` pairs it
+//! with the person asking. Today its one caller is
+//! `POST /auth/org/switch`; M3 is where every request comes through it,
+//! resolving from `user_sessions.current_org_id`.
 //!
 //! **Who asks, and how often.** [`Home`] is what a component holding an
 //! org-bearing table asks. It answers the `installation` row once and keeps
 //! the answer — a control plane belongs to one organisation for the life of
-//! its database — and `Home::fixed` is the arm the URL-named organisation
+//! its database — and `Home::fixed` is the arm a request's own organisation
 //! will arrive through. There is deliberately no second way to work out which
 //! organisation a query is for: half the writers here are the fleet, session
 //! start-up and the sweeps, and a resolution path that only handlers could
@@ -44,10 +47,11 @@ use crate::db::Pool;
 ///
 /// There is deliberately **no** `From<&str>`, no `new`, and no public
 /// constructor taking an id. An `Org` exists only where one was *resolved*:
-/// today from the `installation` row, later from a membership check against
-/// the organisation named in a URL. A query filtering on an `Org` is
-/// therefore filtering on something the request was entitled to, rather than
-/// on a string that happened to be in scope.
+/// from the `installation` row ([`of_installation`]), or from a membership
+/// check against the organisation a request named ([`of_membership`]). A
+/// query filtering on an `Org` is therefore filtering on something the
+/// request was entitled to, rather than on a string that happened to be in
+/// scope.
 ///
 /// This is the whole of the guarantee. Keep it.
 ///
@@ -125,6 +129,62 @@ pub async fn of_installation(pool: &Pool) -> Result<Org> {
     Ok(Org::resolved(row.0))
 }
 
+/// The organisation a person named, if they are actually in it.
+///
+/// **The second resolution source, and the one this module's table of them
+/// has been promising since slice C**: "a membership check — the
+/// organisation named in the URL, once a person can belong to several". The
+/// organisation arrives in a request body rather than in a URL — the switch
+/// endpoint takes `{ orgId }` — and otherwise the shape is the one that was
+/// described.
+///
+/// `wanted` is attacker-controlled — it is whatever the caller sent — and
+/// that is exactly why this exists. It goes in as a string and comes out as
+/// an [`Org`] only if `memberships` holds a row pairing it with `who`. No
+/// row, no `Org`, and with no `Org` there is nothing a caller can build a
+/// [`Scoped`] out of. A handler cannot shorten this: `Org::resolved` is
+/// crate-visible and the resolution paths are this module.
+///
+/// ## Why it cannot be an oracle
+///
+/// An organisation this person is not in and an organisation that does not
+/// exist have to be the same answer, or this endpoint enumerates every
+/// organisation on the deployment one guess at a time. That is not arranged
+/// by being careful afterwards — it is arranged by this query **never
+/// reading `organizations` at all**. It asks `memberships` for a row naming
+/// `who`, and an id that no organisation has is simply an id no membership
+/// has: same statement, same index, same work, same `None`. There is no
+/// branch here that could tell the two apart, so there is none to keep in
+/// step.
+///
+/// `api::auth::login` is the established precedent for the principle — one
+/// message for "no such user" and for "wrong password" — and this is the
+/// same decision made one layer down, where it is structural rather than
+/// remembered.
+///
+/// ## Unguarded, for `Accounts::memberships_of`'s reason
+///
+/// `memberships` carries the `org_isolation` policy every org-bearing table
+/// does, so on the default path this could only ever confirm a membership of
+/// the organisation the connection is already set to — which is to say it
+/// could only ever answer "yes" to the organisation you are already in. That
+/// is not a narrower check, it is a broken one. The question is about a
+/// *person*, it is filtered by the user id the session proved, and
+/// `docs/org-scoping.md` records it as the fourth shape.
+pub async fn of_membership(pool: &Pool, who: &str, wanted: &str) -> Result<Option<Org>> {
+    let found: Option<(String,)> =
+        sqlx::query_as("SELECT org_id FROM memberships WHERE user_id = $1 AND org_id = $2")
+            .bind(who)
+            .bind(wanted)
+            .fetch_optional(&pool.unguarded())
+            .await?;
+    // The id bound back out of the row rather than the one that came in.
+    // They are equal by the `WHERE`; taking it from the database is what
+    // makes the `Org` a thing that was read rather than a thing that was
+    // sent.
+    Ok(found.map(|(org,)| Org::resolved(org)))
+}
+
 /// Which organisation a component is acting in when there is no request in
 /// front of it.
 ///
@@ -160,8 +220,9 @@ enum Which {
     Installation(Arc<RwLock<Option<Org>>>),
     /// An organisation somebody already resolved.
     ///
-    /// The seam a URL-named organisation will arrive through, and what a test
-    /// uses to be two tenants against one database — the same shape
+    /// The seam a request's own organisation will arrive through — M3 hands
+    /// it what [`of_membership`] resolved from the session — and what a test
+    /// uses to be two tenants against one database, the same shape
     /// production will use rather than a test-only one that could drift from
     /// it. See [`crate::db::Pool::as_org`], which is the same idea for the
     /// connection limit.

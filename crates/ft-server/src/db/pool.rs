@@ -310,8 +310,9 @@ enum Key {
     /// The seam already exists and is one call: `Db::as_org(org)` moves both
     /// the pool key and the `org::Home`, so the `WHERE org_id = $1` and the
     /// policy follow the same resolved organisation and cannot disagree.
-    /// Whatever slice E builds to resolve an organisation from the URL has to
-    /// hand it in there before a handler touches the database.
+    /// M3 resolves the organisation from `user_sessions.current_org_id`,
+    /// checked against `memberships`, and has to hand it in there before a
+    /// handler touches the database.
     /// `isolation::rls::the_default_handle_is_the_installations_organisation`
     /// pins what happens today so the change is a failing test rather than a
     /// memory.

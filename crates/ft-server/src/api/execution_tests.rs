@@ -14849,3 +14849,384 @@ async fn colleague(state: &AppState, name: &str) -> crate::auth::Principal {
         org: Some(crate::org::Org::resolved(org.as_str())),
     }
 }
+
+// ── M2: signing in as a person, and the organisation a session is in ──
+
+/// A bearer header carrying a session token, the way a browser sends one.
+fn bearing(token: &str) -> axum::http::HeaderMap {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("a header value"),
+    );
+    headers
+}
+
+/// Somebody in this organisation with a membership of a second one, and a
+/// session open.
+///
+/// The second organisation and the membership are written straight at the
+/// tables, because nothing creates either through a supported path —
+/// `create_first_admin` refuses once any user exists, and invitations are
+/// M4. It stands in for the path that does not exist yet, the way
+/// `isolation::World::next_door` does.
+async fn in_two_organisations(
+    state: &AppState,
+) -> (crate::auth::Principal, String, crate::org::Org, String) {
+    let here = crate::org::Org::resolved(state.db.org().await.unwrap());
+    let person = colleague(state, "kevin").await;
+    let user = person.user.clone().expect("a signed-in person");
+
+    // Named, so `accounts::organization` answers. That is what `/bootstrap`
+    // returns as `serverId` and what `/auth/me` returns as `organization`,
+    // and both are `None` until setting up finishes — so without this the
+    // assertions that those two do not move would be comparing `None` with
+    // `None` and could not fail.
+    state
+        .accounts
+        .finish_setup(
+            &ft_core::OrgId::from_stored(here.as_str().to_string()),
+            "Here",
+        )
+        .await
+        .expect("a named organisation");
+
+    let plain = state.db.pool().unguarded();
+    sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Next Door')")
+        .bind(crate::isolation::NEXT_DOOR)
+        .execute(&plain)
+        .await
+        .expect("a second organisation");
+    let done =
+        sqlx::query("INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'member')")
+            .bind(user.id.as_str())
+            .bind(crate::isolation::NEXT_DOOR)
+            .execute(&plain)
+            .await
+            .expect("a second membership");
+    assert_eq!(
+        done.rows_affected(),
+        1,
+        "the second membership is the premise of every test below"
+    );
+
+    let token = state
+        .accounts
+        .open_session(&user.id, Some(&here))
+        .await
+        .expect("a session");
+
+    (person, token, here, crate::isolation::NEXT_DOOR.to_string())
+}
+
+/// **`/auth/me` says which organisations you are in and which one you are
+/// looking at.**
+///
+/// The control is `organizations` holding *both*. `memberships` carries the
+/// same `org_isolation` policy every org-bearing table does, so a read on
+/// the default path answers with the installation's organisation alone —
+/// and a test that only checked "the list is not empty" would pass against
+/// exactly that.
+#[tokio::test]
+async fn auth_me_lists_every_organisation_and_the_one_being_looked_at() {
+    let (state, _admin, host, _ready, _owner) = fixture().await;
+    let (person, token, here, next_door) = in_two_organisations(&state).await;
+
+    let Json(me) = super::auth::me(
+        State(state.clone()),
+        bearing(&token),
+        Extension(person.clone()),
+    )
+    .await
+    .expect("signed in");
+
+    let mine: Vec<&str> = me.organizations.iter().map(|o| o.id.as_str()).collect();
+    assert!(
+        mine.contains(&here.as_str()),
+        "the organisation their account was created in: {mine:?}"
+    );
+    assert!(
+        mine.contains(&next_door.as_str()),
+        "and the one they only have a membership of. A handle held to the \
+         installation's organisation answers with the first alone: {mine:?}"
+    );
+    assert_eq!(
+        me.current.as_ref().map(|o| o.id.as_str()),
+        Some(here.as_str()),
+        "and the session is looking at the one it was opened in"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **Switching moves `current`, and moves nothing else.**
+///
+/// Three things are held still, and each is a failure a client would hit
+/// first: `me.organization` and `/bootstrap`'s `serverId` both name the
+/// *installation* — the server has not changed — and `users.org_id` is where
+/// every query still resolves its organisation from until M3, so a switch
+/// that moved it would make the switcher live three tickets early.
+#[tokio::test]
+async fn switching_moves_current_and_leaves_the_server_where_it_was() {
+    let (state, _admin, host, _ready, _owner) = fixture().await;
+    let (person, token, here, next_door) = in_two_organisations(&state).await;
+    let user = person.user.clone().unwrap();
+
+    let before = super::bootstrap(State(state.clone())).await.0;
+    // The control on the two pins below: they compare `before` with `after`,
+    // and `None == None` is not evidence of anything.
+    assert!(
+        before.server_id.is_some(),
+        "the installation has to be named, or holding serverId still proves \
+         nothing"
+    );
+
+    let moved = super::auth::switch_org(
+        State(state.clone()),
+        bearing(&token),
+        Extension(person.clone()),
+        Json(super::auth::SwitchTo {
+            org_id: next_door.clone(),
+        }),
+    )
+    .await
+    .expect("an organisation they belong to");
+    assert_eq!(moved, axum::http::StatusCode::NO_CONTENT);
+
+    let Json(me) = super::auth::me(
+        State(state.clone()),
+        bearing(&token),
+        Extension(person.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        me.current.as_ref().map(|o| o.id.as_str()),
+        Some(next_door.as_str()),
+        "the session is looking at the organisation it switched to"
+    );
+    assert_eq!(
+        me.organization.as_ref().map(|o| o.id.as_str()),
+        Some(here.as_str()),
+        "`organization` is the installation's and must not have moved — it \
+         is the field the title bar reads today"
+    );
+
+    let after = super::bootstrap(State(state.clone())).await.0;
+    assert_eq!(
+        after.server_id, before.server_id,
+        "/bootstrap's serverId must be byte-identical across a switch. A \
+         client that keys its stored token on it would otherwise read a \
+         switch as a connection to a different server"
+    );
+    assert_eq!(
+        after.organization, before.organization,
+        "and so must the name beside it"
+    );
+
+    let still: String = sqlx::query_scalar("SELECT org_id FROM users WHERE id = $1")
+        .bind(user.id.as_str())
+        .fetch_one(&state.db.pool().unguarded())
+        .await
+        .unwrap();
+    assert_eq!(
+        still,
+        here.as_str(),
+        "users.org_id is M3's to move, and nothing in M2 may move it"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **An organisation you are not in and one that does not exist are the
+/// same refusal.**
+///
+/// Status, code and body, character for character. Telling them apart would
+/// make this endpoint a way to enumerate every organisation on the
+/// deployment one guess at a time — `api::auth::login` makes the same
+/// decision about usernames and says why.
+///
+/// Two controls, because the assertion is an equality between two failures
+/// and two failures are easy to produce by accident. The organisation that
+/// exists really does exist and really does have a member — the last
+/// assertion switches into it as somebody who belongs — and the session is
+/// still looking at where it started, so nothing was half-done.
+#[tokio::test]
+async fn a_refused_switch_cannot_tell_you_whether_the_organisation_exists() {
+    let (state, _admin, host, _ready, _owner) = fixture().await;
+    let (person, token, here, next_door) = in_two_organisations(&state).await;
+
+    // Somebody who is in this organisation and nowhere else, and holds a
+    // session of their own.
+    let stranger = colleague(&state, "ana").await;
+    let hers = state
+        .accounts
+        .open_session(&stranger.user.clone().unwrap().id, Some(&here))
+        .await
+        .unwrap();
+
+    let ask = |org: &str, principal: crate::auth::Principal, tok: String| {
+        let state = state.clone();
+        let org = org.to_string();
+        async move {
+            super::auth::switch_org(
+                State(state),
+                bearing(&tok),
+                Extension(principal),
+                Json(super::auth::SwitchTo { org_id: org }),
+            )
+            .await
+            .expect_err("refused")
+        }
+    };
+
+    let not_a_member = ask(&next_door, stranger.clone(), hers.clone()).await;
+    let does_not_exist = ask("org_that_was_never_created", stranger.clone(), hers.clone()).await;
+
+    assert_eq!(
+        not_a_member.code.status(),
+        does_not_exist.code.status(),
+        "the two refusals must share a status"
+    );
+    assert_eq!(not_a_member.code, does_not_exist.code, "and an error code");
+    assert_eq!(
+        not_a_member.message, does_not_exist.message,
+        "and a message, character for character — a difference here is the \
+         oracle"
+    );
+
+    // The controls. The organisation that exists is real and reachable by
+    // somebody who belongs to it …
+    assert_eq!(
+        state
+            .accounts
+            .current_org_of_session(&hers)
+            .await
+            .unwrap()
+            .map(|o| o.id.as_str().to_string()),
+        Some(here.as_str().to_string()),
+        "and the refused session did not move"
+    );
+    assert_eq!(
+        super::auth::switch_org(
+            State(state.clone()),
+            bearing(&token),
+            Extension(person),
+            Json(super::auth::SwitchTo {
+                org_id: next_door.clone()
+            }),
+        )
+        .await
+        .expect("somebody who is in it"),
+        axum::http::StatusCode::NO_CONTENT,
+        "so the refusals above are about membership and not about the \
+         organisation being unreachable"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **The two refusals take the same time**, which is the third of the three
+/// ways an oracle leaks.
+///
+/// Not a benchmark and deliberately not a tight bound: what it has to catch
+/// is a `SELECT … FROM organizations` or an extra round trip appearing on
+/// one path and not the other, which is a difference of a whole statement
+/// rather than of a few microseconds. The property is structural —
+/// `org::of_membership` never reads `organizations`, so there is no branch
+/// that could know the difference — and this is that structure measured
+/// rather than only argued.
+///
+/// Both arms are run interleaved and the *median* of each compared, because
+/// a single pair would be measuring whichever one the scheduler treated
+/// worse.
+#[tokio::test]
+async fn the_two_refusals_take_the_same_time() {
+    let (state, _admin, host, _ready, _owner) = fixture().await;
+    let (_person, _token, here, next_door) = in_two_organisations(&state).await;
+    let stranger = colleague(&state, "ana").await;
+    let hers = state
+        .accounts
+        .open_session(&stranger.user.clone().unwrap().id, Some(&here))
+        .await
+        .unwrap();
+
+    async fn refusal_took(
+        state: &AppState,
+        who: &crate::auth::Principal,
+        token: &str,
+        org: &str,
+    ) -> std::time::Duration {
+        let at = std::time::Instant::now();
+        super::auth::switch_org(
+            State(state.clone()),
+            bearing(token),
+            Extension(who.clone()),
+            Json(super::auth::SwitchTo {
+                org_id: org.to_string(),
+            }),
+        )
+        .await
+        .expect_err("refused");
+        at.elapsed()
+    }
+
+    let mut real = Vec::new();
+    let mut imaginary = Vec::new();
+    for _ in 0..21 {
+        real.push(refusal_took(&state, &stranger, &hers, &next_door).await);
+        imaginary.push(refusal_took(&state, &stranger, &hers, "org_never_created").await);
+    }
+    real.sort_unstable();
+    imaginary.sort_unstable();
+    let (real, imaginary) = (real[10], imaginary[10]);
+
+    let (slower, faster) = match real > imaginary {
+        true => (real, imaginary),
+        false => (imaginary, real),
+    };
+    assert!(
+        slower < faster * 3 + std::time::Duration::from_millis(1),
+        "refusing an organisation that exists took {real:?} and one that does \
+         not took {imaginary:?}. A gap that size is a statement on one path \
+         and not the other, which is a stopwatch oracle for whether an \
+         organisation exists"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **A caller with no session is told so**, rather than answered 204 over a
+/// change that did not happen.
+///
+/// A trusted proxy and `FIRETOWER_AUTH=none` both identify somebody without
+/// opening a `user_sessions` row, so there is nothing holding a current
+/// organisation and nothing to move. The refusal is about the caller's own
+/// session and discloses nothing about any organisation, so it is allowed to
+/// differ from the one above — and it is checked that it does, because a
+/// handler that collapsed the two would be telling somebody who belongs to
+/// an organisation that they do not.
+#[tokio::test]
+async fn switching_without_a_session_says_there_is_no_session() {
+    let (state, _admin, host, _ready, _owner) = fixture().await;
+    let (person, _token, _here, next_door) = in_two_organisations(&state).await;
+
+    let refused = super::auth::switch_org(
+        State(state.clone()),
+        axum::http::HeaderMap::new(),
+        Extension(person),
+        Json(super::auth::SwitchTo {
+            org_id: next_door.clone(),
+        }),
+    )
+    .await
+    .expect_err("no session to move");
+
+    assert_eq!(refused.code, super::ErrorCode::Forbidden);
+    assert_ne!(
+        refused.message, "that isn't one of your organisations",
+        "somebody who belongs to the organisation must not be told they do not"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}

@@ -34,8 +34,8 @@ pub struct Scoped { pool: Pool, org: Org }
 
 | Source | When |
 |---|---|
-| `org::of_installation(pool)` | today — the `installation` row, the bootstrap seed |
-| a membership check | later — the organisation named in the URL, once a person can belong to several |
+| `org::of_installation(pool)` | the `installation` row, the bootstrap seed |
+| `org::of_membership(pool, who, wanted)` | the organisation a request named, checked against `memberships`. Added by M2 for `POST /auth/org/switch`; M3 is where every request goes through it |
 
 If you find yourself wanting to mint an `Org` from a string in a handler, the
 organisation you have has not been checked against anything. That is the bug
@@ -86,6 +86,17 @@ was never written.
 component, with a judgement on each. It is the companion to this document: the
 same question asked of the schema rather than of the queries.
 
+`migrations/README.md` is the companion on the other side — what this
+programme has learned about writing a migration that applies unattended. Read
+it before you write one. The short version of the part that has now cost two
+engineers a day: **`CREATE INDEX CONCURRENTLY` cannot be used here.** It
+deadlocks against sqlx's migration advisory lock, because a second process
+waiting on that lock is a live virtual transaction and `concurrently` waits
+for every live virtual transaction in the database. The ordinary form inside
+a `lock_timeout` and a retry is the supported shape, and it also rolls back
+cleanly, so it needs none of the invalid-index handling the concurrent form
+does.
+
 ## Guarding a write by id
 
 An id is unguessable, so a write keyed by one is not *exploitable* today. It
@@ -99,11 +110,57 @@ A session token answers **identity only**. It is globally unique, so there is
 no collision to filter away, and it deliberately does not carry an
 organisation.
 
-This matters later. When a person can belong to several organisations, the
-token will prove who they are and the URL will say which organisation they are
-acting in — checked against membership. Binding an organisation onto the token
-now would have to be undone at that point, and it would mean rebuilding the
-membership work on top of it.
+**The organisation a session is looking at is a column on the row**, not a
+claim inside the token: `user_sessions.current_org_id`, added by M2 in
+`20261209120000_user_sessions_current_org.sql`. Three things decided that. It
+survives a reload without the client storing anything. Two browsers signed in
+as the same person can sit in different organisations at once, which a fact
+about the *account* could not express. And the client never names an
+organisation on an ordinary request — the server reads it — where a token
+carrying one would be a claim its holder could edit, and re-checking that
+claim against membership on every request would make the claim decorative.
+
+`POST /auth/org/switch` is an `UPDATE` of that column, and the only thing it
+takes from the caller is an organisation id that `org::of_membership` turns
+into an `Org` or into nothing.
+
+**Nothing resolves a query from that column yet.** Until M3, `users.org_id`
+is still where every organisation comes from, so switching changes what
+`/auth/me` reports and nothing else. The switcher is inert on purpose: M3
+moves the 55 readers onto the session and checks them against membership, and
+that is where the risk is.
+
+## Signing in names a person, not an organisation
+
+`users.username` and `lower(users.email)` are unique across the installation
+(`users_by_username` and `users_by_email`), not within an organisation.
+`unique (org_id, username)` and `users_by_email (org_id, lower(email))` are
+gone, in `20261209120400_a_username_is_a_persons.sql`.
+
+It is the stronger claim, and the one the product needs: sign-in cannot name
+an organisation, so a username has to name a person. `accounts::authenticate_person`
+is the sign-in lookup and it has no organisation in it — what makes that safe
+is the index, which allows at most one row, where the filter it replaced
+existed because the column allowed several and "whichever the planner
+returned first" is cross-tenant authentication.
+
+**On real data it changed nothing.** `create_first_admin` is the only
+statement in the crate that writes `organizations` and it is gated on `users`
+being empty, so every installation holds exactly one organisation and both
+columns were already globally unique.
+`20261209120100_identity_is_already_a_persons.sql` checks that rather than
+assuming it, before anything is built.
+
+**What it cost is a test, and it is worth naming.** `user_by_name` is
+organisation-scoped precisely because a username could collide across
+organisations, and a leaked user id reaching another organisation was a real
+defect in this programme. Global usernames make that collision structurally
+impossible, which is a strengthening — and it also makes any test that
+existed to prove organisation-scoped *name* lookup a tautology, because the
+two rows it needs cannot both exist. Two such tests in `accounts.rs` were
+deleted rather than left unable to fail. What survives, and still bites, is
+the half about a name only the *other* organisation has:
+`isolation::surfaces`'s `SOLO` assertions.
 
 ## The membership that check will be against
 
@@ -136,16 +193,40 @@ paid for by covering the raw-SQL inserts the test fixtures are full of, so
 the new shape is true of every row in the suite rather than only of rows that
 went through `Accounts`. It goes when `users.org_id` and `users.role` do.
 
-**One question about this table does not fit the three shapes in the
-row-level-security section below, and M2 has to answer it rather than reach
-for the nearest opt-out.** "Which organisations is this person in" is a read
-*across* organisations, so the `org_isolation` policy on `memberships` — which
-is `org_id = current_setting('firetower.org_id')`, like every other one —
-answers it with at most one row. It is not a sweep, it is not a question about
-the deployment, and it is not a deliberate look next door: it is a question
-about a *person*. Whether that makes a fourth shape or whether the switcher
-should ask it one organisation at a time is M2's decision, and it should be
-made on purpose.
+**One question about this table did not fit the three shapes in the
+row-level-security section below, and M2 answered it with a fourth.** "Which
+organisations is this person in" is a read *across* organisations, so the
+`org_isolation` policy on `memberships` — which is
+`org_id = current_setting('firetower.org_id')`, like every other one —
+answers it with at most one row. That is not a narrower answer, it is a wrong
+one: a switcher built on it would offer a list of exactly one organisation
+for ever.
+
+So there is a fourth shape, and it is **a question about a person**:
+
+| shape | why | where |
+|---|---|---|
+| a question about a *person* | the answer is the organisations that are **not** the one the connection is set to, and the filter is the user id their session proved rather than anything a caller typed | `accounts::memberships_of`, `org::of_membership` |
+
+Both are `unguarded()` and both carry `WHERE user_id = $1`. The filter is not
+weaker than a policy here, it is a different axis: the policy holds a
+statement to one organisation, and this statement is about one *person*
+across several. Nothing it returns was reached by naming an organisation —
+`of_membership` takes the id a caller sent and gives back an `Org` only if a
+membership row pairs it with that person, which is the second resolution
+source the table above has been promising since slice C.
+
+**Asking one organisation at a time was the alternative and it is
+circular.** Keying a handle to an organisation needs an `Org`, and the list
+is what says which ones this person may have. Enumerating `organizations`
+first to find the candidates would be a genuine question about the
+*deployment* asked in order to answer one about a person — the broader read,
+not the narrower one.
+
+The two of them are the whole of the fourth shape and there should not be a
+third. If what you are writing is a question about a person, it is filtered
+by a user id the request proved; if it is filtered by anything else, it is
+one of the other three shapes or it belongs on the default path.
 
 ## Where the organisation comes from on a request
 
@@ -456,6 +537,7 @@ Three shapes qualify and nothing else should:
 | a sweep that is the clock's | narrowing it stops the other organisations' work running | `schedules_due`, `forget_purged_workspaces`, `claim_teardown`, the start-up sweep over `agent_account_switches` |
 | a question *about* the deployment | the answer is only meaningful across organisations, or is asked before there is one | `deployment_claimed`, `create_first_admin`, `accounts::organization`, `deployment_setting`, `Db::ping`, `org::of_installation`, `backfill`'s `WHERE org_id IS NULL` |
 | a deliberate look at another organisation | the filter is the inverse of the policy | `Db::machine_held_elsewhere`, whose `WHERE h.org_id <> $1` and the policy together match nothing |
+| a question about a **person** | the answer is the organisations that are *not* the one the connection is set to, and the filter is the user id their session proved | `accounts::memberships_of`, `org::of_membership` — added by M2, argued in full above |
 
 `installation` carries no policy for the mirror-image reason: it is the row
 that *answers* which organisation this is, so one needing the organisation
@@ -542,6 +624,52 @@ an organisation genuinely called `unknown`.
 reason: with them on, the database would answer every negative assertion in
 that file whether or not the query filtered, and the suite would go green on a
 build with slices B and C reverted. One layer each.
+
+### The rule all of that is an instance of
+
+> **A fixture for a test about mechanism X must not reach for a path that
+> switches X off.** If the only convenient setup does, the test needs a
+> *control* that proves the mechanism was live at the moment the assertion
+> ran.
+
+This programme has produced the same failure three times, and every one of
+them was the fixture rather than the test:
+
+1. `an_unfiltered_read_on_the_default_path_sees_one_organisation` was built on
+   `World`, whose tenants are made with `Db::as_org` — a pool somebody has
+   already *keyed*. It never reached installation resolution, which is where a
+   security review later found a fail-open returning every organisation's
+   rows. The test was specified as the proof that the backstop was real;
+2. `World` itself, for the same reason, which is why the first one could not
+   have caught it;
+3. M2's `a_second_membership_for_the_same_person_is_reachable`, built on
+   `accounts_across_organisations()` — which hands out an already-`unguarded`
+   handle — for a claim about the one `unguarded()` inside
+   `memberships_of`. Deleting that `unguarded()` changed nothing and the test
+   passed against the broken build. A mutation run caught it; nothing else
+   would have.
+
+**It is not carelessness, which is why a rule is needed rather than more
+care.** The bypassing path is genuinely the easiest way to stand up two
+organisations from one installation — that is what it is *for* — so it keeps
+winning on the merits at the moment somebody writes a fixture, and the cost
+only appears later in a test that cannot fail.
+
+Two shapes of control satisfy the rule:
+
+- **count what you planted, outside the mechanism.** `World::audit` reaches
+  straight at the pool — no `Scoped`, no guard — and refuses to run unless
+  organisation B actually holds rows in every table a surface claims to
+  cover. It is the difference between "A cannot see B's secret" and "there is
+  no secret";
+- **assert the mechanism bites before asserting it is bypassed.**
+  `in_two_organisations` in `accounts.rs` counts the planted membership
+  through the *guarded* handle and requires zero, so a later read seeing it is
+  evidence of the deliberate opt-out and not of a policy that was never
+  there.
+
+If you cannot write either, the fixture is wrong and the convenient
+constructor is why.
 
 ## The inventory, and why it is derived rather than written
 

@@ -10423,11 +10423,18 @@ mod two_organisations {
     /// for this is a ticket of its own.
     const NEXT_DOOR: &str = "org_second";
 
-    /// A second organisation with a person in it whose name, and therefore
-    /// whose slug, is one the first organisation already uses.
+    /// A second organisation with a person in it **filed under a slug the
+    /// first organisation already uses**.
+    ///
+    /// `under` is the slug, not the username. They were one thing until M2
+    /// made `users_by_username` unique across the installation: two
+    /// organisations cannot both hold an `admin` now, while
+    /// `principals_by_slug` is still `(org_id, slug)` so both can still be
+    /// filed at `u.admin`. The second is the collision every test below is
+    /// about; the first was only how the fixture used to reach it.
     ///
     /// Returns a `Db` acting as that organisation, and its admin's id.
-    async fn next_door(db: &Db, username: &str) -> (Db, String) {
+    async fn next_door(db: &Db, under: &str) -> (Db, String) {
         // Unguarded: this plants a second organisation's rows from an
         // installation that belongs to the first, which is what the policies
         // are there to refuse. `isolation::World::bare` says more.
@@ -10442,12 +10449,35 @@ mod two_organisations {
         let (user, _) = accounts
             .create_user(
                 &ft_core::OrgId::from_stored(NEXT_DOOR.to_string()),
-                username,
+                &format!("{under}.next-door"),
                 "admin@second.test",
                 "admin",
             )
             .await
             .unwrap();
+
+        // **A name of their own, filed under a slug that collides**, which M2
+        // made two separate facts. `users_by_username` is unique across the
+        // installation, so two organisations cannot both hold an `admin`;
+        // `principals_by_slug` is still `(org_id, slug)`, so both people can
+        // still be filed at `u.admin`, and that is the collision these tests
+        // are about. `isolation::surfaces::refile` is the same act with the
+        // whole argument written out.
+        //
+        // Refuses to do nothing: a silent no-op would leave every assertion
+        // below passing against no collision at all.
+        let filed = sqlx::query("UPDATE principals SET slug = $2 WHERE id = $1")
+            .bind(user.id.as_str())
+            .bind(under)
+            .execute(&plain)
+            .await
+            .unwrap();
+        assert_eq!(
+            filed.rows_affected(),
+            1,
+            "filing the neighbour under {under} changed no row, so the \
+             collision these tests rest on was never set up"
+        );
 
         (
             db.as_org(Org::resolved(NEXT_DOOR)),

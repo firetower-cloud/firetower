@@ -76,7 +76,12 @@ pub struct ApiError {
 }
 
 /// The catalogue is the type, so there is no separate list to keep in sync.
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+///
+/// `PartialEq` so a test can hold two refusals to the same code. That is
+/// load-bearing for exactly one claim —
+/// `a_refused_switch_cannot_tell_you_whether_the_organisation_exists`, where
+/// two failures being the *same* failure is the property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 pub enum ErrorCode {
     InvalidRequest,
     NotFound,
@@ -808,6 +813,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::login))
         .routes(routes!(auth::logout))
         .routes(routes!(auth::me))
+        .routes(routes!(auth::switch_org))
         .routes(routes!(auth::change_password))
         .routes(routes!(auth::change_email))
         .routes(routes!(setup::setup_state))
