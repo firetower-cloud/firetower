@@ -58,7 +58,7 @@ function window(scope: string): string {
  */
 export function quota(account: Account): string {
   if (account.mode === "ApiKey") return "Metered API usage";
-  if (account.limits.some((l) => exhausted(l))) return "Limit reached · try after reset";
+  if (account.limits.some((l) => exhausted(l))) return "Nothing left · try after reset";
   if (account.limits.length === 0) return "Connected · quota unknown";
   const said = account.limits
     .map((l) => (l.usedPercent != null ? `${window(l.scope)} ${l.usedPercent}%` : l.status === "allowed" ? "" : `${window(l.scope)} ${l.status}`))
