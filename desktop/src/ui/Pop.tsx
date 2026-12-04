@@ -58,8 +58,13 @@ export function place(
    * the left of it, so the two axes both change: the card opens to the right
    * and its **bottom edge lines up with the button's**, which is what makes it
    * read as belonging to that button rather than floating over the window.
+   *
+   * `"top"` is the same move for a control at the *other* end of the rail.
+   * The organisation sits above the destinations, where bottom-alignment
+   * would hang the card off the top of the window — so its **top edge** lines
+   * up instead and the room is what is below.
    */
-  beside = false,
+  beside: boolean | "top" = false,
   /**
    * Which edge the card lines up with — **the trigger's right by default**,
    * which is what a row menu at the right of a list wants.
@@ -73,8 +78,13 @@ export function place(
   align: "left" | "right" = "right",
 ): Spot {
   if (beside) {
+    const left = Math.min(Math.max(EDGE, view.width - card.width - EDGE), to.right + GAP);
+    if (beside === "top") {
+      const top = Math.max(EDGE, to.top);
+      return { left, top, room: Math.max(0, view.height - top - EDGE) };
+    }
     return {
-      left: Math.min(Math.max(EDGE, view.width - card.width - EDGE), to.right + GAP),
+      left,
       bottom: Math.max(EDGE, view.height - to.bottom),
       room: Math.max(0, to.bottom - EDGE),
     };
@@ -128,8 +138,9 @@ export function Pop({
   /** A fixed width, for a menu that should match whatever it drops from — a
    *  field-wide select rather than a small row menu. Defaults to `w-44`. */
   width?: number;
-  /** Opens to the right of the button and bottom-aligned with it. See `place`. */
-  beside?: boolean;
+  /** Opens to the right of the button, bottom-aligned with it — or `"top"`,
+   *  top-aligned, for a control at the top of the rail. See `place`. */
+  beside?: boolean | "top";
   /** Which of the trigger's edges the card lines up with. See `place`. */
   align?: "left" | "right";
 }) {

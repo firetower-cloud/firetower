@@ -44,6 +44,7 @@ import { forgetDrafts } from "~/workspace/draft";
 import { identity, useIdentityKey, type Who } from "~/api/identity";
 import { SocketProvider, useSocket } from "~/api/socket";
 import { useBackendId } from "~/client/http";
+import { OrgProvider } from "~/api/orgs";
 
 /* React Query's own notions of "focused" and "online" are browser events.
    Told, once, what they mean here. */
@@ -103,7 +104,11 @@ export function BackendProvider({ server, children }: { server: Who; children: R
       <QueryClientProvider client={client}>
         <SocketProvider>
           <Sessions cache={client} />
-          {children}
+          {/* Inside the client, because it reads `/auth/me` through it, and
+              above every screen: the header chip and the sheet it opens are
+              two halves of one control. `reach` is the socket's rather than
+              the fleet's — this client talks to one server at a time. */}
+          <OrgProvider reach="live">{children}</OrgProvider>
         </SocketProvider>
       </QueryClientProvider>
     </Ctx.Provider>

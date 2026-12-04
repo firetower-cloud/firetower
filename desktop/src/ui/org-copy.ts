@@ -1,0 +1,93 @@
+/**
+ * Every word the organisation switcher says, in one place.
+ *
+ * Here rather than inline so the set can be read, reviewed and replaced
+ * without reading the components — and because an approved prototype declared
+ * all but one of these, character for character, and a QA pass compares them
+ * that way. Six of them are the product's own, lifted unchanged from
+ * `ProfileMenu`, `Dashboard`, `Servers.tsx` and `AccountLine` so the two
+ * switchers read alike.
+ *
+ * British spelling, as `destinations.ts` has it.
+ *
+ * ## The one string that is not the prototype's
+ *
+ * [`RUNNING_CARRIES_ON`]. The prototype cut a sentence promising that
+ * switching does not stop your agents, on the grounds that the activity count
+ * beside each row — *2 running* against the organisation you left — shows the
+ * same fact instead of saying it. Those counts need an API that can answer
+ * *what is waiting for me where I am not*, and it cannot; they are not built
+ * here. So the sentence comes back, which is what the designer asked for if
+ * the counts were left out. Without either, the question the design was
+ * handling goes unanswered.
+ */
+
+/** The second half of the rail control's tooltip and label. */
+export const SWITCH_ORGANISATION = "Switch organisation";
+
+/** The title bar's, unchanged. One axis each: this one is which Firetower. */
+export const SWITCH_FIRETOWER = "Switch Firetower";
+
+/**
+ * The control's tooltip and label, composed.
+ *
+ * Lowercase after the dash, which is how the prototype's markup renders it —
+ * the entry in its table of strings is capitalised because it is naming the
+ * string, not quoting the attribute.
+ */
+export const switchOrganisationFrom = (org: string) => `${org} — switch organisation`;
+
+/** The same, where there is one organisation and the axis is the Firetower. */
+export const switchFiretowerFrom = (org: string) => `${org} — switch Firetower`;
+
+/** After the name of the organisation you are in. From `FiretowerSwitcher`. */
+export const YOU_ARE_HERE = " — you are here";
+
+/** Your role in an organisation. Both words are shown; neither is the
+ *  default that goes unsaid. */
+export const ROLE = { admin: "Administrator", member: "Member" } as const;
+
+/** Replaces the role while a switch is in flight. From `AccountLine`. */
+export const SWITCHING = "Switching…";
+
+/**
+ * A switch the server refused.
+ *
+ * Said from the client's own list rather than by repeating the server, whose
+ * message is deliberately indistinguishable from *no such organisation* so it
+ * cannot be used to enumerate. Every row offered came from `organizations`,
+ * so a refusal can only mean the membership has gone.
+ */
+export const noLongerAMember = (org: string) => `You are no longer a member of ${org}.`;
+
+/** The rows are last known and cannot be acted on. Dimmed, never red. */
+export const UNREACHABLE = "Can’t reach this Firetower.";
+
+/** The filter, above eight organisations. */
+export const FIND_AN_ORGANISATION = "Find an organisation";
+
+/** Nothing the filter matched. From `Dashboard.tsx`. */
+export const NOTHING_MATCHES = "Nothing matches.";
+
+/** Names the list on the surface that replaces the work. */
+export const YOUR_OTHER_ORGANISATIONS = "Your other organisations";
+
+/** Only when there are none. The empty space would otherwise read as loading. */
+export const NO_OTHER_ORGANISATION = "You are not in any other organisation.";
+
+/** The only control left on that surface. */
+export const SIGN_OUT = "Sign out";
+
+/** One per organisation, in ⌘K. No new keyboard shortcut is spent. */
+export const switchTo = (org: string) => `Switch to ${org}`;
+
+/** What the control is, for a screen reader, before it is opened. */
+export const WHICH_ORGANISATION = "Which organisation you are in";
+
+/**
+ * What switching does not do.
+ *
+ * See the header: this is the sentence the activity counts were going to
+ * replace, and they are not built.
+ */
+export const RUNNING_CARRIES_ON = "Agents keep running in the organisation you leave.";

@@ -427,8 +427,21 @@ describe("switching between Firetowers", () => {
      a mistake here would empty. */
   it("leaves everything else in the menu alone", async () => {
     const { tab } = await profile();
-    for (const row of ["Account", "Settings", "Updates", "Appearance", "Sign out of Acme"]) {
+    for (const row of ["Account", "Settings", "Updates", "Appearance", "Sign out"]) {
       expect(tab).toContain(row);
+    }
+  });
+
+  /* **The row names no organisation.** Signing out ends a session on a
+     *Firetower*; with three memberships, *Sign out of Acme* is wrong about
+     what ends and about which organisation it names — `backend.org` is the
+     one that was signed in to, not the one being looked at. The Firetower is
+     said in the confirmation, where the act is committed to. */
+  it("signs out of a Firetower rather than of an organisation", async () => {
+    const { app, tab } = await profile();
+    for (const html of [app, tab]) {
+      expect(html).toContain("Sign out");
+      expect(html).not.toContain("Sign out of Acme");
     }
   });
 

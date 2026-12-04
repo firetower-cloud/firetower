@@ -17,6 +17,8 @@ import { servers, onServers, tokensKnown } from "~/servers";
 import { ownFiretower } from "~/probe";
 import { Boundary } from "~/ui/Boundary";
 import { Gate } from "~/ui/Gate";
+import { OrgGate } from "~/ui/OrgGate";
+import { OrgProvider } from "~/ui/orgs";
 import { navigate, usePathname } from "~/shims/next-navigation";
 import { offerUpdate, useBuild } from "~/update";
 import { startCourier } from "~/telemetry";
@@ -357,6 +359,12 @@ function Window() {
           />
         ) : body !== "app" || !here ? null : (
           <BackendProvider id={here.id} key={here.id}>
+            {/* Inside the provider, because it reads `/auth/me` through this
+                server's cache, and above everything that draws an
+                organisation: the rail's control, the palette's commands and
+                the surface that replaces the work when a membership ends are
+                three doors to one act. */}
+            <OrgProvider backendId={here.id} reach={here.reach}>
             {/* Inside the provider, not around it: the new-workspace form
                 reads this server's repositories, so it needs the same
                 QueryClient as the screen that opened it. */}
@@ -397,20 +405,34 @@ function Window() {
                     second set of corners inside the ones it has. In a tab it
                     also stands off the top — see `.sheet` in `styles.css`. */}
                 <div className="sheet flex min-w-0 flex-1 flex-col overflow-hidden rounded-l-sheet bg-panel shadow-(--shadow-raise)">
-                  <Routes
-                    backend={here}
-                    onSwitch={pick}
-                    onForgot={() => {
+                  {/* **The work surface, unless the membership behind it has
+                      gone.** The rail stays — the control above the
+                      destinations is what the surface is explaining — and
+                      only what belongs to the organisation is replaced. */}
+                  <OrgGate
+                    onSignOut={() => {
                       const left = servers();
                       setReal(left);
                       setWhich(left[0]?.serverId ?? null);
                       navigate(left.length ? "/" : "/connect");
                     }}
-                  />
+                  >
+                    <Routes
+                      backend={here}
+                      onSwitch={pick}
+                      onForgot={() => {
+                        const left = servers();
+                        setReal(left);
+                        setWhich(left[0]?.serverId ?? null);
+                        navigate(left.length ? "/" : "/connect");
+                      }}
+                    />
+                  </OrgGate>
                 </div>
               </Boundary>
               </Gate>
             </StartProvider>
+            </OrgProvider>
           </BackendProvider>
         )}
       </div>

@@ -18,6 +18,8 @@ import { navigate } from "~/shims/next-navigation";
 import { advertisedKey, installedApp } from "~/installed-app";
 import { SETTINGS_HOME } from "~/ui/config/panes";
 import { DESTINATIONS } from "~/ui/destinations";
+import { orgCommands } from "~/ui/OrgSwitcher";
+import { useOrgs } from "~/ui/orgs";
 
 type Item = {
   id: string;
@@ -79,6 +81,12 @@ export function commands(): Item[] {
 
 export function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const fleet = useFleet();
+  /* **The organisations, as commands.** ⌘1–⌘8, ⌘K, ⌘N, ⌘\ and ⌘, are spent
+     and `destinations.ts` is explicit that renumbering is paid for by
+     everybody, so the switcher gets no key of its own. It gets rows here
+     instead, which cost nothing and are where somebody typing a name already
+     looks. Nothing at all with one organisation. */
+  const orgs = useOrgs();
   const [q, setQ] = useState("");
   const [at, setAt] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -108,7 +116,7 @@ export function Palette({ open, onClose }: { open: boolean; onClose: () => void 
       ),
     );
 
-    const all = [...sessions, ...commands()];
+    const all = [...sessions, ...commands(), ...orgCommands(orgs)];
     if (!q.trim()) return all.slice(0, 9);
 
     // Subsequence match, the way every palette worth using does it: "vs" finds
@@ -119,7 +127,7 @@ export function Palette({ open, onClose }: { open: boolean; onClose: () => void 
       .filter((x) => x.s > 0)
       .sort((a, b) => b.s - a.s);
     return scored.slice(0, 9).map((x) => x.i);
-  }, [q, fleet]);
+  }, [q, fleet, orgs]);
 
   useEffect(() => setAt(0), [q]);
 
