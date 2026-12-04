@@ -89,6 +89,7 @@ abstraction guessed at rather than derived. The traps above are the part
 worth copying; take them and leave the rest.
 """
 import atexit
+import functools
 import json
 import os
 import pathlib
@@ -522,6 +523,13 @@ MUTATIONS = [
     ),
 ]
 
+# **Unbuffered, because a run takes an hour and a half.** Python buffers
+# stdout when it is not a tty, so piping this to a file showed nothing at all
+# until the process exited — no progress, and no way to tell a slow run from
+# a wedged one. That is trap 5's family: not being able to see the thing you
+# started the run to look at.
+print = functools.partial(print, flush=True)  # noqa: A001
+
 RESET, BOLD = "\033[0m", "\033[1m"
 GREEN, RED, YELLOW, DIM = "\033[32m", "\033[31m", "\033[33m", "\033[2m"
 
@@ -801,10 +809,11 @@ def main():
     print(f"{BOLD}{counts['caught']} caught, {counts['MISSED']} missed, {counts['inconclusive']} inconclusive{RESET}")
     # Written outside the repository: it is the record of one run, not a
     # thing to commit.
-    pathlib.Path(tempfile.gettempdir(), "signin-policy-mutations.json").write_text(
+    record = pathlib.Path(tempfile.gettempdir(), "signin-policy-mutations.json")
+    record.write_text(
         json.dumps([{"n": n, "name": nm, "outcome": o, "detail": d} for n, nm, o, d in results], indent=2) + "\n"
     )
-    print(f"{DIM}the run is in {tempfile.gettempdir()}/signin-policy-mutations.json{RESET}")
+    print(f"{DIM}the run is in {record}{RESET}")
     # A miss is a failure. So is an inconclusive: it is a mutation nobody has
     # an answer for, and counting it as caught is how a harness comes to
     # report a score it has not earned.
