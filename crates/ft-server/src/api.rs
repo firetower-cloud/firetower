@@ -547,7 +547,7 @@ pub(crate) async fn connector_token(
 ) -> Option<zeroize::Zeroizing<String>> {
     // Resolved to the server's own key rather than this bundle's, so two
     // bundles naming one address share the authorization they both need.
-    let shared = crate::connectors::credential_key(state.skills.pool(), skill_id).await;
+    let shared = crate::connectors::credential_key(state.skills.pool(), org, skill_id).await;
     let key = || crate::vault::Key::of(org, crate::vault::CONNECTOR, &shared, owner);
     let held = crate::oauth::Grant::parse(
         &state

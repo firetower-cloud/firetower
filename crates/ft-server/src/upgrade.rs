@@ -59,14 +59,14 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// again** — not even their comments, because sqlx checksums the bytes. See
 /// [`a_published_migration_is_never_edited`].
 ///
-/// **Ten of the eighteen do one table's worth of work each**, which is the
+/// **Eleven of the nineteen do one table's worth of work each**, which is the
 /// shape of the fix rather than an accident of taste. Two of them hold a
 /// single statement because a procedure may only commit part-way through
 /// when the `CALL` that reached it is outside a transaction block — see
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one of the two large
 /// tables while waiting for a lock on the other.
-const THE_PROGRAMME: [i64; 23] = [
+const THE_PROGRAMME: [i64; 27] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -161,6 +161,74 @@ const THE_PROGRAMME: [i64; 23] = [
     // in it is a catalogue write and the gate at the end has to see the
     // grants the rest of it made.
     20261206120000,
+    // connectors_org. The same three questions:
+    //
+    // **Can it refuse?** No, and that is a property it was given rather than
+    // one it happened to have. The backfill joins `skills` on
+    // `connectors.skill_id`, which is `primary key references skills(id) on
+    // delete cascade`, and `skills.org_id` has been `not null` since that
+    // table was created — so no row can be left null for `set not null` to
+    // trip over. The `delete from connectors where org_id is null` in front
+    // of it holds even if that chain is ever relaxed, which is the shape
+    // `20261205120000_connector_pending_org.sql` took for the same reason.
+    // The foreign key it adds validates values that all came out of
+    // `skills.org_id`, which already carries the identical foreign key, so it
+    // cannot find one `organizations` does not have. The policy is created
+    // under an `if not exists` on `pg_policy`.
+    //
+    // **What does it lock?** ACCESS EXCLUSIVE on `connectors` alone, plus
+    // SHARE ROW EXCLUSIVE on `organizations` while the foreign key is added.
+    // `add column` with no default is a catalogue write; the `update`, the
+    // `set not null` and the foreign key each read the table once. That is
+    // one row per imported plugin that declares a server — tens on a large
+    // installation, bounded by what somebody has imported rather than by
+    // anything that grows with use — which is why this is one transaction
+    // and not the staged shape `events` and `agent_lines` needed. Measured
+    // on PostgreSQL 17 against a migrated schema holding 200 connectors —
+    // far more than any installation has — at 15 ms for the whole file.
+    //
+    // **May it share a transaction?** Yes, and it must: `set not null` has to
+    // see the backfill, and the policy has to see the column.
+    20261207120000,
+    // ── M1: a person can belong to several organisations ────────────────
+    //
+    // Three files, audited for the same three questions. They are the expand
+    // half of an expand/contract change: `users.org_id` and `users.role` are
+    // untouched and still the truth, nothing reads the new table, and no
+    // behaviour differs after they land.
+    //
+    // **Can they refuse?** Two of them, one way each, and it is the
+    // `lock_timeout` giving up after about 90 seconds rather than waiting for
+    // ever — `20261205130210`'s shape, for `20261205130210`'s reason. Nothing
+    // else in them can raise: there is no gate and no count, because the
+    // backfill is total by construction (`users.org_id` and `users.role` are
+    // both `not null`, so every row has an answer and none can be stranded).
+    //
+    // **What do they lock?** `ShareRowExclusiveLock` on `users` — and on
+    // `organizations` for `20261208120000`'s second foreign key — held to the
+    // commit of each file. **No table is ever `ACCESS EXCLUSIVE` where
+    // another session could see it**, which was measured rather than assumed:
+    // `CREATE TRIGGER` has taken `ShareRowExclusive` since PostgreSQL 9.5, and
+    // `pg_locks` on 17.11 says so. That lock does not conflict with
+    // `AccessShare`, so reads never wait; it does conflict with
+    // `RowExclusive`, so writes to `users` do. Measured end to end at a
+    // million users with an ordinary reader and writer on `users` throughout:
+    // 225 ms, 41 ms and 29.9 s for the three files, with reads peaking at
+    // 6.5 ms and writes at 19.5 ms. At a realistic 1,000 users the three
+    // total 124 ms.
+    //
+    // **May they share a transaction?** No, and that is why there are three.
+    // The first two hold `ShareRowExclusive` on `users` until they commit, so
+    // folding the backfill into either would hold writes to `users` shut for
+    // the length of a pass over it — 30 s at a million rows instead of
+    // 225 ms. The order is also load-bearing: the trigger is recorded *before*
+    // the backfill drains, so the set of users with no membership is closed
+    // before anything tries to empty it. That is `20261205130300`'s argument,
+    // and `the_trigger_closes_the_window_and_the_backfill_drains_it` is it
+    // executed.
+    20261208120000, // memberships                 the table
+    20261208120100, // memberships_mirrored        the trigger that keeps it true
+    20261208120200, // memberships_backfill        everybody already here
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -246,8 +314,8 @@ async fn and_then_the_upgrade(pool: &sqlx::PgPool) {
 ///
 /// **Every table the programme puts `org_id` on is represented**, and that is
 /// the point rather than thoroughness for its own sake: `SET NOT NULL` over
-/// an empty table proves nothing, and there are twenty-six of them across the
-/// eight files. The paths differ per organisation because the pre-programme
+/// an empty table proves nothing, and there are twenty-seven of them across
+/// the nine files. The paths differ per organisation because the pre-programme
 /// indexes this seeds under are `unique (path)` with no organisation in them
 /// — which is the bug three of these migrations fix, and not one a seed may
 /// walk into while setting up.
@@ -306,6 +374,14 @@ const AN_INSTALLATION_IN_USE: &[&str] = &[
     "INSERT INTO owed_teardowns (host_id, session_id) VALUES ($1 || '_h', $1 || '_s_gone')",
     "INSERT INTO connector_pending (state, skill_id, owner, verifier) \
      VALUES ($1 || '_state', $1 || '_sk', $1 || '_p', 'v')",
+    // The server that bundle declares. The address is the same in both
+    // organisations on purpose: it is what makes
+    // `connectors::credential_key` resolve across them before
+    // `20261207120000_connectors_org.sql` scopes the `min()`, so a seed with
+    // two distinct addresses would leave that migration applying over rows
+    // that never collided.
+    "INSERT INTO connectors (skill_id, server, url, auth) \
+     VALUES ($1 || '_sk', 'ledger', 'https://mcp.ledger.test/mcp', 'oauth')",
     // This person's git token, sealed before organisations existed, and the
     // line the audit chain kept when it was written.
     //
@@ -439,6 +515,7 @@ async fn an_installation_with_history_upgrades_unattended() {
         "deliveries",
         "owed_teardowns",
         "connector_pending",
+        "connectors",
     ] {
         let rows = count(&pool, &format!("SELECT count(*) FROM {table}")).await;
         assert!(
@@ -545,6 +622,76 @@ async fn release_2_gives_each_organisation_its_own_rows() {
         .await,
         0,
         "and nothing is misfiled in either direction"
+    );
+}
+
+/// **The connector backfill files each row under its own bundle's
+/// organisation**, and the policy lands on the table it just gave one to.
+///
+/// Two claims an installation with one organisation cannot make. `update
+/// connectors c set org_id = k.org_id from skills k where k.id = c.skill_id`
+/// is one join away from reading the organisation off `installation`, and
+/// against a single tenant the two are indistinguishable. The second claim is
+/// the one that is easy to forget rather than easy to get wrong:
+/// `20261206120000_row_level_security.sql` finds its tables in the catalogue
+/// *at the moment it runs*, so a table that gains an `org_id` afterwards is
+/// covered only because the migration that gave it one says so.
+#[tokio::test]
+async fn connectors_are_filed_under_the_bundle_they_hang_off() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_in_use(&pool, "org_two", "ana").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // Both organisations' bundles name the identical address, which is what
+    // made the shared credential key cross them in the first place.
+    assert_eq!(
+        count(&pool, "SELECT count(DISTINCT url) FROM connectors").await,
+        1,
+        "the two organisations have to be at one address or this proves \
+         nothing about the key that is shared between them"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM connectors c JOIN skills k ON k.id = c.skill_id
+              WHERE c.org_id <> k.org_id",
+        )
+        .await,
+        0,
+        "a connector is filed under an organisation that is not its bundle's"
+    );
+    for org in ["org_one", "org_two"] {
+        assert_eq!(
+            count(
+                &pool,
+                &format!("SELECT count(*) FROM connectors WHERE org_id = '{org}'")
+            )
+            .await,
+            1,
+            "{org} keeps its own connector rather than having it filed next door"
+        );
+    }
+
+    // And the backstop is on it, which the catalogue loop in the
+    // row-level-security migration could not have done — it ran first.
+    let guarded: i64 = count(
+        &pool,
+        "SELECT count(*) FROM pg_class c
+           JOIN pg_policy p ON p.polrelid = c.oid
+          WHERE c.relname = 'connectors'
+            AND c.relnamespace = current_schema()::regnamespace
+            AND p.polname = 'org_isolation' AND c.relrowsecurity",
+    )
+    .await;
+    assert_eq!(
+        guarded, 1,
+        "`connectors` gained an organisation and no policy came with it. \
+         Every migration that adds an `org_id` from here on has to enable row \
+         level security and create the policy itself"
     );
 }
 
@@ -937,9 +1084,21 @@ async fn release_2_takes_a_row_that_arrives_while_it_is_running() {
 /// `20261205130000_high_volume_org_release_2.sql`, which has never shipped,
 /// and the wrong paragraph stays where it is.
 ///
-/// The digests are what `git show firetower-v0.68.0:<path> | shasum -a 384`
+/// The digests are what `git show <release>:<path> | shasum -a 384`
 /// produces. **If this test fails, do not update the digest.** Put the file
 /// back and make the change somewhere that has not shipped.
+///
+/// **This used to hold three of the programme's eighteen files**, which were
+/// all that had shipped when it was written. Fifteen more have since: the tag
+/// `firetower-v0.69.0` carries everything up to `20261205130510`, and
+/// `0.70.0` — released the same day, which is what `version.txt` and
+/// `CHANGELOG.md` say — carries `20261206120000_row_level_security.sql`. So
+/// every migration this programme has added is now frozen, and every one of
+/// them is listed. A file that has shipped and is not here is a file somebody
+/// can reflow a comment in without finding out.
+///
+/// `git cat-file -e firetower-v0.69.0:migrations/server/<file>` is how to ask
+/// the question for a single file before touching it.
 #[test]
 fn a_published_migration_is_never_edited() {
     /// Version, the release that published it, and the SHA-384 it had there.
@@ -962,7 +1121,149 @@ fn a_published_migration_is_never_edited() {
             "f9287e4e85c0e5e950b4685f8f6a4b3db95ce1007ff33dada0566415c6385c86\
              5f94fa36caad973b81076855683a88e3",
         ),
+        (
+            20261202140000,
+            "firetower-v0.69.0",
+            "74eb61afa44d7cbdf2659600004fab85703e90fc822b01aaa5e21ae013cde616\
+             58f53ac9f2208f4760efce18eefec8a4",
+        ),
+        (
+            20261203120000,
+            "firetower-v0.69.0",
+            "f323a772ced182fab8c2573b671e322d4ddfb6463f046ca540cd81c33e00df21\
+             2136cade30d937b0d7e6035ef678677f",
+        ),
+        (
+            20261204120000,
+            "firetower-v0.69.0",
+            "629c2916bba869871cc289eb62c7493d2a6c8da8543d66ce2e972c36d4e0a080\
+             22240ca3c63c822e52d7b4598aa257e8",
+        ),
+        (
+            20261205120000,
+            "firetower-v0.69.0",
+            "09a1ac7642221b42e9b841ac5ebc76db1488e73a84fd686704bbbe7f088d384c\
+             47052aab026ec3b01cc7c68318e4244c",
+        ),
+        (
+            20261205130000,
+            "firetower-v0.69.0",
+            "080a450913653fa4d14ee306c32be3d8b290ed9feb61364df7aba97fb2849562\
+             d6c5659103a65c42f123238a7b9c3597",
+        ),
+        (
+            20261205130100,
+            "firetower-v0.69.0",
+            "40632d35a403a75f1ceeb4ffb57ed8cc872c48986f3886a8ac3534df7fb3a963\
+             bd5520e90fbf15b0deadfe0e013313e3",
+        ),
+        (
+            20261205130200,
+            "firetower-v0.69.0",
+            "5ee270d48da17030e78f343782a91c3c49461a109730c3b852335576d36c0385\
+             203cd39f49824636729bb075df0eeb2b",
+        ),
+        (
+            20261205130210,
+            "firetower-v0.69.0",
+            "779e19ddf4ce6257ec11dfa26b264f4ca65c653fd63ea654f6d102126268e88b\
+             7251908549c9fcf708dc7f83cc72401f",
+        ),
+        (
+            20261205130220,
+            "firetower-v0.69.0",
+            "648252591cdacbfcc236a55b83c63edcd40a26959d78c38f3df8dc1ca792823a\
+             32e847171c271870897ebe68d10c02ef",
+        ),
+        (
+            20261205130300,
+            "firetower-v0.69.0",
+            "ab201bf1b003e4624c9241445c58990fd492ef6eae9233a40e2ff05e53bc6345\
+             74157a90b3ec2f22808144d27d791c01",
+        ),
+        (
+            20261205130400,
+            "firetower-v0.69.0",
+            "479db0a8b29ee0fbe4e26cbbd2a52c3551fc20e773d867496d93672d03c3bcec\
+             d16d620177efc8bcb5988c7957625930",
+        ),
+        (
+            20261205130410,
+            "firetower-v0.69.0",
+            "d894acd3094f7cd6140f1e42155e56c6fa5c71607898ee2125b7b5604c1022c2\
+             3e8d5dba7109e1eda36e7f77613985b5",
+        ),
+        (
+            20261205130500,
+            "firetower-v0.69.0",
+            "a42e42a5af5cf5fba7f179a2cfde9d17b659b497c247b0de6642c22a1675729d\
+             2ddfea5f31f6b909f715c2302ef8603d",
+        ),
+        (
+            20261205130510,
+            "firetower-v0.69.0",
+            "e90cc22e5e4b0d0628904d58236398750c7aa2c2a281c43f7ed67cba9f2fa0ff\
+             e81c1a6a19b7312ae748041409e8433e",
+        ),
+        (
+            20261206120000,
+            "firetower-v0.70.0",
+            "9095dacaed750232bb63bfeaf23946d28b201a03ea7042b5915d62cb15b1e477\
+             22da366603615e6b8ccd490b6e606d7c",
+        ),
     ];
+
+    /// The programme's migrations that have **not** shipped, and so are still
+    /// editable.
+    ///
+    /// Explicit, rather than "whatever is not in `PUBLISHED`". Two lists that
+    /// have to add up to [`THE_PROGRAMME`] means a new migration cannot join
+    /// the set without somebody deciding which of the two it is on, and a
+    /// release going out is one version moving from here to there with its
+    /// digest beside it.
+    ///
+    /// **This replaces `PUBLISHED.len() == THE_PROGRAMME.len() - 3`, which was
+    /// wrong within a day of being written.** The three it meant were the M1
+    /// files; `20261207120000_connectors_org.sql` then landed from another
+    /// ticket, also unshipped, and the arithmetic read that as the programme
+    /// having lost a pin. A count cannot say *which* files it expects to be
+    /// unpinned, so it cannot tell "nobody pinned the new release" from
+    /// "somebody added a migration".
+    const UNPUBLISHED: &[i64] = &[
+        20261205140000, // workspace_limit_policy
+        20261205150000, // user_limit_default
+        20261205160000, // one_governing_policy
+        20261205170000, // policy_revision
+        20261205180000, // switch_reason
+        20261207120000, // connectors_org
+        20261208120000, // memberships
+        20261208120100, // memberships_mirrored
+        20261208120200, // memberships_backfill
+    ];
+
+    let mut accounted: Vec<i64> = PUBLISHED
+        .iter()
+        .map(|(v, _, _)| *v)
+        .chain(UNPUBLISHED.iter().copied())
+        .collect();
+    accounted.sort_unstable();
+    let before = accounted.len();
+    accounted.dedup();
+    assert_eq!(
+        before,
+        accounted.len(),
+        "a version is on both lists — a migration is either frozen or it is not"
+    );
+    assert_eq!(
+        accounted,
+        THE_PROGRAMME.to_vec(),
+        "every migration in the programme is either pinned to the release that \
+         published it or listed as not yet shipped, and these do not add up. A \
+         new migration goes on one of the two lists; a new release moves its \
+         versions from UNPUBLISHED to PUBLISHED with \
+         `shasum -a 384 migrations/server/<file>` beside each one, before \
+         anything is allowed to edit them."
+    );
 
     for (version, release, published) in PUBLISHED {
         let found = sqlx::migrate!("../../migrations/server")
@@ -992,4 +1293,550 @@ fn a_published_migration_is_never_edited() {
              the change in a migration that has not shipped."
         );
     }
+}
+
+// ── M1: a person can belong to several organisations ────────────────────
+//
+// `20261208120000_memberships.sql` and the two files after it. The expand
+// half of an expand/contract change, so there is nothing new to observe from
+// outside — which is exactly why these tests have to be sharper than usual.
+// The whole claim is about a table nothing reads yet, and the way a claim
+// like that goes wrong is a test that counts rows it planted itself.
+//
+// So every assertion below is checked against `users`, which was written
+// *before* the migration existed, rather than against anything this file put
+// into `memberships`.
+
+/// Somebody in an organisation who is **not** an administrator.
+///
+/// `role` is given explicitly and is deliberately not `users.role`'s default
+/// of `'admin'`: a backfill that wrote the column default, or a literal, or
+/// the first value it found, would pass a test where everybody is an
+/// administrator and fail here.
+async fn also_here(pool: &sqlx::PgPool, org: &str, slug: &str, role: &str) {
+    let id = format!("{org}_{slug}");
+    sqlx::query(
+        "INSERT INTO principals (id, org_id, kind, slug, name) \
+         VALUES ($1, $2, 'user', $3, $3)",
+    )
+    .bind(&id)
+    .bind(org)
+    .bind(slug)
+    .execute(pool)
+    .await
+    .unwrap_or_else(|e| panic!("a principal for {slug} in {org}: {e}"));
+    sqlx::query(
+        "INSERT INTO users (id, org_id, username, password_hash, role) \
+         VALUES ($1, $2, $3, 'x', $4)",
+    )
+    .bind(&id)
+    .bind(org)
+    .bind(slug)
+    .bind(role)
+    .execute(pool)
+    .await
+    .unwrap_or_else(|e| panic!("a user for {slug} in {org}: {e}"));
+}
+
+/// Two organisations' worth of people, with two roles between them.
+///
+/// Two organisations because a backfill that reached for
+/// `(SELECT org_id FROM installation)`, or for the first organisation it
+/// found, or for a constant, would be indistinguishable from a correct one
+/// against a single-organisation seed — the lesson
+/// [`release_2_gives_each_organisation_its_own_rows`] records.
+async fn two_organisations_of_people(pool: &sqlx::PgPool) {
+    an_installation_in_use(pool, "org_one", "kevin").await;
+    an_installation_in_use(pool, "org_two", "ana").await;
+    an_installation_of(pool, "org_one").await;
+    also_here(pool, "org_one", "deputy", "member").await;
+    also_here(pool, "org_two", "sidekick", "member").await;
+}
+
+/// **Every person already here ends up with exactly one membership, naming
+/// the organisation and the role their own row carries.**
+///
+/// The four facts this has to separate, because a wrong backfill satisfies
+/// some of them:
+///
+/// 1. *one* row each — not none, and not two;
+/// 2. the **organisation** is theirs, not the installation's;
+/// 3. the **role** is theirs, not the column's default;
+/// 4. and the `users` row is **unchanged**, which is what makes this expand
+///    rather than a migration.
+#[tokio::test]
+async fn every_existing_user_gets_the_membership_they_already_had() {
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+
+    // What the installation held before the table existed, read from the
+    // table that is the truth. Everything below is compared against this.
+    let people: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT id, org_id, role FROM users ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("the people this installation has");
+    assert_eq!(people.len(), 4, "the seed plants four people");
+    assert!(
+        people.iter().any(|(_, _, role)| role == "member"),
+        "and not all of them are administrators, or claim 3 would be vacuous"
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM information_schema.tables
+                       WHERE table_schema = current_schema() AND table_name = 'memberships'"
+        )
+        .await,
+        0,
+        "there is no memberships table yet — that is what makes this an \
+         installation from before M1"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    // 1. One row each, counted both ways round. The first catches a backfill
+    //    that missed somebody; the second catches one that wrote twice.
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM users u
+              WHERE NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id)",
+        )
+        .await,
+        0,
+        "somebody who was already here has no membership"
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM memberships").await,
+        people.len() as i64,
+        "one membership per person, and no more"
+    );
+
+    // 2 and 3. Theirs, not a default and not the installation's. Asked as one
+    //    query against `users` so that a column written from the wrong source
+    //    cannot hide behind a column written from the right one.
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM users u
+               JOIN memberships m ON m.user_id = u.id
+              WHERE m.org_id IS DISTINCT FROM u.org_id
+                 OR m.role   IS DISTINCT FROM u.role",
+        )
+        .await,
+        0,
+        "a membership disagrees with the user row it was built from"
+    );
+
+    // And again against the literals, because the query above would also be
+    // satisfied if both tables were wrong in the same direction.
+    for (id, org, role) in &people {
+        let found: Vec<(String, String)> = sqlx::query_as(
+            "SELECT org_id, role FROM memberships WHERE user_id = $1 ORDER BY org_id",
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            found,
+            vec![(org.clone(), role.clone())],
+            "{id} was {role} of {org} before the upgrade"
+        );
+    }
+    assert_eq!(
+        count(&pool, "SELECT count(DISTINCT org_id) FROM memberships").await,
+        2,
+        "both organisations are represented — a backfill that filed everybody \
+         under the installation's own organisation would give one"
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM memberships WHERE role = 'member'"
+        )
+        .await,
+        2,
+        "and the two ordinary members are recorded as members, not as \
+         administrators by default"
+    );
+
+    // 4. `users` is untouched. This is the ticket's actual acceptance
+    //    criterion expressed as data: `org_id` and `role` still say what they
+    //    said, so the 55 call sites that derive an organisation from
+    //    `users.org_id` are reading exactly what they read before.
+    let after: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT id, org_id, role FROM users ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        after, people,
+        "users.org_id and users.role have to be exactly what they were — M3 \
+         removes them, not M1"
+    );
+}
+
+/// **A second organisation for the same person is a second row, not a
+/// conflict** — and a second *membership of the same organisation* still is
+/// one.
+///
+/// Both halves matter. The first is the product decision: if two
+/// organisations invite the same person, that person has two organisations.
+/// The second is what stops the key being so wide it claims nothing — a
+/// primary key of `(user_id, org_id)` has to refuse the duplicate pair, or
+/// "one membership per person per organisation" is not being enforced by
+/// anything.
+#[tokio::test]
+async fn a_second_organisation_is_a_second_row_and_not_a_conflict() {
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+    and_then_the_upgrade(&pool).await;
+
+    // Kevin belongs to org_one, which is where his account was made.
+    let kevin = "org_one_p";
+    assert_eq!(
+        count(
+            &pool,
+            &format!("SELECT count(*) FROM memberships WHERE user_id = '{kevin}'")
+        )
+        .await,
+        1,
+    );
+
+    // Now the other organisation invites him. One person, two organisations,
+    // one password — which is the thing today's schema cannot express.
+    sqlx::query("INSERT INTO memberships (user_id, org_id, role) VALUES ($1, 'org_two', 'member')")
+        .bind(kevin)
+        .execute(&pool)
+        .await
+        .expect(
+            "a person belonging to a second organisation is the whole point of this \
+             table. If this is a conflict, the key is wrong",
+        );
+
+    let his: Vec<(String, String)> =
+        sqlx::query_as("SELECT org_id, role FROM memberships WHERE user_id = $1 ORDER BY org_id")
+            .bind(kevin)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        his,
+        vec![
+            ("org_one".to_string(), "admin".to_string()),
+            ("org_two".to_string(), "member".to_string()),
+        ],
+        "two rows, and the first one is untouched — including its role, which \
+         is the reason role is on the membership: he runs one organisation and \
+         is an ordinary member of the other"
+    );
+
+    // And his account did not move. Nothing about him being in two
+    // organisations changes which one he was created in, because that is what
+    // every existing call site still resolves from.
+    let still: String = sqlx::query_scalar("SELECT org_id FROM users WHERE id = $1")
+        .bind(kevin)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(still, "org_one");
+
+    // The same pair twice is still refused.
+    let refused = sqlx::query(
+        "INSERT INTO memberships (user_id, org_id, role) VALUES ($1, 'org_two', 'admin')",
+    )
+    .bind(kevin)
+    .execute(&pool)
+    .await
+    .expect_err("one membership per person per organisation, or the key claims nothing");
+    assert!(
+        refused.to_string().contains("memberships_pkey"),
+        "refused by the wrong thing: {refused}"
+    );
+}
+
+/// **The trigger closes the window; the backfill drains what is inside it.**
+///
+/// This is the test that tells the two mechanisms apart, and without it the
+/// rest of this section could pass with either one of them missing. The
+/// ordering claim is the one `20261205130300_high_volume_org_backfill_catch_up.sql`
+/// makes about the high-volume tables: under READ COMMITTED there is no pass
+/// that catches up with a table something else is still writing to, so what
+/// makes the work finite is a thing that stops new gaps appearing — and it
+/// has to be recorded *before* the pass that empties the old ones.
+///
+/// Stepped through the migrator rather than raced against a thread, so the
+/// write lands at exactly the point the trigger exists and the backfill has
+/// not run.
+#[tokio::test]
+async fn the_trigger_closes_the_window_and_the_backfill_drains_it() {
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+
+    // Just the table. Nobody is covered, and that is the state the next two
+    // files are each responsible for a different half of.
+    some_of_the_set(|v| v <= 20261208120000)
+        .run(&pool)
+        .await
+        .expect("everything up to the memberships table");
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM memberships").await,
+        0,
+        "the table is there and empty"
+    );
+
+    // And the trigger. **Still empty**, which is the point: a trigger fires
+    // on writes and the people already here are not writes. So anything found
+    // in this table after the next step can only have come from the backfill,
+    // and the backfill cannot be passing because the trigger covered for it.
+    some_of_the_set(|v| v <= 20261208120100)
+        .run(&pool)
+        .await
+        .expect("and the trigger");
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM memberships").await,
+        0,
+        "the trigger does not and cannot cover the people already here — if \
+         this is not zero, the backfill test below proves nothing"
+    );
+
+    // Now somebody is created, the way the product creates people throughout
+    // an unattended upgrade. This is the window the ordering exists to close:
+    // the backfill has not run, so nothing else will ever come back for them.
+    also_here(&pool, "org_one", "arrived_midway", "member").await;
+    let covered: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT user_id, org_id, role FROM memberships ORDER BY user_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        covered,
+        vec![(
+            "org_one_arrived_midway".to_string(),
+            "org_one".to_string(),
+            "member".to_string()
+        )],
+        "the person who arrived mid-upgrade has their membership already, and \
+         nobody else does"
+    );
+
+    // And the backfill drains the set that is now closed.
+    and_then_the_upgrade(&pool).await;
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM users u
+              WHERE NOT EXISTS (SELECT 1 FROM memberships m
+                                 WHERE m.user_id = u.id AND m.org_id = u.org_id
+                                   AND m.role = u.role)",
+        )
+        .await,
+        0,
+        "everybody, however they got here"
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM memberships").await,
+        count(&pool, "SELECT count(*) FROM users").await,
+        "and the overlap wrote nobody twice — `on conflict do nothing` is what \
+         makes the two mechanisms safe to overlap"
+    );
+}
+
+/// **The table stays true after the upgrade, which is what makes it a shape
+/// rather than a snapshot.**
+///
+/// Between this release and M3, `users.org_id` and `users.role` are still the
+/// truth and still being written — `UPDATE users SET role = $1` is a shipped
+/// endpoint. A membership table that went stale the first time somebody was
+/// promoted would hand M3 a wrong answer about who may administer what, and
+/// it would not look like a defect in M3's diff.
+///
+/// Each of these is a write the product actually does, through SQL rather
+/// than through `Accounts`, because the point is that no call site has to
+/// remember.
+#[tokio::test]
+async fn a_membership_keeps_up_with_the_user_row_it_mirrors() {
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+    and_then_the_upgrade(&pool).await;
+
+    // Somebody created after the upgrade.
+    also_here(&pool, "org_two", "newcomer", "member").await;
+    let theirs: Vec<(String, String)> =
+        sqlx::query_as("SELECT org_id, role FROM memberships WHERE user_id = 'org_two_newcomer'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        theirs,
+        vec![("org_two".to_string(), "member".to_string())],
+        "a person created after the upgrade has a membership. Without one, M3's \
+         membership check refuses everybody who joined after this release"
+    );
+
+    // Promoted. `accounts::set_role` is this statement.
+    sqlx::query("UPDATE users SET role = 'admin' WHERE id = 'org_two_newcomer'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM memberships
+              WHERE user_id = 'org_two_newcomer' AND role = 'admin'",
+        )
+        .await,
+        1,
+        "a promotion reaches the membership. This is the assertion that makes \
+         the difference between a mirror and a one-off backfill"
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM memberships WHERE user_id = 'org_two_newcomer'"
+        )
+        .await,
+        1,
+        "and it updated the row rather than adding a second one"
+    );
+
+    // A write to a column the mirror does not care about changes nothing.
+    // `update of org_id, role` is deliberately narrow, so this is what
+    // "narrow" has to mean.
+    sqlx::query("UPDATE users SET email = 'newcomer@example.com' WHERE id = 'org_two_newcomer'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM users u JOIN memberships m ON m.user_id = u.id
+              WHERE m.org_id <> u.org_id OR m.role <> u.role",
+        )
+        .await,
+        0,
+    );
+
+    // And somebody removed takes their memberships with them, by the cascade
+    // rather than by anything that has to remember. `principals` survives, as
+    // it is designed to.
+    sqlx::query("DELETE FROM users WHERE id = 'org_two_newcomer'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM memberships WHERE user_id = 'org_two_newcomer'"
+        )
+        .await,
+        0,
+        "a membership of somebody who is gone is not a fact about anything"
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM principals WHERE id = 'org_two_newcomer'"
+        )
+        .await,
+        1,
+        "their principal stays, which is what `20260929120000` is for"
+    );
+}
+
+/// The table and its indexes are the shape that was reviewed.
+///
+/// Asked of the catalogue rather than read off the migration, for the reason
+/// `backfill::tests::an_organisation_is_always_reachable_from_a_row` exists:
+/// the text of a migration and the live schema have already disagreed once in
+/// this programme.
+///
+/// The row-level-security policy is deliberately *not* asserted here —
+/// `isolation::rls::every_org_bearing_table_is_under_a_policy` asks the
+/// catalogue for every org-bearing table at once, which is a stronger claim
+/// than this file could make about one of them, and it is where a table that
+/// gains an `org_id` later gets caught.
+#[tokio::test]
+async fn memberships_has_the_keys_it_was_designed_with() {
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+    and_then_the_upgrade(&pool).await;
+
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = current_schema() AND tablename = 'memberships'
+          ORDER BY indexname",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let found = indexes.join("\n");
+    assert!(
+        found.contains("UNIQUE") && found.contains("(user_id, org_id)"),
+        "one membership per person per organisation, and the key that leads \
+         with the person is what M2 asks `which organisations am I in` of:\n{found}"
+    );
+    assert!(
+        found.contains("(org_id, user_id)"),
+        "and the other direction, `who is in this organisation`, which is also \
+         what the isolation policy filters on:\n{found}"
+    );
+
+    // Both columns are required, and `role` has no default — a membership
+    // that does not say what it grants is a row nobody can act on.
+    let columns: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT column_name, is_nullable, column_default
+           FROM information_schema.columns
+          WHERE table_schema = current_schema() AND table_name = 'memberships'
+            AND column_name IN ('user_id', 'org_id', 'role')
+          ORDER BY column_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for (name, nullable, default) in &columns {
+        assert_eq!(nullable, "NO", "memberships.{name} has to be required");
+        assert!(
+            default.is_none(),
+            "memberships.{name} has a default ({default:?}). `users.role` defaults \
+             to 'admin' because the first administrator predates there being any \
+             other kind of person; defaulting a permission here would be quiet in \
+             the wrong direction"
+        );
+    }
+    assert_eq!(columns.len(), 3);
+
+    // Deliberately **no** composite foreign key to `principals`. `users` has
+    // one — `users_org_matches_principal` — and it is exactly what makes
+    // identity per-organisation today. A membership has to be able to name an
+    // organisation the person has no principal in, because that is what being
+    // invited to a second organisation is.
+    let constraints: Vec<String> = sqlx::query_scalar(
+        "SELECT conname::text FROM pg_constraint
+          WHERE conrelid = 'memberships'::regclass AND contype = 'f'
+          ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        constraints.len(),
+        2,
+        "one to users, one to organizations: {constraints:?}"
+    );
+    let references_principals: i64 = count(
+        &pool,
+        "SELECT count(*) FROM pg_constraint
+          WHERE conrelid = 'memberships'::regclass AND contype = 'f'
+            AND confrelid = 'principals'::regclass",
+    )
+    .await;
+    assert_eq!(
+        references_principals, 0,
+        "a foreign key to principals would pin a membership to the one \
+         organisation the person's identity lives in, which is the constraint \
+         this table exists to get out from under"
+    );
 }

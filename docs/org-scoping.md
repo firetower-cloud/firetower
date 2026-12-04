@@ -105,6 +105,48 @@ acting in — checked against membership. Binding an organisation onto the token
 now would have to be undone at that point, and it would mean rebuilding the
 membership work on top of it.
 
+## The membership that check will be against
+
+`memberships` is `(user_id, org_id, role)`, one row per person per
+organisation, added by `migrations/server/20261208120000_memberships.sql`
+(ticket M1). **Nothing reads it yet**, and that is deliberate: M1 is the
+expand half of an expand/contract change, so the new shape exists and is kept
+true while every existing reader carries on unchanged.
+
+**`users.org_id` is the user's *original* organisation** — the one their
+account was created in — and nothing more. It is still `not null`, still
+referenced by `users_org_matches_principal`, and still what around 55 call
+sites and 6 migrations derive an organisation from. M3 moves resolution onto
+the session, checks it against this table, and drops the column then.
+`Home`'s `Which::Fixed` arm is the seam it arrives through.
+
+**`role` is on the membership, not on `users`,** because it is a fact about a
+person *in an organisation*. Somebody can run one organisation and be an
+ordinary member of another, and a column on `users` has nowhere to put the
+second answer. `users.role` keeps its value and keeps being read until M3,
+for the same reason `users.org_id` does.
+
+So for the length of M1 and M2 there are **two copies of one fact**, and
+which is the truth is written down rather than inferred: `users` is, and
+`memberships` is kept in step with it by a trigger,
+`ft_mirror_membership` in
+`20261208120100_memberships_mirrored.sql`. That trigger is the one piece of
+this convention that is not greppable from Rust, which is a real cost — it is
+paid for by covering the raw-SQL inserts the test fixtures are full of, so
+the new shape is true of every row in the suite rather than only of rows that
+went through `Accounts`. It goes when `users.org_id` and `users.role` do.
+
+**One question about this table does not fit the three shapes in the
+row-level-security section below, and M2 has to answer it rather than reach
+for the nearest opt-out.** "Which organisations is this person in" is a read
+*across* organisations, so the `org_isolation` policy on `memberships` — which
+is `org_id = current_setting('firetower.org_id')`, like every other one —
+answers it with at most one row. It is not a sweep, it is not a question about
+the deployment, and it is not a deliberate look next door: it is a question
+about a *person*. Whether that makes a fourth shape or whether the switcher
+should ask it one organisation at a time is M2's decision, and it should be
+made on purpose.
+
 ## Where the organisation comes from on a request
 
 `Principal::org`, set in `auth::admit` once per request. Read it from there
@@ -255,6 +297,53 @@ sequential one — see the ticket that landed this.
 instead of once per row for the consumption reads, carries the same equality
 for the same reason. There are two forms of this predicate and there must
 never be a third.
+
+## A name a credential is filed under, which is a tenant's too
+
+The third kind after a number and a key, and it reached no query at all —
+`connectors::credential_key` is a name, and the thing that was wrong was the
+set it was chosen from.
+
+A connector's credential is **deliberately shared between the bundles naming
+one address**. Anthropic's own catalogue has a `slack` plugin and a `business`
+plugin both pointing at `mcp.slack.com`, and keying the vault on the bundle
+made that two authorizations, two registered OAuth clients and two tokens for
+one account — adding the second one showed "Connect" on a server you had just
+connected. So everything that reads or writes one resolves through the lowest
+skill id among the connectors at that address. `connectors` carried no
+`org_id`, so that `min()` ranged over every organisation's.
+
+**The sharp end is data loss, not disclosure, and the distinction is worth
+holding.** `secrets` carries `org_id` and is under a policy, so no stored
+credential ever crossed. What crossed is the name. Two organisations with a
+connector at one address file their tokens under whichever skill id is lower
+across both; the one holding the lower id removing its plugin moves the
+`min()`, and the other's token — still in the vault, still theirs — is looked
+for under a name nothing ever wrote. Nothing announces it, and nothing short
+of knowing the old key gets it back.
+
+**The property that made it safe to change is that it does not change
+anything.** With one organisation every `connectors` row has the same
+`org_id`, so `o.org_id = c.org_id` holds for exactly the pairs `o.url = c.url`
+already matched and the `min()` is over the same set — the key is identical,
+every stored credential stays reachable and no secret is moved. That is a
+claim about two queries agreeing, so it is measured rather than argued:
+`connectors::key_tests::the_key_is_unchanged_for_a_single_organisation` runs
+the statement that was replaced beside the one that replaced it, over a
+fixture where two bundles really do share an address, and holds them to the
+same answer. The control beside it is that the sharing actually happened —
+without it the two statements would agree about a question neither had to
+answer.
+
+`library.rs` asked the same `min()` of the whole table to decide which
+connectors read as connected, and carries the same equality now. The two have
+to agree or a connector somebody has authorized reads as unconnected on the
+one screen that offers to connect it.
+
+The general form, after the signing key and the filing name:
+**anything a tenant's data is addressed by is a tenant's, whether or not a
+`WHERE` clause is involved.** Ask of the next one what this asked — whose is
+it, and what moves if somebody else's row goes away?
 
 ## The clock, which is also the deployment's
 
@@ -453,6 +542,84 @@ an organisation genuinely called `unknown`.
 reason: with them on, the database would answer every negative assertion in
 that file whether or not the query filtered, and the suite would go green on a
 build with slices B and C reverted. One layer each.
+
+## The inventory, and why it is derived rather than written
+
+Everything above is about *a query*. This is about *the set of tables*, which
+is a different question and went unasked for three slices.
+
+`crates/ft-server/src/isolation/surfaces.rs` is the suite that proves one
+organisation cannot reach another's rows, and it was also, by default, the
+only statement of which tables that claim covered. It is a list of surfaces
+somebody wrote a block for. Nothing made it a list of the surfaces that
+*exist* — and it declared **23** tables while the schema carried **37** with
+an `org_id` on them. Every isolation claim this programme had made was scoped
+to about 62% of its surface, `schedules` among the missing, which this
+document already recorded as unscoped end to end. No file was wrong. There
+was no file whose job was the whole set.
+
+`isolation::inventory` is that file, and it works the way the
+row-level-security migration already works: **the set comes from the
+catalogue, and what is written down is only the judgement on each member.**
+
+> every table that carries `org_id` is planted in by a surface, or is named
+> as an exception with the reason written beside it
+
+`inventory::every_org_bearing_table_is_covered_or_excused` asks `pg_attribute`
+rather than a list, so a table that gains an organisation in a later migration
+and gets neither is a failing test on the day it lands.
+`a_table_that_gains_an_organisation_is_noticed` creates one inside a test's
+own schema and checks the inventory sees it — because a coverage test built on
+a hand-written list passes for ever, and this programme has shipped more than
+ten checks that could not fail.
+
+### Scoped and proven are not the same thing
+
+Most of the excused tables *do* filter on `org_id` in every statement that
+touches them. What they have not got is anything that would notice if one
+stopped. Flattening those two into "covered" is how a gap comes to read as a
+decision, so the exceptions are typed:
+
+| | means |
+|---|---|
+| `ByUniqueKey` | every read is by a key that cannot collide, and the organisation is read off the row |
+| `Carried` | it is only reached from a covered table, whose assertions answer for it |
+| `Elsewhere` | a cross-organisation test exists and is named |
+| `Unproven` | **a gap.** Nothing asserts about it and something should |
+
+`Unproven` is the honest answer for nine of the fourteen. It is also the
+cheapest way to make the file go green, so the count has a ceiling, and
+raising it takes a pull request that says which table and why.
+
+### The tables that carry no organisation
+
+Twenty-seven of them, and until now nothing had looked at them at all.
+`inventory` holds them with the same catalogue-derived check, in both
+directions:
+
+- **nineteen inherit one through a foreign key.** Each is assessed on the
+  question that decides what the parent's filter is actually worth: *does
+  anything read it without joining the org-bearing parent?* A child whose
+  every read goes through a filtered parent is held by that filter. One read
+  directly by its parent's id is held only by the id being unguessable. One
+  read with no key at all is held by nothing — `connectors` was that one,
+  which is the defect the ticket beside this fixed.
+- **eight reach none**, each with a reason: `blobs` is content-addressed and
+  shared between organisations on purpose; `settings` is the operator's and is
+  the deliberate twin of `org_settings`; `git_connections`,
+  `telemetry_digests`, `update_checks` and `org_backfill_progress` are the
+  deployment's; `organizations` is keyed by `id`; `_sqlx_migrations` is
+  sqlx's.
+- and the inherited list records two shapes this document already flagged:
+  `grants` references `directories(id)` and `principals(id)` separately, and
+  `team_members` references `teams(id)` and `users(id)` separately, with
+  nothing in the schema tying either pair to one organisation.
+
+**No policies were added to the inherited tables.** Enumerating them and
+deciding what to do about them are two decisions, and the second is worth
+making with the list in front of you —
+`cargo test -p ft-server --lib inventory::tests::the_inventory -- --nocapture`
+prints it.
 
 ## One code path
 
