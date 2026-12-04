@@ -2974,6 +2974,129 @@
         }
       }
     },
+    "/api/v1/mail/settings": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Read how this Firetower sends email.",
+        "operationId": "mail_settings",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSettings"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Set how this Firetower sends email.",
+        "description": "Takes effect at once and without a restart: the relay is read per send\nrather than cached, which is what the pane's *Takes effect at once* says.",
+        "operationId": "set_mail_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetMailSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mail/test": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Send one message, to the address on your own account.",
+        "description": "Reports the transport's own answer verbatim when it fails. A test that said\n\"something went wrong\" would be worth nothing to the person configuring it,\nwhich is the whole reason this route exists rather than leaving the first\nreal sign-in code to be the test.",
+        "operationId": "send_test_mail",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSent"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The relay refused it, in its own words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/marketplaces": {
       "get": {
         "tags": [
@@ -13965,6 +14088,19 @@
           }
         }
       },
+      "Field": {
+        "type": "string",
+        "description": "Which field of the mail configuration, for saying what is locked.",
+        "enum": [
+          "host",
+          "port",
+          "security",
+          "username",
+          "secret",
+          "from",
+          "publicUrl"
+        ]
+      },
       "FieldChange": {
         "type": "string",
         "description": "Which kind of change a field is.\n\n**A reset is not an ordinary change and the screen draws it differently.**\nIt is stated here rather than left for a client to re-derive by comparing\nagainst the defaults — that would be the server's knowledge of what an\nabsent key means leaking into every client that has to draw it.",
@@ -15369,6 +15505,105 @@
             "type": "string"
           },
           "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Locked": {
+        "type": "object",
+        "description": "One field this deployment sets in its environment.",
+        "required": [
+          "field",
+          "by"
+        ],
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "Which variable did it. Named so the pane can say where to change it\nrather than only that it cannot be changed here."
+          },
+          "field": {
+            "$ref": "#/components/schemas/Field"
+          }
+        }
+      },
+      "MailSettings": {
+        "type": "object",
+        "description": "How this Firetower sends email, as the pane draws it.",
+        "required": [
+          "available",
+          "security",
+          "hasSecret",
+          "locked"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Whether this Firetower may be relied on to send.\n\n**The first-class answer to \"mail is not available here\".** False is\nthe expected state on a self-hosted install rather than a fault, so a\ncaller reads this instead of inferring it from empty fields — and a\nlater ticket leaves the methods that need mail out of `authModes` on\nthe strength of it.\n\n**A complete configuration is not enough.** It also takes one test send\nhaving got through: a relay with a wrong character in its host or its\npassword looks configured and delivers nothing, which on a deployment\nwhose sign-in needs an emailed code is every account locked out at\nonce. `proven` below is that half of the answer on its own."
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name and address recipients see."
+          },
+          "hasSecret": {
+            "type": "boolean",
+            "description": "Whether there is a password. The whole of what can ever be said about\nit: it is in the vault, and nothing reads it back."
+          },
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "locked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Locked"
+            },
+            "description": "Which fields this deployment sets in its environment, and which\nvariable set each.\n\nShown locked rather than hidden. An operator who set a value elsewhere\nowns it, and a pane that hid it would lie about what the deployment is\ndoing while silently discarding the edit."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "provenBy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Proof",
+                "description": "Why mail may be relied on here, when it may.\n\n`test` is a message that got through, recorded when it did and cleared\nby any change to the settings — a send that worked against the old host\nsays nothing about the new one. `environment` is a relay the container\nwas started with, which is not gated on a test at all: see\n`mail::proven` for why gating it would cause the harm the gate prevents.\n\n`null` is a deployment where nothing has been proven, which includes one\nconfigured a moment ago and one whose settings were just edited.\n\n**Enablement, not health.** It does not claim the next message will\narrive, and nothing monitors or revalidates it."
+              }
+            ]
+          },
+          "publicUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address every link in every message is built from."
+          },
+          "security": {
+            "$ref": "#/components/schemas/Security"
+          },
+          "trouble": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whether this deployment's relay comes from the environment and cannot\nbe read.\n\n`FIRETOWER_SMTP_URL` is set and is not an SMTP address, so nothing is\nsent — rather than something being sent through a relay the operator\ndid not name. The sentence is here because the pane cannot work it out\nfrom `locked` and `available` alone."
+          },
+          "username": {
             "type": [
               "string",
               "null"
@@ -17905,6 +18140,14 @@
         "type": "string",
         "description": "Identifies a project — what a workspace belongs with, as against who can reach it."
       },
+      "Proof": {
+        "type": "string",
+        "description": "Why this Firetower's relay may be relied on.\n\n**Derived rather than stored**, and that is the cheaper and the more honest\nshape. `proven_at` already records *when a test passed*, so a column beside\nit could only ever hold one value; the environment case has no row to write\nto at all, and inventing one at start-up would file configuration as stored\nstate. So the reason is computed from the two things that decide it.",
+        "enum": [
+          "test",
+          "environment"
+        ]
+      },
       "Proposal": {
         "type": "object",
         "required": [
@@ -19382,6 +19625,15 @@
           "teams"
         ]
       },
+      "Security": {
+        "type": "string",
+        "description": "How the connection to the relay is encrypted.",
+        "enum": [
+          "starttls",
+          "tls",
+          "none"
+        ]
+      },
       "Sent": {
         "type": "object",
         "required": [
@@ -19925,6 +20177,61 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "SetMailSettings": {
+        "type": "object",
+        "description": "What somebody saved in the pane.\n\nEvery field optional, and a field the environment has taken must be absent\nor the write is refused. The pane does not draw a locked field as editable,\nso a body carrying one came from somewhere else and is answered the same\nway.",
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent keeps whatever is there; `\"\"` removes it; anything else replaces\nit.\n\nThree answers rather than two, because the pane cannot send the\npassword back to keep it — nothing can read it back to send. That is\nwhat makes the control a *Replace* beside a state rather than a field\nwith dots in it."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "publicUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "security": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Security"
+              }
+            ]
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -21044,6 +21351,19 @@
         "properties": {
           "password": {
             "type": "string"
+          }
+        }
+      },
+      "TestSent": {
+        "type": "object",
+        "description": "What a test send did.",
+        "required": [
+          "to"
+        ],
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "Where it went, so the pane can name the mailbox to go and look in."
           }
         }
       },

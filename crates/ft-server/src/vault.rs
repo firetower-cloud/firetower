@@ -56,6 +56,24 @@ pub const CONNECTOR: &str = "connector";
 /// cannot sit under an owner.
 pub const CONNECTOR_CLIENT: &str = "connector-client";
 
+/// The password this Firetower hands to its mail server.
+///
+/// **Nobody's, so no owner** — the same shape as [`CONNECTOR_CLIENT`] and for
+/// the same reason: one relay sends for everybody here, and a credential under
+/// a person would stop working the day they left.
+///
+/// The organisation on the key is the **installation's**, resolved from the
+/// `installation` row and never from the caller. `mail_settings` is a
+/// singleton with no `org_id`, so a secret keyed to whoever happened to be
+/// signed in would be unreadable by every other organisation sharing that row.
+/// `mail::where_the_secret_is_filed` carries the argument and the one thing
+/// that is a stand-in about it.
+///
+/// Written by the `Mail` pane and read only by the transport. `mail_settings`
+/// carries `has_secret` and never the value, so nothing on the API surface can
+/// return it and nothing in the interface can ask for it.
+pub const MAIL: &str = "mail";
+
 /// Which secret, and whose.
 ///
 /// The owner is part of the key rather than part of the name, because a token

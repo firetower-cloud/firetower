@@ -41,6 +41,7 @@ ssh-key.workspace = true
 argon2.workspace = true
 password-hash.workspace = true
 reqwest.workspace = true
+lettre.workspace = true
 ulid.workspace = true
 tokio-stream = { version = "0.1", features = ["sync"] }
 # The interface, compiled in. One binary and one origin is the whole reason.

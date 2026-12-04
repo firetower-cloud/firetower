@@ -49,6 +49,29 @@
 //! worth making with the list in front of you. What is here is the list and
 //! an assessment of each, which is the input to that decision rather than a
 //! substitute for it.
+//!
+//! ## What "no policy" actually means for these, measured
+//!
+//! Worth being exact about, because the comfortable reading is wrong. A
+//! table with no `org_id` gets neither `ENABLE ROW LEVEL SECURITY` nor a
+//! policy — the loop in `20261206120000_row_level_security.sql` is driven by
+//! the catalogue's `org_id` column — but it **does** get the grant, because
+//! that migration's `alter default privileges` reaches every table created in
+//! the schema afterwards. (Found while adding `mail_settings`, which was
+//! created several releases later and is granted anyway.)
+//!
+//! So `firetower_tenant` holds unfiltered `SELECT`, `INSERT`, `UPDATE` and
+//! `DELETE` on every table in [`INHERITED`] and [`UNREACHED`] — 28 of them,
+//! all `relrowsecurity = false` with zero policies. The gap is therefore not
+//! "these are unreachable from the tenant role"; it is **"these are fully
+//! reachable by it, and the whole of their protection is the query
+//! discipline"** — a filtered parent, or a key nobody can guess. For the nine
+//! in [`UNREACHED`] there is nothing to protect. For the nineteen in
+//! [`INHERITED`] that is the accurate statement of the risk, and the
+//! assessments below are what it has to be read against.
+//!
+//! `docs/org-scoping.md`, "What the layer does *not* cover", carries the same
+//! thing where a reader of the design will find it.
 
 use std::collections::BTreeSet;
 
@@ -587,11 +610,42 @@ pub(super) const UNREACHED: &[Unreached] = &[
               fact nothing could use.",
     },
     Unreached {
+        table: "mail_settings",
+        holds: "How this Firetower hands a message to a mail server: the \
+                relay's host, port, encryption and username, what recipients \
+                see in the From line, the address every link is built from, \
+                and when a test send last got through.",
+        why: "**One relay sends for every organisation on a deployment, so \
+              this is the deployment's and an `org_id` here would be a column \
+              that is always the same value.** A singleton row, like \
+              `installation` and `update_checks` — and like `settings`, which \
+              is the closest twin: both are the operator's rather than a \
+              tenant's, and both are read before an installation has claimed \
+              itself. A tenant that could change one would be changing which \
+              server somebody else's mail leaves by. \
+              \
+              **The password is not in here at all.** It is in `secrets`, \
+              which *is* org-bearing and under a policy, filed under the \
+              installation's organisation — see \
+              `mail::where_the_secret_is_filed` for why that is the \
+              installation's and not the caller's. This row carries \
+              `has_secret` and nothing else about it, so no query against \
+              this table can return a credential. \
+              \
+              Every statement against it is on `Pool::unguarded`: there is no \
+              policy for them to be outside of, and what the guard would do \
+              is refuse \"this Firetower cannot send email\" — the ordinary \
+              state of almost every self-hosted install — whenever the \
+              organisation did not resolve. `mail.rs` carries the reason on \
+              each one and `the_guard_is_only_turned_off_where_it_is_meant_to_be` \
+              counts them.",
+    },
+    Unreached {
         table: "org_backfill_progress",
         holds: "How far the `events` and `agent_lines` backfill has got, by \
                 table.",
         why: "Bookkeeping for the migration that gave those two an \
-              organisation. `backfill` is one of the fifteen `unguarded()` \
+              organisation. `backfill` is one of the `unguarded()` \
               sites and has to see every row — its whole question is `WHERE \
               org_id IS NULL`.",
     },
