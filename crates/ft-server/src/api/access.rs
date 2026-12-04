@@ -47,25 +47,46 @@ pub(super) fn whoever(principal: &Principal) -> ApiResult<&User> {
 
 /// Which organisation this request is acting in, or a refusal.
 ///
-/// The companion to [`whoever`], and the one every vault call site on a
-/// request goes through. Read off the principal rather than resolved from the
-/// installation, for the reason `docs/org-scoping.md` gives: when the
-/// organisation starts coming from the session and being checked against
-/// membership — M3, through `user_sessions.current_org_id` — every one of
-/// these call sites keeps working untouched.
+/// The companion to [`whoever`], and what every call site that names an
+/// organisation on a request goes through. Read off the principal rather than
+/// resolved from the installation, which is what let M3 move resolution in
+/// `auth::admit` and leave every one of these untouched.
 ///
-/// Refuses rather than falling back. There is exactly one moment with no
-/// organisation to act in — first boot, between the migrations running and the
-/// first administrator being created — and reaching a secret then is a bug,
-/// not a case to be generous about. Quietly resolving the installation here
-/// would be the shortcut that makes the filter read back something nobody
-/// checked.
-pub(super) fn acting_in(principal: &Principal) -> ApiResult<&crate::org::Org> {
+/// **Refuses rather than falling back**, and after M3 there are two reasons
+/// it can. Quietly resolving the installation here would make the filter read
+/// back an organisation nobody checked, which is the shortcut this whole
+/// layer exists to prevent.
+///
+/// The two are told apart by whether anybody is signed in, because they want
+/// different things from the person reading them:
+///
+/// - **first boot**, between the migrations running and the first
+///   administrator being created. There is genuinely no organisation on this
+///   deployment yet and nobody to act in one;
+/// - **a session whose organisation is not one of theirs**: the membership
+///   was revoked while they were signed in, or the organisation was deleted,
+///   or `current_org_id` is null. `auth::admit` admits them anyway — see the
+///   comment there for why `/auth/me` and `/auth/logout` have to keep
+///   working — and this is the line everything else stops at.
+///
+/// `Forbidden` rather than `Unauthorized` for the second, deliberately.
+/// `Unauthorized` is what the interface reads as a session that has ended,
+/// and it would sign somebody out of every organisation because one of theirs
+/// went away. They are still that person, still signed in, and `/auth/me`
+/// still lists the organisations they can move to.
+pub(crate) fn acting_in(principal: &Principal) -> ApiResult<&crate::org::Org> {
     principal.org.as_ref().ok_or_else(|| {
-        ApiError::new(
-            ErrorCode::InvalidRequest,
-            "this Firetower has no organisation yet",
-        )
+        if principal.user.is_some() {
+            ApiError::new(
+                ErrorCode::Forbidden,
+                "you are not a member of this organisation. Sign in again.",
+            )
+        } else {
+            ApiError::new(
+                ErrorCode::InvalidRequest,
+                "this Firetower has no organisation yet",
+            )
+        }
     })
 }
 
@@ -158,11 +179,11 @@ pub(super) async fn list_colleagues(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Colleague>>> {
-    let me = whoever(&principal)?;
+    whoever(&principal)?;
     Ok(Json(
         state
             .accounts
-            .users_of(&me.org_id)
+            .users_of(acting_in(&principal)?)
             .await?
             .into_iter()
             .map(|u| Colleague {
@@ -199,8 +220,8 @@ pub(super) async fn list_teams(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Team>>> {
-    let me = whoever(&principal)?;
-    Ok(Json(state.access.teams(me.org_id.as_str()).await?))
+    whoever(&principal)?;
+    Ok(Json(state.access.teams(acting_in(&principal)?).await?))
 }
 
 #[utoipa::path(
@@ -216,7 +237,7 @@ pub(super) async fn create_team(
     let me = org_admin(&principal)?;
     let team = state
         .access
-        .create_team(&me.org_id, &request.name)
+        .create_team(acting_in(&principal)?, &request.name)
         .await
         .map_err(said)?;
     tracing::info!(by = %me.username, team = %team.name, "team created");
@@ -276,9 +297,9 @@ pub(super) async fn list_team_members(
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Colleague>>> {
-    let me = whoever(&principal)?;
+    whoever(&principal)?;
     let members = state.access.members(&id).await?;
-    let everybody = state.accounts.users_of(&me.org_id).await?;
+    let everybody = state.accounts.users_of(acting_in(&principal)?).await?;
     Ok(Json(
         everybody
             .into_iter()
@@ -370,7 +391,7 @@ pub(super) async fn list_directories(
     let directories = if me.role == "admin" {
         state
             .access
-            .directories_in(me.org_id.as_str(), me.id.as_str())
+            .directories_in(acting_in(&principal)?, me.id.as_str())
             .await?
     } else {
         state.access.directories_for(me.id.as_str()).await?
@@ -394,13 +415,21 @@ pub(super) async fn create_directory(
     // directory exists would leave a directory somebody did not want, named
     // after a workspace that is not in it.
     let moving = match &request.r#move {
-        Some(item) => Some((item, may_share(&state, me, item.kind, &item.id).await?)),
+        Some(item) => Some((
+            item,
+            may_share(&state, me, acting_in(&principal)?, item.kind, &item.id).await?,
+        )),
         None => None,
     };
 
     let directory = state
         .access
-        .create_directory(&me.org_id, &request.name, &me.id, &request.grants)
+        .create_directory(
+            acting_in(&principal)?,
+            &request.name,
+            &me.id,
+            &request.grants,
+        )
         .await
         .map_err(said)?;
 
@@ -625,9 +654,15 @@ pub(super) async fn list_items(
 /// protects everything else in a directory — taking it out needs *admin* there,
 /// and the shared directory grants writer. So a member can put their own server
 /// in and cannot pull the fleet's out from under everybody.
+/// `org` is the organisation this request is acting in, from
+/// [`acting_in`]. It used to be read off `me.org_id` — the single
+/// organisation an account belonged to — and M3 takes that column away: a
+/// person can be in two, and which one a directory slug is resolved in is a
+/// property of the request rather than of them.
 pub(super) async fn may_share(
     state: &AppState,
     me: &User,
+    org: &crate::org::Org,
     kind: FiledKind,
     id: &str,
 ) -> ApiResult<ResourcePath> {
@@ -694,7 +729,7 @@ pub(super) async fn may_share(
         Some((ft_core::path::DIRECTORY, slug)) => {
             let directory = state
                 .access
-                .directory_by_slug(me.org_id.as_str(), slug)
+                .directory_by_slug(org, slug)
                 .await?
                 .ok_or_else(|| ApiError::not_found("directory"))?;
             at_least(state, me, directory.id.as_str(), Level::Admin).await?;
@@ -773,7 +808,7 @@ pub(super) async fn access_of(
         Some(slug) => {
             state
                 .access
-                .directory_by_slug(me.org_id.as_str(), slug)
+                .directory_by_slug(acting_in(&principal)?, slug)
                 .await?
         }
         None => None,
@@ -838,7 +873,9 @@ pub(super) async fn access_of(
         who,
         // The same question the writes ask, asked once for the screen — so a
         // control is absent rather than offered and refused.
-        may_share: may_share(&state, me, asked.kind, &asked.id).await.is_ok(),
+        may_share: may_share(&state, me, acting_in(&principal)?, asked.kind, &asked.id)
+            .await
+            .is_ok(),
     }))
 }
 
@@ -859,7 +896,14 @@ pub(super) async fn set_exception(
     Json(request): Json<NewException>,
 ) -> ApiResult<StatusCode> {
     let me = whoever(&principal)?;
-    may_share(&state, me, request.item.kind, &request.item.id).await?;
+    may_share(
+        &state,
+        me,
+        acting_in(&principal)?,
+        request.item.kind,
+        &request.item.id,
+    )
+    .await?;
     state
         .access
         .set_exception(
@@ -885,7 +929,14 @@ pub(super) async fn drop_exception(
     Json(request): Json<DropException>,
 ) -> ApiResult<StatusCode> {
     let me = whoever(&principal)?;
-    may_share(&state, me, request.item.kind, &request.item.id).await?;
+    may_share(
+        &state,
+        me,
+        acting_in(&principal)?,
+        request.item.kind,
+        &request.item.id,
+    )
+    .await?;
     state
         .access
         .remove_exception(request.item.kind, &request.item.id, &request.subject_id)
@@ -948,7 +999,10 @@ pub(super) async fn file_items(
     // does not leave the first six filed and the rest not.
     let mut checked = Vec::with_capacity(request.items.len());
     for item in &request.items {
-        checked.push((item, may_share(&state, me, item.kind, &item.id).await?));
+        checked.push((
+            item,
+            may_share(&state, me, acting_in(&principal)?, item.kind, &item.id).await?,
+        ));
     }
     for (item, from) in checked {
         let to = from.moved_to(ft_core::path::DIRECTORY, &target.slug);
@@ -988,7 +1042,7 @@ pub(super) async fn unfile_items(
         .ok_or_else(|| ApiError::not_found("directory"))?;
 
     for item in &request.items {
-        let from = may_share(&state, me, item.kind, &item.id).await?;
+        let from = may_share(&state, me, acting_in(&principal)?, item.kind, &item.id).await?;
         // The directory in the path has to be the one in the request. Otherwise
         // a screen showing a stale list would quietly take something out of
         // wherever it had since been moved to, which nobody asked for.

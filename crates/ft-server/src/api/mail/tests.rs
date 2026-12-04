@@ -48,7 +48,7 @@ async fn fixture() -> Fixture {
         .await
         .unwrap();
     let (member_user, _temporary) = accounts
-        .create_user(&admin_user.org_id, "ana", "ana@westlabs.com", "member")
+        .create_user(&org, "ana", "ana@westlabs.com", "member")
         .await
         .unwrap();
 

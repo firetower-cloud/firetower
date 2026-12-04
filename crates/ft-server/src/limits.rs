@@ -554,8 +554,10 @@ impl Limits {
         let mode = edit.mode.unwrap_or(now.mode);
         sqlx::query(
             "INSERT INTO user_limit_defaults (user_id, org_id, mode, selection, \"order\") \
-             SELECT u.id, u.org_id, $2, $3, $4 FROM users u \
-              WHERE u.id=$1 AND u.org_id=$5 \
+             SELECT u.id, $5, $2, $3, $4 FROM users u \
+              WHERE u.id=$1 \
+                AND EXISTS (SELECT 1 FROM memberships m \
+                             WHERE m.user_id = u.id AND m.org_id = $5) \
              ON CONFLICT (user_id) DO UPDATE SET \
                 mode=excluded.mode, selection=excluded.selection, \
                 \"order\"=excluded.\"order\", updated_at=now()",

@@ -85,7 +85,15 @@ struct Table {
 }
 
 /// `events` reaches an organisation through its host, or — for an event with
-/// no host, which is a local one — through its session's owner.
+/// no host, which is a local one — through its session.
+///
+/// **The second arm was two hops and is now one.** It went
+/// `sessions → users → users.org_id`, because `sessions` carried no
+/// organisation when release 1 was written; `20261204120000_sessions_org.sql`
+/// filled `sessions.org_id` in with exactly that join, so the two are the
+/// same value by construction and arrived at the same way. M3 drops the
+/// column the long route ended at, and this is the same simplification
+/// `AGENT_LINES` below already made for the same reason.
 const EVENTS: Table = Table {
     name: "events",
     sql: "WITH batch AS (
@@ -98,17 +106,13 @@ const EVENTS: Table = Table {
           UPDATE events e
              SET org_id = COALESCE(
                      (SELECT h.org_id FROM hosts h WHERE h.id = e.host_id),
-                     (SELECT u.org_id FROM sessions s
-                        JOIN users u ON u.id = s.user_id
-                       WHERE s.id = e.session_id)
+                     (SELECT s.org_id FROM sessions s WHERE s.id = e.session_id)
                  )
             FROM batch
            WHERE e.id = batch.id
              AND COALESCE(
                      (SELECT h.org_id FROM hosts h WHERE h.id = e.host_id),
-                     (SELECT u.org_id FROM sessions s
-                        JOIN users u ON u.id = s.user_id
-                       WHERE s.id = e.session_id)
+                     (SELECT s.org_id FROM sessions s WHERE s.id = e.session_id)
                  ) IS NOT NULL",
 };
 
@@ -582,7 +586,7 @@ mod tests {
         let accounts = crate::accounts::Accounts::new(pool.clone());
         let them = accounts
             .create_user(
-                &ft_core::OrgId::from_stored(next_door.to_string()),
+                &crate::org::Org::resolved(next_door.to_string()),
                 // A name of their own. `users_by_username` is unique across
                 // the installation since M2, so two organisations cannot
                 // both hold an `admin`. Nothing here reads the name or the

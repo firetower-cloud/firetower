@@ -78,6 +78,17 @@ mod surfaces;
 /// surface nor a written exception is a failing test on the day it lands.
 mod inventory;
 
+/// Which organisation a **request** acts in, which M3 moved off
+/// `users.org_id` and onto the session.
+///
+/// Separate from `surfaces.rs` because it asks a different question. That
+/// file asks whether a query *filters*; this asks whether the organisation
+/// it filters on is the one the request was entitled to — and a call site
+/// that resolves the wrong one does not crash, it returns another tenant's
+/// rows. It cannot be tested against a real installation, where every
+/// organisation-shaped answer is the same answer.
+mod resolution;
+
 /// The layer underneath, and the only tests in the crate that are about it.
 ///
 /// Everything in `surfaces.rs` would pass with every policy dropped, because
@@ -172,9 +183,6 @@ pub(crate) const SETTING: &str = "default-agent";
 /// One organisation, and the handles that act as it.
 pub(crate) struct Tenant {
     pub org: Org,
-    /// The same id as [`Tenant::org`], for the calls that take the
-    /// persistence type rather than the entitlement one.
-    pub org_id: OrgId,
     /// The database, acting as this organisation. For A this is the
     /// installation's own handle; for B it is [`Db::as_org`], which is the
     /// one seam this crate has and deliberately the one production will use.
@@ -348,7 +356,6 @@ impl World {
         let theirs = Self::next_door(&db).await;
 
         let mut a = Tenant {
-            org_id: OrgId::from_stored(ours.as_str().to_string()),
             db: db.as_org(ours.clone()),
             org: ours,
             planted: BTreeMap::new(),
@@ -356,7 +363,6 @@ impl World {
         a.plant("admin", admin);
 
         let b = Tenant {
-            org_id: OrgId::from_stored(theirs.as_str().to_string()),
             db: db.as_org(theirs.clone()),
             org: theirs,
             planted: BTreeMap::new(),

@@ -71,8 +71,8 @@ pub(super) async fn list_marketplaces(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Market>>> {
-    let me = whoever(&principal)?;
-    let got = marketplace::list(state.skills.pool(), me.org_id.as_str())
+    whoever(&principal)?;
+    let got = marketplace::list(state.skills.pool(), acting_in(&principal)?)
         .await
         .map_err(|e| ApiError::new(ErrorCode::ActionFailed, format!("{e:#}")))?;
     Ok(Json(got))
@@ -99,7 +99,7 @@ pub(super) async fn add_marketplace(
 
     let id = marketplace::add(
         pool,
-        me.org_id.as_str(),
+        acting_in(&principal)?,
         Some(me.id.as_str()),
         &body.url,
         &git_ref,
@@ -117,7 +117,7 @@ pub(super) async fn add_marketplace(
         me.id.as_str(),
     )
     .await?;
-    mine(&state, me.org_id.as_str(), &id)
+    mine(&state, acting_in(&principal)?, &id)
         .await
         .map(|m| (StatusCode::CREATED, Json(m)))
 }
@@ -134,7 +134,7 @@ pub(super) async fn refresh_marketplace(
 ) -> ApiResult<Json<Market>> {
     let me = whoever(&principal)?;
     let pool = state.skills.pool();
-    let (url, git_ref, _) = marketplace::one(pool, me.org_id.as_str(), &id)
+    let (url, git_ref, _) = marketplace::one(pool, acting_in(&principal)?, &id)
         .await
         .map_err(|e| ApiError::new(ErrorCode::ActionFailed, e.to_string()))?
         .ok_or_else(|| ApiError::not_found("marketplace"))?;
@@ -147,7 +147,7 @@ pub(super) async fn refresh_marketplace(
         me.id.as_str(),
     )
     .await?;
-    mine(&state, me.org_id.as_str(), &id).await.map(Json)
+    mine(&state, acting_in(&principal)?, &id).await.map(Json)
 }
 
 #[utoipa::path(
@@ -160,8 +160,8 @@ pub(super) async fn remove_marketplace(
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    let me = whoever(&principal)?;
-    let gone = marketplace::remove(state.skills.pool(), me.org_id.as_str(), &id)
+    whoever(&principal)?;
+    let gone = marketplace::remove(state.skills.pool(), acting_in(&principal)?, &id)
         .await
         .map_err(|e| ApiError::new(ErrorCode::ActionFailed, e.to_string()))?;
     if !gone {
@@ -196,7 +196,7 @@ pub(super) async fn list_entries(
     //
     // Only for a source that has never answered, so this costs one fetch in
     // the lifetime of each; a stale one is refreshed on purpose, by a person.
-    for m in marketplace::list(state.skills.pool(), me.org_id.as_str())
+    for m in marketplace::list(state.skills.pool(), acting_in(&principal)?)
         .await
         .unwrap_or_default()
     {
@@ -222,7 +222,7 @@ pub(super) async fn list_entries(
 
     let got = marketplace::entries(
         state.skills.pool(),
-        me.org_id.as_str(),
+        acting_in(&principal)?,
         &marketplace::Asked {
             q: search.q.as_deref(),
             kind: search.kind.as_deref(),
@@ -258,7 +258,7 @@ pub(super) async fn install_entry(
     let pool = state.skills.pool();
 
     let (source, market_url, commit, name, display_name, description) =
-        marketplace::address_of(pool, me.org_id.as_str(), &id, &slug)
+        marketplace::address_of(pool, acting_in(&principal)?, &id, &slug)
             .await
             .map_err(|e| ApiError::new(ErrorCode::ActionFailed, format!("{e:#}")))?
             .ok_or_else(|| ApiError::not_found("plugin"))?;
@@ -303,7 +303,7 @@ pub(super) async fn install_entry(
     let taken: Option<String> = sqlx::query_scalar(
         "SELECT name FROM skills WHERE org_id = $1 AND created_by = $2 AND name = $3",
     )
-    .bind(me.org_id.as_str())
+    .bind(acting_in(&principal)?.as_str())
     .bind(me.id.as_str())
     .bind(&name)
     .fetch_optional(pool)
@@ -321,7 +321,13 @@ pub(super) async fn install_entry(
 
     let made = state
         .skills
-        .create(me.org_id.as_str(), me.id.as_str(), &me.slug, &new, false)
+        .create(
+            acting_in(&principal)?,
+            me.id.as_str(),
+            &me.slug,
+            &new,
+            false,
+        )
         .await
         .map_err(|e| ApiError::new(ErrorCode::ActionFailed, format!("{e:#}")))?;
 
@@ -345,7 +351,7 @@ pub(super) async fn install_entry(
             .bind(made.as_str())
             .bind(&d.scopes)
             .bind(&d.setup)
-            .bind(me.org_id.as_str())
+            .bind(acting_in(&principal)?.as_str())
             .execute(pool)
             .await
             .map_err(|e| ApiError::new(ErrorCode::ActionFailed, e.to_string()))?;
@@ -436,7 +442,7 @@ async fn read_now(
     }
 }
 
-async fn mine(state: &AppState, org: &str, id: &str) -> Result<Market, ApiError> {
+async fn mine(state: &AppState, org: &crate::org::Org, id: &str) -> Result<Market, ApiError> {
     marketplace::list(state.skills.pool(), org)
         .await
         .map_err(|e| ApiError::new(ErrorCode::ActionFailed, e.to_string()))?
@@ -470,7 +476,7 @@ pub(super) async fn preview_entry(
 ) -> ApiResult<Json<crate::skills::Inside>> {
     let me = whoever(&principal)?;
     let (source, market_url, commit, _, _, _) =
-        marketplace::address_of(state.skills.pool(), me.org_id.as_str(), &id, &slug)
+        marketplace::address_of(state.skills.pool(), acting_in(&principal)?, &id, &slug)
             .await
             .map_err(|e| ApiError::new(ErrorCode::ActionFailed, format!("{e:#}")))?
             .ok_or_else(|| ApiError::not_found("plugin"))?;

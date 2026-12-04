@@ -714,10 +714,20 @@ pub fn title_of(slug: &str) -> String {
         .join(" ")
 }
 
+/// **`org` is the organisation the request resolved, and the handle is keyed
+/// to it.** The pool key is what the row-level-security policies are set
+/// from, so binding one organisation into the filter while the handle
+/// resolved another is a statement that answers nothing — see
+/// `crate::accounts::Accounts::acting_in`. `acting(pool, org)` is how every
+/// function here gets its executor.
+fn acting(pool: &crate::db::Pool, org: &crate::org::Org) -> crate::org::Scoped {
+    crate::org::Scoped::new(pool, org.clone())
+}
+
 /// Add a source, or return the one already there.
 pub async fn add(
     pool: &crate::db::Pool,
-    org: &str,
+    org: &crate::org::Org,
     person: Option<&str>,
     url: &str,
     git_ref: &str,
@@ -737,13 +747,13 @@ pub async fn add(
          RETURNING id",
     )
     .bind(id.as_str())
-    .bind(org)
+    .bind(org.as_str())
     .bind(&url)
     .bind(&name)
     .bind(git_ref)
     .bind(builtin)
     .bind(person)
-    .fetch_one(pool)
+    .fetch_one(acting(pool, org).pool())
     .await
     .context("adding a marketplace")?;
     Ok(got)
@@ -757,11 +767,18 @@ pub async fn ensure_default(pool: &crate::db::Pool) -> Result<usize> {
         .context("listing organisations")?;
     let mut made = 0;
     for org in orgs {
+        // **Resolved from the row that was just read, which is the only
+        // honest source here.** This is a start-up sweep over every
+        // organisation on the deployment, so there is no request to take one
+        // from and no membership to check it against — the organisations
+        // *are* the answer. `Org::resolved` is crate-visible for exactly
+        // this: a resolution path, rather than a caller's string.
+        let org = crate::org::Org::resolved(org);
         let already: Option<String> =
             sqlx::query_scalar("SELECT id FROM marketplaces WHERE org_id = $1 AND url = $2")
-                .bind(&org)
+                .bind(org.as_str())
                 .bind(OURS)
-                .fetch_optional(pool)
+                .fetch_optional(acting(pool, &org).pool())
                 .await?;
         if already.is_none() {
             add(pool, &org, None, OURS, OURS_REF, true).await?;
@@ -874,14 +891,14 @@ pub async fn failed(pool: &crate::db::Pool, id: &str, why: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn list(pool: &crate::db::Pool, org: &str) -> Result<Vec<Market>> {
+pub async fn list(pool: &crate::db::Pool, org: &crate::org::Org) -> Result<Vec<Market>> {
     let rows = sqlx::query(
         "SELECT m.id, m.url, m.name, m.git_ref, m.commit, m.fetched_at, m.error, m.builtin, \
            (SELECT count(*) FROM marketplace_entries e WHERE e.marketplace_id = m.id) AS entries \
          FROM marketplaces m WHERE m.org_id = $1 ORDER BY m.builtin DESC, m.created_at",
     )
-    .bind(org)
-    .fetch_all(pool)
+    .bind(org.as_str())
+    .fetch_all(acting(pool, org).pool())
     .await
     .context("listing marketplaces")?;
     Ok(rows
@@ -902,23 +919,23 @@ pub async fn list(pool: &crate::db::Pool, org: &str) -> Result<Vec<Market>> {
 
 pub async fn one(
     pool: &crate::db::Pool,
-    org: &str,
+    org: &crate::org::Org,
     id: &str,
 ) -> Result<Option<(String, String, Option<String>)>> {
     let row =
         sqlx::query("SELECT url, git_ref, commit FROM marketplaces WHERE id = $1 AND org_id = $2")
             .bind(id)
-            .bind(org)
-            .fetch_optional(pool)
+            .bind(org.as_str())
+            .fetch_optional(acting(pool, org).pool())
             .await?;
     Ok(row.map(|r| (r.get("url"), r.get("git_ref"), r.get("commit"))))
 }
 
-pub async fn remove(pool: &crate::db::Pool, org: &str, id: &str) -> Result<bool> {
+pub async fn remove(pool: &crate::db::Pool, org: &crate::org::Org, id: &str) -> Result<bool> {
     let done = sqlx::query("DELETE FROM marketplaces WHERE id = $1 AND org_id = $2")
         .bind(id)
-        .bind(org)
-        .execute(pool)
+        .bind(org.as_str())
+        .execute(acting(pool, org).pool())
         .await?;
     Ok(done.rows_affected() > 0)
 }
@@ -927,7 +944,11 @@ pub async fn remove(pool: &crate::db::Pool, org: &str, id: &str) -> Result<bool>
 ///
 /// The count travels with the rows, from the same statement, so the two cannot
 /// disagree about a catalogue that changed between two queries.
-pub async fn entries(pool: &crate::db::Pool, org: &str, ask: &Asked<'_>) -> Result<Shelf> {
+pub async fn entries(
+    pool: &crate::db::Pool,
+    org: &crate::org::Org,
+    ask: &Asked<'_>,
+) -> Result<Shelf> {
     let term = ask
         .q
         .map(str::trim)
@@ -964,13 +985,13 @@ pub async fn entries(pool: &crate::db::Pool, org: &str, ask: &Asked<'_>) -> Resu
          ORDER BY m.builtin DESC, e.name \
          LIMIT $5 OFFSET $6",
     )
-    .bind(org)
+    .bind(org.as_str())
     .bind(term.as_deref())
     .bind(kind)
     .bind(installed)
     .bind(i64::from(PER_PAGE))
     .bind(offset)
-    .fetch_all(pool)
+    .fetch_all(acting(pool, org).pool())
     .await
     .context("listing marketplace entries")?;
 
@@ -1031,7 +1052,7 @@ pub async fn entries(pool: &crate::db::Pool, org: &str, ask: &Asked<'_>) -> Resu
 /// One entry's address, for an install.
 pub async fn address_of(
     pool: &crate::db::Pool,
-    org: &str,
+    org: &crate::org::Org,
     market: &str,
     slug: &str,
 ) -> Result<Option<(Source, String, String, String, String, String)>> {
@@ -1042,8 +1063,8 @@ pub async fn address_of(
     )
     .bind(market)
     .bind(slug)
-    .bind(org)
-    .fetch_optional(pool)
+    .bind(org.as_str())
+    .fetch_optional(acting(pool, org).pool())
     .await?;
     let Some(r) = row else { return Ok(None) };
     let source: Source = serde_json::from_value(r.get("source"))?;

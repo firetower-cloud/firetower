@@ -427,10 +427,10 @@ export const getSwitchOrgUrl = () => {
  * answer** — same status, same body, same time taken. There is no way to
  * learn from this endpoint whether an organisation exists.
  *
- * Today it changes what `/auth/me` reports and nothing else: every other
- * request still resolves its organisation the way it always has. A later
- * release moves that onto the session, and this endpoint does not change
- * when it does.
+ * **M3 is what made this bite.** Every request now resolves its
+ * organisation from the column this moves, so switching changes what every
+ * query returns from the next request onward. This endpoint did not change
+ * when that landed, which was the point of writing it this way.
  *
  * 403 with no session to move means this deployment identifies you some way
  * other than a password — a trusted proxy, or authentication switched off —
