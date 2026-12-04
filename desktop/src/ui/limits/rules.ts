@@ -328,6 +328,13 @@ export type ChipState = {
  * Highest urgency wins and the mode is always in it: whether this will move on
  * its own is a standing fact about the conversation rather than an event, so
  * it does not wait for something to go wrong.
+ *
+ * **One slot, and the mode owns it.** Two things outrank it and nothing else
+ * may: `Switching off`, and the reset state of a plan that is refusing. Every
+ * other path returns the bare mode — including a conversation that has been
+ * switched, which the `⇆` already says and the tooltip still names. Each
+ * prefix added here was individually reasonable and cost the one word the
+ * chip exists to carry, so the rule is the slot, not the candidate.
  */
 export function qualifier(a: Plan, st: ChipState, now: number): string {
   const b = binding(a);
@@ -352,7 +359,6 @@ export function qualifier(a: Plan, st: ChipState, now: number): string {
        capital. */
     return left <= 0 ? "Due to reset" : untilText(left);
   }
-  if (st.switched) return `${shortName(a)} · ${mode}`;
   /* **The age of the reading does not get the slot.** A stale figure is
      already drawn as one — `readout()` mutes it and `Twin` hollows the fill
      — so `2d ago` spent the chip's only qualifier saying a second time what

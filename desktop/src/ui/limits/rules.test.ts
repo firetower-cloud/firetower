@@ -144,11 +144,15 @@ describe("the qualifier, which is where the policy lives", () => {
     expect(qualifier(healthy, { mode: "smart", stopped: true }, NOW)).toBe("Switching off");
   });
 
-  it("carries the plan it moved to for the rest of the conversation", () => {
+  /* Which plan is identity, not policy: the `⇆` on the chip says a switch
+     happened and `planTitle()` still names the plan in the tooltip. The slot
+     is the mode's on this path as on every other. */
+  it("is the mode after a switch too, and not the plan's name", () => {
     const damien = plan("damien", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 59 })], {
       name: "Startup plan (Damien)",
     });
-    expect(qualifier(damien, { mode: "smart", switched: true }, NOW)).toBe("Damien · Smart");
+    expect(qualifier(damien, { mode: "smart", switched: true }, NOW)).toBe("Smart");
+    expect(qualifier(damien, { mode: "manual", switched: true }, NOW)).toBe("Manual");
   });
 
   /* The staleness is still on the chip — `readout()` mutes the figure and
