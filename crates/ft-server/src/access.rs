@@ -2747,8 +2747,6 @@ mod tests {
             account: None,
             settings: Default::default(),
             instructions: String::new(),
-            on_usage_limit: None,
-            on_child_limit: None,
             can_delegate: false,
             delegate_scope: vec![],
             include_always_on: None,

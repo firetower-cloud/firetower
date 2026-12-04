@@ -21,6 +21,20 @@ describe("account exhaustion", () => {
       expect(exhausted(window({ status }))).toBe(false);
     }
   });
+  /**
+   * The one the desk and the server disagreed about.
+   *
+   * `quota.rs` halts an agent on an explicit provider refusal and on nothing
+   * else, so a window reading 100% keeps answering turns. While `reached`
+   * counted here the desk drew those accounts as spent and offered a switch
+   * the server would never make.
+   */
+  test("a window that is full has not refused anything, so it is not exhaustion", () => {
+    expect(exhausted(window({ scope: "five_hour", status: "reached", usedPercent: 100 }))).toBe(false);
+    // Including when it says when it comes back, which is what made it look
+    // like the two refusing statuses beside it.
+    expect(exhausted(window({ scope: "five_hour", status: "reached", resetsAt: 9_999_999_999 }), 0)).toBe(false);
+  });
   test("an elapsed reset makes a window eligible to retry", () => {
     const rejected = window({ scope: "five_hour", status: "rejected", resetsAt: 100 });
     expect(exhausted(rejected, 99)).toBe(true);

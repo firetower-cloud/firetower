@@ -8,10 +8,33 @@
 
 export interface Switch {
   afterLine: number;
+  /**
+     * When the switch was claimed, which is what the composer draws as the
+     * moment the conversation moved. Both of these were already columns and
+     * were simply not being sent.
+     */
+  createdAt: string;
   /** @nullable */
   detail?: string | null;
+  /**
+     * The plan it was on. Null for a session that was running on host-local
+     * authentication and had no named account to leave.
+     * @nullable
+     */
+  fromAccountId?: string | null;
   /** @nullable */
   nextSessionId?: string | null;
+  /**
+     * The window whose refusal caused this, as `limits[].scope` spells it —
+     * `five_hour`, `seven_day`. Null when a person switched by hand, which is
+     * not an answer to a refusal.
+     *
+     * Without it the record of *why* a switch happened had nowhere to live
+     * but the prose of `detail`, so the one line that says which window
+     * filled could not be composed at all.
+     * @nullable
+     */
+  reason?: string | null;
   state: string;
   toAccountId: string;
 }

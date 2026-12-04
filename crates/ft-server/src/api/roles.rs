@@ -53,7 +53,13 @@ async fn check_account(
         .as_deref()
         .and_then(ft_core::Agent::from_name)
         .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "pick an agent first"))?;
-    super::accounts::validate(state, org, owner, account, agent).await?;
+    /* `connectable`, not `validate`: this is a profile naming the plan its
+    children run on, which is a configuration and not a run. A plan that is
+    spent this afternoon is still the right answer, and refusing to save a
+    profile over a window that resets in an hour would be the limit switcher
+    breaking a form that has nothing to do with it. The allowance is asked at
+    the moment something actually starts. */
+    super::accounts::connectable(state, org, owner, account, agent).await?;
     Ok(())
 }
 
@@ -1088,6 +1094,7 @@ mod tests {
                 roles: crate::roles::Roles::new(db.pool().clone()),
                 agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
                 projects: crate::projects::Projects::new(db.pool().clone()),
+                limits: crate::limits::Limits::new(db.pool().clone()),
                 updates: crate::updates::Updates::new(db.pool().clone()),
                 policy: crate::auth::Policy::open(),
                 access: crate::access::Access::new(db.pool().clone()),
@@ -1135,8 +1142,6 @@ mod tests {
             machine: None,
             account: None,
             instructions: "# Manager\n\nYou own delivery.".into(),
-            on_usage_limit: Some("engine".into()),
-            on_child_limit: Some("reroute".into()),
             can_delegate: true,
             delegate_scope: vec![],
             include_always_on: Some(false),
@@ -1613,8 +1618,6 @@ mod tests {
                 account: None,
                 settings: Default::default(),
                 instructions: String::new(),
-                on_usage_limit: None,
-                on_child_limit: None,
                 can_delegate: false,
                 delegate_scope: vec![],
                 include_always_on: None,
@@ -1780,8 +1783,6 @@ mod tests {
                     account: None,
                     settings: Default::default(),
                     instructions: String::new(),
-                    on_usage_limit: None,
-                    on_child_limit: None,
                     can_delegate: false,
                     delegate_scope: vec![],
                     include_always_on: None,
@@ -1893,7 +1894,7 @@ mod tests {
             text: "---\nname: Engineering Manager\ndoes: runs delivery\nengine: ClaudeCode\n\
                    placement: new\nmachine: fire-01\ncan_delegate: true\n\
                    delegates_to:\n  - Designer\n  - Engineer\n\
-                   include_always_on: false\non_usage_limit: engine\non_child_limit: reroute\n\
+                   include_always_on: false\n\
                    settings:\n  model: opus\n  effort: high\n---\n\n# Manager\n\nYou own delivery.\n"
                 .into(),
         };
@@ -1932,8 +1933,6 @@ mod tests {
         assert!(lead.can_delegate);
         assert!(!lead.include_always_on);
         assert!(lead.include_repo_defaults);
-        assert_eq!(lead.on_usage_limit, "engine");
-        assert_eq!(lead.on_child_limit, "reroute");
         assert_eq!(lead.settings.model.as_deref(), Some("opus"));
         assert_eq!(lead.settings.effort.as_deref(), Some("high"));
         assert_eq!(lead.instructions, "# Manager\n\nYou own delivery.");

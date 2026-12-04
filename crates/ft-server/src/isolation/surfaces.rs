@@ -1867,6 +1867,180 @@ ssh_identity {
     }
 }
 
+/// `workspace_limit_policies` — which plans a workspace's work may be charged
+/// to.
+///
+/// **The boundary itself, so reaching across one is the whole question.** A
+/// selection names the subscriptions somebody's agents may spend, and the
+/// policy is what every start, pin, switch and credential issuance is checked
+/// against — so a read that crossed an organisation would be this
+/// installation deciding one tenant's spending with another tenant's answer.
+///
+/// Planted at a workspace next door that this organisation also has a
+/// workspace at, because the two `w_here` / `w_next_door` rows `work` writes
+/// sit at an identical path. A query that lost its organisation would find
+/// both and return whichever the planner handed back.
+limit_policy {
+    plants(w) {
+        sqlx::query(
+            "INSERT INTO workspace_limit_policies (workspace_id, org_id, mode, selection)
+             VALUES ($1, $2, 'manual', jsonb_build_array($3::text))",
+        )
+        .bind(w.b.id("same-path-workspace"))
+        .bind(w.b.org.as_str())
+        .bind(NEXT_DOOR_ACCOUNT)
+        .execute(w.b.db.pool())
+        .await
+        .expect("a limit policy next door");
+    }
+
+    rows { "workspace_limit_policies" => 1 }
+
+    refuses(w) {
+        let theirs = w.b.id("same-path-workspace").to_string();
+        w.nothing(
+            "limits::readable — the policy behind the workspace's limit setting",
+            w.limits.readable(w.a.id("admin"), &theirs).await,
+        );
+        // The write half, which is where the cross-organisation defect was.
+        w.nothing(
+            "limits::change — ticking a plan on the workspace next door",
+            w.limits
+                .change(
+                    w.a.id("admin"),
+                    &theirs,
+                    &crate::limits::PolicyEdit {
+                        mode: Some(crate::limits::Mode::Smart),
+                        ..Default::default()
+                    },
+                )
+                .await,
+        );
+        w.nothing(
+            "limits::resume — turning switching back on next door",
+            w.limits.resume(w.a.id("admin"), &theirs).await,
+        );
+        // And the unscoped read the switcher itself takes. It asks no
+        // person — it runs with nobody at the keyboard — so the organisation
+        // is the only thing between it and their selection.
+        w.denied(
+            "limits::of_workspace — what the automatic switcher reads",
+            w.limits
+                .of_workspace(&theirs)
+                .await
+                .map(|p| !p.selection.is_empty()),
+        );
+    }
+}
+
+/// `workspace_limit_selections` — the saved named sets of plans.
+///
+/// **Its own block rather than a line in the one above**, because the defect
+/// the security review reproduced was here and nowhere else: the upsert
+/// matched on a globally unique id and checked neither workspace nor
+/// organisation, so knowing an id was enough to rewrite another tenant's
+/// saved set in place. The policy read above would not have caught it — the
+/// write landed next door and left this organisation's own rows alone.
+limit_selections {
+    plants(w) {
+        sqlx::query(
+            "INSERT INTO workspace_limit_selections
+                 (id, workspace_id, org_id, name, account_ids)
+             VALUES ($1, $2, $3, 'Acme', jsonb_build_array($4::text))",
+        )
+        .bind(NEXT_DOOR_SELECTION)
+        .bind(w.b.id("same-path-workspace"))
+        .bind(w.b.org.as_str())
+        .bind(NEXT_DOOR_ACCOUNT)
+        .execute(w.b.db.pool())
+        .await
+        .expect("a saved selection next door");
+        w.b.plant("saved-selection", NEXT_DOOR_SELECTION);
+    }
+
+    rows { "workspace_limit_selections" => 1 }
+
+    refuses(w) {
+        // Their id, supplied to a workspace of ours. The id is the whole
+        // attack: it is the one thing the old upsert matched on.
+        w.refused(
+            "limits::change — their saved-selection id, written from a workspace of ours",
+            w.limits
+                .change(
+                    w.a.id("admin"),
+                    "w_here",
+                    &crate::limits::PolicyEdit {
+                        selections: Some(vec![crate::limits::SavedSelection {
+                            id: Some(w.b.id("saved-selection").to_string()),
+                            name: Some("Taken".into()),
+                            account_ids: vec![],
+                        }]),
+                        ..Default::default()
+                    },
+                )
+                .await,
+        );
+        // And theirs is exactly as they left it, which the refusal alone
+        // would not show: a write can be reported as refused and still have
+        // landed.
+        w.differs(
+            "the saved selection next door kept its name",
+            w.rows_next_door("workspace_limit_selections", "name")
+                .await
+                .join(","),
+            "Taken".to_string(),
+        );
+    }
+}
+
+/// `user_limit_defaults` — what somebody's *next* workspace starts on.
+///
+/// **Keyed per person, not per workspace**, which makes its isolation
+/// question a different one: there is no path to file it under and no
+/// `filed_where` to paste, so the organisation on the row is the only thing
+/// separating two tenants. A person belongs to one organisation, so a read
+/// that lost its scope would answer this organisation's new-workspace bar
+/// with a remembered selection naming another tenant's subscriptions — and
+/// `ensure` would then seed a real workspace from it.
+///
+/// There is no colliding id to plant here. Two organisations cannot share a
+/// `user_id`, so the pairing is this organisation asking for *their* person,
+/// which is the only shape the mistake can take.
+limit_defaults {
+    plants(w) {
+        sqlx::query(
+            "INSERT INTO user_limit_defaults (user_id, org_id, mode, selection)
+             VALUES ($1, $2, 'manual', jsonb_build_array($3::text))",
+        )
+        .bind(w.b.id("admin"))
+        .bind(w.b.org.as_str())
+        .bind(NEXT_DOOR_ACCOUNT)
+        .execute(w.b.db.pool())
+        .await
+        .expect("a remembered default next door");
+    }
+
+    rows { "user_limit_defaults" => 1 }
+
+    refuses(w) {
+        w.nothing(
+            "limits::default_for — what the person next door last chose",
+            w.limits.default_for(w.b.id("admin")).await,
+        );
+        // And the seed a new workspace would actually be given, which is the
+        // one that reaches a running agent: with no answer of their own it
+        // must fall back to what *this* organisation can spend, never theirs.
+        w.none_of_theirs(
+            "limits::seed_for — what a workspace created now would start on",
+            w.limits
+                .seed_for(w.b.id("admin"), &[])
+                .await
+                .map(|p| p.selection),
+            &[NEXT_DOOR_ACCOUNT],
+        );
+    }
+}
+
 /// The preview, artifact and poster signing keys.
 ///
 /// No query here either: a preview is reached at
@@ -1938,6 +2112,9 @@ pub(super) const TEAM_MACHINE: &str = "fire-06";
 /// and another next door.
 pub(super) const REVIEWERS: &str = "Reviewers";
 pub(super) const NEXT_DOOR_ACCOUNT: &str = "aa_next_door";
+/// The saved selection next door, whose id is the whole of the attack the
+/// `limit_selections` block is about.
+pub(super) const NEXT_DOOR_SELECTION: &str = "sel_next_door";
 pub(super) const NEXT_DOOR_ARTIFACT: &str = "ar_next_door";
 /// A key belonging to the deployment rather than to anybody in it.
 pub(super) const DEPLOYMENT_KEY: &str = "telemetry-enabled";

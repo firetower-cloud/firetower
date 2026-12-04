@@ -8976,3 +8976,399 @@ html[data-shell="browser"] .panel-float {
     color: var(--color-mute);
   }
 }
+
+/* ═══════════════════════════════════════════════════════════════════
+   The limit switcher — the composer's plan control, the context strip,
+   and the one plan row three lists share.
+
+   Prototype v37, `Components` table. Everything here is in it as `new`;
+   everything it lists as `reuse` (`.pop`, `.mi`, `.seg`, `.gauge`,
+   `.ttag`, `.st`, `.review`, `.btn`, `.r`/`.lrows`, `.control`) is
+   already above and is used as-is.
+   ═══════════════════════════════════════════════════════════════════ */
+@layer components {
+  /* ── .twin — the plan readout's meter. Two windows, stacked ───────
+     Deliberately not the context bar's shape: context is one window that
+     fills and resets with the conversation; a plan is two windows
+     draining on the provider's clock. One 46x4 bar and two 26x3 bars
+     cannot be read as the same object, which is the whole requirement.
+
+     Shortest window on top, always, and the binding one — the fullest,
+     which is the one the figure beside it answers for — is a pixel
+     taller. Position is the window and height is the answer, so the chip
+     spends no word naming which. */
+  .twin {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: none;
+    width: 26px;
+  }
+  .twin i {
+    display: block;
+    height: 3px;
+    border-radius: 99px;
+    background: var(--color-overlay);
+    position: relative;
+  }
+  [data-theme="light"] .twin i {
+    background: var(--color-line);
+  }
+  .twin i b {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    border-radius: 99px;
+    background: var(--color-dim);
+  }
+  .twin i[data-tone="sage"] b {
+    background: var(--color-sage);
+  }
+  .twin i[data-tone="amber"] b {
+    background: var(--color-amber-soft);
+  }
+  .twin i[data-tone="brick"] b {
+    background: var(--color-brick);
+  }
+  .twin i[data-bind="true"] {
+    height: 4px;
+  }
+  /* A reading older than the window it describes. The fill goes; the
+     outline stays at the width the reading claimed. We no longer vouch
+     for the colour. */
+  .twin i[data-stale="true"] b {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--color-mute);
+  }
+  /* No reading has ever arrived. Nothing to draw. */
+  .twin[data-none="true"] i {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+
+  /* ── .plan — the one plan control in the composer bar ─────────────
+     `.control`'s height and padding; this is only what the figure does. */
+  .plan .fig {
+    font-variant-numeric: tabular-nums;
+    color: var(--color-text);
+  }
+  .plan[data-tone="amber"] .fig {
+    color: var(--color-amber);
+  }
+  .plan[data-tone="brick"] .fig {
+    color: var(--color-brick);
+  }
+  .plan[data-tone="stale"] .fig,
+  .plan[data-tone="none"] .fig {
+    color: var(--color-mute);
+  }
+  .plan .sw {
+    flex: none;
+    color: var(--color-slate);
+    display: grid;
+    place-items: center;
+  }
+
+  /* ── .ctxbar / .ticks — the context window, and nothing else ──────
+     Five upright segments filling left to right. Deliberately unrelated
+     to the plan's two lying-down bars: one is a conversation filling up,
+     the other is an allowance draining, and the old `.meter` made them
+     look like siblings.
+
+     `.ctxbar` rather than the prototype's `.ctx`, which is already the
+     right-click context *menu* above — two unrelated things under one
+     class is how the next person changes the wrong one. */
+  .ctxbar {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    flex: none;
+    height: var(--control);
+    padding: 0 6px;
+    border-radius: var(--radius-md);
+    transition: background var(--dur-native) var(--ease-swift);
+  }
+  /* An empty segment is drawn at the hairline, not at `--color-overlay`:
+     on the composer's own surface that token measures 1.06:1 and five of
+     them read as one grey smudge rather than as five things, four of
+     which are empty. */
+  .ticks {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 3px;
+    flex: none;
+  }
+  .ticks i {
+    display: block;
+    width: 3px;
+    height: 10px;
+    border-radius: 1px;
+    background: var(--color-line);
+  }
+  .ticks i[data-on="full"] {
+    background: var(--color-dim);
+  }
+  .ticks i[data-on="part"] {
+    background: color-mix(in srgb, var(--color-dim) 48%, transparent);
+  }
+  /* The same bands the plan readout uses — `tone()` from
+     `usage-rules.ts`, 75 and 90 — so "getting tight" looks the same
+     wherever it is said. Amber is not a new hue; it exists precisely to
+     say *still working, but not for much longer*, which is this. */
+  .ctxbar[data-tone="amber"] .ticks i[data-on="full"] {
+    background: var(--color-amber-soft);
+  }
+  .ctxbar[data-tone="amber"] .ticks i[data-on="part"] {
+    background: color-mix(in srgb, var(--color-amber-soft) 48%, transparent);
+  }
+  .ctxbar[data-tone="brick"] .ticks i[data-on="full"] {
+    background: var(--color-brick);
+  }
+  .ctxbar[data-tone="brick"] .ticks i[data-on="part"] {
+    background: color-mix(in srgb, var(--color-brick) 48%, transparent);
+  }
+  .ctxbar .word {
+    font-size: var(--text-ui);
+    color: var(--color-mute);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .ctxbar[data-tone="amber"] .word {
+    color: var(--color-amber);
+  }
+  .ctxbar[data-tone="brick"] .word {
+    color: var(--color-brick);
+  }
+  .ctxbar:hover {
+    background: var(--color-panel);
+  }
+  [data-theme="light"] .ctxbar:hover {
+    background: var(--color-overlay);
+  }
+
+  /* ── .prow2 — one plan in a ranked list ──────────────────────────
+     The shape the account pane, the on-limit chain and the model picker
+     all share, so a plan reads the same wherever it is compared. Three
+     uses is why it is a component rather than three lists. */
+  .prow2 {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 46px;
+    padding: 7px 10px;
+    border-radius: 10px;
+    text-align: left;
+    transition: background var(--dur-native) var(--ease-swift);
+  }
+  .prow2:hover {
+    background: var(--color-overlay);
+  }
+  [data-theme="light"] .prow2:hover {
+    background: var(--color-raise);
+  }
+  .pop .prow2 {
+    min-height: 42px;
+  }
+  .prow2 .pos {
+    flex: none;
+    width: 12px;
+    font-variant-numeric: tabular-nums;
+    font-size: var(--text-meta);
+    color: var(--color-mute);
+  }
+  .prow2 .g {
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--color-dim);
+  }
+  .prow2 .tx {
+    flex: 1;
+    min-width: 0;
+  }
+  .prow2 .tx b {
+    display: block;
+    font-size: var(--text-ui);
+    font-weight: 500;
+    color: var(--color-bone);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .prow2 .tx s {
+    display: block;
+    text-decoration: none;
+    font-size: var(--text-meta);
+    color: var(--color-mute);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* The right column is a fixed width whatever it holds, so a figure and
+     a phrase land in the same place and a mixed list stays a column. */
+  .prow2 .rd {
+    flex: none;
+    width: 86px;
+    text-align: right;
+  }
+  .prow2 .rd .pc {
+    display: block;
+    font-size: var(--text-meta);
+    font-variant-numeric: tabular-nums;
+    color: var(--color-dim);
+  }
+  .prow2 .rd .pc[data-tone="sage"] {
+    color: var(--color-sage);
+  }
+  .prow2 .rd .pc[data-tone="amber"] {
+    color: var(--color-amber);
+  }
+  .prow2 .rd .pc[data-tone="brick"] {
+    color: var(--color-brick);
+  }
+  .prow2 .rd .pc[data-tone="mute"] {
+    color: var(--color-mute);
+  }
+  .prow2 .rd .tk {
+    display: block;
+    margin-top: 5px;
+    margin-left: auto;
+    width: 60px;
+    height: 3px;
+    border-radius: 99px;
+    background: var(--color-overlay);
+    position: relative;
+  }
+  [data-theme="light"] .prow2 .rd .tk {
+    background: var(--color-line);
+  }
+  .prow2 .rd .tk i {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    border-radius: 99px;
+  }
+  .prow2 .rd .tk[data-stale="true"] {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .prow2 .rd .tk[data-stale="true"] i {
+    background: transparent !important;
+    box-shadow: inset 0 0 0 1px var(--color-mute);
+  }
+  .prow2 .rd .tk[data-none="true"] {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .prow2 .tick {
+    flex: none;
+    width: 18px;
+    display: grid;
+    place-items: center;
+    color: var(--color-mute);
+  }
+  .prow2[data-in="true"] .tick {
+    color: var(--color-bone);
+  }
+  .prow2[data-off="true"] {
+    opacity: 0.55;
+  }
+  .prow2 .mv {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .prow2 .mv button {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 14px;
+    border-radius: 4px;
+    color: var(--color-mute);
+  }
+  .prow2 .mv button:hover {
+    background: var(--color-raise);
+    color: var(--color-bone);
+  }
+  .prow2 .mv button[disabled] {
+    opacity: 0.3;
+    cursor: default;
+  }
+  /* The label over a run of rows — `Not switched to`, and the provider
+     headings in the selection sheet. */
+  .gsub {
+    padding: 6px 10px 4px;
+    font-size: var(--text-meta);
+    color: var(--color-mute);
+  }
+
+  /* ── .reach — what you are editing, and how far it goes ───────────
+     Not limit-specific: it belongs anywhere shared content can be opened
+     from a borrowed place. */
+  .reach {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--color-overlay);
+    font-size: var(--text-meta);
+    color: var(--color-dim);
+  }
+  [data-theme="light"] .reach {
+    background: var(--color-raise);
+  }
+  .reach b {
+    font-weight: 400;
+    color: var(--color-text);
+  }
+  .reach .go {
+    margin-left: auto;
+    flex: none;
+    color: var(--color-dim);
+    text-decoration: underline;
+    text-decoration-color: var(--color-line);
+    text-underline-offset: 2px;
+  }
+  .reach .go:hover {
+    color: var(--color-bone);
+  }
+
+  /* ── .where — the saved selections, as a row of names ─────────────
+     Could be `Segmented`; it is not, because the count varies and a
+     track with seven knobs is not a segmented control. */
+  .where2 {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .where2 button {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 99px;
+    background: var(--color-overlay);
+    font-size: var(--text-ui);
+    color: var(--color-dim);
+    white-space: nowrap;
+  }
+  .where2 button:hover {
+    color: var(--color-bone);
+  }
+  .where2 button[aria-pressed="true"] {
+    background: var(--color-bone);
+    color: var(--color-panel);
+    font-weight: 500;
+  }
+  [data-theme="light"] .where2 button {
+    background: var(--color-raise);
+    box-shadow: var(--shadow-raise);
+  }
+  [data-theme="light"] .where2 button[aria-pressed="true"] {
+    background: var(--color-bone);
+    color: var(--color-panel);
+  }
+}

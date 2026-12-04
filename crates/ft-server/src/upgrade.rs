@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one of the two large
 /// tables while waiting for a lock on the other.
-const THE_PROGRAMME: [i64; 22] = [
+const THE_PROGRAMME: [i64; 27] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -84,6 +84,57 @@ const THE_PROGRAMME: [i64; 22] = [
     20261205130410, // agent_lines_org_validated          the scan that blocks nothing
     20261205130500, // events_org_required                set not null
     20261205130510, // agent_lines_org_required           set not null
+    // ── the limit switcher's five ───────────────────────────────────────
+    //
+    // They sit here, before `row_level_security`, **so that its loop covers
+    // them**. That migration enables RLS and writes `org_isolation` on every
+    // table in the schema carrying an `org_id`, chosen by reading the
+    // catalogue rather than from a list — so a table created before it is
+    // inside the perimeter automatically, and one created after it is
+    // silently outside. Ordering them here is the difference between
+    // inheriting slice D's policy and hand-copying its predicate, and a
+    // hand-copy is a thing that drifts.
+    //
+    // Audited together, because the answers are the same for all five.
+    //
+    // **Can they refuse?** No. There is no gate, no count, no constraint
+    // validated against existing rows, and nothing that reads a column it
+    // cannot be sure of. The one statement that could have refused was a
+    // `DROP CONSTRAINT` without `IF EXISTS` on `roles`, naming the two check
+    // constraints of the columns being dropped in the same statement — it is
+    // gone, because dropping a column drops its constraints anyway and the
+    // only thing the explicit form added was a way to fail.
+    //
+    // **What do they lock?** ACCESS EXCLUSIVE, briefly, on four small tables,
+    // and nothing at all on the two large ones:
+    //
+    //   * `roles` — two `DROP COLUMN`. Catalogue-only: PostgreSQL marks a
+    //     dropped column dead rather than rewriting. One row per profile.
+    //   * `agent_fallbacks` — `DROP TABLE`. One row per session that ever had
+    //     a hand-typed fallback list, which is almost none, and nothing reads
+    //     it after this release.
+    //   * `workspace_limit_policies` — `ADD COLUMN revision bigint NOT NULL
+    //     DEFAULT 0`. A **constant** default, so no rewrite on 11+. One row
+    //     per workspace.
+    //   * `agent_account_switches` — `ADD COLUMN reason text`, nullable with
+    //     no default. Catalogue-only. One row per switch ever made.
+    //
+    // `CREATE TABLE` takes SHARE ROW EXCLUSIVE on each foreign-key target for
+    // the moment it writes the catalogue — no validation, because the new
+    // table is empty. The two backfilling `INSERT … SELECT` read `sessions`,
+    // `workspaces` and `agent_accounts` under ACCESS SHARE, which blocks no
+    // writer. `events` and `agent_lines` are untouched.
+    //
+    // **May they share a transaction?** Yes, each with itself, and they want
+    // to: the backfill in the first has to see the tables it created, and the
+    // deletes in the third have to see rows the first wrote. They are five
+    // files rather than one only because each is a separate decision somebody
+    // may want to read on its own.
+    20261205140000, // workspace_limit_policy   the setting, and the fold
+    20261205150000, // user_limit_default       what a new workspace starts on
+    20261205160000, // one_governing_policy     a tree is governed by its root
+    20261205170000, // policy_revision          compare-and-swap on revocation
+    20261205180000, // switch_reason            why a switch happened
     // row_level_security. Audited for the three questions this list exists to
     // ask:
     //
@@ -451,7 +502,13 @@ async fn an_installation_with_history_upgrades_unattended() {
         "agent_account_limits",
         "agent_account_switches",
         "agent_control_preferences",
-        "agent_fallbacks",
+        /* `agent_fallbacks` stood here until the limit switcher folded it
+        away. The seeded row is still accounted for — it is a
+        `workspace_limit_policies` row now, which is a stronger thing to
+        assert than the one it replaces: the table being gone is easy, the
+        fold having actually happened on an installation with history is the
+        part that could silently not. */
+        "workspace_limit_policies",
         "session_controls",
         "skill_pins",
         "preview_annotations",
@@ -1173,6 +1230,11 @@ fn a_published_migration_is_never_edited() {
     /// unpinned, so it cannot tell "nobody pinned the new release" from
     /// "somebody added a migration".
     const UNPUBLISHED: &[i64] = &[
+        20261205140000, // workspace_limit_policy
+        20261205150000, // user_limit_default
+        20261205160000, // one_governing_policy
+        20261205170000, // policy_revision
+        20261205180000, // switch_reason
         20261207120000, // connectors_org
         20261208120000, // memberships
         20261208120100, // memberships_mirrored

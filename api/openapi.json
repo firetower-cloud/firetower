@@ -2863,6 +2863,117 @@
         }
       }
     },
+    "/api/v1/limit-policy/default": {
+      "get": {
+        "tags": [
+          "limits"
+        ],
+        "summary": "What a new workspace will be started with.",
+        "description": "**A different question from every other endpoint here**, and the reason it\nis a different endpoint: those act on a workspace that exists, this is what\nthe next one gets. It is read at one moment — when a workspace is created\nwithout a policy — and never consulted again, so it cannot become a second\nanswer that disagrees with the workspace's own.\n\nAbsent means this person has never said, and a new workspace then gets\nSmart over every plan they can spend. An empty selection is a different\nanswer: they ticked nothing, and work cannot start.",
+        "operationId": "default_limit_policy",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Policy"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "limits"
+        ],
+        "summary": "Remember what to start the next workspace with.",
+        "description": "**Only the new-workspace bar writes this.** Setting a policy on a workspace\nthat already exists deliberately does not, which is what the two surfaces\nare for: one says *kept for new workspaces* and the other says nothing,\nbecause it changes this workspace and only this one.",
+        "operationId": "set_default_limit_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Policy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/limit-policy/new-workspace": {
+      "get": {
+        "tags": [
+          "limits"
+        ],
+        "summary": "**What a workspace created right now would be started with.**",
+        "description": "The new-workspace bar has to show somebody the policy before the workspace\nexists, and until this existed the only way to answer that was for the\nclient to recompute it from the accounts it had in hand. That is a\nclient-side mirror of a server rule, which is the thing this whole feature\nwas written to remove — `exhausted()` in `accounts.ts` disagreeing with\n`quota.rs` is the same mistake one year older, and it is why the desk has\nbeen offering switches the server would never make. Deleting one mirror and\nadding another in the same change is not a trade worth making.\n\nSo the server answers it, from [`crate::limits::Limits::seed_for`] — the\nsame call `ensure` makes when the workspace is actually created. The two\ncannot drift.\n\nNever null, unlike the remembered default beside it: there is always an\nanswer to *what would this be*, even when nobody has chosen one. Same shape\nas a workspace's own policy, so the bar draws it with the code it already\nhas.",
+        "operationId": "new_workspace_limit_policy",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Policy"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/marketplaces": {
       "get": {
         "tags": [
@@ -10716,6 +10827,149 @@
           }
         }
       }
+    },
+    "/api/v1/workspaces/{workspace_id}/limit-policy": {
+      "get": {
+        "tags": [
+          "limits"
+        ],
+        "operationId": "limit_policy",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "description": "Workspace id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Policy"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "limits"
+        ],
+        "operationId": "set_limit_policy",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "description": "Workspace id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Policy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/limit-policy/resume": {
+      "post": {
+        "tags": [
+          "limits"
+        ],
+        "summary": "Automatic switching back on, and the notice cleared with it.",
+        "description": "The one-click half of \"a failed switch is visible as a state and is\nreversible\". The other half is that a *transient* failure never turns it\noff in the first place — see `accounts::fallback_tick`.",
+        "operationId": "resume_limit_policy",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "description": "Workspace id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Policy"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10825,9 +11079,15 @@
           "state",
           "revision",
           "credentialSet",
-          "limits"
+          "limits",
+          "canReportLimits",
+          "switchable"
         ],
         "properties": {
+          "canReportLimits": {
+            "type": "boolean",
+            "description": "Whether this engine can ever raise a limit signal.\n\n**Permanent, and not \"no reading yet\".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it."
+          },
           "credentialSet": {
             "type": "boolean"
           },
@@ -10878,6 +11138,10 @@
           },
           "state": {
             "type": "string"
+          },
+          "switchable": {
+            "type": "boolean",
+            "description": "Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make."
           }
         }
       },
@@ -13389,6 +13653,7 @@
           "RepoInUse",
           "ConnectorNeedsClient",
           "ActionFailed",
+          "SwitchRaced",
           "Unauthorized",
           "PasswordChangeRequired",
           "Forbidden",
@@ -13683,6 +13948,7 @@
       },
       "Fallback": {
         "type": "object",
+        "description": "The per-session fallback list, which no longer exists.\n\n**Deprecated and inert, kept for one release.** `additive-only.mjs` is\nright that a path which disappears is a 404 an older client has nothing to\ncatch, and Firetower ships desktop and mobile apps that can be older than\nthe control plane. Limit policy belongs to the workspace now and there is\nno per-session override anywhere — so these answer the truth about that,\nwhich is that no session has a fallback list.\n\nThe answer is fixed rather than echoed. An old client that writes one and\nis told `enabled: false` redraws it as off, which is accurate; echoing the\nrequest back would tell it something was saved that was not. Both go from\nthe contract once clients have rolled.",
         "required": [
           "enabled",
           "accountIds"
@@ -13710,7 +13976,7 @@
       },
       "FieldDiff": {
         "type": "object",
-        "description": "One of the sixteen fields, as what it is now against what the file would\nmake it.",
+        "description": "One of the fourteen fields, as what it is now against what the file would\nmake it.",
         "required": [
           "field",
           "change",
@@ -15310,6 +15576,15 @@
           }
         }
       },
+      "Mode": {
+        "type": "string",
+        "description": "Who sorts the authorised plans.\n\n`Smart` and `Manual` run the same list and differ only in who put it in that\norder. `Ask` stops and asks.",
+        "enum": [
+          "smart",
+          "manual",
+          "ask"
+        ]
+      },
       "ModelUsage": {
         "type": "object",
         "description": "One model's share of a turn.",
@@ -15865,20 +16140,6 @@
           },
           "name": {
             "type": "string"
-          },
-          "onChildLimit": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Whether this Manager re-routes a spent child itself (`reroute`) or\nasks the person first (`ask`).\n\n**Absent means leave it as it is**, for the reason `on_usage_limit`\ngives."
-          },
-          "onUsageLimit": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "What a lead may do about a child of this profile that has run out:\n`wait`, `same` or `engine`.\n\n**Absent means leave it as it is** — on an update, whatever is stored;\non a create, `wait`. `Option` for the same reason `include_always_on`\nis: this is a whole-object write, and a client that has never heard of\nthe field must not be able to revoke a grant somebody made by omitting\nit."
           },
           "placement": {
             "type": "string",
@@ -16909,7 +17170,7 @@
             "items": {
               "$ref": "#/components/schemas/FieldDiff"
             },
-            "description": "All sixteen fields, with a reset marked as its own kind of change."
+            "description": "All fourteen fields, with a reset marked as its own kind of change."
           },
           "profile": {
             "$ref": "#/components/schemas/PlanTarget"
@@ -16991,7 +17252,7 @@
             "items": {
               "$ref": "#/components/schemas/FieldDiff"
             },
-            "description": "Every one of the sixteen fields, the same as an overwrite's.\n\nA rename is an overwrite whose `name` happens to differ, and the write\nbehind it is the same whole-object update — so a rename row carrying no\ndiff would hide the other fifteen fields changing underneath it, which\nis the silent failure this whole feature exists to remove. The `name`\nrow in here is the rename, said once more where the diff can be read\nfield by field."
+            "description": "Every one of the fourteen fields, the same as an overwrite's.\n\nA rename is an overwrite whose `name` happens to differ, and the write\nbehind it is the same whole-object update — so a rename row carrying no\ndiff would hide the other thirteen fields changing underneath it, which\nis the silent failure this whole feature exists to remove. The `name`\nrow in here is the rename, said once more where the diff can be read\nfield by field."
           },
           "from": {
             "type": "string"
@@ -17073,6 +17334,110 @@
           "path": {
             "type": "string",
             "description": "Where it is filed, for a person to read: `u/kevin/designer_01m3qbzd`."
+          }
+        }
+      },
+      "Policy": {
+        "type": "object",
+        "description": "One workspace's limit policy, whole.",
+        "required": [
+          "mode",
+          "selection",
+          "order",
+          "switchingEnabled",
+          "selections",
+          "revision"
+        ],
+        "properties": {
+          "hidden": {
+            "type": "integer",
+            "description": "How many plans in this policy the person reading it may not be told\nabout.\n\n**A count, never the ids.** A workspace shared with a colleague can\nhold plans filed in somebody's own space, and D4 seeded those\nselections for everybody on upgrade — so a Viewer who could read the\npolicy verbatim learned the ids of private subscriptions, and their\nassociation with whatever a saved selection is named after. Nought for\nsomebody who can see all of them, which is the ordinary case.\n\nThe authoritative list stays on the server, so a partial write from a\nclient that was shown less cannot erase what it could not see.",
+            "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Mode"
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Meaningful only under [`Mode::Manual`]; always a subset of `selection`."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bumped by every write that can change what is authorised.\n\nCarried by the automatic switcher from the moment it ranked to the\nmoment it claims, so a plan revoked in between does not still receive\nwork. A mismatch abandons that attempt; the next sweep ranks against\nwhat the policy says then."
+          },
+          "selection": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The authorised accounts. The boundary; order is irrelevant here."
+          },
+          "selections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SavedSelection"
+            }
+          },
+          "stopped": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Stopped"
+              }
+            ]
+          },
+          "switchingEnabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PolicyEdit": {
+        "type": "object",
+        "description": "A partial write. Absent means *leave it alone*.\n\n`Option` on every field for the reason `NewRole` has them: this is a\nwhole-object write, and a client that has never heard of a field must not be\nable to revoke what somebody set by omitting it.",
+        "properties": {
+          "mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Mode"
+              }
+            ]
+          },
+          "order": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "selection": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "selections": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SavedSelection"
+            },
+            "description": "The whole saved set, replacing what is there. An entry with no `id` is\na new one."
           }
         }
       },
@@ -17875,6 +18240,38 @@
           }
         }
       },
+      "RankedPlan": {
+        "type": "object",
+        "description": "One plan in the order this session would try them, as the server orders\nthem.\n\n**The ranking has one definition and this is how it leaves the server.**\nIt was computed a second time on the desk, and the two disagreed: with one\nplan fresh at 41% and another carrying no reading at all, the menu drew one\nas next and the sweep took the other. The menu is the one place somebody\nlooks to find out what will happen, and it was answering with its own\narithmetic.\n\nThat is the same failure this whole feature exists to remove — `exhausted()`\ndisagreeing with `quota.rs` — arriving in the most important algorithm\nhere. So `ranked_chain` is built from `ft_core::switching`, the sweep takes\nits target from it, and this is that same list on the wire.",
+        "required": [
+          "accountId",
+          "next"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "excluded": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it is not a candidate: `blocked` for a provider currently refusing,\n`no-signal` for an engine that can never report a limit. Absent when it\nis a candidate."
+          },
+          "next": {
+            "type": "boolean",
+            "description": "The one this session would move to next."
+          },
+          "position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Where it sits in the order, counting from nought. Absent when it is\nexcluded, because an excluded plan has no position — that is the whole\npoint of drawing it below a rule rather than last in a list."
+          }
+        }
+      },
       "RawSource": {
         "type": "string",
         "description": "Which agent's output a raw frame came from.\n\nCarried so that a frame kept for later is still interpretable later: the\nbytes alone do not say whose they are.",
@@ -18404,8 +18801,6 @@
           "placement",
           "settings",
           "instructions",
-          "onUsageLimit",
-          "onChildLimit",
           "canDelegate",
           "delegateScope",
           "includeAlwaysOn",
@@ -18497,11 +18892,11 @@
           },
           "onChildLimit": {
             "type": "string",
-            "description": "Whether this Manager re-routes a spent child itself (`reroute`) or\nstops and asks the person which subscription to spend (`ask`). Only\nread when `can_delegate`."
+            "description": "Deprecated, and read by nothing. See [`Role::on_usage_limit`]."
           },
           "onUsageLimit": {
             "type": "string",
-            "description": "What a lead may do about a child of this profile that has run out of\nallowance: `wait` (nobody moves it without a person), `same` (the lead\nmay move it to another subscription for the same engine) or `engine`\n(and to another engine)."
+            "description": "**Deprecated, and read by nothing.** Kept on the wire for one release\nbecause `additive-only.mjs` is right: Firetower ships desktop and\nmobile apps that can be older than the control plane, and a field that\nvanishes reads as `undefined` in a client that still expects a string.\n\nWhat limit policy a profile's children run under is the workspace's and\nnothing else now — the columns are dropped, the form is gone, the\nvalidators are gone, and no code branches on either of these. They are\na fixed value so an older client draws what it drew before, which is\nthe behaviour it had: today's default on every profile in existence.\nBoth go from the contract once clients have rolled."
           },
           "path": {
             "type": "string"
@@ -18599,6 +18994,35 @@
           "failed",
           "cancelled"
         ]
+      },
+      "SavedSelection": {
+        "type": "object",
+        "description": "A named set of plans, saved so somebody with three clients can switch\nbetween them rather than re-ticking twelve boxes.\n\nThe name is optional: somebody with one selection never meets the concept\nand is not made to name anything.",
+        "required": [
+          "accountIds"
+        ],
+        "properties": {
+          "accountIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent on the way in means *make a new one*."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null rather than absent when nobody named it, so a client reads one\nshape whether or not the name was given."
+          }
+        }
       },
       "Schedule": {
         "type": "object",
@@ -19389,7 +19813,8 @@
         "type": "object",
         "required": [
           "limits",
-          "switches"
+          "switches",
+          "chain"
         ],
         "properties": {
           "account": {
@@ -19401,6 +19826,13 @@
                 "$ref": "#/components/schemas/Account"
               }
             ]
+          },
+          "chain": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RankedPlan"
+            },
+            "description": "What this session would try, in order, if its plan refused now.\n\nServer-computed, so the menu draws the order the sweep will actually\ntake rather than one it worked out for itself."
           },
           "limits": {
             "type": "array",
@@ -19458,6 +19890,7 @@
           "Ready",
           "NeedsYou",
           "HandedBack",
+          "Limited",
           "Failed",
           "Ended"
         ]
@@ -20203,6 +20636,26 @@
           "skipped"
         ]
       },
+      "Stopped": {
+        "type": "object",
+        "description": "Why automatic switching is off, for a notice somebody can act on.\n\nOnly ever written after a **genuine** switch failure. A transient one — an\nunreachable host, a worker between reconnects — leaves switching enabled and\nwrites nothing, which is the correction this ticket makes to the behaviour\nthat disabled recovery permanently on any error at all.",
+        "required": [
+          "at"
+        ],
+        "properties": {
+          "accountId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which plan the switch was aiming at. Null where it failed before any\nplan was tried."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "StoredEnv": {
         "type": "object",
         "description": "What was stored, and what was not.",
@@ -20308,12 +20761,18 @@
         "required": [
           "toAccountId",
           "state",
-          "afterLine"
+          "afterLine",
+          "createdAt"
         ],
         "properties": {
           "afterLine": {
             "type": "integer",
             "format": "int64"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the switch was claimed, which is what the composer draws as the\nmoment the conversation moved. Both of these were already columns and\nwere simply not being sent."
           },
           "detail": {
             "type": [
@@ -20321,11 +20780,25 @@
               "null"
             ]
           },
+          "fromAccountId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The plan it was on. Null for a session that was running on host-local\nauthentication and had no named account to leave."
+          },
           "nextSessionId": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The window whose refusal caused this, as `limits[].scope` spells it —\n`five_hour`, `seven_day`. Null when a person switched by hand, which is\nnot an answer to a refusal.\n\nWithout it the record of *why* a switch happened had nowhere to live\nbut the prose of `detail`, so the one line that says which window\nfilled could not be composed at all."
           },
           "state": {
             "type": "string"

@@ -23,6 +23,7 @@ pub mod releases;
 pub mod schedule;
 pub mod session;
 mod status;
+pub mod switching;
 pub mod turn;
 
 pub use grants::{Level, SubjectKind};

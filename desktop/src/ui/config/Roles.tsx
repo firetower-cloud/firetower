@@ -134,44 +134,6 @@ const PLACEMENTS: { value: string; icon: LucideIcon; label: string; note: string
   { value: "new", icon: GitBranchPlus, label: "Its own workspace", note: "a fresh branch" },
 ];
 
-/**
- * What a lead may do about a child of this profile that has run out, in order
- * of how much latitude each grants.
- *
- * **Three rungs and no dashed ring.** The two-state rule governs one axis —
- * who decides a value, the profile or the lead — and on that axis a middle is
- * a lie. This field is not on it: none of the three means "not decided", so
- * none of them is *Let the lead choose*. A profile that says to wait has
- * decided, firmly. *How it runs* two fields above already grades three ways
- * for the same reason, and the strings are the owner's own.
- */
-const ON_LIMIT: { value: string; icon: LucideIcon; label: string; note?: string }[] = [
-  { value: "wait", icon: Clock, label: "Wait for human action" },
-  {
-    value: "same",
-    icon: KeyRound,
-    label: "Let the lead pick another subscription",
-    note: "If the agent runs on Claude Code, it won't pick a subscription on Codex",
-  },
-  {
-    value: "engine",
-    icon: RefreshCw,
-    label: "Let the lead pick another subscription and engine",
-    note: "For example, allow to switch from Codex to Claude Code",
-  },
-];
-
-/** And the Manager's own half: whether it spends that latitude or asks first. */
-const ON_CHILD_LIMIT: { value: string; icon: LucideIcon; label: string; note: string }[] = [
-  { value: "reroute", icon: RefreshCw, label: "Re-route it", note: "picks one and carries on" },
-  {
-    value: "ask",
-    icon: MessageSquare,
-    label: "Ask me first",
-    note: "stops and puts the choice to you",
-  },
-];
-
 /** A mark for each run control, so its picker reads like the others. */
 const CONTROL_ICON: Record<ControlKind, LucideIcon> = {
   model: Cpu,
@@ -196,14 +158,6 @@ const BLANK: Settled = {
   account: null,
   settings: {},
   instructions: "",
-  /* Today's behaviour, both of them — a new profile grants no latitude over
-     its children and a new Manager asks before it spends anybody's allowance.
-     Sent rather than left off, for the reason the two switches below are: an
-     absent field means "leave it as it is", which on a profile that does not
-     exist is the same answer, but the form draws these and a draft that
-     omitted them would draw one thing and save another. */
-  onUsageLimit: "wait",
-  onChildLimit: "ask",
   canDelegate: false,
   delegateScope: [],
   skillScope: [],
@@ -665,8 +619,6 @@ export function toDraft(r: Role): Settled {
     account: r.account ?? null,
     settings: r.settings ?? {},
     instructions: r.instructions,
-    onUsageLimit: r.onUsageLimit,
-    onChildLimit: r.onChildLimit,
     canDelegate: r.canDelegate,
     delegateScope: r.delegateScope ?? [],
     skillScope: r.skillScope ?? [],
@@ -697,6 +649,13 @@ export const SERVER_OWNED = [
   "mayWrite",
   "mayShare",
   "isDefault",
+  /* Deprecated and read by nothing. The columns are dropped, the form is
+     gone, and nothing branches on either — they are answered with a fixed
+     value for one release because a field that vanishes reads as `undefined`
+     in a client older than the server. The editor must not carry them, so
+     they belong here with the rest of what is not a draft's to send. */
+  "onUsageLimit",
+  "onChildLimit",
 ] as const satisfies readonly (keyof Role)[];
 
 /** One role in the list: its name, what it does, and the shape of it as chips. */
@@ -883,13 +842,11 @@ function Reads({ label, children }: { label: string; children: React.ReactNode }
  * Open on all three is its own sentence rather than three clauses of "whatever
  * the lead asks for", which is the same fact said three times.
  *
- * **The short branch still carries the grant.** It once returned before
- * `recovery` was consulted, so a profile that had just been given a rung of
- * *If it reaches usage limit* read back as though it had not — on the shape
- * every new profile opens in, which makes it the common case rather than an
- * edge. The three open fields and the grant are different facts: one is what
- * the lead decides, the other is what the lead may later do, and leaving all
- * three open says nothing about the second.
+ * **It no longer carries a grant of latitude**, because there is none to
+ * carry: *If it reaches usage limit* was a per-profile permission and the
+ * workspace an agent runs in decides now. A read-back of a spawn cannot
+ * speak for a workspace it does not know yet, so it says what a child gets
+ * and stops there.
  */
 export function whatAChildGets(
   draft: NewRole,
@@ -899,8 +856,7 @@ export function whatAChildGets(
   if (open)
     return (
       <>
-        A child gets whatever the lead asks for: <b>its workspace, its machine, its engine</b>
-        {recovery(draft)}.
+        A child gets whatever the lead asks for: <b>its workspace, its machine, its engine</b>.
       </>
     );
   const place =
@@ -920,40 +876,15 @@ export function whatAChildGets(
   const engine = draft.agent
     ? `, running ${AGENT_LABEL[draft.agent as Agent] ?? draft.agent}`
     : ", running the engine the lead names";
+  /* No clause about running out. That was a per-profile grant of latitude
+     — `on_usage_limit` — and it is gone: the workspace an agent runs in
+     decides, and a read-back of a spawn cannot speak for a workspace it does
+     not know yet. */
   return (
     <>
-      A child gets <b>{place + machine + engine}</b>
-      {recovery(draft)}.
+      A child gets <b>{place + machine + engine}</b>.
     </>
   );
-}
-
-/**
- * And what happens if that child runs out of allowance, as a clause of the
- * same sentence.
- *
- * A clause rather than a sentence of its own, and appended rather than
- * replacing what is already read back: the three things a child *gets* and
- * the one thing that may later be *done about it* are one fact about one
- * spawn, and the form's own reason for saying any of it is that a lead
- * reporting work that never happened is this whole area's bug.
- *
- * `wait` adds nothing. It is what every profile does and what the sentence
- * has always implied by saying nothing, so spending a clause on it would make
- * the common shape read as the exceptional one.
- */
-function recovery(draft: NewRole): string {
-  const engine = draft.agent ? (AGENT_LABEL[draft.agent as Agent] ?? draft.agent) : null;
-  switch (draft.onUsageLimit) {
-    case "same":
-      return engine
-        ? `, and if it runs out its lead may move it to another ${engine} subscription`
-        : ", and if it runs out its lead may move it to another subscription for that engine";
-    case "engine":
-      return ", and if it runs out its lead may move it to another subscription, on another engine if it has to";
-    default:
-      return "";
-  }
 }
 
 /**

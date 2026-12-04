@@ -54,6 +54,13 @@ const RANK: Record<string, number> = {
   Working: 0,
   Starting: 0,
   NeedsYou: 1,
+  /* **Beside `NeedsYou`, not below `Ended`.** A limited agent stopped
+     because its subscription refused a turn: the work is intact and another
+     plan resumes it, so it is live and it is blocked — which is exactly what
+     `BEAT` says about it. Without an entry it fell through to the `?? 9`
+     below and sorted under a torn-down workspace, which is the one place
+     nobody looks for something still going. */
+  Limited: 1,
   Ready: 2,
   HandedBack: 3,
   Failed: 4,

@@ -7,10 +7,18 @@
  */
 import type { Account } from './account.ts';
 import type { Limit } from './limit.ts';
+import type { RankedPlan } from './rankedPlan.ts';
 import type { Switch } from './switch.ts';
 
 export interface SessionAccount {
   account?: null | Account;
+  /**
+     * What this session would try, in order, if its plan refused now.
+     *
+     * Server-computed, so the menu draws the order the sweep will actually
+     * take rather than one it worked out for itself.
+     */
+  chain: RankedPlan[];
   limits: Limit[];
   switches: Switch[];
 }

@@ -2015,23 +2015,24 @@ async fn remove(state: &AppState, lead: &Session, child: &Session) -> Result<Str
     Ok(said)
 }
 
-/// Move a spent child onto another subscription, if its profile allows it.
+/// Move a spent child onto another subscription from the workspace selection.
 ///
-/// **The grant is the child's profile, and it is checked here rather than
-/// drawn.** `on_usage_limit` is a profile saying how much latitude a lead has
-/// over its children: `wait` means nobody moves it without a person, and a
-/// field that only the editor enforced would be advice. The Manager's own
-/// `on_child_limit` is not checked here and must not be — it says whether this
-/// Manager re-routes on its own or puts the choice to the person first, and
-/// the second of those ends in exactly this call once they have answered.
+/// **The grant is the workspace's limit policy, and it is checked here rather
+/// than drawn.** A child resolves its lead's workspace policy — not a copy on
+/// the child, and not its own profile, which no longer carries one. The two
+/// per-profile fields that used to decide this asked the same question from
+/// both ends of one event and could be set to contradict each other; the
+/// selection answers it once, for everything under the workspace.
 ///
-/// Cross-engine is the third rung, and the reason it is a rung at all: a
-/// different engine brings its own default permissions, which
-/// `accounts.rs` refuses to cross without an explicit acknowledgement. A
-/// lead cannot give one — it has read no prose and nobody asked it. The
-/// person choosing *Let the lead pick another subscription and engine*, in
-/// advance, **is** that acknowledgement, so that is the one setting under
-/// which this passes the flag.
+/// **Ticking a plan is the whole of the consent, including across engines.**
+/// `accounts.rs` refuses a cross-engine move without an explicit
+/// acknowledgement of the destination's default permissions, and a lead cannot
+/// give one — it has read no prose and nobody asked it. A person putting a
+/// Codex plan in the selection of a workspace running Claude Code *is* that
+/// acknowledgement, given in advance and deliberately, which is exactly what
+/// the selection sheet says ticking means. A selection that spans providers is
+/// therefore what authorises the hand-off, and a selection that does not spans
+/// nothing.
 async fn reroute(
     state: &AppState,
     lead: &ft_core::Session,
@@ -2039,32 +2040,6 @@ async fn reroute(
     account: &str,
 ) -> Result<String> {
     let owner = lead.owner.as_str();
-    let allowed = match &child.profile_id {
-        Some(profile) => state
-            .roles
-            .one(owner, profile, crate::access::Level::Viewer)
-            .await?
-            .map(|r| r.on_usage_limit)
-            .unwrap_or_else(|| "wait".into()),
-        // A child started with no profile granted nothing, because there was
-        // nothing to grant it with. Said as the profile's absence rather than
-        // as a bare refusal, so the lead knows what would change the answer.
-        None => {
-            bail!(
-                "{} was not started as a profile, so nothing says a lead may move it. Only a \
-                 child whose profile allows it can be switched; this one waits for a person.",
-                child.name
-            )
-        }
-    };
-    if allowed == "wait" {
-        bail!(
-            "{}'s profile says to wait for human action when it runs out, so it is not yours to \
-             move. Tell the person it is waiting on them, and on which subscription.",
-            child.name
-        );
-    }
-
     let target = crate::api::accounts::usable(&state.db, owner, account)
         .await
         .map_err(|e| anyhow::anyhow!("{}", e.message))?;
@@ -2074,15 +2049,56 @@ async fn reroute(
             target.name
         )
     })?;
-    if kind != child.agent && allowed != "engine" {
+
+    // The lead's workspace, which is the child's answer too. Nothing outside
+    // the selection is ever reached for, and a lead is not an exception to
+    // that — it is the party most likely to try.
+    let policy = state.limits.of_session(lead.id.as_str()).await?;
+    /* **A lead is an agent, not a person, and this is an autonomous request.**
+    The per-profile permission gate that used to stand here was deleted with
+    `on_usage_limit`, and membership alone replaced it — so a lead could move
+    a healthy child under *Ask me*, or after a failed switch had stopped
+    automatic recovery, and could do it repeatedly. A lead's reasoning can be
+    steered by anything in its context, which is what makes "ask me" a
+    promise the server has to keep rather than one the agent is trusted to.
+
+    So an agent-initiated switch is held to the same three conditions the
+    unattended sweep is held to: the mode permits moving without asking,
+    recovery has not been stopped, and the child has actually run out. A
+    person switching by hand goes through `POST /sessions/{id}/account`,
+    which is a human act on a human's session and is deliberately not
+    restricted this way. */
+    if policy.mode == crate::limits::Mode::Ask {
         bail!(
-            "the \"{}\" subscription is a {} one and {} runs {}. Its profile allows a subscription \
-             change, not an engine change, so name a {} subscription instead.",
-            target.name,
-            kind.label(),
+            "this workspace is set to ask a person before anything moves between plans, so {} \
+             is not yours to move. Tell the person {} has run out and which plans are \
+             available.",
             child.name,
-            child.agent.label(),
-            child.agent.label(),
+            child.name
+        );
+    }
+    if !policy.switching_enabled {
+        bail!(
+            "automatic switching is off for this workspace after a switch failed, so {} is not \
+             yours to move. Tell the person it needs turning back on.",
+            child.name
+        );
+    }
+    if !child.status.out_of_allowance() {
+        bail!(
+            "{} has not run out of allowance, so there is nothing to move it away from. This \
+             tool is for a child whose plan has been refused.",
+            child.name
+        );
+    }
+    if !policy.authorises(&target.id) {
+        bail!(
+            "\"{}\" is not one of the plans this workspace may use, so it is not yours to move {} \
+             onto. Tell the person which plan you wanted and that it has to be ticked in the \
+             workspace's limit setting first; nothing outside that list is reached for, even \
+             when everything inside it is spent.",
+            target.name,
+            child.name
         );
     }
 
@@ -2095,10 +2111,16 @@ async fn reroute(
         child.id.clone(),
         crate::api::accounts::SwitchAccount {
             account_id: target.id.clone(),
-            // Only on the rung that was chosen for it. Everywhere else the
-            // engine already matches, so the flag would be answering a
+            // The tick was the acknowledgement. Passed only where the engine
+            // actually differs, so everywhere else the flag is not answering a
             // question nobody asked.
-            accept_permission_change: allowed == "engine",
+            accept_permission_change: kind != child.agent,
+            // An autonomous request, so it carries the revision it decided
+            // against — the same protection the sweep gets.
+            ranked_against: Some(policy.revision),
+            // A lead is an agent, so this is an unattended decision whatever
+            // it reasoned its way to.
+            automatic: true,
         },
     )
     .await
@@ -2170,11 +2192,6 @@ fn new_role_from(input: &Value) -> Result<crate::roles::NewRole> {
         // `check` still refuses a value that is none of the three.
         placement: text(input, "placement").unwrap_or_else(|| "lead".into()),
         machine: text(input, "machine"),
-        // Absent means the column default, which is today's behaviour at both
-        // ends: nobody may move a child of this profile, and this profile as
-        // a Manager asks before it moves one of its own.
-        on_usage_limit: text(input, "on_usage_limit"),
-        on_child_limit: text(input, "on_child_limit"),
         // **The one field no tool writes.** A subscription is somebody's
         // money, and absent is the right answer for a copy anyway: it resolves
         // to the owner's default for whatever engine the child runs.
@@ -2700,8 +2717,6 @@ async fn update_profile(state: &AppState, request: &AgentRequest) -> Result<Stri
         still what "left alone" is, because `Roles::update` `COALESCE`s
         both. There is no clearing to offer: neither has an unset state,
         and every value is a commitment the profile is making. */
-        on_usage_limit: text(&request.input, "on_usage_limit"),
-        on_child_limit: text(&request.input, "on_child_limit"),
         // **Never from here.** The one field a tool does not write, so an
         // update carries whatever the person set on the Profiles screen.
         account: existing.account.clone(),
@@ -2874,16 +2889,6 @@ async fn get_profile(state: &AppState, request: &AgentRequest) -> Result<String>
     } else {
         out.push("- Run settings: none pinned — the engine's own defaults".into());
     }
-    out.push(format!(
-        "- If it reaches usage limit: {}",
-        match role.on_usage_limit.as_str() {
-            "same" =>
-                "its lead may pick another subscription for the same engine (`on_usage_limit: \"same\"`)",
-            "engine" =>
-                "its lead may pick another subscription and engine (`on_usage_limit: \"engine\"`)",
-            _ => "wait for human action (`on_usage_limit: \"wait\"`)",
-        }
-    ));
     /* **Where it stands, not what it may reach.** A profile carries no reach,
     so the only true answer to "who does this hand work to" is the teams that
     hold a position on it — and that is a different question with a different
@@ -2908,13 +2913,6 @@ async fn get_profile(state: &AppState, request: &AgentRequest) -> Result<String>
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-        }
-    ));
-    out.push(format!(
-        "- When a child runs out: {}",
-        match role.on_child_limit.as_str() {
-            "reroute" => "Re-route it itself (`on_child_limit: \"reroute\"`)",
-            _ => "ask the person first (`on_child_limit: \"ask\"`)",
         }
     ));
     // The old per-profile reach, where a profile still carries one. Said
@@ -4444,13 +4442,27 @@ fn describe(child: &Session) -> String {
 /// the compression death spiral; over the cap, the head and the tail are kept
 /// and the middle says how much was cut. The child's own conversation has all
 /// of it, and the lead can open that like anybody.
+///
+/// **The reason survives whatever else the child said.** The note used to be
+/// a *fallback* for the child's last words — `said.or(note)` — so a child that
+/// managed one sentence before its plan ran out reached its lead with that
+/// sentence and no mention of running out at all. The lead then had every
+/// means of fixing it (its own allowance, a list of plans, a tool for moving a
+/// child onto one) and no way of knowing it needed to. So where the child
+/// stopped for a reason it did not choose, the reason is stated first and the
+/// child's own words follow it.
 pub fn hand_back_body(child: &Session, said: Option<&str>, note: Option<&str>) -> String {
     const ROOM: usize = 6000;
-    let text = said
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(note)
-        .unwrap_or("(it said nothing)");
+    let said = said.map(str::trim).filter(|s| !s.is_empty());
+    let text = match (child.status.out_of_allowance(), note, said) {
+        // Both, in that order: what happened to it, then what it managed to
+        // say about it.
+        (true, Some(why), Some(said)) => format!("{why}\n\n{said}"),
+        (true, Some(why), None) => why.to_string(),
+        (_, _, Some(said)) => said.to_string(),
+        (_, note, None) => note.unwrap_or("(it said nothing)").to_string(),
+    };
+    let text = text.as_str();
     let text = if text.chars().count() > ROOM {
         let total = text.chars().count();
         let head: String = text.chars().take(ROOM / 2).collect();
@@ -4514,10 +4526,14 @@ mod tests {
     use super::*;
 
     fn child(name: &str, said_branch: Option<&str>) -> Session {
+        resting(name, said_branch, "HandedBack")
+    }
+
+    fn resting(name: &str, said_branch: Option<&str>, status: &str) -> Session {
         serde_json::from_value(json!({
             "id": "s_child", "owner": "u_kevin", "path": "u/kevin/child", "number": 7,
             "name": name, "title": "Review", "prompt": "Task: review", "agent": "ClaudeCode",
-            "size": "Medium", "status": "HandedBack", "hostId": "h_1", "workspaceId": "w_1",
+            "size": "Medium", "status": status, "hostId": "h_1", "workspaceId": "w_1",
             "branch": said_branch, "createdAt": "2026-10-28T12:00:00Z", "updatedAt": "2026-10-28T12:00:00Z",
         }))
         .unwrap()
@@ -4647,6 +4663,46 @@ mod tests {
         assert!(mute.contains("(it said nothing)"));
     }
 
+    /// **A child that ran out reaches its lead saying so, whatever else it
+    /// said.**
+    ///
+    /// The note used to be a fallback for the child's last words, so a child
+    /// that managed one sentence before its plan ran out arrived with that
+    /// sentence and nothing about the limit — and the lead, which has its own
+    /// allowance and a tool for moving a child onto it, was never told there
+    /// was anything to move.
+    #[test]
+    fn a_child_that_ran_out_says_so_whatever_else_it_said() {
+        let spent = resting("engineer", None, "Limited");
+        let why = "Ran out of allowance on this plan.";
+
+        let chatty = hand_back_body(&spent, Some("I had got as far as the parser."), Some(why));
+        assert!(chatty.contains(why), "the reason survives: {chatty}");
+        assert!(
+            chatty.contains("I had got as far as the parser."),
+            "and so do its own words: {chatty}"
+        );
+        assert!(
+            chatty.find(why) < chatty.find("I had got as far"),
+            "the reason comes first, because it is what the lead acts on: {chatty}"
+        );
+
+        // And a child that said nothing is still not silent about why.
+        let mute = hand_back_body(&spent, None, Some(why));
+        assert!(mute.contains(why), "{mute}");
+        assert!(!mute.contains("(it said nothing)"), "{mute}");
+
+        // An ordinary hand-back is unchanged: its note is a *summary* of what
+        // it said, and repeating it above itself would be noise.
+        let ordinary = hand_back_body(
+            &child("qa", None),
+            Some("47 pass, 1 fail"),
+            Some("Tests run."),
+        );
+        assert!(!ordinary.contains("Tests run."), "{ordinary}");
+        assert!(ordinary.contains("47 pass, 1 fail"), "{ordinary}");
+    }
+
     #[test]
     fn a_long_hand_back_keeps_its_head_and_tail() {
         // The lead's context is finite and a child's transcript is not. The
@@ -4693,6 +4749,7 @@ mod tests {
             machine: None,
             account: None,
             instructions: "Report findings as path:line.".into(),
+            // The two deprecated fields, kept on the wire for one release.
             on_usage_limit: "wait".into(),
             on_child_limit: "ask".into(),
             can_delegate: false,
@@ -4820,6 +4877,7 @@ mod tests {
             roles: crate::roles::Roles::new(db.pool().clone()),
             agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
             projects: crate::projects::Projects::new(db.pool().clone()),
+            limits: crate::limits::Limits::new(db.pool().clone()),
             updates: crate::updates::Updates::new(db.pool().clone()),
             policy: crate::auth::Policy::open(),
             access: crate::access::Access::new(db.pool().clone()),

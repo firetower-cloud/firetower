@@ -23,10 +23,10 @@
 //!
 //! ## An absent key is the documented default, never "leave it as it is"
 //!
-//! `NewRole` reads an omitted `includeAlwaysOn`, `onUsageLimit` or
-//! `onChildLimit` as *leave the stored value alone*, and its doc comments say
-//! why: it is a whole-object write, so a client that has never heard of a
-//! field must not be able to revoke a grant by omitting it.
+//! `NewRole` reads an omitted `includeAlwaysOn` as *leave the stored value
+//! alone*, and its doc comments say why: it is a whole-object write, so a
+//! client that has never heard of a field must not be able to revoke a grant
+//! by omitting it.
 //!
 //! **A file must not inherit that.** If deleting a line left the old value in
 //! place, the file would stop describing the profile: feed the same file to a
@@ -37,9 +37,8 @@
 //! review that shows it before anything is written.
 //!
 //! The defaults are the column defaults, and they are read from the one place
-//! the server already states them — [`INHERITS`], [`WAITS_FOR_A_PERSON`],
-//! [`ASKS_THE_PERSON`] and the `PLACEMENT`/`ON_USAGE_LIMIT`/`ON_CHILD_LIMIT`
-//! tables in the parent module — rather than written out again here.
+//! the server already states them — [`INHERITS`] and the `PLACEMENT` table in
+//! the parent module — rather than written out again here.
 //!
 //! ## A real YAML reader, which is the decision this repository already took
 //!
@@ -134,10 +133,6 @@ pub struct Profile {
     pub include_always_on: bool,
     /// Include the owner's defaults for the repositories the child checks out.
     pub include_repo_defaults: bool,
-    /// What a lead may do about a child of this profile that has run out.
-    pub on_usage_limit: OnUsageLimit,
-    /// Whether this Manager re-routes a spent child itself, or asks.
-    pub on_child_limit: OnChildLimit,
     /// How it runs its agent. Each `None` takes the engine's default.
     pub settings: ft_core::controls::Preferred,
 }
@@ -167,13 +162,12 @@ impl Profile {
             machine: None,
             account: None,
             directory: None,
+            // The two deprecated fields, kept on the wire for one release.
             can_delegate: false,
             delegates_to: Vec::new(),
             skills: Vec::new(),
             include_always_on: INHERITS,
             include_repo_defaults: INHERITS,
-            on_usage_limit: OnUsageLimit::Wait,
-            on_child_limit: OnChildLimit::Ask,
             settings: ft_core::controls::Preferred::default(),
         }
     }
@@ -222,28 +216,6 @@ pub enum Placement {
     New,
 }
 
-/// What a lead may do about a child of this profile that has run out of
-/// allowance. `roles::ON_USAGE_LIMIT`, as a type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnUsageLimit {
-    /// Nobody moves it without a person.
-    Wait,
-    /// The lead may move it to another subscription for the same engine.
-    Same,
-    /// And to another engine.
-    Engine,
-}
-
-/// Whether a Manager spends that latitude itself. `roles::ON_CHILD_LIMIT`, as
-/// a type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnChildLimit {
-    /// Stop and put the choice to the person.
-    Ask,
-    /// Pick a subscription and carry on.
-    Reroute,
-}
-
 /// One enum, one table, walked from the first variant.
 ///
 /// `then` is an exhaustive match, so a variant added to the enum does not
@@ -276,8 +248,6 @@ macro_rules! spelled {
 }
 
 spelled!(Placement, Lead, Lead => "lead", Here => "here", New => "new");
-spelled!(OnUsageLimit, Wait, Wait => "wait", Same => "same", Engine => "engine");
-spelled!(OnChildLimit, Ask, Ask => "ask", Reroute => "reroute");
 
 impl Placement {
     fn then(self) -> Option<Self> {
@@ -285,25 +255,6 @@ impl Placement {
             Self::Lead => Self::Here,
             Self::Here => Self::New,
             Self::New => return None,
-        })
-    }
-}
-
-impl OnUsageLimit {
-    fn then(self) -> Option<Self> {
-        Some(match self {
-            Self::Wait => Self::Same,
-            Self::Same => Self::Engine,
-            Self::Engine => return None,
-        })
-    }
-}
-
-impl OnChildLimit {
-    fn then(self) -> Option<Self> {
-        Some(match self {
-            Self::Ask => Self::Reroute,
-            Self::Reroute => return None,
         })
     }
 }
@@ -354,7 +305,7 @@ impl Spot {
 /// loses a setting without having been shown it.
 ///
 /// **Spelled and equal to the default is an ordinary value, not a reset.**
-/// Somebody who writes `on_usage_limit: wait` has said something, the next
+/// Somebody who writes `placement: lead` has said something, the next
 /// export writes it back, and it is not an event. So this records what the
 /// file *wrote*, never what the value turned out to be.
 ///
@@ -458,8 +409,6 @@ pub enum Field {
     IncludeAlwaysOn,
     IncludeRepoDefaults,
     Skills,
-    OnUsageLimit,
-    OnChildLimit,
     Settings,
 }
 
@@ -482,9 +431,7 @@ impl Field {
             Self::DelegatesTo => Self::IncludeAlwaysOn,
             Self::IncludeAlwaysOn => Self::IncludeRepoDefaults,
             Self::IncludeRepoDefaults => Self::Skills,
-            Self::Skills => Self::OnUsageLimit,
-            Self::OnUsageLimit => Self::OnChildLimit,
-            Self::OnChildLimit => Self::Settings,
+            Self::Skills => Self::Settings,
             Self::Settings => return None,
         })
     }
@@ -514,8 +461,6 @@ impl Field {
             Self::IncludeAlwaysOn => "include_always_on",
             Self::IncludeRepoDefaults => "include_repo_defaults",
             Self::Skills => "skills",
-            Self::OnUsageLimit => "on_usage_limit",
-            Self::OnChildLimit => "on_child_limit",
             Self::Settings => "settings",
         }
     }
@@ -628,9 +573,6 @@ const SHAPE: &[Written] = &[
     Written::Field(Field::IncludeAlwaysOn),
     Written::Field(Field::IncludeRepoDefaults),
     Written::Field(Field::Skills),
-    Written::Group("What happens when a child runs out of allowance."),
-    Written::Field(Field::OnUsageLimit),
-    Written::Field(Field::OnChildLimit),
     Written::Group("How it runs its agent. `~` takes the engine's default."),
     Written::Field(Field::Settings),
 ];
@@ -1009,31 +951,6 @@ impl Reader<'_> {
                             "`{word}` is not a placement. Write `here` for the lead's workspace, \
                          `new` for one of its own, or `lead` to let the lead choose."
                         ))
-                    })?,
-                }
-            }
-            Field::OnUsageLimit => {
-                into.on_usage_limit = match maybe(value, key, line, at)? {
-                    None => OnUsageLimit::Wait,
-                    Some(word) => OnUsageLimit::from_spelling(&word).ok_or_else(|| {
-                        one(format!(
-                            "`{word}` is not something that can happen at a usage limit. Write \
-                         `wait` to need a person, `same` to let the lead move the child to \
-                         another subscription for the same engine, or `engine` to let it move \
-                         to another engine."
-                        ))
-                    })?,
-                }
-            }
-            Field::OnChildLimit => {
-                into.on_child_limit = match maybe(value, key, line, at)? {
-                    None => OnChildLimit::Ask,
-                    Some(word) => OnChildLimit::from_spelling(&word).ok_or_else(|| {
-                        one(format!(
-                        "`{word}` is not something a Manager does when a child runs out. Write \
-                         `ask` to put the choice to the person, or `reroute` to pick a \
-                         subscription and carry on."
-                    ))
                     })?,
                 }
             }
@@ -1437,8 +1354,6 @@ fn write_field(field: Field, profile: &Profile) -> String {
         Field::IncludeAlwaysOn => one(profile.include_always_on.to_string()),
         Field::IncludeRepoDefaults => one(profile.include_repo_defaults.to_string()),
         Field::Skills => names(key, profile.skills.iter().map(SkillRef::spelling)),
-        Field::OnUsageLimit => one(profile.on_usage_limit.spelling().to_string()),
-        Field::OnChildLimit => one(profile.on_child_limit.spelling().to_string()),
         Field::Settings => {
             let mut out = format!("{key}:\n");
             for setting in Setting::all() {
@@ -1623,16 +1538,6 @@ pub fn of_role(role: &super::Role, key: &str, named: Named) -> Result<Profile, s
         skills: named.skills,
         include_always_on: role.include_always_on,
         include_repo_defaults: role.include_repo_defaults,
-        on_usage_limit: unreadable(
-            OnUsageLimit::from_spelling(role.on_usage_limit.trim()),
-            &role.on_usage_limit,
-            "on_usage_limit",
-        )?,
-        on_child_limit: unreadable(
-            OnChildLimit::from_spelling(role.on_child_limit.trim()),
-            &role.on_child_limit,
-            "on_child_limit",
-        )?,
         settings: ft_core::controls::Preferred {
             model: settled(&role.settings.model),
             effort: settled(&role.settings.effort),
@@ -1754,9 +1659,7 @@ fn settled(value: &Option<String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::roles::{
-        ASKS_THE_PERSON, ON_CHILD_LIMIT, ON_USAGE_LIMIT, PLACEMENT, WAITS_FOR_A_PERSON,
-    };
+    use crate::roles::PLACEMENT;
 
     /// Where a fixture's errors say they came from. Any path does, as long as
     /// the problems carry it.
@@ -1812,35 +1715,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             spellings(PLACEMENT.to_vec())
         );
-        assert_eq!(
-            OnUsageLimit::all()
-                .iter()
-                .map(|v| v.spelling())
-                .collect::<Vec<_>>(),
-            spellings(ON_USAGE_LIMIT.to_vec())
-        );
-        assert_eq!(
-            OnChildLimit::all()
-                .iter()
-                .map(|v| v.spelling())
-                .collect::<Vec<_>>(),
-            spellings(ON_CHILD_LIMIT.to_vec())
-        );
     }
 
     /// **An absent key is the column default, read from where the server
     /// already states it.**
     ///
     /// `Profile::bare` is where the "absent means the documented default"
-    /// decision is implemented, and these are the four values that would
-    /// silently diverge if somebody changed a column default and not this —
-    /// which is the exact drift the decision exists to prevent.
+    /// decision is implemented, and these are the values that would silently
+    /// diverge if somebody changed a column default and not this — which is
+    /// the exact drift the decision exists to prevent.
     #[test]
     fn the_defaults_are_the_documented_ones() {
         let bare = Profile::bare("designer");
         assert_eq!(bare.placement, Placement::Lead, "the open placement");
-        assert_eq!(bare.on_usage_limit.spelling(), WAITS_FOR_A_PERSON);
-        assert_eq!(bare.on_child_limit.spelling(), ASKS_THE_PERSON);
         assert_eq!(bare.include_always_on, INHERITS);
         assert_eq!(bare.include_repo_defaults, INHERITS);
         assert!(!bare.can_delegate, "an Operator unless somebody says so");
@@ -1895,8 +1782,6 @@ mod tests {
             ],
             include_always_on: false,
             include_repo_defaults: false,
-            on_usage_limit: OnUsageLimit::Engine,
-            on_child_limit: OnChildLimit::Reroute,
             settings: ft_core::controls::Preferred {
                 model: Some("opus".into()),
                 effort: Some("high".into()),
@@ -2035,16 +1920,6 @@ mod tests {
                         },
                     ]
                 });
-            }
-            Field::OnUsageLimit => {
-                for on in OnUsageLimit::all() {
-                    push(&|p| p.on_usage_limit = on);
-                }
-            }
-            Field::OnChildLimit => {
-                for on in OnChildLimit::all() {
-                    push(&|p| p.on_child_limit = on);
-                }
             }
             Field::Settings => {
                 push(&|p| p.settings = ft_core::controls::Preferred::default());
@@ -2248,10 +2123,6 @@ include_repo_defaults: false
 skills:
   - wayfinder
   - firetower/dataviz
-
-# What happens when a child runs out of allowance.
-on_usage_limit: engine
-on_child_limit: reroute
 
 # How it runs its agent. `~` takes the engine's default.
 settings:
@@ -2552,15 +2423,9 @@ You own feature delivery.
             assert!(said.contains(placement.spelling()), "{said}");
         }
 
-        let problems = refused("designer", &with("on_usage_limit: whenever\n"));
-        let said = &about(&problems, "on_usage_limit").says;
-        for on in OnUsageLimit::all() {
-            assert!(said.contains(on.spelling()), "{said}");
-        }
-
-        let problems = refused("designer", &with("on_child_limit: maybe\n"));
-        let said = &about(&problems, "on_child_limit").says;
-        for on in OnChildLimit::all() {
+        let problems = refused("designer", &with("placement: whenever\n"));
+        let said = &about(&problems, "placement").says;
+        for on in Placement::all() {
             assert!(said.contains(on.spelling()), "{said}");
         }
 
@@ -2894,7 +2759,7 @@ You own feature delivery.
     fn spelling_the_default_is_not_the_same_as_leaving_it_out() {
         let wrote = reading(
             "designer",
-            &with("on_usage_limit: wait\ninclude_always_on: true\n"),
+            &with("placement: lead\ninclude_always_on: true\n"),
         );
         let left_out = reading("designer", &with(""));
 
@@ -2903,15 +2768,12 @@ You own feature delivery.
             "the values are the same, which is what makes the rest necessary"
         );
 
-        assert!(wrote.spelled.wrote(Spot::Field(Field::OnUsageLimit)));
+        assert!(wrote.spelled.wrote(Spot::Field(Field::Placement)));
         assert!(wrote.spelled.wrote(Spot::Field(Field::IncludeAlwaysOn)));
-        assert!(!left_out.spelled.wrote(Spot::Field(Field::OnUsageLimit)));
+        assert!(!left_out.spelled.wrote(Spot::Field(Field::Placement)));
         assert!(!left_out.spelled.wrote(Spot::Field(Field::IncludeAlwaysOn)));
 
-        assert_eq!(
-            wrote.spelled.line(Spot::Field(Field::OnUsageLimit)),
-            Some(4)
-        );
+        assert_eq!(wrote.spelled.line(Spot::Field(Field::Placement)), Some(4));
         assert_eq!(
             wrote.spelled.line(Spot::Field(Field::IncludeAlwaysOn)),
             Some(5)
@@ -3103,8 +2965,8 @@ You own feature delivery.
                 sandbox: None,
             },
             instructions: "# Engineering Manager\n\nYou own feature delivery.".into(),
-            on_usage_limit: "engine".into(),
-            on_child_limit: "reroute".into(),
+            on_usage_limit: "wait".into(),
+            on_child_limit: "ask".into(),
             can_delegate: true,
             delegate_scope: vec!["role_a".into(), "role_b".into()],
             include_always_on: false,
@@ -3151,8 +3013,6 @@ You own feature delivery.
         assert_eq!(want.instructions, role.instructions);
         assert_eq!(want.engine, Some(ft_core::Agent::ClaudeCode));
         assert_eq!(want.placement, Placement::New);
-        assert_eq!(want.on_usage_limit, OnUsageLimit::Engine);
-        assert_eq!(want.on_child_limit, OnChildLimit::Reroute);
         assert!(want.can_delegate);
         assert!(!want.include_always_on);
         assert!(want.include_repo_defaults);
@@ -3262,10 +3122,6 @@ You own feature delivery.
             said.contains("`placement`") && said.contains("everywhere"),
             "{said}"
         );
-
-        let mut role = stored();
-        role.on_usage_limit = "whenever".into();
-        assert!(of_role(&role, "x", resolved()).is_err());
     }
 
     /// Trimming is the one thing export changes, and the import review shows

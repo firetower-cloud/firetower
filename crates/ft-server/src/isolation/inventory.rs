@@ -131,14 +131,6 @@ pub(super) const EXCUSED: &[Excused] = &[
                  the organisation. Nothing asserts it.",
     },
     Excused {
-        table: "agent_fallbacks",
-        why: Why::Unproven,
-        reason: "The accounts a session falls back to when the one it is \
-                 spending runs out, and whether falling back is on at all. \
-                 Every statement in `api::accounts` filters. Nothing asserts \
-                 it.",
-    },
-    Excused {
         table: "agent_presence",
         why: Why::Unproven,
         reason: "Whether an agent is installed on a machine, at what version, \

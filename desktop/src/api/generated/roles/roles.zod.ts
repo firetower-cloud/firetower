@@ -25,8 +25,8 @@ export const ListRolesResponseItem = zod.object({
   "mayShare": zod.boolean().describe('Whether they may move it into a directory, or out of one.'),
   "mayWrite": zod.boolean().describe('Whether the person asking may edit or delete it.'),
   "name": zod.string(),
-  "onChildLimit": zod.string().describe('Whether this Manager re-routes a spent child itself (`reroute`) or\nstops and asks the person which subscription to spend (`ask`). Only\nread when `can_delegate`.'),
-  "onUsageLimit": zod.string().describe('What a lead may do about a child of this profile that has run out of\nallowance: `wait` (nobody moves it without a person), `same` (the lead\nmay move it to another subscription for the same engine) or `engine`\n(and to another engine).'),
+  "onChildLimit": zod.string().optional().describe('Deprecated, and read by nothing. See [`Role::on_usage_limit`].'),
+  "onUsageLimit": zod.string().optional().describe('**Deprecated, and read by nothing.** Kept on the wire for one release\nbecause `additive-only.mjs` is right: Firetower ships desktop and\nmobile apps that can be older than the control plane, and a field that\nvanishes reads as `undefined` in a client that still expects a string.\n\nWhat limit policy a profile\'s children run under is the workspace\'s and\nnothing else now — the columns are dropped, the form is gone, the\nvalidators are gone, and no code branches on either of these. They are\na fixed value so an older client draws what it drew before, which is\nthe behaviour it had: today\'s default on every profile in existence.\nBoth go from the contract once clients have rolled.'),
   "path": zod.string(),
   "placement": zod.string().describe('`lead` (let the lead choose) | `here` | `new`.'),
   "settings": zod.object({
@@ -52,8 +52,6 @@ export const CreateRoleBody = zod.object({
   "instructions": zod.string().optional(),
   "machine": zod.string().nullish().describe('The machine its own workspace runs on, by host id. Null lets the lead\nchoose: it may name one, and otherwise Firetower picks a machine that\ncan run the engine.'),
   "name": zod.string(),
-  "onChildLimit": zod.string().nullish().describe('Whether this Manager re-routes a spent child itself (`reroute`) or\nasks the person first (`ask`).\n\n**Absent means leave it as it is**, for the reason `on_usage_limit`\ngives.'),
-  "onUsageLimit": zod.string().nullish().describe('What a lead may do about a child of this profile that has run out:\n`wait`, `same` or `engine`.\n\n**Absent means leave it as it is** — on an update, whatever is stored;\non a create, `wait`. `Option` for the same reason `include_always_on`\nis: this is a whole-object write, and a client that has never heard of\nthe field must not be able to revoke a grant somebody made by omitting\nit.'),
   "placement": zod.string().optional().describe('Where a delegated child runs: "here" (the lead\'s workspace), "new" (its\nown), or "lead" to let the lead choose. Empty when omitted, so `check`\nsays so.'),
   "settings": zod.object({
   "effort": zod.string().nullish(),
@@ -81,8 +79,8 @@ export const CreateRoleResponse = zod.object({
   "mayShare": zod.boolean().describe('Whether they may move it into a directory, or out of one.'),
   "mayWrite": zod.boolean().describe('Whether the person asking may edit or delete it.'),
   "name": zod.string(),
-  "onChildLimit": zod.string().describe('Whether this Manager re-routes a spent child itself (`reroute`) or\nstops and asks the person which subscription to spend (`ask`). Only\nread when `can_delegate`.'),
-  "onUsageLimit": zod.string().describe('What a lead may do about a child of this profile that has run out of\nallowance: `wait` (nobody moves it without a person), `same` (the lead\nmay move it to another subscription for the same engine) or `engine`\n(and to another engine).'),
+  "onChildLimit": zod.string().optional().describe('Deprecated, and read by nothing. See [`Role::on_usage_limit`].'),
+  "onUsageLimit": zod.string().optional().describe('**Deprecated, and read by nothing.** Kept on the wire for one release\nbecause `additive-only.mjs` is right: Firetower ships desktop and\nmobile apps that can be older than the control plane, and a field that\nvanishes reads as `undefined` in a client that still expects a string.\n\nWhat limit policy a profile\'s children run under is the workspace\'s and\nnothing else now — the columns are dropped, the form is gone, the\nvalidators are gone, and no code branches on either of these. They are\na fixed value so an older client draws what it drew before, which is\nthe behaviour it had: today\'s default on every profile in existence.\nBoth go from the contract once clients have rolled.'),
   "path": zod.string(),
   "placement": zod.string().describe('`lead` (let the lead choose) | `here` | `new`.'),
   "settings": zod.object({
@@ -261,7 +259,7 @@ export const PlanRoleImportResponse = zod.object({
   "change": zod.enum(['unchanged', 'changed', 'reset']).describe('Which kind of change a field is.\n\n**A reset is not an ordinary change and the screen draws it differently.**\nIt is stated here rather than left for a client to re-derive by comparing\nagainst the defaults — that would be the server\'s knowledge of what an\nabsent key means leaking into every client that has to draw it.'),
   "setting": zod.string().describe('`model`, `effort`, `mode`, `sandbox`.')
 }).describe('One agent setting under `settings`.')).optional().describe('The four agent settings, when this is `settings`. They reset\nindependently, so each carries its own [`FieldChange`].')
-}).describe('One of the sixteen fields, as what it is now against what the file would\nmake it.')).describe('Every one of the sixteen fields, the same as an overwrite\'s.\n\nA rename is an overwrite whose `name` happens to differ, and the write\nbehind it is the same whole-object update — so a rename row carrying no\ndiff would hide the other fifteen fields changing underneath it, which\nis the silent failure this whole feature exists to remove. The `name`\nrow in here is the rename, said once more where the diff can be read\nfield by field.'),
+}).describe('One of the fourteen fields, as what it is now against what the file would\nmake it.')).describe('Every one of the fourteen fields, the same as an overwrite\'s.\n\nA rename is an overwrite whose `name` happens to differ, and the write\nbehind it is the same whole-object update — so a rename row carrying no\ndiff would hide the other thirteen fields changing underneath it, which\nis the silent failure this whole feature exists to remove. The `name`\nrow in here is the rename, said once more where the diff can be read\nfield by field.'),
   "from": zod.string(),
   "profile": zod.object({
   "id": zod.string(),
@@ -293,7 +291,7 @@ export const PlanRoleImportResponse = zod.object({
   "change": zod.enum(['unchanged', 'changed', 'reset']).describe('Which kind of change a field is.\n\n**A reset is not an ordinary change and the screen draws it differently.**\nIt is stated here rather than left for a client to re-derive by comparing\nagainst the defaults — that would be the server\'s knowledge of what an\nabsent key means leaking into every client that has to draw it.'),
   "setting": zod.string().describe('`model`, `effort`, `mode`, `sandbox`.')
 }).describe('One agent setting under `settings`.')).optional().describe('The four agent settings, when this is `settings`. They reset\nindependently, so each carries its own [`FieldChange`].')
-}).describe('One of the sixteen fields, as what it is now against what the file would\nmake it.')).describe('All sixteen fields, with a reset marked as its own kind of change.'),
+}).describe('One of the fourteen fields, as what it is now against what the file would\nmake it.')).describe('All fourteen fields, with a reset marked as its own kind of change.'),
   "profile": zod.object({
   "id": zod.string(),
   "key": zod.string().nullish().describe('The key it carries, when it carries one. Null on every profile that\npredates the format, which is what makes the name fallback necessary.'),
@@ -361,8 +359,6 @@ export const UpdateRoleBody = zod.object({
   "instructions": zod.string().optional(),
   "machine": zod.string().nullish().describe('The machine its own workspace runs on, by host id. Null lets the lead\nchoose: it may name one, and otherwise Firetower picks a machine that\ncan run the engine.'),
   "name": zod.string(),
-  "onChildLimit": zod.string().nullish().describe('Whether this Manager re-routes a spent child itself (`reroute`) or\nasks the person first (`ask`).\n\n**Absent means leave it as it is**, for the reason `on_usage_limit`\ngives.'),
-  "onUsageLimit": zod.string().nullish().describe('What a lead may do about a child of this profile that has run out:\n`wait`, `same` or `engine`.\n\n**Absent means leave it as it is** — on an update, whatever is stored;\non a create, `wait`. `Option` for the same reason `include_always_on`\nis: this is a whole-object write, and a client that has never heard of\nthe field must not be able to revoke a grant somebody made by omitting\nit.'),
   "placement": zod.string().optional().describe('Where a delegated child runs: "here" (the lead\'s workspace), "new" (its\nown), or "lead" to let the lead choose. Empty when omitted, so `check`\nsays so.'),
   "settings": zod.object({
   "effort": zod.string().nullish(),
@@ -390,8 +386,8 @@ export const UpdateRoleResponse = zod.object({
   "mayShare": zod.boolean().describe('Whether they may move it into a directory, or out of one.'),
   "mayWrite": zod.boolean().describe('Whether the person asking may edit or delete it.'),
   "name": zod.string(),
-  "onChildLimit": zod.string().describe('Whether this Manager re-routes a spent child itself (`reroute`) or\nstops and asks the person which subscription to spend (`ask`). Only\nread when `can_delegate`.'),
-  "onUsageLimit": zod.string().describe('What a lead may do about a child of this profile that has run out of\nallowance: `wait` (nobody moves it without a person), `same` (the lead\nmay move it to another subscription for the same engine) or `engine`\n(and to another engine).'),
+  "onChildLimit": zod.string().optional().describe('Deprecated, and read by nothing. See [`Role::on_usage_limit`].'),
+  "onUsageLimit": zod.string().optional().describe('**Deprecated, and read by nothing.** Kept on the wire for one release\nbecause `additive-only.mjs` is right: Firetower ships desktop and\nmobile apps that can be older than the control plane, and a field that\nvanishes reads as `undefined` in a client that still expects a string.\n\nWhat limit policy a profile\'s children run under is the workspace\'s and\nnothing else now — the columns are dropped, the form is gone, the\nvalidators are gone, and no code branches on either of these. They are\na fixed value so an older client draws what it drew before, which is\nthe behaviour it had: today\'s default on every profile in existence.\nBoth go from the contract once clients have rolled.'),
   "path": zod.string(),
   "placement": zod.string().describe('`lead` (let the lead choose) | `here` | `new`.'),
   "settings": zod.object({

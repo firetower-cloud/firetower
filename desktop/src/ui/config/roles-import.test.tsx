@@ -39,8 +39,6 @@ const profile = (name: string): Role => ({
   account: null,
   settings: {},
   instructions: "",
-  onUsageLimit: "wait",
-  onChildLimit: "ask",
   canDelegate: false,
   delegateScope: [],
   includeAlwaysOn: true,

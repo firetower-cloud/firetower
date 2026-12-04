@@ -29,8 +29,11 @@ import { useAttachFile, useInterruptSession, useListFiles, useSendTurn } from "~
 import { useChooseControl, useSessionControls } from "~/api/generated/conversation/conversation";
 import { takeDraft } from "~/workspace/draft";
 import { delivering, forget as forgetUndelivered, useUndelivered } from "~/workspace/outbox";
-import { AccountLine, AccountNotice } from "~/ui/AccountSwitcher";
-import { FallbackLine } from "~/ui/AccountFallback";
+import { AccountNotice } from "~/ui/AccountSwitcher";
+import { PlanControl, PlanSelectionSheet, usePlanState } from "~/ui/limits/PlanControl";
+import { ContextStrip } from "~/ui/limits/ContextStrip";
+import { useCompact } from "~/ui/limits/width";
+import { useWorkBlocked } from "~/ui/limits/blocked";
 import { PersonaLine } from "~/ui/Persona";
 import { AgentPicker } from "~/ui/AgentPicker";
 import { Mic } from "~/ui/voice/Mic";
@@ -148,6 +151,21 @@ export function Composer({
   /** Clicked, and not yet confirmed by the server or by the agent. */
   const [chosen, setChosen] = useState<Partial<Record<ControlKind, string>>>({});
   const box = useRef<HTMLTextAreaElement>(null);
+  /* The bar gives things up in a fixed order as it narrows — the effort
+     qualifier, then the context figure, then the plan qualifier — and the
+     width it has is not the window's. See `useCompact`. */
+  const bar = useRef<HTMLDivElement>(null);
+  const compact = useCompact(bar);
+  /* **Nothing ticked means work cannot start, and the composer is where
+     that has to bite.** The sheet says so where it can be undone; a bar that
+     stayed live under it would be announcing a constraint it does not keep. */
+  const blocked = useWorkBlocked(session);
+  const { pool } = usePlanState(session);
+  const off = disabled || !!blocked;
+  /* Which plans this can use. One sheet for the composer: the plan menu, the
+     account pane and the notice that says there is nothing left all open it,
+     because there is one boundary and one place it is set. */
+  const [choosing, setChoosing] = useState(false);
   /* Dictation writes into `text` like a second pair of hands. It is given the
      box because stopping puts the caret back where the words ended, and the
      setter because everything it hears is an ordinary edit to the draft —
@@ -345,7 +363,7 @@ export function Composer({
   const submit = (said: string = text) => {
     /* Sending mid-upload would send the message without the file it was about
        — the path does not exist until the upload answers. */
-    if (send.isPending || disabled || busy) return;
+    if (send.isPending || off || busy) return;
     const images = chips.flatMap((c) => (c.image ? [c.image] : []));
     const named = chips.filter((c) => c.kind === "file" && c.path).map((c) => c.path).join("\n");
     /* A mention is an attachment too, named under the message — with the
@@ -418,12 +436,12 @@ export function Composer({
     (c.kind === "model" ? conversation.model : c.kind === "mode" ? conversation.mode : undefined) ??
     undefined;
   const usage = conversation.usage;
-  const full = usage?.contextUsed && usage?.contextWindow ? usage.contextUsed / usage.contextWindow : null;
 
   return (
     <div className="shrink-0 px-8 pb-6">
       <div className="mx-auto w-full max-w-[46rem]">
-        <AccountNotice />
+        <AccountNotice onChoosePlans={() => setChoosing(true)} />
+        {choosing && <PlanSelectionSheet session={session} onClose={() => setChoosing(false)} />}
         {voice.blocked && (
           <VoiceDialog blocked={voice.blocked} onDismiss={voice.dismiss} onConfigure={voice.configure} />
         )}
@@ -487,7 +505,7 @@ export function Composer({
 
         <div
           className={`relative rounded-2xl border border-line bg-panel shadow-(--shadow-float) transition-colors duration-150 focus-within:border-line-soft ${
-            disabled ? "opacity-60" : ""
+            off ? "opacity-60" : ""
           }`}
         >
           <Chips chips={chips} onDrop={drop} />
@@ -529,7 +547,7 @@ export function Composer({
             ref={box}
             rows={1}
             value={text}
-            disabled={disabled}
+            disabled={off}
             aria-autocomplete="list"
             aria-expanded={panel}
             aria-controls={panel ? "composer-suggestions" : undefined}
@@ -556,7 +574,7 @@ export function Composer({
               }
             }}
             placeholder={
-              disabled ? (whyNot ?? "This session has ended.") : asking ? "Answer above, or say something else" : "Say something to the agent"
+              blocked ?? (disabled ? (whyNot ?? "This session has ended.") : asking ? "Answer above, or say something else" : "Say something to the agent")
             }
             className="in scroll-slim block resize-none bg-transparent px-4 py-3.5 placeholder:text-mute focus:outline-none"
           />
@@ -573,7 +591,7 @@ export function Composer({
               Squeezing them instead was tried and is worse: four controls
               sharing a narrow column shrink to `G…`, `Ask …` and an Effort
               button with no word in it at all. */}
-          <div className="flex items-start gap-1.5 px-2.5 pb-2.5">
+          <div ref={bar} className="flex items-start gap-1.5 px-2.5 pb-2.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
             {/* **One "+" for what goes in with the message**: a file, and the
                 skills the agent is reading. It used to be a paperclip and a
@@ -612,24 +630,31 @@ export function Composer({
               valueOf={shown}
               disabled={acp && choose.isPending}
               onPick={set}
+              compact={compact}
+              /* The plans this conversation may run on, so the model pane
+                 can say what choosing one will cost. Ticked only: a figure
+                 drawn from a plan outside the selection would be headroom
+                 nothing is allowed to spend. */
+              accounts={pool}
             />
 
-            {/* What happens when the account runs out, said where the account
-                is chosen rather than in a hint row underneath. */}
-            <FallbackLine sessionId={session.id} agent={session.agent} />
+            {/* How much allowance is left and what happens when it is gone,
+                on one control, said where the account is chosen rather than
+                in a hint row underneath. It carries the policy as its
+                qualifier, which is what let the second chip go. */}
+            <PlanControl session={session} compact={compact} onChoosePlans={() => setChoosing(true)} />
 
-            {full !== null && (
-              /* **Not ember, and not slate.** Ember means an agent is waiting
-                 on you; a context window filling up is not that. Near the end
-                 it goes to the brightest tier, which is the system's own rule:
-                 anything new is shape, weight or position, never a new hue. */
-              <span className="meter" title={`${Math.round(full * 100)}% of the context window used`}>
-                <span className="bar" data-near={full > 0.75 || undefined}>
-                  <i style={{ width: `${Math.min(100, full * 100)}%` }} />
-                </span>
-                <span>{Math.round(full * 100)}%</span>
-              </span>
-            )}
+            {/* A different quantity entirely, and drawn so it cannot be read
+                as the same one: the plan drains on the provider's clock and
+                is shared; this fills inside one conversation and resets when
+                it ends. Upright segments against the plan's lying-down bars. */}
+            {usage?.contextWindow ? (
+              <ContextStrip
+                used={usage.contextUsed ?? 0}
+                window={usage.contextWindow}
+                compact={compact}
+              />
+            ) : null}
 
             </div>
 
@@ -659,8 +684,8 @@ export function Composer({
             ) : (
               <button
                 onClick={say}
-                disabled={disabled || busy || (!text.trim() && chips.length === 0)}
-                title={busy ? (chips.some((c) => c.pending && c.kind === "artifact") ? "Waiting for the artifact" : "Waiting for the files") : "Send"}
+                disabled={off || busy || (!text.trim() && chips.length === 0)}
+                title={blocked ?? (busy ? (chips.some((c) => c.pending && c.kind === "artifact") ? "Waiting for the artifact" : "Waiting for the files") : "Send")}
                 className={`${SEND} ml-auto grid w-8 place-items-center bg-bone text-ground transition-opacity duration-150 hover:opacity-90 disabled:bg-raise disabled:text-mute`}
               >
                 <ArrowUp className="h-4 w-4" strokeWidth={2.5} />
@@ -689,12 +714,11 @@ export function Composer({
             {conversation.limits && conversation.limits.status !== "allowed" && (
               <span className="ml-auto text-ember-ink">{conversation.limits.window}: {conversation.limits.status}</span>
             )}
-            {/* Beside the subscription, because the two answer neighbouring
-                questions: what this session is, and whose allowance it spends.
-                Its own `ml-auto` rather than a shared group, which is how the
-                limit above already joins this row. */}
+            {/* What this session is. Whose allowance it spends is on the
+                plan control in the bar above, with how much of it is left and
+                what happens when it runs out — three things that were spread
+                across this row and two chips. */}
             <PersonaLine sessionId={session.id} profileId={session.profileId} />
-            <AccountLine />
           </div>
         )}
       </div>

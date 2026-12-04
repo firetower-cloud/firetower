@@ -28,6 +28,23 @@ pub enum SessionStatus {
     NeedsYou,
     /// Did a turn and is waiting for the next thing. A resting state, not an end.
     HandedBack,
+    /// Stopped because the provider refused to serve the plan it is on.
+    ///
+    /// **Distinct from [`HandedBack`](Self::HandedBack), and that is the whole
+    /// of why it exists.** A session that ran out of allowance used to land in
+    /// exactly the same state as one that finished its turn and is waiting for
+    /// you, so nothing downstream could tell them apart — and nothing can react
+    /// to a condition it cannot name. The automatic switcher reads this, the
+    /// composer draws it, and a lead is told it in words.
+    ///
+    /// **Only an explicit provider refusal.** A window at 100% is not one:
+    /// `ft_core::quota::blocked` is the definition and it matches `rejected`
+    /// and `blocked` and nothing else. A session whose meter is full keeps
+    /// running.
+    ///
+    /// A resting state like the two beside it — the work is intact, the
+    /// workspace is there, and a reply or a switch starts the next turn.
+    Limited,
     /// Something broke. Also your move.
     Failed,
     /// Branch shipped, workspace destroyed. Terminal.
@@ -48,7 +65,18 @@ impl SessionStatus {
     }
 
     pub fn needs_you(&self) -> bool {
-        matches!(self, Self::NeedsYou | Self::HandedBack | Self::Failed)
+        matches!(
+            self,
+            Self::NeedsYou | Self::HandedBack | Self::Limited | Self::Failed
+        )
+    }
+
+    /// Whether this session stopped because its provider refused.
+    ///
+    /// One predicate rather than a comparison repeated at each call site, so
+    /// a second reason-to-stop later has one place to be added to.
+    pub fn out_of_allowance(&self) -> bool {
+        matches!(self, Self::Limited)
     }
 
     /// Whether the agent is still doing something unattended.
@@ -69,6 +97,7 @@ impl SessionStatus {
             Self::Ready => "Ready",
             Self::NeedsYou => "Asked a question",
             Self::HandedBack => "Handed it back",
+            Self::Limited => "Out of allowance",
             Self::Failed => "Failed",
             Self::Ended => "Ended",
         }
@@ -89,21 +118,34 @@ impl SessionStatus {
             (_, Ended) | (_, Failed) => true,
 
             // Booting. A session with a first prompt goes straight to work;
-            // one made without a task comes up idle instead.
-            (Starting, Working | Ready) => true,
+            // one made without a task comes up idle instead. A provider can
+            // refuse the very first turn, so running out is reachable from
+            // here too — it is the one resting state that does not require
+            // the agent to have got anywhere.
+            (Starting, Working | Ready | Limited) => true,
             (Starting, _) => false,
 
-            // Working either stops for you, or keeps going.
-            (Working, NeedsYou | HandedBack | Working) => true,
+            // Working either stops for you, or keeps going. Running out of
+            // allowance is one of the ways it stops.
+            (Working, NeedsYou | HandedBack | Limited | Working) => true,
             (Working, Starting) => false,
 
-            // You replied, or asked for something else. Back to work.
-            (NeedsYou | HandedBack | Failed | Ready, Working) => true,
+            // You replied, or asked for something else. Back to work. A
+            // limited session included: a switch onto another plan relaunches
+            // it, and that is the whole point of naming the state.
+            (NeedsYou | HandedBack | Limited | Failed | Ready, Working) => true,
 
             // Sideways moves between resting states. `Ready` is not among
             // them: it means "has never been asked for anything", and nothing
             // that has done a turn can go back to never having done one.
+            //
+            // `Limited` reaches the other two and is reached from them: a
+            // limit can arrive on a session already waiting on a question,
+            // and a switch that is still being arranged leaves it waiting on
+            // a person.
             (NeedsYou, HandedBack) | (HandedBack, NeedsYou) => true,
+            (Limited, NeedsYou | HandedBack) => true,
+            (NeedsYou | HandedBack, Limited) => true,
 
             _ => false,
         }
@@ -135,14 +177,18 @@ mod tests {
 
     #[test]
     fn ended_is_the_only_terminal_state() {
-        for s in [Starting, Working, NeedsYou, HandedBack, Failed, Ended] {
+        for s in [
+            Starting, Working, NeedsYou, HandedBack, Limited, Failed, Ended,
+        ] {
             assert_eq!(s.is_terminal(), s == Ended, "{s:?}");
         }
     }
 
     #[test]
     fn nothing_escapes_ended() {
-        for s in [Starting, Working, NeedsYou, HandedBack, Failed, Ended] {
+        for s in [
+            Starting, Working, NeedsYou, HandedBack, Limited, Failed, Ended,
+        ] {
             assert!(
                 !Ended.can_transition_to(s),
                 "Ended -> {s:?} must be refused"
@@ -156,6 +202,35 @@ mod tests {
         assert!(HandedBack.can_transition_to(Working));
         assert!(NeedsYou.can_transition_to(Working));
         assert!(Failed.can_transition_to(Working));
+        // And the one this feature turns on: a plan with allowance left is
+        // what resumes a session that ran out.
+        assert!(Limited.can_transition_to(Working));
+    }
+
+    /// **A session that ran out of allowance is not one that handed back.**
+    ///
+    /// The distinction the whole switcher rests on. Before it there was one
+    /// state for both, so nothing downstream could react to a limit — it
+    /// could not name one.
+    #[test]
+    fn running_out_of_allowance_is_its_own_state() {
+        assert!(Limited.out_of_allowance());
+        for other in [
+            Starting, Working, Ready, NeedsYou, HandedBack, Failed, Ended,
+        ] {
+            assert!(
+                !other.out_of_allowance(),
+                "{other:?} did not run out of allowance"
+            );
+        }
+        assert_ne!(Limited.label(), HandedBack.label());
+        // It is still your move, so it is still in the inbox.
+        assert!(Limited.needs_you());
+        // And it still holds a workspace: the work is intact and a switch
+        // picks it up where it stopped.
+        assert!(!Limited.is_finished());
+        assert!(!Limited.is_terminal());
+        assert!(Working.can_transition_to(Limited));
     }
 
     #[test]
@@ -173,11 +248,15 @@ mod tests {
         assert!(!Starting.can_transition_to(NeedsYou));
         assert!(!Starting.can_transition_to(HandedBack));
         assert!(Starting.can_transition_to(Working));
+        // Except this one: the provider can refuse the first turn, and a
+        // session that never got going because its plan was spent still has
+        // to be able to say so.
+        assert!(Starting.can_transition_to(Limited));
     }
 
     #[test]
     fn anything_can_fail_or_be_ended() {
-        for s in [Starting, Working, NeedsYou, HandedBack, Failed] {
+        for s in [Starting, Working, NeedsYou, HandedBack, Limited, Failed] {
             assert!(s.can_transition_to(Failed), "{s:?} -> Failed");
             assert!(s.can_transition_to(Ended), "{s:?} -> Ended");
         }
@@ -192,7 +271,9 @@ mod tests {
 
     #[test]
     fn in_flight_and_needs_you_are_disjoint() {
-        for s in [Starting, Working, NeedsYou, HandedBack, Failed, Ended] {
+        for s in [
+            Starting, Working, NeedsYou, HandedBack, Limited, Failed, Ended,
+        ] {
             assert!(!(s.in_flight() && s.needs_you()), "{s:?} cannot be both");
         }
     }
@@ -214,6 +295,7 @@ mod finished_tests {
             SessionStatus::Working,
             SessionStatus::NeedsYou,
             SessionStatus::HandedBack,
+            SessionStatus::Limited,
         ] {
             assert!(!still_going.is_finished(), "{still_going:?}");
         }

@@ -28,6 +28,7 @@ export const ErrorCode = {
   RepoInUse: 'RepoInUse',
   ConnectorNeedsClient: 'ConnectorNeedsClient',
   ActionFailed: 'ActionFailed',
+  SwitchRaced: 'SwitchRaced',
   Unauthorized: 'Unauthorized',
   PasswordChangeRequired: 'PasswordChangeRequired',
   Forbidden: 'Forbidden',

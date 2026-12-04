@@ -10,7 +10,7 @@ import type { FieldChange } from './fieldChange.ts';
 import type { SettingDiff } from './settingDiff.ts';
 
 /**
- * One of the sixteen fields, as what it is now against what the file would
+ * One of the fourteen fields, as what it is now against what the file would
  * make it.
  */
 export interface FieldDiff {

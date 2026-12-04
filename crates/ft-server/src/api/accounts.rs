@@ -73,9 +73,73 @@ pub struct Account {
     pub credential_set: bool,
     #[sqlx(skip)]
     pub limits: Vec<Limit>,
+    /// Whether this engine can ever raise a limit signal.
+    ///
+    /// **Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go
+    /// through a reader that emits no limit event and a poll that is
+    /// hard-coded to `allowed`, so neither can ever reach `blocked` whatever
+    /// its percentages say. Kimi still returns real `limits` — the poll is
+    /// real and deleting the figure would throw away the only information
+    /// there is; what the figure cannot do is become a refusal.
+    ///
+    /// Sent so a client can tell *cannot* from *has not yet*, which are two
+    /// different sentences to put under a plan with no bar on it.
+    #[sqlx(skip)]
+    pub can_report_limits: bool,
+    /// Whether a switch may land here: blocked right now, or on an engine
+    /// that cannot report, and it is neither.
+    ///
+    /// **One predicate, computed here.** It is what the `Not switched to`
+    /// group is drawn from, and a client re-deriving it from `status` and
+    /// `kind` is the client/server drift this feature exists to end —
+    /// `exhausted()` counting a full window as spent, and the desk offering a
+    /// switch the server would never make.
+    #[sqlx(skip)]
+    pub switchable: bool,
 }
 
 impl Account {
+    /// This account as the ranking sees it: an engine and a set of readings.
+    ///
+    /// `None` for a row whose `kind` this build does not know, which is a row
+    /// nothing can run and therefore nothing should rank.
+    pub(crate) fn as_plan(&self) -> Option<ft_core::switching::Plan> {
+        Some(ft_core::switching::Plan {
+            account_id: self.id.clone(),
+            engine: Agent::from_name(&self.kind)?,
+            windows: self
+                .limits
+                .iter()
+                .map(|l| ft_core::switching::Window {
+                    scope: l.scope.clone(),
+                    status: l.status.clone(),
+                    used_percent: l.used_percent,
+                    resets_at: l.resets_at,
+                    observed_at: l.observed_at.timestamp(),
+                })
+                .collect(),
+        })
+    }
+
+    /// Fill in the two computed fields, once the limits are loaded.
+    ///
+    /// Called from every read that populates `limits`, so the two can never
+    /// disagree with the readings they are derived from. An engine this build
+    /// does not know can report nothing and is never a target.
+    pub(crate) fn decide_switchability(&mut self) {
+        let now = chrono::Utc::now().timestamp();
+        match self.as_plan() {
+            Some(plan) => {
+                self.can_report_limits = ft_core::switching::can_report_limits(plan.engine);
+                self.switchable = plan.switchable(now);
+            }
+            None => {
+                self.can_report_limits = false;
+                self.switchable = false;
+            }
+        }
+    }
+
     /// The vault key its credential is under.
     ///
     /// **Never build one of these by hand.** The owner is not the person asking
@@ -266,7 +330,18 @@ pub(super) async fn default_account(
     .fetch_optional(scoped.pool())
     .await?)
 }
-pub(super) async fn validate(
+/// Whether this account is a real, connected subscription this person may
+/// spend — **without asking whether it has anything left today**.
+///
+/// The question a *configuration* asks. Pinning a subscription to a profile is
+/// a decision about which plan that profile's children run on, and it is still
+/// the right answer at four in the afternoon when that plan is spent; refusing
+/// to save a profile over a window that resets in an hour would be this
+/// feature breaking a form that has nothing to do with it.
+///
+/// Anything about to actually run asks [`validate`] instead, which is this
+/// plus the allowance.
+pub(crate) async fn connectable(
     state: &AppState,
     org: &crate::org::Org,
     owner: &str,
@@ -287,6 +362,175 @@ pub(super) async fn validate(
     }
     Ok(a)
 }
+
+/// Whether this account may be run on, or switched onto, **right now**.
+///
+/// **`account_at_its_limit` is one of the questions, and it used not to be.**
+/// This checked the engine, the enabled flag, the connection state and the
+/// vault, and said nothing about whether the provider was currently refusing —
+/// so a switch could land on an account already known to have run out, which
+/// is the one destination guaranteed not to help.
+pub(super) async fn validate(
+    state: &AppState,
+    org: &crate::org::Org,
+    owner: &str,
+    id: &str,
+    kind: Agent,
+) -> Result<Account, ApiError> {
+    let mut a = connectable(state, org, owner, id, kind).await?;
+    a.limits = limits_of(&state.db, &a.id).await?;
+    a.decide_switchability();
+    /* **Only a refusal, and only one that has not reset.** `Plan::refusing`
+    is `quota::blocked` — `rejected` or `blocked` — and nothing wider. A
+    window at 100% is `reached` and passes here, because the server's
+    definition is that a full meter is a measurement and not a stop, and a
+    session whose meter is full keeps running.
+
+    An engine that cannot report a limit is *not* refused here, which is the
+    difference between this and `switchable`. Kimi and Cursor Agent can be
+    started on and switched to by hand all day; what they cannot be is the
+    automatic switcher's choice, because a session moved onto one could never
+    report running out again. That exclusion belongs to the ranking, which is
+    where it is. */
+    if a.as_plan()
+        .is_some_and(|p| p.refusing(chrono::Utc::now().timestamp()))
+    {
+        return Err(invalid(
+            "this account has no allowance left; choose another or wait for its reset",
+        ));
+    }
+    Ok(a)
+}
+/// **The one execution gate: may this run spend this plan, right now.**
+///
+/// Three questions, and every path that starts, pins, restarts, switches or
+/// hands out a credential asks all three through here:
+///
+///   1. is this plan **authorised by the governing policy** — the selection,
+///      which is the boundary somebody ticked;
+///   2. may this principal spend it at all — the account ACL, the engine, the
+///      connection state and a portable credential ([`connectable`]);
+///   3. does it have allowance left ([`validate`]).
+///
+/// Only the second and third were ever asked. The first — the promise the
+/// whole feature is built on, *work never runs on a plan outside the
+/// selection* — was enforced in exactly one place, the sweep's candidate list,
+/// which is why a test that only exercised the sweep could pass while every
+/// other way of starting work stayed open.
+///
+/// **Fail closed.** `Policy::default` is an empty selection, so a workspace
+/// with no policy row authorises nothing rather than everything. A launch that
+/// cannot resolve a boundary is refused, not permitted.
+pub(crate) async fn authorised_by(
+    state: &AppState,
+    org: &crate::org::Org,
+    owner: &str,
+    policy: &crate::limits::Policy,
+    id: &str,
+    kind: Agent,
+) -> Result<Account, ApiError> {
+    if !policy.authorises(id) {
+        // Named rather than described: the person reading this has a list in
+        // front of them and needs to know this plan is not on it, as against
+        // being disconnected or spent.
+        return Err(invalid(
+            "this workspace is not set up to use that plan; tick it in the workspace's limit \
+             setting first",
+        ));
+    }
+    validate(state, org, owner, id, kind).await
+}
+
+/// The same gate, resolving the policy from the session that is running.
+///
+/// Through [`crate::limits::Limits::governing_workspace`], so a child reads
+/// the boundary of the tree it belongs to rather than of whatever workspace it
+/// happens to sit in.
+pub(crate) async fn authorised_for(
+    state: &AppState,
+    org: &crate::org::Org,
+    owner: &str,
+    session: &SessionId,
+    id: &str,
+    kind: Agent,
+) -> Result<Account, ApiError> {
+    let policy = state.limits.of_session(session.as_str()).await?;
+    authorised_by(state, org, owner, &policy, id, kind).await
+}
+
+/// Whether the plan a session is pinned to is still one it may spend.
+///
+/// **The answer to "what happens to an account that gets unticked."** Nothing
+/// is killed mid-turn — stopping a running agent to enforce a setting change
+/// would lose work somebody has not seen — but the plan stops taking *new*
+/// work the moment it leaves the selection: the next turn is refused, a
+/// relaunch is refused, and `agent_credential` will not reissue its
+/// credential. The sweep moves the session onto a plan that is still ticked if
+/// there is one.
+pub(crate) async fn still_authorised(
+    state: &AppState,
+    owner: &str,
+    session: &SessionId,
+) -> Result<(), ApiError> {
+    let Some(account) = selected(&state.db, owner, session).await? else {
+        // Host-local authentication, which names no account and spends
+        // nobody's subscription. There is no selection question to ask.
+        return Ok(());
+    };
+    let policy = state.limits.of_session(session.as_str()).await?;
+    if !policy.authorises(&account.id) {
+        return Err(invalid(format!(
+            "\"{}\" is no longer one of the plans this workspace may use. Tick it again, or \
+             switch this task to a plan that is.",
+            account.name
+        )));
+    }
+    Ok(())
+}
+
+/// Which ticked plan this person would start on, for an engine.
+///
+/// **Resolved inside the selection, which is the whole point.** The insert
+/// trigger picks `is_default` for the engine and knows nothing about any
+/// policy, so a workspace that selects only one client's plan would start on
+/// whichever plan this person usually uses. This asks the same question the
+/// trigger asks and then asks it *of the selection*: their default if it is
+/// ticked, otherwise the first ticked plan that can run this engine at all.
+///
+/// `None` when no ticked plan can run it — which the caller refuses rather
+/// than falls back from, because a fallback outside the selection is the bug.
+pub(crate) async fn preferred_within(
+    state: &AppState,
+    org: &crate::org::Org,
+    owner: &str,
+    policy: &crate::limits::Policy,
+    kind: Agent,
+) -> Result<Option<String>, ApiError> {
+    let their_default = default_account(&state.db, owner, kind)
+        .await?
+        .map(|a| a.id)
+        .filter(|id| policy.authorises(id));
+    if let Some(id) = their_default {
+        // Still has to pass the rest of the gate: a default that is spent or
+        // has lost its credential is not where work should start.
+        if authorised_by(state, org, owner, policy, &id, kind)
+            .await
+            .is_ok()
+        {
+            return Ok(Some(id));
+        }
+    }
+    for id in policy.chain() {
+        if authorised_by(state, org, owner, policy, id, kind)
+            .await
+            .is_ok()
+        {
+            return Ok(Some(id.to_string()));
+        }
+    }
+    Ok(None)
+}
+
 /// What is known of one subscription's allowance, oldest window first.
 pub(crate) async fn limits_of(db: &crate::db::Db, id: &str) -> Result<Vec<Limit>, sqlx::Error> {
     let scoped = db
@@ -338,6 +582,7 @@ pub(crate) async fn spendable(state: &AppState, owner: &str) -> Result<Vec<Accou
             continue;
         }
         account.limits = limits_of(&state.db, &account.id).await?;
+        account.decide_switchability();
         held.push(account);
     }
     Ok(held)
@@ -351,7 +596,7 @@ pub(super) async fn pin(
     id: &str,
     kind: Agent,
 ) -> Result<(), ApiError> {
-    validate(state, org, owner, id, kind).await?;
+    authorised_for(state, org, owner, session, id, kind).await?;
     let scoped = state.db.scoped().await?;
     sqlx::query("UPDATE sessions SET agent_account_id=$1 WHERE id=$2 AND user_id=$3 AND org_id=$4")
         .bind(id)
@@ -384,6 +629,7 @@ pub(super) async fn list_accounts(
     .await?;
     for account in &mut rows {
         account.limits = limits_of(&state.db, &account.id).await?;
+        account.decide_switchability();
     }
     Ok(Json(rows))
 }
@@ -760,18 +1006,169 @@ pub struct Limit {
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct Switch {
+    /// The plan it was on. Null for a session that was running on host-local
+    /// authentication and had no named account to leave.
+    pub from_account_id: Option<String>,
     pub to_account_id: String,
     pub next_session_id: Option<String>,
     pub state: String,
     pub detail: Option<String>,
     pub after_line: i64,
+    /// The window whose refusal caused this, as `limits[].scope` spells it —
+    /// `five_hour`, `seven_day`. Null when a person switched by hand, which is
+    /// not an answer to a refusal.
+    ///
+    /// Without it the record of *why* a switch happened had nowhere to live
+    /// but the prose of `detail`, so the one line that says which window
+    /// filled could not be composed at all.
+    pub reason: Option<String>,
+    /// When the switch was claimed, which is what the composer draws as the
+    /// moment the conversation moved. Both of these were already columns and
+    /// were simply not being sent.
+    pub created_at: chrono::DateTime<chrono::Utc>,
 }
+/// One plan in the order this session would try them, as the server orders
+/// them.
+///
+/// **The ranking has one definition and this is how it leaves the server.**
+/// It was computed a second time on the desk, and the two disagreed: with one
+/// plan fresh at 41% and another carrying no reading at all, the menu drew one
+/// as next and the sweep took the other. The menu is the one place somebody
+/// looks to find out what will happen, and it was answering with its own
+/// arithmetic.
+///
+/// That is the same failure this whole feature exists to remove — `exhausted()`
+/// disagreeing with `quota.rs` — arriving in the most important algorithm
+/// here. So `ranked_chain` is built from `ft_core::switching`, the sweep takes
+/// its target from it, and this is that same list on the wire.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RankedPlan {
+    pub account_id: String,
+    /// Where it sits in the order, counting from nought. Absent when it is
+    /// excluded, because an excluded plan has no position — that is the whole
+    /// point of drawing it below a rule rather than last in a list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<i64>,
+    /// The one this session would move to next.
+    pub next: bool,
+    /// Why it is not a candidate: `blocked` for a provider currently refusing,
+    /// `no-signal` for an engine that can never report a limit. Absent when it
+    /// is a candidate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded: Option<String>,
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionAccount {
     pub account: Option<Account>,
     pub limits: Vec<Limit>,
     pub switches: Vec<Switch>,
+    /// What this session would try, in order, if its plan refused now.
+    ///
+    /// Server-computed, so the menu draws the order the sweep will actually
+    /// take rather than one it worked out for itself.
+    pub chain: Vec<RankedPlan>,
+}
+
+/// **The one answer to "what would this session try next".**
+///
+/// Used by the automatic sweep to pick its target and by
+/// `GET /sessions/{id}/account` to tell the menu what to draw. One definition,
+/// two callers — the arrangement `seed_for` is in, and for the same reason:
+/// the moment there are two, they drift, and the drift is invisible until
+/// somebody compares a screen against a log.
+///
+/// Excluded plans are **in the list and marked**, not missing from it, because
+/// the menu draws them under a `Not switched to` rule and has to say which of
+/// the two reasons applies. A caller choosing a target takes the first entry
+/// with `next` set, which is never an excluded one.
+pub(crate) async fn ranked_chain(
+    state: &AppState,
+    owner: &str,
+    session: &SessionId,
+    policy: &crate::limits::Policy,
+    skip: &[String],
+) -> Result<Vec<RankedPlan>, ApiError> {
+    let leaving = with_limits(state, selected(&state.db, owner, session).await?)
+        .await
+        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?
+        .and_then(|a| a.as_plan());
+    let mut plans = Vec::new();
+    for account_id in policy.chain() {
+        if leaving.as_ref().is_some_and(|l| l.account_id == account_id) {
+            continue;
+        }
+        let Ok(account) = usable(&state.db, owner, account_id).await else {
+            continue;
+        };
+        if let Some(plan) = with_limits(state, Some(account))
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?
+            .and_then(|a| a.as_plan())
+        {
+            plans.push(plan);
+        }
+    }
+
+    let now = chrono::Utc::now().timestamp();
+    // Under `Manual` somebody typed the order and it is theirs; the two
+    // exclusions still apply but nothing is re-sorted around them. Under
+    // `Smart` — and under `Ask`, which runs the same list and only differs in
+    // who presses the button — Firetower orders it.
+    /* **A plan on another engine is a candidate like any other.** It was
+    excluded here for a release that never shipped, on the view that an
+    automatic cross-engine switch could not preserve the destination's
+    permission ceiling. It can: an automatic continuation starts on the
+    engine's own documented defaults rather than on what this person last used
+    there — see `continue_with_account` — and those defaults are confined.
+    Excluding it instead would have quietly ended cross-provider switching,
+    which is the thing a selection spanning two providers exists to buy.
+
+    Same-provider-first is still the first rule of the ranking, so another
+    engine is reached only when nothing on this one is left. */
+    let ordered: Vec<&ft_core::switching::Plan> = match policy.mode {
+        crate::limits::Mode::Manual => plans.iter().filter(|p| p.switchable(now)).collect(),
+        _ => ft_core::switching::rank(&plans, leaving.as_ref(), now),
+    };
+
+    let mut out: Vec<RankedPlan> = ordered
+        .iter()
+        .enumerate()
+        .map(|(at, plan)| RankedPlan {
+            account_id: plan.account_id.clone(),
+            position: Some(at as i64),
+            // The first that has not already been through this session's
+            // chain. A plan already tried is still drawn in its place — the
+            // menu is showing an order, not a queue — but it is not the one
+            // that would be taken.
+            next: false,
+            excluded: None,
+        })
+        .collect();
+    if let Some(first) = out.iter_mut().find(|p| !skip.contains(&p.account_id)) {
+        first.next = true;
+    }
+    // And everything that is not a candidate, with which of the two reasons.
+    for plan in &plans {
+        if ordered.iter().any(|p| p.account_id == plan.account_id) {
+            continue;
+        }
+        out.push(RankedPlan {
+            account_id: plan.account_id.clone(),
+            position: None,
+            next: false,
+            excluded: Some(
+                match ft_core::switching::can_report_limits(plan.engine) {
+                    true => "blocked",
+                    false => "no-signal",
+                }
+                .to_string(),
+            ),
+        });
+    }
+    Ok(out)
 }
 
 #[utoipa::path(get, path="/api/v1/sessions/{id}/account", tag="accounts", params(("id"=String,Path)), responses((status=200,body=SessionAccount)))]
@@ -787,7 +1184,7 @@ pub(super) async fn session_account(
         .session_of(owner, &id)
         .await?
         .ok_or_else(|| ApiError::not_found("session"))?;
-    let account = selected(&state.db, owner, &id).await?;
+    let mut account = selected(&state.db, owner, &id).await?;
     let scoped = state.db.scoped().await?;
     let switches = sqlx::query_as::<_, Switch>(
         "SELECT * FROM agent_account_switches WHERE session_id=$1 AND org_id=$2 ORDER BY id",
@@ -796,14 +1193,30 @@ pub(super) async fn session_account(
     .bind(scoped.org_id())
     .fetch_all(scoped.pool())
     .await?;
+    let policy = state.limits.of_session(id.as_str()).await?;
     let limits = match &account {
         Some(account) => limits_of(&state.db, &account.id).await?,
         None => Vec::new(),
     };
+    // The same readings on the account itself, so `switchable` here means
+    // what it means in the list. Left empty, the two flags would have read
+    // `false` on the one account a client is certain to look at.
+    if let Some(account) = account.as_mut() {
+        account.limits = limits.clone();
+        account.decide_switchability();
+    }
+    // What this session would try next, in the order the sweep would try it.
+    // Best effort: a chain that could not be computed is drawn as no chain,
+    // which the menu already handles, and is not a reason to fail a read of
+    // the account the session is on.
+    let chain = ranked_chain(&state, owner, &id, &policy, &[])
+        .await
+        .unwrap_or_default();
     Ok(Json(SessionAccount {
         account,
         limits,
         switches,
+        chain,
     }))
 }
 
@@ -813,8 +1226,31 @@ pub struct SwitchAccount {
     pub account_id: String,
     #[serde(default)]
     pub accept_permission_change: bool,
+    /// The policy revision this choice was made against.
+    ///
+    /// **The automatic switcher's, and never a client's** — `serde(skip)`, so
+    /// no request can set it. The sweep reads a policy, ranks the plans and
+    /// then switches; revoking the target in between still let it receive
+    /// work, because nothing between the ranking and the claim asked again.
+    /// Carrying the revision closes that window: a mismatch abandons the
+    /// attempt, and the next sweep ranks against what the policy says then.
+    ///
+    /// `None` is the person-facing path, which is re-validated against a
+    /// fresh read by `authorised_for` immediately above the claim and has no
+    /// earlier decision to protect.
+    #[serde(skip)]
+    pub ranked_against: Option<i64>,
+    /// Whether nobody is deciding this.
+    ///
+    /// **`serde(skip)`, so no request can claim it.** The sweep sets it, and
+    /// so does a lead's switch tool — a lead is an agent, not a person. What
+    /// it gates is the one thing a limit event must never do: change which
+    /// engine the work runs under, and with it the filesystem and network
+    /// authority that engine starts with.
+    #[serde(skip)]
+    pub automatic: bool,
 }
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchedAccount {
     pub session_id: String,
@@ -863,7 +1299,10 @@ pub(crate) async fn switch_for(
     }
     let target = usable(&state.db, owner, &req.account_id).await?;
     let kind = Agent::from_name(&target.kind).ok_or_else(|| invalid("unknown agent"))?;
-    validate(state, org, owner, &target.id, kind).await?;
+    // The governing selection, not merely "can this person spend it". A
+    // workspace writer who happens to be able to spend two clients' plans
+    // could switch onto the one this workspace never authorised.
+    authorised_for(state, org, owner, &id, &target.id, kind).await?;
     if kind != session.agent && !req.accept_permission_change {
         return Err(invalid(
             "confirm the destination agent’s default permissions before handing off",
@@ -893,6 +1332,41 @@ pub(crate) async fn switch_for(
     if source.as_ref().is_some_and(|a| a.id == target.id) {
         return Err(invalid("this task already uses that account"));
     }
+    /* **Asked again, as late as it can be asked.** Everything above this was
+    decided against a policy read earlier — by the sweep, several steps ago —
+    and a plan revoked since then must not receive work. The fresh read is
+    what matters; the revision is what makes "it has not changed at all" a
+    thing the automatic path can insist on. */
+    if let Some(ranked_against) = req.ranked_against {
+        let now = state.limits.of_session(id.as_str()).await?;
+        if now.revision != ranked_against
+            || !now.authorises(&target.id)
+            || !now.switching_enabled
+            || now.mode == crate::limits::Mode::Ask
+        {
+            return Err(ApiError::new(
+                ErrorCode::SwitchRaced,
+                "the workspace's limit setting changed while this switch was being prepared",
+            ));
+        }
+    }
+    /* Which window refused, so the record says *why* this moved and not only
+    what moved. Read off the plan being left at the moment of the switch —
+    after that it is the plan nothing is running on, and a reading taken later
+    would describe a window that has since reset. Null for a person choosing
+    another plan from the menu, which is not an answer to a refusal. */
+    let reason = match &source {
+        Some(from) => limits_of(&state.db, &from.id)
+            .await?
+            .into_iter()
+            .find(|l| {
+                ft_core::quota::blocked(&l.status)
+                    && l.resets_at
+                        .is_none_or(|at| at > chrono::Utc::now().timestamp())
+            })
+            .map(|l| l.scope),
+        None => None,
+    };
     let line = state.db.last_agent_line(&id).await?;
     let switch = claim(
         &state.db,
@@ -900,10 +1374,19 @@ pub(crate) async fn switch_for(
         source.as_ref().map(|a| a.id.as_str()),
         &target.id,
         line,
+        reason.as_deref(),
     )
     .await?;
-    let result =
-        super::sessions::continue_with_account(state, org, owner, &session, &target.id, kind).await;
+    let result = super::sessions::continue_with_account(
+        state,
+        org,
+        owner,
+        &session,
+        &target.id,
+        kind,
+        req.automatic,
+    )
+    .await;
     match result {
         Ok(next) => {
             let detail = format!(
@@ -922,7 +1405,36 @@ pub(crate) async fn switch_for(
             }))
         }
         Err(e) => {
-            sqlx::query("UPDATE agent_account_switches SET state='failed',detail='The switch did not finish. Your workspace is preserved; retry when the host is ready.' WHERE id=$1 AND org_id=$2").bind(switch).bind(scoped.org_id()).execute(scoped.pool()).await?;
+            /* **A blip does not spend the plan's one attempt.** Each plan is
+            tried once so that a genuine refusal is not retried every five
+            seconds for ever — and applying that to an unreachable host was
+            the opposite of the intent, because the whole reason for telling
+            the two apart is that a transient failure is worth retrying.
+            Switching stayed nominally enabled while the chain quietly
+            emptied, and the session stranded with nothing said.
+
+            `retryable` keeps the plan in the chain. The sweep holds it back
+            for a short while so a host that is down does not get hit every
+            five seconds, and then offers it again. */
+            let (state_now, detail) = match transient(e.code) {
+                true => (
+                    "retryable",
+                    "The host was not ready. This plan will be tried again.",
+                ),
+                false => (
+                    "failed",
+                    "The switch did not finish. Your workspace is preserved; retry when the host is ready.",
+                ),
+            };
+            sqlx::query(
+                "UPDATE agent_account_switches SET state=$3,detail=$4 WHERE id=$1 AND org_id=$2",
+            )
+            .bind(switch)
+            .bind(scoped.org_id())
+            .bind(state_now)
+            .bind(detail)
+            .execute(scoped.pool())
+            .await?;
             Err(e)
         }
     }
@@ -944,16 +1456,17 @@ async fn claim(
     from: Option<&str>,
     to: &str,
     after_line: i64,
+    reason: Option<&str>,
 ) -> Result<i64, ApiError> {
     // One hop to the organisation now that `sessions` carries one. It took
     // two — `sessions JOIN users` — because the column did not exist; the row
     // written is the same either way, and `s.org_id` is where `u.org_id` was
     // copied from by the backfill in `20261204120000`.
     let scoped = db.scoped().await?;
-    sqlx::query_scalar("INSERT INTO agent_account_switches(session_id,org_id,from_account_id,to_account_id,after_line) SELECT s.id,s.org_id,$2,$3,$4 FROM sessions s WHERE s.id=$1 AND s.org_id=$5 AND s.status<>'Ended' AND s.agent_account_id IS NOT DISTINCT FROM $2 RETURNING id")
-        .bind(id.as_str()).bind(from).bind(to).bind(after_line).bind(scoped.org_id()).fetch_optional(scoped.pool()).await
-        .map_err(|e| if e.as_database_error().is_some_and(|e| e.is_unique_violation()) { invalid("an account switch is already in progress") } else {e.into()})?
-        .ok_or_else(|| invalid("the task changed while selecting an account; refresh and try again"))
+    sqlx::query_scalar("INSERT INTO agent_account_switches(session_id,org_id,from_account_id,to_account_id,after_line,reason) SELECT s.id,s.org_id,$2,$3,$4,$6 FROM sessions s WHERE s.id=$1 AND s.org_id=$5 AND s.status<>'Ended' AND s.agent_account_id IS NOT DISTINCT FROM $2 RETURNING id")
+        .bind(id.as_str()).bind(from).bind(to).bind(after_line).bind(scoped.org_id()).bind(reason).fetch_optional(scoped.pool()).await
+        .map_err(|e| if e.as_database_error().is_some_and(|e| e.is_unique_violation()) { ApiError::new(ErrorCode::SwitchRaced, "an account switch is already in progress") } else {e.into()})?
+        .ok_or_else(|| ApiError::new(ErrorCode::SwitchRaced, "the task changed while selecting an account; refresh and try again"))
 }
 
 /// Called when the worker publishes a fresh line, even with no browser open.
@@ -1002,76 +1515,61 @@ pub(crate) async fn record_limits(
     Ok(())
 }
 
+/// The per-session fallback list, which no longer exists.
+///
+/// **Deprecated and inert, kept for one release.** `additive-only.mjs` is
+/// right that a path which disappears is a 404 an older client has nothing to
+/// catch, and Firetower ships desktop and mobile apps that can be older than
+/// the control plane. Limit policy belongs to the workspace now and there is
+/// no per-session override anywhere — so these answer the truth about that,
+/// which is that no session has a fallback list.
+///
+/// The answer is fixed rather than echoed. An old client that writes one and
+/// is told `enabled: false` redraws it as off, which is accurate; echoing the
+/// request back would tell it something was saved that was not. Both go from
+/// the contract once clients have rolled.
 #[derive(Serialize, Deserialize, ToSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Fallback {
     pub enabled: bool,
     pub account_ids: Vec<String>,
 }
-#[utoipa::path(get, path="/api/v1/sessions/{id}/fallback", tag="accounts", params(("id"=String,Path)), responses((status=200,body=Fallback)))]
+
+#[utoipa::path(get, path="/api/v1/sessions/{id}/fallback", tag="accounts", params(("id"=String,Path)), responses((status=200, body=Fallback)))]
 pub(super) async fn get_fallback(
     State(state): State<AppState>,
     Extension(p): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Fallback>> {
+    // Still checks they may see the session, so a deprecated path is not a way
+    // to learn one exists.
     state
         .db
-        .session_of(owner(&p)?, &SessionId::from_stored(id.clone()))
+        .session_of(owner(&p)?, &SessionId::from_stored(id))
         .await?
         .ok_or_else(|| ApiError::not_found("session"))?;
-    let scoped = state.db.scoped().await?;
-    let row: Option<(bool, serde_json::Value)> = sqlx::query_as(
-        "SELECT enabled,account_ids FROM agent_fallbacks WHERE session_id=$1 AND org_id=$2",
-    )
-    .bind(id)
-    .bind(scoped.org_id())
-    .fetch_optional(scoped.pool())
-    .await?;
-    Ok(Json(match row {
-        Some((enabled, ids)) => Fallback {
-            enabled,
-            account_ids: serde_json::from_value(ids).unwrap_or_default(),
-        },
-        None => Fallback::default(),
-    }))
+    Ok(Json(Fallback::default()))
 }
-#[utoipa::path(put, path="/api/v1/sessions/{id}/fallback", tag="accounts", params(("id"=String,Path)), request_body=Fallback, responses((status=200,body=Fallback)))]
+
+#[utoipa::path(put, path="/api/v1/sessions/{id}/fallback", tag="accounts", params(("id"=String,Path)), request_body=Fallback, responses((status=200, body=Fallback)))]
 pub(super) async fn set_fallback(
     State(state): State<AppState>,
     Extension(p): Extension<Principal>,
     Path(id): Path<String>,
-    Json(req): Json<Fallback>,
+    Json(_req): Json<Fallback>,
 ) -> ApiResult<Json<Fallback>> {
-    let owner = owner(&p)?;
     state
         .db
-        .session_to_work_in(owner, &SessionId::from_stored(id.clone()))
+        .session_to_work_in(owner(&p)?, &SessionId::from_stored(id))
         .await?
         .ok_or_else(|| ApiError::not_found("session"))?;
-    if req.account_ids.len() > 10 || (req.enabled && req.account_ids.is_empty()) {
-        return Err(invalid("choose between one and ten fallback accounts"));
-    }
-    let mut seen = std::collections::HashSet::new();
-    for account in &req.account_ids {
-        if !seen.insert(account) {
-            return Err(invalid("each fallback account can only appear once"));
-        }
-        let a = usable(&state.db, owner, account).await?;
-        let kind = Agent::from_name(&a.kind).ok_or_else(|| invalid("unknown agent"))?;
-        if req.enabled {
-            validate(&state, acting_in(&p)?, owner, account, kind).await?;
-        }
-    }
-    let scoped = state.db.scoped().await?;
-    // One hop, for `claim`'s reason: `sessions` carries the organisation now,
-    // so the join through `users` that this used to need is gone.
-    sqlx::query("INSERT INTO agent_fallbacks(session_id,org_id,enabled,account_ids) SELECT s.id,s.org_id,$2,$3 FROM sessions s WHERE s.id=$1 AND s.org_id=$4 ON CONFLICT(session_id) DO UPDATE SET enabled=excluded.enabled,account_ids=excluded.account_ids,updated_at=now()")
-        .bind(id).bind(req.enabled).bind(serde_json::json!(req.account_ids)).bind(scoped.org_id()).execute(scoped.pool()).await?;
-    Ok(Json(req))
+    // Accepted and discarded. The answer says what is actually in force.
+    Ok(Json(Fallback::default()))
 }
 
-/// Runs without a browser. Only explicit quota rejection can spend an explicitly
-/// selected fallback; percentages, auth failures and throttling never trigger it.
+/// Runs without a browser. Only explicit quota rejection spends a plan from the
+/// workspace selection; percentages, auth failures and throttling never trigger
+/// it.
 ///
 /// An unanswered question does not hold this up either — it used to, which left
 /// the sessions that most needed recovering as the ones it skipped. The agent
@@ -1086,32 +1584,146 @@ pub(crate) async fn watch_fallbacks(state: AppState) {
         }
     }
 }
-async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
+
+/// Whether a failed switch is a condition that will pass on its own.
+///
+/// **The correction this release makes.** Automatic switching used to turn
+/// itself off permanently on *any* error from the switch path — a host that
+/// had not reconnected yet, a machine briefly at capacity, a race with a
+/// switch somebody started in a browser — and say nothing about it. A
+/// workspace that hit one of those lost automatic recovery for good, silently,
+/// and the only way back was a setting nobody knew had changed.
+///
+/// So the two are told apart by code, and the list is short and explicit
+/// rather than a default-transient rule: switching off is the safe failure
+/// (work stops and somebody is told), and retrying for ever is not, because a
+/// sweep that cannot tell a permanent refusal from a blip retries it every
+/// five seconds until the reset.
+///
+///   * **Transient** — the host is unreachable, the machine is full, something
+///     here wobbled, or another switch moved first. The next sweep is five
+///     seconds away and reads the state again.
+///   * **Genuine** — everything else: the plan is not connected, not valid for
+///     this engine, has no allowance left, the agent is not installed where
+///     the work is. None of those resolve by waiting, and a person has to do
+///     something about them.
+pub(super) fn transient(code: ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::HostUnreachable
+            | ErrorCode::NoCapacity
+            | ErrorCode::SwitchRaced
+            | ErrorCode::Internal
+    )
+}
+
+/// One sweep: every session sitting on a plan its provider has refused.
+///
+/// **The list comes from the workspace, not from the session.** It used to be
+/// `agent_fallbacks` — an ordered list somebody had to type per session,
+/// before the limit, which a spawned child therefore never had. The policy is
+/// one row per workspace and a child reads its lead's, so a limit in a tree is
+/// now recoverable without anybody having typed anything.
+pub(super) async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
     // **Scoped, and the consequence is written down.** Everything this loop
     // then does — `selected`, `switch_for`, `usable` — runs in the
     // organisation resolved here, so a row from another one would be read as
-    // absent and the sweep would respond by switching that tenant's fallback
+    // absent and the sweep would respond by switching that tenant's policy
     // off. Taking only this organisation's rows is the honest version of the
     // same limit: today the installation has one organisation and this is
     // every row, and a sweep that visits each organisation in turn is a
     // change that belongs with the rest of the background work, not hidden
     // inside a tick.
     let scoped = state.db.scoped().await?;
-    let rows: Vec<(String,String,serde_json::Value)> = sqlx::query_as("SELECT s.id,s.user_id,f.account_ids FROM agent_fallbacks f JOIN sessions s ON s.id=f.session_id WHERE f.org_id=$1 AND s.org_id=$1 AND f.enabled AND s.status IN ('HandedBack','Failed') AND EXISTS(SELECT 1 FROM agent_account_limits l WHERE l.account_id=s.agent_account_id AND l.org_id=$1 AND l.status IN ('blocked','rejected') AND (l.resets_at IS NULL OR l.resets_at > extract(epoch from now()))) AND NOT EXISTS(SELECT 1 FROM agent_account_switches x WHERE x.session_id=s.id AND x.org_id=$1 AND (x.state='switching' OR x.next_session_id IS NOT NULL))")
-        .bind(scoped.org_id()).fetch_all(scoped.pool()).await?;
-    for (session, owner, ids) in rows {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        // `s.status = 'Limited'` and nothing wider. A session that ran out of
+        // allowance is a distinguishable state now, which is the whole reason
+        // it was added — this used to read `HandedBack` or `Failed` and lean
+        // entirely on the limits table to tell those apart from an ordinary
+        // turn ending.
+        //
+        // The limits table is still asked, for the one thing the status
+        // cannot say: **whether the refusal is still current.** An elapsed
+        // reset makes an account eligible to retry, so a session that has sat
+        // `Limited` long enough for its own window to come back is not moved
+        // off a plan that now has allowance on it.
+        //
+        // `mode <> 'ask'` because `ask` means stop and ask, and
+        // `switching_enabled` because a genuine failure turns this off until
+        // somebody turns it back on.
+        "SELECT s.id, s.user_id, s.workspace_id \
+           FROM workspace_limit_policies p \
+           JOIN sessions s ON s.workspace_id = p.workspace_id \
+          WHERE p.org_id=$1 AND s.org_id=$1 \
+            AND p.switching_enabled AND p.mode <> 'ask' \
+            AND s.status = 'Limited' \
+            AND EXISTS(SELECT 1 FROM agent_account_limits l \
+                        WHERE l.account_id=s.agent_account_id AND l.org_id=$1 \
+                          AND l.status IN ('blocked','rejected') \
+                          AND (l.resets_at IS NULL \
+                               OR l.resets_at > extract(epoch from now()))) \
+            AND NOT EXISTS(SELECT 1 FROM agent_account_switches x \
+                            WHERE x.session_id=s.id AND x.org_id=$1 \
+                              AND (x.state='switching' OR x.next_session_id IS NOT NULL))",
+    )
+    .bind(scoped.org_id())
+    .fetch_all(scoped.pool())
+    .await?;
+    for (session, owner, workspace) in rows {
         let id = SessionId::from_stored(session.clone());
-        let current = selected(&state.db, &owner, &id).await?;
-        let ids: Vec<String> = serde_json::from_value(ids)?;
-        let tried: Vec<String> = sqlx::query_scalar("SELECT DISTINCT used.account_id FROM agent_account_switches x JOIN agent_fallbacks f ON f.session_id=x.session_id AND f.org_id=x.org_id CROSS JOIN LATERAL unnest(ARRAY[x.from_account_id,x.to_account_id]) AS used(account_id) WHERE x.session_id=$1 AND x.org_id=$2 AND x.created_at>=f.updated_at AND used.account_id IS NOT NULL")
-            .bind(&session).bind(scoped.org_id()).fetch_all(scoped.pool()).await?;
-        let target = ids
-            .iter()
-            .find(|a| !tried.contains(a) && current.as_ref().is_none_or(|c| &c.id != *a));
+        let policy = state.limits.of_workspace(&workspace).await?;
+        // Which plans this session has already been through since the policy
+        // was last edited. Editing it is somebody saying something new, so it
+        // starts the chain again.
+        /* **A plan it came *from* is spent; a plan it failed to reach may not
+        be.** Both used to count, so a host that was briefly unreachable
+        consumed the target's one attempt and the chain emptied without
+        anything being wrong with the plans in it.
+        So the two halves are counted separately: the plan being left always
+        counts, because that is the one the provider refused; the plan being
+        reached counts only when the attempt was genuinely spent, or when it
+        was a blip that is still inside its backoff. */
+        let tried: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT used.account_id FROM ( \
+                 SELECT x.from_account_id AS account_id \
+                   FROM agent_account_switches x \
+                   JOIN sessions s ON s.id = x.session_id \
+                   JOIN workspace_limit_policies p \
+                     ON p.workspace_id = s.workspace_id AND p.org_id = x.org_id \
+                  WHERE x.session_id=$1 AND x.org_id=$2 AND x.created_at >= p.updated_at \
+                 UNION ALL \
+                 SELECT x.to_account_id \
+                   FROM agent_account_switches x \
+                   JOIN sessions s ON s.id = x.session_id \
+                   JOIN workspace_limit_policies p \
+                     ON p.workspace_id = s.workspace_id AND p.org_id = x.org_id \
+                  WHERE x.session_id=$1 AND x.org_id=$2 AND x.created_at >= p.updated_at \
+                    AND (x.state <> 'retryable' \
+                         OR x.created_at > now() - interval '60 seconds') \
+             ) used WHERE used.account_id IS NOT NULL",
+        )
+        .bind(&session)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
+        .await?;
+
+        /* **The sweep's target comes out of `ranked_chain`, which is the
+        same list the menu is drawn from.** It had its own copy of the
+        ordering here and the desk had another; this has one, and the test
+        beside it asserts the exposed order is the order actually taken.
+
+        `ranked_chain` can only answer with members of the selection, so
+        "nothing outside the selection is ever reached for" stays a property
+        of the type rather than of this loop's care — including when every
+        plan inside it is spent. */
+        let chain = ranked_chain(state, &owner, &id, &policy, &tried)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        let target = chain.iter().find(|p| p.next).map(|p| p.account_id.clone());
         let Some(target) = target else {
             continue;
         };
-        match switch_for(
+        if let Err(e) = switch_for(
             state,
             scoped.org(),
             &owner,
@@ -1119,44 +1731,40 @@ async fn fallback_tick(state: &AppState) -> anyhow::Result<()> {
             SwitchAccount {
                 account_id: target.clone(),
                 accept_permission_change: true,
+                ranked_against: Some(policy.revision),
+                automatic: true,
             },
         )
         .await
         {
-            Ok(Json(next)) if next.session_id != session => {
-                // Carry only the untried remainder across an agent handoff.
-                let remainder: Vec<_> = ids
-                    .iter()
-                    .filter(|a| {
-                        *a != target
-                            && !tried.contains(a)
-                            && current.as_ref().is_none_or(|c| &c.id != *a)
-                    })
-                    .collect();
-                sqlx::query("INSERT INTO agent_fallbacks(session_id,org_id,enabled,account_ids) SELECT s.id,s.org_id,$2,$3 FROM sessions s WHERE s.id=$1 AND s.org_id=$4 ON CONFLICT(session_id) DO NOTHING")
-                    .bind(next.session_id).bind(!remainder.is_empty()).bind(serde_json::json!(remainder)).bind(scoped.org_id()).execute(scoped.pool()).await?;
-                sqlx::query(
-                    "UPDATE agent_fallbacks SET enabled=false WHERE session_id=$1 AND org_id=$2",
-                )
-                .bind(&session)
-                .bind(scoped.org_id())
-                .execute(scoped.pool())
-                .await?;
-            }
-            Ok(_) => (),
-            Err(e) => {
-                tracing::warn!(session=%session,"automatic account switch paused: {:?}",e.code);
-                sqlx::query(
-                    "UPDATE agent_fallbacks SET enabled=false WHERE session_id=$1 AND org_id=$2",
-                )
-                .bind(&session)
-                .bind(scoped.org_id())
-                .execute(scoped.pool())
-                .await?;
+            if transient(e.code) {
+                // Nothing is written down and nothing is turned off. The next
+                // sweep is five seconds away and the condition is somebody
+                // else's to clear.
+                tracing::info!(
+                    session=%session,
+                    "an automatic account switch will be retried: {:?}", e.code
+                );
+            } else {
+                tracing::warn!(session=%session, "automatic account switch stopped: {:?}", e.code);
+                state.limits.stop(&workspace, Some(&target)).await?;
             }
         }
     }
     Ok(())
+}
+
+/// An account with its readings attached, ready to be ranked.
+async fn with_limits(
+    state: &AppState,
+    account: Option<Account>,
+) -> anyhow::Result<Option<Account>> {
+    let Some(mut account) = account else {
+        return Ok(None);
+    };
+    account.limits = limits_of(&state.db, &account.id).await?;
+    account.decide_switchability();
+    Ok(Some(account))
 }
 
 pub(super) async fn ensure_not_switching(
@@ -1178,16 +1786,82 @@ mod tests {
     ///
     /// Read rather than invented: these tests write rows against real users,
     /// so the organisation has to be the one those users are in.
-    async fn org(db: &crate::db::Db) -> crate::org::Org {
+    pub(super) async fn org(db: &crate::db::Db) -> crate::org::Org {
         crate::org::of_installation(db.pool()).await.unwrap()
     }
     use super::*;
     use crate::db::Db;
-    async fn account(db: &Db, owner: &str, id: &str, label: &str) {
+    /// Just enough `AppState` for the functions that take one and touch only
+    /// the database and the vault.
+    ///
+    /// Not [`crate::api::execution_tests::fixture`], which builds a host, a
+    /// worker and a fleet: nothing here launches anything, and a fixture that
+    /// stands up a machine to test a `SELECT` is a fixture nobody can read.
+    pub(super) async fn bare_state(db: &Db, vault: std::sync::Arc<vault::Vault>) -> AppState {
+        let org = org(db).await;
+        let names = crate::preview::Names::from_vault(&vault, &org);
+        AppState {
+            updates: crate::updates::Updates::new(db.pool().clone()),
+            policy: crate::auth::Policy::open(),
+            access: crate::access::Access::new(db.pool().clone()),
+            skills: crate::skills::Skills::new(db.pool().clone()),
+            roles: crate::roles::Roles::new(db.pool().clone()),
+            agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
+            projects: crate::projects::Projects::new(db.pool().clone()),
+            limits: crate::limits::Limits::new(db.pool().clone()),
+            connections: crate::providers::Connections::opened(db.pool().clone())
+                .await
+                .unwrap(),
+            db: db.clone(),
+            accounts: crate::accounts::Accounts::new(db.pool().clone()),
+            fleet: crate::fleet::Fleet::new(db.clone()),
+            vault,
+            names,
+            key_source: "test".into(),
+            home: std::env::temp_dir(),
+            pending: Default::default(),
+            renewals: Default::default(),
+            forwards: Default::default(),
+            previews: Default::default(),
+            public_url: "http://localhost".into(),
+            api_url: "http://localhost".into(),
+        }
+    }
+
+    /// Every plan this person has, ticked into every workspace they own.
+    ///
+    /// **Fixture bookkeeping.** These helpers insert sessions directly, where
+    /// production goes through `create_session_as` and seeds the workspace
+    /// with what was spendable at the time. Without that the selection is
+    /// empty, and since the boundary is now enforced on every execution path
+    /// an empty selection means nothing can start — correct behaviour against
+    /// an unrepresentative fixture. Called from both helpers because a test
+    /// may make either first.
+    pub(super) async fn ticked_everywhere(db: &Db, owner: &str) {
+        sqlx::query(
+            "INSERT INTO workspace_limit_policies (workspace_id, org_id, mode, selection) \
+             SELECT w.id, w.org_id, 'smart', \
+                    (SELECT coalesce(jsonb_agg(a.id), '[]'::jsonb) FROM agent_accounts a \
+                      WHERE a.user_id=$1 AND a.org_id=w.org_id) \
+               FROM workspaces w WHERE w.created_by=$1 \
+             ON CONFLICT (workspace_id) DO UPDATE SET selection=excluded.selection",
+        )
+        .bind(owner)
+        .execute(db.pool())
+        // Ignored rather than unwrapped: `migration_preserves_credentials…`
+        // deliberately reconstructs the schema as it was three releases before
+        // this table existed, and fixture bookkeeping must not be the thing
+        // that stops it.
+        .await
+        .ok();
+    }
+
+    pub(super) async fn account(db: &Db, owner: &str, id: &str, label: &str) {
         sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) SELECT $1,u.id,u.org_id,'ClaudeCode',$3,'Subscription',$1,'pending',('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree FROM users u WHERE u.id=$2")
             .bind(id).bind(owner).bind(label).execute(db.pool()).await.unwrap();
+        ticked_everywhere(db, owner).await;
     }
-    async fn session(db: &Db, owner: &str) -> SessionId {
+    pub(super) async fn session(db: &Db, owner: &str) -> SessionId {
         let host = db.ensure_test_host("test", owner).await.unwrap();
         let id = SessionId::new();
         db.insert_session(
@@ -1207,6 +1881,7 @@ mod tests {
         )
         .await
         .unwrap();
+        ticked_everywhere(db, owner).await;
         id
     }
     async fn status(db: &Db, id: &SessionId, status: &str) {
@@ -1217,7 +1892,7 @@ mod tests {
             .await
             .unwrap();
     }
-    async fn running_on(db: &Db, id: &SessionId, account: &str) {
+    pub(super) async fn running_on(db: &Db, id: &SessionId, account: &str) {
         sqlx::query("UPDATE sessions SET agent_account_id=$2 WHERE id=$1")
             .bind(id.as_str())
             .bind(account)
@@ -1246,7 +1921,9 @@ mod tests {
             running_on(&db, &id, "spent").await;
             status(&db, &id, state).await;
             assert!(
-                claim(&db, &id, Some("spent"), "spare", 0).await.is_ok(),
+                claim(&db, &id, Some("spent"), "spare", 0, None)
+                    .await
+                    .is_ok(),
                 "a session that is {state} must be able to leave the account it ran out of"
             );
         }
@@ -1263,21 +1940,27 @@ mod tests {
         let ended = session(&db, &owner).await;
         running_on(&db, &ended, "spent").await;
         status(&db, &ended, "Ended").await;
-        assert!(claim(&db, &ended, Some("spent"), "spare", 0).await.is_err());
+        assert!(claim(&db, &ended, Some("spent"), "spare", 0, None)
+            .await
+            .is_err());
 
         // What the claim is actually racing: something else moved the session
         // onto another account while this one was being chosen.
         let moved = session(&db, &owner).await;
         running_on(&db, &moved, "third").await;
         status(&db, &moved, "Working").await;
-        assert!(claim(&db, &moved, Some("spent"), "spare", 0).await.is_err());
+        assert!(claim(&db, &moved, Some("spent"), "spare", 0, None)
+            .await
+            .is_err());
 
         // And one at a time, which is the index's job rather than a status's.
         let busy = session(&db, &owner).await;
         running_on(&db, &busy, "spent").await;
         status(&db, &busy, "Working").await;
-        claim(&db, &busy, Some("spent"), "spare", 0).await.unwrap();
-        let again = claim(&db, &busy, Some("spent"), "third", 0).await;
+        claim(&db, &busy, Some("spent"), "spare", 0, None)
+            .await
+            .unwrap();
+        let again = claim(&db, &busy, Some("spent"), "third", 0, None).await;
         assert_eq!(
             again.unwrap_err().message,
             "an account switch is already in progress"
@@ -1385,7 +2068,14 @@ mod tests {
         // upgrade SQL to real existing users, encrypted secrets and sessions.
         // DDL, so it runs as the owner: the constrained role owns none of
         // these tables.
-        sqlx::raw_sql("DROP TABLE agent_fallbacks; DROP TABLE agent_account_limits; DROP TABLE agent_account_switches; DROP TRIGGER pin_agent_account ON sessions; DROP FUNCTION pin_agent_account(); ALTER TABLE sessions DROP COLUMN agent_account_id; ALTER TABLE roles DROP COLUMN agent_account_id; DROP TABLE agent_accounts;")
+        //
+        // `workspace_limit_policies` and its saved selections point at
+        // `agent_accounts`, so they go first or the drop below is refused.
+        // They are this ticket's tables and this test is about the one three
+        // releases earlier; recreating them afterwards would be rebuilding
+        // scenery nothing here looks at. `IF EXISTS` because the migration
+        // that drops `agent_fallbacks` is this ticket's too.
+        sqlx::raw_sql("DROP TABLE IF EXISTS workspace_limit_selections; DROP TABLE IF EXISTS workspace_limit_policies; DROP TABLE IF EXISTS agent_fallbacks; DROP TABLE agent_account_limits; DROP TABLE agent_account_switches; DROP TRIGGER pin_agent_account ON sessions; DROP FUNCTION pin_agent_account(); ALTER TABLE sessions DROP COLUMN agent_account_id; ALTER TABLE roles DROP COLUMN agent_account_id; DROP TABLE agent_accounts;")
             .execute(&db.pool().unguarded()).await.unwrap();
         db.set_agent_mode(&owner, Agent::ClaudeCode, AgentMode::Subscription, true)
             .await
@@ -1502,5 +2192,216 @@ mod tests {
         assert!(rows
             .iter()
             .any(|l| l.scope == "five_hour" && l.status == "rejected"));
+    }
+}
+
+/// The switcher's own tests, which it had none of.
+///
+/// **This is the gap that let the permanent self-disable ship.** The automatic
+/// switcher has been in the product since `agent_fallbacks` and never had a
+/// test: not of what it picks, not of what it refuses, and not of what it does
+/// when a switch fails — which is how "disable recovery for ever on any error
+/// at all, and say nothing" survived review and then survived use.
+#[cfg(test)]
+mod switching_tests {
+    use super::*;
+    use crate::api::ErrorCode;
+
+    /// **Exhaustive over `ErrorCode`**, so a code added later cannot quietly
+    /// default into the wrong half. The point of the split is that the
+    /// transient list is short and deliberate: switching off is the safe
+    /// failure, and a sweep that retries a permanent refusal every five
+    /// seconds is not.
+    #[test]
+    fn a_blip_is_retried_and_a_real_refusal_is_not() {
+        for code in [
+            // The host had not come back yet, the machine was full, we
+            // wobbled, or something else moved first. All resolve by waiting
+            // five seconds.
+            ErrorCode::HostUnreachable,
+            ErrorCode::NoCapacity,
+            ErrorCode::SwitchRaced,
+            ErrorCode::Internal,
+        ] {
+            assert!(transient(code), "{code:?} resolves on its own");
+        }
+        for code in [
+            // The plan is not connected, not valid for this engine, or has no
+            // allowance left. The agent is not installed where the work is.
+            // Somebody has to do something.
+            ErrorCode::InvalidRequest,
+            ErrorCode::NotFound,
+            ErrorCode::SessionEnded,
+            ErrorCode::Forbidden,
+            ErrorCode::Unauthorized,
+            ErrorCode::ActionFailed,
+            ErrorCode::PasswordChangeRequired,
+            ErrorCode::RepoNotConnected,
+            ErrorCode::RepoAccessDenied,
+            ErrorCode::RepoUnreachable,
+            ErrorCode::RepoUnusable,
+            ErrorCode::RepoInUse,
+            ErrorCode::ProviderBusy,
+            ErrorCode::ProviderNotConfigured,
+            ErrorCode::ProviderNotConnected,
+            ErrorCode::ConnectorNeedsClient,
+        ] {
+            assert!(!transient(code), "{code:?} does not resolve on its own");
+        }
+    }
+
+    /// Both of `claim`'s refusals are races, and both say so in their code.
+    ///
+    /// They used to be `InvalidRequest`, which is what the switcher reads as
+    /// "a person has to fix this" — so a browser and the sweep reaching for
+    /// the same session at the same instant would have turned automatic
+    /// switching off for that workspace, permanently, for a condition that
+    /// cleared itself in the time it took to log.
+    #[tokio::test]
+    async fn a_race_with_another_switch_is_a_race_and_not_a_refusal() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        tests::account(&db, &owner, "spent", "Personal").await;
+        tests::account(&db, &owner, "spare", "Startup plan").await;
+        tests::account(&db, &owner, "third", "Another").await;
+        let id = tests::session(&db, &owner).await;
+        tests::running_on(&db, &id, "spent").await;
+
+        claim(&db, &id, Some("spent"), "spare", 0, None)
+            .await
+            .unwrap();
+        let again = claim(&db, &id, Some("spent"), "third", 0, None)
+            .await
+            .unwrap_err();
+        assert!(
+            transient(again.code),
+            "a second switch in flight is a race: {:?}",
+            again.code
+        );
+
+        // And the other half: the session moved out from under the choice.
+        let moved = tests::session(&db, &owner).await;
+        tests::running_on(&db, &moved, "third").await;
+        let stale = claim(&db, &moved, Some("spent"), "spare", 0, None)
+            .await
+            .unwrap_err();
+        assert!(
+            transient(stale.code),
+            "the session moving is a race: {:?}",
+            stale.code
+        );
+    }
+
+    /// `validate` refuses an account the provider is refusing, and does not
+    /// refuse one whose meter is merely full.
+    ///
+    /// **It ignored `account_at_its_limit` entirely**, so a switch could land
+    /// on the one destination guaranteed not to help. The second half is the
+    /// guard that fixing it did not widen the predicate: `quota.rs` is the
+    /// definition and a full window is not a stop.
+    #[tokio::test]
+    async fn a_switch_does_not_land_on_an_account_already_refusing() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let vault = std::sync::Arc::new(vault::Vault::new(
+            db.pool().clone(),
+            vault::crypto::RootKey::generate(),
+        ));
+        let state = tests::bare_state(&db, vault.clone()).await;
+        let org = tests::org(&db).await;
+        for (id, label) in [
+            ("refusing", "Refusing"),
+            ("full", "Full"),
+            ("fine", "Fine"),
+            ("reset", "Already reset"),
+        ] {
+            tests::account(&db, &owner, id, label).await;
+            connect(&db, &vault, &org, &owner, id, &format!("token-{id}"))
+                .await
+                .unwrap();
+        }
+        let say = |account: &str, status: &str, resets: Option<i64>| {
+            let account = account.to_string();
+            let status = status.to_string();
+            let pool = db.pool().clone();
+            async move {
+                sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) SELECT a.id,a.org_id,'five_hour',$2,$3,100 FROM agent_accounts a WHERE a.id=$1")
+                    .bind(&account).bind(&status).bind(resets).execute(&pool).await.unwrap();
+            }
+        };
+        let later = chrono::Utc::now().timestamp() + 3_600;
+        say("refusing", "rejected", Some(later)).await;
+        say("full", "reached", Some(later)).await;
+        say(
+            "reset",
+            "rejected",
+            Some(chrono::Utc::now().timestamp() - 1),
+        )
+        .await;
+
+        let refused = validate(&state, &org, &owner, "refusing", Agent::ClaudeCode)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message.contains("no allowance left"),
+            "{}",
+            refused.message
+        );
+
+        // A meter at 100% is a measurement. The server keeps running on it,
+        // and the client's definition is the one that changes.
+        validate(&state, &org, &owner, "full", Agent::ClaudeCode)
+            .await
+            .expect("a full window is not a stop");
+        validate(&state, &org, &owner, "fine", Agent::ClaudeCode)
+            .await
+            .expect("and a plan with nothing said about it is fine");
+        validate(&state, &org, &owner, "reset", Agent::ClaudeCode)
+            .await
+            .expect("a refusal whose window has turned over is spent, not current");
+    }
+
+    /// The two computed fields, as the contract requires them.
+    #[tokio::test]
+    async fn an_account_says_whether_it_can_report_and_whether_it_can_be_switched_to() {
+        let (db, owner) = crate::db::Db::open_for_test_owned().await.unwrap();
+        for (id, kind) in [
+            ("claude", "ClaudeCode"),
+            ("codex", "Codex"),
+            ("kimi", "KimiCode"),
+            ("cursor", "CursorAgent"),
+        ] {
+            sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,enabled,path) SELECT $1,u.id,u.org_id,$3,$1,'Subscription',$1,'connected',true,('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree FROM users u WHERE u.id=$2")
+                .bind(id).bind(&owner).bind(kind).execute(db.pool()).await.unwrap();
+        }
+        // Kimi reports a real percentage and still cannot be switched to. Both
+        // halves are the point: the figure is kept because the poll is real,
+        // and the plan is excluded because that figure can never become a
+        // refusal.
+        sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,used_percent) SELECT a.id,a.org_id,'five_hour','allowed',12.5 FROM agent_accounts a WHERE a.id='kimi'")
+            .execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO agent_account_limits(account_id,org_id,scope,status,resets_at,used_percent) SELECT a.id,a.org_id,'five_hour','rejected',$1,100 FROM agent_accounts a WHERE a.id='codex'")
+            .bind(chrono::Utc::now().timestamp() + 3_600)
+            .execute(db.pool()).await.unwrap();
+
+        let mut read = Vec::new();
+        for id in ["claude", "codex", "kimi", "cursor"] {
+            let mut a = mine(&db, &owner, id).await.unwrap();
+            a.limits = limits_of(&db, id).await.unwrap();
+            a.decide_switchability();
+            read.push(a);
+        }
+        let by = |id: &str| read.iter().find(|a| a.id == id).unwrap();
+
+        assert!(by("claude").can_report_limits && by("claude").switchable);
+        // Permanent, not "no reading yet".
+        assert!(!by("kimi").can_report_limits && !by("kimi").switchable);
+        assert!(!by("cursor").can_report_limits && !by("cursor").switchable);
+        assert_eq!(by("kimi").limits[0].used_percent, Some(12.5));
+        // Can report, and is refusing right now.
+        assert!(by("codex").can_report_limits && !by("codex").switchable);
+
+        // And it reaches a client under the names the contract names.
+        let wire = serde_json::to_value(by("kimi")).unwrap();
+        assert_eq!(wire["canReportLimits"], serde_json::json!(false));
+        assert_eq!(wire["switchable"], serde_json::json!(false));
     }
 }

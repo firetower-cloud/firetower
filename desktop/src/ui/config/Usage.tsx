@@ -1634,8 +1634,12 @@ function Option({
  * it: a limit is the provider's accounting on the provider's clock, and it
  * cannot be worked out from the tokens we counted.
  *
- * Claude Code reports no percentage, so those rows get no meter. **The empty
- * space is the finding, not a gap to fill** with a word-shaped box.
+ * A row gets no meter when its provider reported no percentage, and **the
+ * empty space is the finding, not a gap to fill** with a word-shaped box.
+ * Claude Code used to be named here as the provider that never reports one.
+ * It does: `rate_limit_info.unifiedWindows` carries a `utilization` per
+ * window, which `normalise.rs` has read since October, so a Claude row draws
+ * a meter like any other.
  *
  * **And a read that failed is not that finding.** Nothing drawn at all is how
  * this section says *no subscription has reported a ceiling*, which is a real

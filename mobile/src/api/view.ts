@@ -39,10 +39,10 @@ export function elapsed(minutes: number): string {
 }
 
 /**
- * Everything waiting on a human. All three mean the same thing to the person
- * using Firetower: it stopped being useful without you.
+ * Everything waiting on a human. All of these mean the same thing to the
+ * person using Firetower: it stopped being useful without you.
  */
-export const NEEDS_YOU: SessionStatus[] = ["NeedsYou", "HandedBack", "Failed"];
+export const NEEDS_YOU: SessionStatus[] = ["NeedsYou", "HandedBack", "Limited", "Failed"];
 export const IN_FLIGHT: SessionStatus[] = ["Starting", "Working"];
 
 export const needsYou = (s: { status: SessionStatus }) => NEEDS_YOU.includes(s.status);
@@ -74,6 +74,8 @@ export const BEAT: Record<SessionStatus, Beat> = {
   HandedBack: "done",
   /** Up, idle, nothing owed either way. */
   Ready: "done",
+  /** Its subscription ran out. The work is intact and another plan resumes it. */
+  Limited: "blocked",
   /** It did not finish, and it will not on its own. */
   Failed: "broken",
   Ended: "over",
@@ -190,6 +192,7 @@ export const STATUS_LABEL: Record<SessionStatus, string> = {
   Ready: "Ready",
   NeedsYou: "Asked a question",
   HandedBack: "Handed it back",
+  Limited: "Out of allowance",
   Failed: "Failed",
   Ended: "Ended",
 };

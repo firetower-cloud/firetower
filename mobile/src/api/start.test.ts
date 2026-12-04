@@ -44,8 +44,6 @@ const role = (over: Partial<Role> = {}): Role => ({
   isDefault: false,
   mayShare: true,
   mayWrite: true,
-  onChildLimit: "ask",
-  onUsageLimit: "wait",
   path: "u/kev",
   placement: "lead",
   settings: {},

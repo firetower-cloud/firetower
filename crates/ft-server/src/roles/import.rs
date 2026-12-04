@@ -472,11 +472,11 @@ pub struct PlanRename {
     pub profile: PlanTarget,
     pub from: String,
     pub to: String,
-    /// Every one of the sixteen fields, the same as an overwrite's.
+    /// Every one of the fourteen fields, the same as an overwrite's.
     ///
     /// A rename is an overwrite whose `name` happens to differ, and the write
     /// behind it is the same whole-object update — so a rename row carrying no
-    /// diff would hide the other fifteen fields changing underneath it, which
+    /// diff would hide the other thirteen fields changing underneath it, which
     /// is the silent failure this whole feature exists to remove. The `name`
     /// row in here is the rename, said once more where the diff can be read
     /// field by field.
@@ -492,7 +492,7 @@ pub struct PlanRename {
 #[serde(rename_all = "camelCase")]
 pub struct PlanOverwrite {
     pub profile: PlanTarget,
-    /// All sixteen fields, with a reset marked as its own kind of change.
+    /// All fourteen fields, with a reset marked as its own kind of change.
     pub diff: Vec<FieldDiff>,
     /// Whether this match came through the name and would write the key onto a
     /// row that has none.
@@ -575,7 +575,7 @@ pub struct PlanTarget {
     pub may_write: bool,
 }
 
-/// One of the sixteen fields, as what it is now against what the file would
+/// One of the fourteen fields, as what it is now against what the file would
 /// make it.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1265,8 +1265,6 @@ fn asked_for(said: &Reading, resolved: &Resolved) -> crate::roles::NewRole {
         account: resolved.account.clone(),
         settings: profile.settings.clone(),
         instructions: profile.instructions.clone(),
-        on_usage_limit: Some(profile.on_usage_limit.spelling().to_string()),
-        on_child_limit: Some(profile.on_child_limit.spelling().to_string()),
         can_delegate: profile.can_delegate,
         // The second pass writes it. Empty here is not "no teammates" —
         // `delegate_scope = []` means any profile the owner can see — which is
@@ -2160,12 +2158,12 @@ fn among<'a, T>(wrote: &str, here: &'a [T], name: impl Fn(&T) -> &String) -> Vec
 
 // ── the diff ────────────────────────────────────────────────────────────
 
-/// The sixteen fields: what the profile is now against what the file would make
-/// it.
+/// The fourteen fields: what the profile is now against what the file would
+/// make it.
 ///
 /// Walked from [`Field::all`] so a field added to the codec cannot quietly drop
 /// out of the diff, with `key` left out — it is the identity rather than a
-/// field that changes — and the instructions added as the sixteenth, which is
+/// field that changes — and the instructions added as the fourteenth, which is
 /// exactly how the specification counts them.
 fn diff(said: &Reading, row: &Role, here: &Here) -> Vec<FieldDiff> {
     let mut out = Vec::new();
@@ -2313,14 +2311,6 @@ fn one_field(field: Field, said: &Reading, row: &Role, here: &Here) -> FieldDiff
                     .collect::<Vec<_>>()
                     .join(", "),
             },
-        ),
-        Field::OnUsageLimit => (
-            row.on_usage_limit.clone(),
-            file.on_usage_limit.spelling().to_string(),
-        ),
-        Field::OnChildLimit => (
-            row.on_child_limit.clone(),
-            file.on_child_limit.spelling().to_string(),
         ),
         Field::Settings => {
             let settings = settings(said, row);
@@ -2913,6 +2903,7 @@ mod tests {
             account: None,
             settings: Default::default(),
             instructions: String::new(),
+            // The two deprecated fields, kept on the wire for one release.
             on_usage_limit: "wait".into(),
             on_child_limit: "ask".into(),
             can_delegate: false,
@@ -3065,16 +3056,16 @@ mod tests {
         assert_eq!(renamed.to, "Product Designer");
         assert!(!renamed.adopts_key);
         // The rename is also in the diff, because the write behind it is the
-        // same whole-object update and the other fifteen fields have to be
+        // same whole-object update and the other thirteen fields have to be
         // readable.
         assert_eq!(field(&renamed.diff, "name").change, FieldChange::Changed);
-        assert_eq!(renamed.diff.len(), 16);
+        assert_eq!(renamed.diff.len(), 14);
     }
 
     /// Criteria: same key and name is an overwrite, and the diff carries all
-    /// sixteen fields.
+    /// fourteen fields.
     #[test]
-    fn the_same_key_and_name_is_an_overwrite_of_all_sixteen_fields() {
+    fn the_same_key_and_name_is_an_overwrite_of_all_fourteen_fields() {
         let plan = plan(
             &dropped(vec![at("designer/PROFILE.md", &smallest("Designer"), "")]),
             &here(vec![row("r1", "Designer", Some("designer"))]),
@@ -3087,7 +3078,7 @@ mod tests {
             entry.outcome
         );
         let diff = diff_of(entry);
-        assert_eq!(diff.len(), 16, "{:#?}", diff);
+        assert_eq!(diff.len(), 14, "{:#?}", diff);
         let fields: Vec<&str> = diff.iter().map(|f| f.field.as_str()).collect();
         assert!(
             !fields.contains(&"key"),

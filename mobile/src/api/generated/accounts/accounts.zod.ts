@@ -9,6 +9,7 @@ import * as zod from 'zod';
 
 
 export const ListAccountsResponseItem = zod.object({
+  "canReportLimits": zod.boolean().describe('Whether this engine can ever raise a limit signal.\n\n**Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it.'),
   "credentialSet": zod.boolean(),
   "enabled": zod.boolean(),
   "id": zod.string(),
@@ -27,7 +28,8 @@ export const ListAccountsResponseItem = zod.object({
   "ownerName": zod.string().nullish().describe('What to call the owner, so a list can say whose an account is.'),
   "path": zod.string().describe('Where it is filed, and therefore who may pick it.\n\nA `ResourcePath`, like every other kind sends — **not** the `String` that\nused to be here. `a.path::text` is the text of an `ltree`, so it comes\nback dotted (`d.backend.mine`), and a client that splits a path on `/`\nto read its root found one part, matched neither `u` nor `d`, and fell\nthrough to printing a bare `d/`. Every agent account showed the same\nwrong directory whoever owned it, because the path was never read at\nall.'),
   "revision": zod.int(),
-  "state": zod.string()
+  "state": zod.string(),
+  "switchable": zod.boolean().describe('Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make.')
 })
 export const ListAccountsResponse = zod.array(ListAccountsResponseItem)
 
@@ -39,6 +41,7 @@ export const CreateAccountBody = zod.object({
 })
 
 export const CreateAccountResponse = zod.object({
+  "canReportLimits": zod.boolean().describe('Whether this engine can ever raise a limit signal.\n\n**Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it.'),
   "credentialSet": zod.boolean(),
   "enabled": zod.boolean(),
   "id": zod.string(),
@@ -57,7 +60,8 @@ export const CreateAccountResponse = zod.object({
   "ownerName": zod.string().nullish().describe('What to call the owner, so a list can say whose an account is.'),
   "path": zod.string().describe('Where it is filed, and therefore who may pick it.\n\nA `ResourcePath`, like every other kind sends — **not** the `String` that\nused to be here. `a.path::text` is the text of an `ltree`, so it comes\nback dotted (`d.backend.mine`), and a client that splits a path on `/`\nto read its root found one part, matched neither `u` nor `d`, and fell\nthrough to printing a bare `d/`. Every agent account showed the same\nwrong directory whoever owned it, because the path was never read at\nall.'),
   "revision": zod.int(),
-  "state": zod.string()
+  "state": zod.string(),
+  "switchable": zod.boolean().describe('Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make.')
 })
 
 export const UpdateAccountParams = zod.object({
@@ -72,6 +76,7 @@ export const UpdateAccountBody = zod.object({
 })
 
 export const UpdateAccountResponse = zod.object({
+  "canReportLimits": zod.boolean().describe('Whether this engine can ever raise a limit signal.\n\n**Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it.'),
   "credentialSet": zod.boolean(),
   "enabled": zod.boolean(),
   "id": zod.string(),
@@ -90,7 +95,8 @@ export const UpdateAccountResponse = zod.object({
   "ownerName": zod.string().nullish().describe('What to call the owner, so a list can say whose an account is.'),
   "path": zod.string().describe('Where it is filed, and therefore who may pick it.\n\nA `ResourcePath`, like every other kind sends — **not** the `String` that\nused to be here. `a.path::text` is the text of an `ltree`, so it comes\nback dotted (`d.backend.mine`), and a client that splits a path on `/`\nto read its root found one part, matched neither `u` nor `d`, and fell\nthrough to printing a bare `d/`. Every agent account showed the same\nwrong directory whoever owned it, because the path was never read at\nall.'),
   "revision": zod.int(),
-  "state": zod.string()
+  "state": zod.string(),
+  "switchable": zod.boolean().describe('Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make.')
 })
 
 export const SessionAccountParams = zod.object({
@@ -99,6 +105,7 @@ export const SessionAccountParams = zod.object({
 
 export const SessionAccountResponse = zod.object({
   "account": zod.union([zod.null(),zod.object({
+  "canReportLimits": zod.boolean().describe('Whether this engine can ever raise a limit signal.\n\n**Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it.'),
   "credentialSet": zod.boolean(),
   "enabled": zod.boolean(),
   "id": zod.string(),
@@ -117,8 +124,15 @@ export const SessionAccountResponse = zod.object({
   "ownerName": zod.string().nullish().describe('What to call the owner, so a list can say whose an account is.'),
   "path": zod.string().describe('Where it is filed, and therefore who may pick it.\n\nA `ResourcePath`, like every other kind sends — **not** the `String` that\nused to be here. `a.path::text` is the text of an `ltree`, so it comes\nback dotted (`d.backend.mine`), and a client that splits a path on `/`\nto read its root found one part, matched neither `u` nor `d`, and fell\nthrough to printing a bare `d/`. Every agent account showed the same\nwrong directory whoever owned it, because the path was never read at\nall.'),
   "revision": zod.int(),
-  "state": zod.string()
+  "state": zod.string(),
+  "switchable": zod.boolean().describe('Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make.')
 })]).optional(),
+  "chain": zod.array(zod.object({
+  "accountId": zod.string(),
+  "excluded": zod.string().nullish().describe('Why it is not a candidate: `blocked` for a provider currently refusing,\n`no-signal` for an engine that can never report a limit. Absent when it\nis a candidate.'),
+  "next": zod.boolean().describe('The one this session would move to next.'),
+  "position": zod.int().nullish().describe('Where it sits in the order, counting from nought. Absent when it is\nexcluded, because an excluded plan has no position — that is the whole\npoint of drawing it below a rule rather than last in a list.')
+}).describe('One plan in the order this session would try them, as the server orders\nthem.\n\n**The ranking has one definition and this is how it leaves the server.**\nIt was computed a second time on the desk, and the two disagreed: with one\nplan fresh at 41% and another carrying no reading at all, the menu drew one\nas next and the sweep took the other. The menu is the one place somebody\nlooks to find out what will happen, and it was answering with its own\narithmetic.\n\nThat is the same failure this whole feature exists to remove — `exhausted()`\ndisagreeing with `quota.rs` — arriving in the most important algorithm\nhere. So `ranked_chain` is built from `ft_core::switching`, the sweep takes\nits target from it, and this is that same list on the wire.')).describe('What this session would try, in order, if its plan refused now.\n\nServer-computed, so the menu draws the order the sweep will actually\ntake rather than one it worked out for itself.'),
   "limits": zod.array(zod.object({
   "observedAt": zod.iso.datetime({"offset":true}).describe('When this was last heard, which is the only thing that makes the rest of\nit readable.\n\nA limit is **observed, not authoritative**: it is recorded from what an\nagent volunteered mid-session, so headroom on a subscription nothing has\nrun on for a week is a week old. A percentage without its age buys worse\ndecisions than no percentage at all. Both queries already selected the\ncolumn and threw it away.'),
   "resetsAt": zod.int().nullish(),
@@ -128,8 +142,11 @@ export const SessionAccountResponse = zod.object({
 })),
   "switches": zod.array(zod.object({
   "afterLine": zod.int(),
+  "createdAt": zod.iso.datetime({"offset":true}).describe('When the switch was claimed, which is what the composer draws as the\nmoment the conversation moved. Both of these were already columns and\nwere simply not being sent.'),
   "detail": zod.string().nullish(),
+  "fromAccountId": zod.string().nullish().describe('The plan it was on. Null for a session that was running on host-local\nauthentication and had no named account to leave.'),
   "nextSessionId": zod.string().nullish(),
+  "reason": zod.string().nullish().describe('The window whose refusal caused this, as `limits[].scope` spells it —\n`five_hour`, `seven_day`. Null when a person switched by hand, which is\nnot an answer to a refusal.\n\nWithout it the record of *why* a switch happened had nowhere to live\nbut the prose of `detail`, so the one line that says which window\nfilled could not be composed at all.'),
   "state": zod.string(),
   "toAccountId": zod.string()
 }))
@@ -155,7 +172,7 @@ export const GetFallbackParams = zod.object({
 export const GetFallbackResponse = zod.object({
   "accountIds": zod.array(zod.string()),
   "enabled": zod.boolean()
-})
+}).describe('The per-session fallback list, which no longer exists.\n\n**Deprecated and inert, kept for one release.** `additive-only.mjs` is\nright that a path which disappears is a 404 an older client has nothing to\ncatch, and Firetower ships desktop and mobile apps that can be older than\nthe control plane. Limit policy belongs to the workspace now and there is\nno per-session override anywhere — so these answer the truth about that,\nwhich is that no session has a fallback list.\n\nThe answer is fixed rather than echoed. An old client that writes one and\nis told `enabled: false` redraws it as off, which is accurate; echoing the\nrequest back would tell it something was saved that was not. Both go from\nthe contract once clients have rolled.')
 
 export const SetFallbackParams = zod.object({
   "id": zod.string()
@@ -164,10 +181,10 @@ export const SetFallbackParams = zod.object({
 export const SetFallbackBody = zod.object({
   "accountIds": zod.array(zod.string()),
   "enabled": zod.boolean()
-})
+}).describe('The per-session fallback list, which no longer exists.\n\n**Deprecated and inert, kept for one release.** `additive-only.mjs` is\nright that a path which disappears is a 404 an older client has nothing to\ncatch, and Firetower ships desktop and mobile apps that can be older than\nthe control plane. Limit policy belongs to the workspace now and there is\nno per-session override anywhere — so these answer the truth about that,\nwhich is that no session has a fallback list.\n\nThe answer is fixed rather than echoed. An old client that writes one and\nis told `enabled: false` redraws it as off, which is accurate; echoing the\nrequest back would tell it something was saved that was not. Both go from\nthe contract once clients have rolled.')
 
 export const SetFallbackResponse = zod.object({
   "accountIds": zod.array(zod.string()),
   "enabled": zod.boolean()
-})
+}).describe('The per-session fallback list, which no longer exists.\n\n**Deprecated and inert, kept for one release.** `additive-only.mjs` is\nright that a path which disappears is a 404 an older client has nothing to\ncatch, and Firetower ships desktop and mobile apps that can be older than\nthe control plane. Limit policy belongs to the workspace now and there is\nno per-session override anywhere — so these answer the truth about that,\nwhich is that no session has a fallback list.\n\nThe answer is fixed rather than echoed. An old client that writes one and\nis told `enabled: false` redraws it as off, which is accurate; echoing the\nrequest back would tell it something was saved that was not. Both go from\nthe contract once clients have rolled.')
 

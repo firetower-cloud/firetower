@@ -1247,7 +1247,6 @@ pub(crate) fn profile_fingerprint(
         role.agent.as_deref().unwrap_or(""),
         role.machine.as_deref().unwrap_or(""),
         role.account.as_deref().unwrap_or(""),
-        role.on_usage_limit.as_str(),
     ] {
         hasher.update(part.as_bytes());
         hasher.update([0u8]);

@@ -17,7 +17,7 @@
  * (`consumption_events`) but not yet exposed per session, so it isn't drawn.
  */
 import { useMemo } from "react";
-import { Check, ExternalLink, FileText, GitBranch, GitPullRequest, LayoutList, Link2, TriangleAlert } from "lucide-react";
+import { Check, ExternalLink, FileText, Gauge, GitBranch, GitPullRequest, LayoutList, Link2, TriangleAlert } from "lucide-react";
 import { navigate } from "~/shims/next-navigation";
 import { AgentMark } from "~/components/AgentMark";
 import { StatusMark } from "~/components/BeatMark";
@@ -30,6 +30,8 @@ import { useHosts } from "~/data";
 import { whereItRuns } from "~/components/WhereItRuns";
 import type { Agent, Artifact, PlanStep, Session, SessionStatus } from "~/api/generated/model";
 import { CAP, working, type Member } from "~/ui/team-tree";
+import { ownsItsWorkspace, useLimitPolicy, workspaceOf } from "~/api/limit-policy";
+import { LimitSettingRow } from "~/ui/limits/SettingRow";
 
 /**
  * There is no token bar here, and that is deliberate.
@@ -336,6 +338,20 @@ export function OverviewTab({
           {where?.quiet && <span className="text-mute"> · not answering</span>}
           {where?.draining && <span className="text-mute"> · draining</span>}
         </p>
+
+        {/* ── On limit ──
+            Which plans this may run on, and who orders them. A fact about
+            the workspace, beside the other two.
+
+            **The workspace is the only level that can change it.** A child
+            shows its lead's and says where that is: `docs/delegation.md`
+            rules out an inherited-and-overridable value, so there is nothing
+            here to diverge and nothing to reconcile — which is also why
+            there is no tree view of this. A tree would draw the same answer
+            at every node. */}
+        <div className="lrows">
+          <LimitRow session={session} lead={lead} />
+        </div>
       </section>
 
       {/* ── Team ── The local tree around this workspace: the manager at the
@@ -486,3 +502,62 @@ export function OverviewTab({
 
 /** The tab's icon, exported so the Inspector's TABS can name it. */
 export const OverviewIcon = LayoutList;
+
+/**
+ * What happens to this workspace when a plan runs out, and where that is set.
+ *
+ * One row, two readings, and **which one is not decided by having a lead.**
+ * It is decided by whether this session *is* a workspace. A child started
+ * into its own workspace owns that workspace's policy and may set it; a child
+ * started into its lead's shares that one and may not. Both have a lead, and
+ * only the second is a row with no control on it — so `lead` picks the name
+ * to show and `ownsItsWorkspace` picks the row.
+ *
+ * The policy itself always comes from **this session**, never from the lead:
+ * `workspaceOf` resolves what the server resolves (`Limits::of_session` —
+ * *its workspace's, never its own*), so a child with its own workspace reads
+ * its own and a child sharing its lead's reads the shared one, with no
+ * special case here for either.
+ */
+function LimitRow({ session, lead }: { session: Session; lead?: Session | null }) {
+  const policy = useLimitPolicy(session).data;
+  /* A row is a statement of fact about this workspace. An empty fallback
+     made it state `Smart, across 0 plans` — that work cannot start here —
+     for as long as the read was out. */
+  if (!policy) return null;
+  const named = policy.selections.find(
+    (s) =>
+      s.accountIds.length === policy.selection.length &&
+      s.accountIds.every((id) => policy.selection.includes(id)),
+  );
+  const common = {
+    mode: policy.mode,
+    selectionName: named?.name ?? null,
+    plans: policy.selection.length,
+  };
+
+  if (ownsItsWorkspace(session)) {
+    return (
+      <LimitSettingRow
+        level="workspace"
+        {...common}
+        glyph={<Gauge className="h-4 w-4" strokeWidth={1.5} />}
+        /* The control is the plan menu in the composer, which is where the
+           headroom it governs is already being read. A second editor over
+           one value is two designs that agree until one of them changes. */
+        onChange={() => document.querySelector<HTMLButtonElement>('[data-testid="composer-plan"]')?.click()}
+      />
+    );
+  }
+  /* Named by the lead only when the lead is actually in this workspace. A
+     lead in a different one would be a name for somewhere the value does not
+     come from, which is the whole thing this row exists to get right. */
+  const sharing = lead && workspaceOf(lead) === workspaceOf(session) ? lead : null;
+  return (
+    <LimitSettingRow
+      level="child"
+      {...common}
+      workspace={sharing?.title || workspaceOf(session)}
+    />
+  );
+}

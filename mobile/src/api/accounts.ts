@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { http } from "~/client/http";
 import type { Agent, AgentMode } from "./generated/model";
 
-import type { Account, Limit, SessionAccount as AccountState, Fallback } from "./generated/model";
-export type { Account, Limit, Fallback } from "./generated/model";
+import type { Account, Limit, SessionAccount as AccountState } from "./generated/model";
+export type { Account, Limit } from "./generated/model";
 export type { SessionAccount as AccountState } from "./generated/model";
 
 export const accountsKey = ["/api/v1/agent-accounts"];
@@ -58,10 +58,8 @@ export function quota(account: Account): string {
   return said.length ? said.join(" · ") : "Within limits";
 }
 
-export const fallbackKey = (id: string) => ["account-fallback", id];
-export function useFallback(id: string) {
-  return useQuery({ queryKey: fallbackKey(id), queryFn: () => http<Fallback>(`/api/v1/sessions/${id}/fallback`), refetchInterval: 5000 });
-}
-export function saveFallback(id: string, value: Fallback) {
-  return http<Fallback>(`/api/v1/sessions/${id}/fallback`, { method: "PUT", body: JSON.stringify(value) });
-}
+/* The per-session fallback list and its two endpoints are gone: limit policy
+   belongs to the workspace now and there is no per-session override anywhere
+   in the API. Nothing on the phone read these — every one of these screens is
+   read-only today — so they go rather than being pointed at the new endpoint,
+   which is a surface this app does not have yet. */

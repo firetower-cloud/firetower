@@ -1106,8 +1106,71 @@ pub(crate) async fn create_session_as(
     } else {
         ft_core::workspace_name(&branch, id.as_str())
     };
-    if let Some(account) = &req.account_id {
-        super::accounts::validate(&state, &org, &owner, account, req.agent).await?;
+    /* ── the boundary, resolved before anything is dispatched ───────────
+    **Which policy governs this run, decided here and not after the fact.**
+    A child is governed by the root of its delegation tree, so a lead
+    restricted to one client's plans cannot spawn a child into a workspace of
+    its own and have that workspace answer with a broader boundary. A session
+    with no lead is governed by the policy its own workspace is about to be
+    seeded with — the same `seed_for` the seeding itself uses, asked a moment
+    earlier so that the account can be authorised against it before any work
+    starts.
+
+    Fail closed throughout: an empty selection authorises nothing, and the
+    launch is refused rather than quietly running on whatever the insert
+    trigger would have picked. */
+    let could_spend = super::accounts::spendable(&state, &owner).await?;
+    let has_one_for_this_engine = could_spend
+        .iter()
+        .any(|a| a.kind == format!("{:?}", req.agent));
+    let spendable: Vec<String> = could_spend.into_iter().map(|a| a.id).collect();
+    let governing = match &lineage {
+        Some(lineage) => {
+            state
+                .limits
+                .governing_workspace_under(lineage.parent.as_str())
+                .await?
+        }
+        None => None,
+    };
+    let policy = match &governing {
+        Some(workspace) => state.limits.of_workspace(workspace).await?,
+        None => state.limits.seed_for(&owner, &spendable).await?,
+    };
+
+    /* **The account is resolved inside the selection, never outside it.**
+    The insert trigger picks the owner's default for the engine when nothing
+    is named, and that default is chosen without any reference to a policy —
+    so a workspace that selects only Acme would silently start on Northwind
+    because Northwind is what this person usually uses. Resolving here and
+    pinning explicitly is what stops the trigger from ever having to decide. */
+    let chosen: Option<String> = match &req.account_id {
+        Some(named) => {
+            super::accounts::authorised_by(&state, &org, &owner, &policy, named, req.agent).await?;
+            Some(named.clone())
+        }
+        None => super::accounts::preferred_within(&state, &org, &owner, &policy, req.agent).await?,
+    };
+    /* **Refused only when there was a plan to tick.** If this person holds a
+    connected subscription for this engine and not one of them is in the
+    selection, starting anyway would fall back to whatever credential happens
+    to be on the machine — which is the boundary leaking through a side door.
+    Said here, where somebody can act on it.
+
+    If they hold none at all, this is host-local authentication: the agent
+    signs in with the machine's own credential, spends no subscription anybody
+    selected, and is what every session did before accounts existed. The
+    selection is about which *plans* work may run on, and that case names no
+    plan. `agent_credential` hands out nothing for it. */
+    if chosen.is_none() && has_one_for_this_engine {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            format!(
+                "none of this workspace's plans can run {}. Tick one that can, or choose \
+                 another engine.",
+                req.agent.label()
+            ),
+        ));
     }
     let agent_name = format!("{:?}", req.agent);
 
@@ -1147,6 +1210,50 @@ pub(crate) async fn create_session_as(
             ),
         )
         .await?;
+
+    /* ── the boundary, written down before anything runs ────────────────
+    **Only a session with no lead gets a policy of its own.** A child is
+    governed by the root of its delegation tree, so seeding its workspace
+    would create a second boundary — one seeded from its owner's remembered
+    default, which is how a lead restricted to one client could spawn a child
+    that moved itself onto another. A child writes no policy and resolves its
+    lead's.
+
+    **Not best effort any more.** This used to log and carry on, which left a
+    workspace running with no boundary at all — and with every execution path
+    now asking the policy, a policy that did not land is a workspace where
+    nothing can start. Both of those are reasons to refuse the launch here,
+    where the person is still looking at it, rather than to discover it on the
+    host.
+
+    `ON CONFLICT DO NOTHING` inside `ensure`, so a second session joining an
+    existing workspace reads the policy that is there rather than replacing
+    it. */
+    if governing.is_none() {
+        let workspace = state
+            .db
+            .session(&id)
+            .await?
+            .and_then(|s| s.workspace_id)
+            .ok_or_else(|| {
+                ApiError::new(ErrorCode::Internal, "this run was not given a workspace")
+            })?;
+        state
+            .limits
+            .ensure(workspace.as_str(), &owner, &spendable)
+            .await?;
+    }
+
+    /* And the plan it runs on, pinned explicitly.
+    The insert trigger fills `agent_account_id` from the owner's default when
+    it is null, and that default is chosen with no reference to any policy.
+    Writing the plan resolved against the selection means the trigger's branch
+    never decides anything here. Null stays null: a workspace with nothing
+    ticked and no engine-capable plan was refused above, and a session that
+    legitimately runs on host-local authentication names no account at all. */
+    if let Some(account) = &chosen {
+        state.db.pin_account(&id, &owner, account).await?;
+    }
 
     // What this worktree is for, when it was started from a task. Recorded
     // after the place exists rather than inside its insert: a failure here
@@ -1778,21 +1885,6 @@ pub(super) async fn persona_for(
     if let Some((team, here)) = standing {
         text.push('\n');
         text.push_str(ft_core::DELEGATION_GUIDANCE);
-        text.push_str(match profile.on_child_limit.as_str() {
-            "reroute" => {
-                "\n\n**When a child runs out, re-route it yourself.** Read `list_compute`, \
-                 pick a subscription with allowance left, and `switch` the child onto it \
-                 without stopping to ask. Say in your next note which child you moved and \
-                 onto what — moving somebody's allowance and not mentioning it is the thing \
-                 this is here to avoid."
-            }
-            _ => {
-                "\n\n**When a child runs out, ask before you move it.** Put the choice to the \
-                 person as a question with one option per subscription, and carry each one's \
-                 limit, when it resets and how old the reading is into that option's \
-                 description. Then `switch` the child onto the one they pick."
-            }
-        });
         /* **The same sentence a child gets.** `delegate::reports_of` writes
         it for both, because a lead and a position three levels down are
         the same situation — somebody standing somewhere with things under
@@ -1807,18 +1899,6 @@ pub(super) async fn persona_for(
         half of this, and both go when the columns do. */
         text.push('\n');
         text.push_str(ft_core::DELEGATION_GUIDANCE);
-        text.push_str(match profile.on_child_limit.as_str() {
-            "reroute" => {
-                "\n\n**When a child runs out, re-route it yourself.** Read `list_compute`, \
-                 pick a subscription with allowance left, and `switch` the child onto it \
-                 without stopping to ask."
-            }
-            _ => {
-                "\n\n**When a child runs out, ask before you move it.** Put the choice to the \
-                 person as a question with one option per subscription, then `switch` the child \
-                 onto the one they pick."
-            }
-        });
         let scoped = !profile.delegate_scope.is_empty();
         let mut others: Vec<_> = state
             .roles
@@ -1994,6 +2074,12 @@ pub(crate) async fn relaunch(
             "that workspace has been removed",
         ));
     }
+    /* A restart is a start. The plan this session is pinned to may have left
+    the selection since it last ran — an upgrade, a colleague editing the
+    workspace, or the person who owns it changing their mind — and bringing
+    the agent back on it would be the boundary holding only until something
+    crashed. */
+    super::accounts::still_authorised(state, owner, &session.id).await?;
 
     let host = state
         .db
@@ -2295,8 +2381,40 @@ async fn start_another_agent(
     // One step. A second agent does not fetch, does not cut a worktree and does
     // not run setup, and drawing those as skipped would say something happened.
     let steps = vec![ft_core::Step::Launch];
-    if let Some(account) = &req.account_id {
-        super::accounts::validate(&state, &org, &owner, account, req.agent).await?;
+    /* The same boundary a first agent is held to. This workspace exists, so
+    its own policy governs — and a second agent in it is not a second chance
+    to pick a plan nobody ticked. Resolved inside the selection when nothing
+    is named, for the insert trigger's reason. */
+    // `of_place`, not `of_workspace`: a second agent in a subordinate
+    // workspace is held to the boundary of the tree that workspace belongs to.
+    // A cross-engine continuation of a `placement: "new"` child comes through
+    // here, and reading that child's own workspace found no boundary at all.
+    let policy = state.limits.of_place(place.id.as_str()).await?;
+    let chosen: Option<String> = match &req.account_id {
+        Some(account) => {
+            super::accounts::authorised_by(&state, &org, &owner, &policy, account, req.agent)
+                .await?;
+            Some(account.clone())
+        }
+        None => super::accounts::preferred_within(&state, &org, &owner, &policy, req.agent).await?,
+    };
+    if chosen.is_none()
+        && super::accounts::spendable(&state, &owner)
+            .await?
+            .iter()
+            .any(|a| a.kind == format!("{:?}", req.agent))
+    {
+        // Same distinction as the first-agent path: a plan exists and none of
+        // it is ticked, as against host-local authentication which names no
+        // plan at all.
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            format!(
+                "none of this workspace's plans can run {}. Tick one that can, or choose \
+                 another engine.",
+                req.agent.label()
+            ),
+        ));
     }
     let agent_name = format!("{:?}", req.agent);
 
@@ -2312,6 +2430,12 @@ async fn start_another_agent(
             steps: &steps,
         })
         .await?;
+
+    // Pinned explicitly, so the insert trigger's policy-blind default never
+    // decides. Same reason as the first-agent path above.
+    if let Some(account) = &chosen {
+        state.db.pin_account(&id, &owner, account).await?;
+    }
 
     // A second agent a lead asked for, sharing the lead's own directory, is
     // still that lead's child.
@@ -3194,6 +3318,14 @@ pub(super) async fn speaking_context(
             "that session has ended",
         ));
     }
+
+    /* **And the plan it is on is still one this workspace may use.**
+    This is what unticking a plan does to a task already running on it:
+    nothing is killed mid-turn — stopping an agent to enforce a settings
+    change would lose work nobody has seen — but the next turn is refused, so
+    the plan stops taking new work the moment it leaves the selection. The
+    sweep moves the task onto a plan that is still ticked if there is one. */
+    super::accounts::still_authorised(state, owner(principal)?, id).await?;
 
     let host = session.host_id.clone();
     if !state.fleet.is_connected(&host).await {
@@ -5024,6 +5156,7 @@ pub(super) async fn continue_with_account(
     session: &Session,
     account: &str,
     kind: ft_core::Agent,
+    automatic: bool,
 ) -> Result<SessionId, ApiError> {
     let controls = state.fleet.controls(&session.id).await;
     // The last thing said about each, and not the last thing said: a session
@@ -5172,8 +5305,28 @@ pub(super) async fn continue_with_account(
         // not that call arriving again. A fresh continuation is a new row.
         req: None,
     });
-    // A continuation of a session a person is in: it inherits what they were
-    // working with, exactly as the session it continues did.
+    /* **A continuation nobody asked for starts on the engine's own defaults.**
+    A person switching their session across engines inherits what they were
+    working with, exactly as the session it continues did — they are present,
+    and it is their choice.
+
+    An automatic one must not. `carry_preferences` fills every unset control
+    from what this person last used *on the destination engine*, so a task
+    that ran out on Claude Code could come back as Codex carrying a sandbox of
+    `Everything` and a mode of `never` chosen in an unrelated session last
+    week. A limit event would have widened filesystem and network authority
+    with nobody deciding it.
+
+    The engine's own defaults are the ceiling it carries instead, and they are
+    a real one rather than a hopeful word: Codex starts `workspace-write` with
+    approvals `auto`, Claude Code starts `auto`. Neither is unconfined and
+    neither is silent. This is already what a scheduled run launches under,
+    and for the same reason — a launch with nobody present must not read
+    somebody's ambient preferences.
+
+    So the refusal this replaced was too blunt. Ticking a plan on another
+    engine is still not consent to different *permissions*; it does not have
+    to be, because nothing is inherited for it to consent to. */
     let next = start_another_agent(
         state.clone(),
         org.clone(),
@@ -5181,7 +5334,7 @@ pub(super) async fn continue_with_account(
         workspace,
         req,
         lineage,
-        true,
+        !automatic,
     )
     .await?;
     Ok(next.id)
@@ -5312,6 +5465,7 @@ mod tests {
             account: None,
             settings: Default::default(),
             instructions: String::new(),
+            // The two deprecated fields, kept on the wire for one release.
             on_usage_limit: "wait".into(),
             on_child_limit: "ask".into(),
             can_delegate: false,

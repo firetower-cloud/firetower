@@ -1291,3 +1291,126 @@ async fn an_organisation_called_unknown_is_an_organisation() {
         );
     }
 }
+
+/// **The limit switcher's three tables are inside the perimeter**, and a
+/// cross-organisation write into one of them is refused by the database and
+/// not only by the code above it.
+///
+/// This is the layer finding 3 of the security review should have met. That
+/// finding was a saved selection being rewritten across an organisation
+/// boundary through an `ON CONFLICT (id) DO UPDATE` that matched a globally
+/// unique id and checked nothing else; it is fixed in `limits.rs`, which now
+/// scopes the update to `(id, workspace_id, org_id)`. But the application
+/// being right is the half that can regress in a refactor — this is the half
+/// that cannot.
+///
+/// [`every_org_bearing_table_is_under_a_policy`] already covers these three
+/// by reading the catalogue, and that is the test that will catch the *next*
+/// table. This one names them, because a generic test also passes if a table
+/// quietly loses the `org_id` column that put it in scope, and because the
+/// specific claim — *this* write, across *this* boundary, refused — is the
+/// one somebody reading the review wants to see asserted.
+#[tokio::test]
+async fn a_limit_policy_cannot_be_written_across_an_organisation() {
+    let (db, _) = Db::open_for_test_owned().await.unwrap();
+    let unguarded = db.pool().unguarded();
+    let scoped = db.scoped().await.unwrap();
+
+    // A workspace and a saved selection next door, planted underneath the
+    // policies so that there is genuinely something there to reach for.
+    sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING")
+        .bind(NEXT_DOOR)
+        .execute(&unguarded)
+        .await
+        .unwrap();
+    // The workspace the policy hangs off, and the machine it hangs off, both
+    // of which the foreign keys insist on.
+    for sql in [
+        "INSERT INTO principals (id, org_id, kind, slug, name) \
+         VALUES ('p_nd', $1, 'user', 'nd', 'nd') ON CONFLICT DO NOTHING",
+        "INSERT INTO hosts (id, org_id, name, state, compute, path, created_by) \
+         VALUES ('h_nd', $1, 'nd', 'Online', '{}'::jsonb, 'u.nd'::ltree, 'p_nd') \
+         ON CONFLICT DO NOTHING",
+        "INSERT INTO workspaces (id, org_id, host_id, created_by, name, path) \
+         VALUES ('w_next_door', $1, 'h_nd', 'p_nd', 'nd', 'u.nd.w'::ltree) \
+         ON CONFLICT DO NOTHING",
+    ] {
+        sqlx::query(sql)
+            .bind(NEXT_DOOR)
+            .execute(&unguarded)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    sqlx::query(
+        "INSERT INTO workspace_limit_policies (workspace_id, org_id, mode, selection) \
+         VALUES ('w_next_door', $1, 'manual', '[\"acme_only\"]'::jsonb)",
+    )
+    .bind(NEXT_DOOR)
+    .execute(&unguarded)
+    .await
+    .expect("a policy next door");
+    sqlx::query(
+        "INSERT INTO workspace_limit_selections (id, workspace_id, org_id, name, account_ids) \
+         VALUES ('sel_next_door', 'w_next_door', $1, 'Acme', '[\"acme_only\"]'::jsonb)",
+    )
+    .bind(NEXT_DOOR)
+    .execute(&unguarded)
+    .await
+    .expect("a saved selection next door");
+
+    // Nothing of theirs is visible from a handle scoped to this organisation.
+    for table in [
+        "workspace_limit_policies",
+        "workspace_limit_selections",
+        "user_limit_defaults",
+    ] {
+        let seen: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM {table} WHERE org_id = '{NEXT_DOOR}'"
+        ))
+        .fetch_one(scoped.pool())
+        .await
+        .unwrap();
+        assert_eq!(seen, 0, "{table} shows the organisation next door's rows");
+    }
+
+    // The exact write the review reproduced: the victim's saved-selection id,
+    // supplied from somewhere that is not theirs.
+    let rewritten = sqlx::query(
+        "UPDATE workspace_limit_selections SET account_ids = '[\"northwind\"]'::jsonb \
+          WHERE id = 'sel_next_door'",
+    )
+    .execute(scoped.pool())
+    .await
+    .expect("an update that matches nothing is not an error");
+    assert_eq!(
+        rewritten.rows_affected(),
+        0,
+        "a saved selection was rewritten across an organisation boundary"
+    );
+
+    // And a row cannot be smuggled into their organisation either.
+    assert!(
+        sqlx::query(
+            "INSERT INTO workspace_limit_policies (workspace_id, org_id, mode, selection) \
+             VALUES ('w_smuggled', $1, 'smart', '[]'::jsonb)",
+        )
+        .bind(NEXT_DOOR)
+        .execute(scoped.pool())
+        .await
+        .is_err(),
+        "a policy was written into the organisation next door from a handle \
+         scoped to this one"
+    );
+
+    // Theirs is exactly as it was.
+    let theirs: String = sqlx::query_scalar(
+        "SELECT account_ids::text FROM workspace_limit_selections WHERE id = 'sel_next_door'",
+    )
+    .fetch_one(&unguarded)
+    .await
+    .unwrap();
+    assert!(
+        theirs.contains("acme_only"),
+        "the organisation next door's saved selection changed: {theirs}"
+    );
+}
