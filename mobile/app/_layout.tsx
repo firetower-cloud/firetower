@@ -29,6 +29,7 @@ import { BackendProvider } from "~/api/backend";
 import { identity } from "~/api/identity";
 import { hydrate } from "~/native/servers";
 import { useServer } from "~/native/current";
+import { OrgGate } from "~/ui/OrgGate";
 import { ThemeProvider, useTheme } from "~/design/theme";
 
 SplashScreen.preventAutoHideAsync();
@@ -155,7 +156,11 @@ function Fleet() {
 
   return (
     <BackendProvider server={here} key={identity(here)}>
-      {stack}
+      {/* Above the whole stack: a membership that has ended takes every
+          screen with it, because every one of them reads from the
+          organisation that has gone. `~/ui/OrgRevoked` says why that is the
+          phone's shape and not the desk's. */}
+      <OrgGate>{stack}</OrgGate>
     </BackendProvider>
   );
 }
