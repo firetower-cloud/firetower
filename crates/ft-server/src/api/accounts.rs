@@ -688,11 +688,13 @@ pub(super) async fn create_account(
         ft_core::slug(&req.name),
         id[..8].to_lowercase()
     );
-    // The organisation comes out of the owner's row rather than being bound,
-    // so there is no value here to get wrong; the `WHERE` on it refuses the
-    // insert outright for a person outside this scope.
+    // The organisation is this request's, and the `WHERE` is what makes
+    // that safe: no row is selected unless the owner is a member of it, so
+    // the insert refuses outright for a person outside this scope. It used
+    // to read `u.org_id` out of the row — the organisation that account was
+    // created in — which M3 takes away.
     let scoped = state.db.scoped().await?;
-    let result = sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) SELECT $1,u.id,u.org_id,$3,$4,$5,$6,'pending',$7::ltree FROM users u WHERE u.id=$2 AND u.org_id=$8")
+    let result = sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) SELECT $1,u.id,$8,$3,$4,$5,$6,'pending',$7::ltree FROM users u WHERE u.id=$2 AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.org_id=$8)")
         .bind(&id).bind(owner).bind(format!("{:?}", req.kind)).bind(label).bind(format!("{:?}",req.mode)).bind(&key).bind(&path).bind(scoped.org_id()).execute(scoped.pool()).await;
     if let Err(e) = result {
         if e.as_database_error()
@@ -761,7 +763,7 @@ pub(super) async fn connect(
         }
     }
     let mut tx = scoped.pool().begin().await?;
-    sqlx::query("SELECT id FROM users WHERE id=$1 AND org_id=$2 FOR UPDATE")
+    sqlx::query("SELECT u.id FROM users u WHERE u.id=$1 AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.org_id=$2) FOR UPDATE OF u")
         .bind(owner)
         .bind(scoped.org_id())
         .fetch_one(&mut *tx)
@@ -783,7 +785,7 @@ pub(super) async fn connect(
         .await?;
     sqlx::query("UPDATE agent_accounts SET state='connected', enabled=true, revision=revision+1, fingerprint=$2, identity=$3, is_default=is_default OR NOT EXISTS(SELECT 1 FROM agent_accounts WHERE user_id=$4 AND kind=$5 AND org_id=$6 AND is_default) WHERE id=$1 AND org_id=$6")
         .bind(id).bind(fingerprint).bind(identity).bind(owner).bind(&a.kind).bind(scoped.org_id()).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO agents(user_id,org_id,kind,mode,enabled) SELECT u.id,u.org_id,$2,$3,true FROM users u WHERE u.id=$1 AND u.org_id=$4 ON CONFLICT(user_id,kind) DO UPDATE SET enabled=true")
+    sqlx::query("INSERT INTO agents(user_id,org_id,kind,mode,enabled) SELECT u.id,$4,$2,$3,true FROM users u WHERE u.id=$1 AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.org_id=$4) ON CONFLICT(user_id,kind) DO UPDATE SET enabled=true")
         .bind(owner).bind(&a.kind).bind(&a.mode).bind(scoped.org_id()).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
@@ -951,7 +953,7 @@ pub(super) async fn update_account(
     }
     let scoped = state.db.scoped().await?;
     let mut tx = scoped.pool().begin().await?;
-    sqlx::query("SELECT id FROM users WHERE id=$1 AND org_id=$2 FOR UPDATE")
+    sqlx::query("SELECT u.id FROM users u WHERE u.id=$1 AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.org_id=$2) FOR UPDATE OF u")
         .bind(owner)
         .bind(scoped.org_id())
         .fetch_one(&mut *tx)

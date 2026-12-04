@@ -79,22 +79,34 @@ pub struct Principal {
     pub user: Option<User>,
     /// Which organisation this request is acting in.
     ///
-    /// Resolved from the `installation` row today, so every request on a
-    /// given deployment carries the same one. **M3 is where that changes**:
-    /// the organisation comes off `user_sessions.current_org_id` — the
-    /// column M2 added and `POST /auth/org/switch` moves — and is checked
-    /// against `memberships` on every request. The point of putting it here
-    /// now is that everything downstream reads it from the request rather
-    /// than going and asking the installation itself, so that later change
-    /// touches this file and not the ~580 places that filter by it.
+    /// **Resolved from the session, and checked against membership on every
+    /// request.** `user_sessions.current_org_id` says which organisation this
+    /// browser is looking at; `org::of_membership` turns it into an
+    /// [`Org`](crate::org::Org) only if `memberships` still pairs it with
+    /// this person. A membership revoked while somebody is signed in
+    /// therefore stops working on their next request rather than at their
+    /// next sign-in, which is the whole reason the check is here and not on
+    /// the row that opened the session.
     ///
-    /// It is deliberately **not** read from the session yet. Doing it here
-    /// would move organisation resolution for all 55 call sites at once,
-    /// which is M3's whole job and where M3's risk lives.
+    /// Everything downstream reads it from here rather than going and asking
+    /// the installation, which is what made M3 one file's change rather than
+    /// the ~580 places that filter by it. `api::access::acting_in` is how a
+    /// handler picks it up.
     ///
-    /// Absent only where there is genuinely no organisation to act in: first
-    /// boot, between the migrations running and the first administrator being
-    /// created.
+    /// `None` in four cases, and a handler refuses in all four:
+    ///
+    /// * first boot, between the migrations running and the first
+    ///   administrator being created, where there is genuinely no
+    ///   organisation to act in;
+    /// * a session whose `current_org_id` names an organisation this person
+    ///   is no longer a member of;
+    /// * a session whose `current_org_id` is null, which is the same state
+    ///   reached another way —
+    ///   `20261210120030_sessions_remember_where_they_were.sql` argues that
+    ///   at length, and filled in every session that predates it so no
+    ///   upgrade lands anybody here;
+    /// * a request identified by a trusted proxy naming somebody who is not
+    ///   a member of this installation's organisation.
     pub org: Option<crate::org::Org>,
 }
 
@@ -144,6 +156,20 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Signing in with a password, and nothing else believed.
+    ///
+    /// The shipped default, named so that a test outside this module can ask
+    /// for it. `Policy`'s fields are private on purpose — a policy assembled
+    /// field by field is one that can skip `from_env`'s refusals.
+    #[cfg(test)]
+    pub(crate) fn signing_in() -> Self {
+        Self {
+            disabled: false,
+            header: None,
+            upstreams: Arc::from(Vec::new()),
+        }
+    }
+
     /// Nothing is asked of anybody. Only reachable by asking for it.
     pub fn open() -> Self {
         Self {
@@ -393,21 +419,31 @@ fn refusal(code: crate::api::ErrorCode, message: &str) -> Response {
 }
 
 /// Decide who this is, if anyone.
-async fn admit(
+///
+/// Crate-visible so that `isolation::resolution` can drive the real
+/// resolution path rather than building a `Principal` by hand. A test that
+/// assembles its own principal is a test about the struct, and the thing
+/// under test here is the three statements below it.
+pub(crate) async fn admit(
     gate: &Gate,
     headers: &HeaderMap,
     query: Option<&str>,
     peer: IpAddr,
 ) -> Result<Option<Principal>> {
-    // Which organisation this request is acting in, resolved once and carried
-    // on the principal from here.
+    // **The installation's own organisation, which is not the request's.**
+    //
+    // Before M3 these were the same thing and this line answered both. They
+    // are now two questions: this one is "which Firetower is this", the
+    // bootstrap seed, and it is what the two branches below that have no
+    // session fall back to. The session branch resolves its own, from the
+    // row, per request.
     //
     // An error is not a refusal: it means this deployment has no
     // `installation` row yet, which is first boot, before the first
     // administrator exists. There is nobody to admit in that state anyway —
     // the lookups below find nothing — so the open-authentication branch is
     // still allowed to answer, and everything else falls through to `None`.
-    let org = gate.accounts.org().await.ok();
+    let installation = gate.accounts.org().await.ok();
 
     // The proxy first: it knows a name, and a session only knows that whoever
     // holds the token signed in at some point.
@@ -468,12 +504,23 @@ async fn admit(
                     // somebody here — otherwise a misconfigured proxy admits
                     // strangers as themselves.
                     //
-                    // "Here" now means *in this organisation*. Without that,
-                    // a header naming `admin` resolves to whichever `admin`
-                    // the database returns first, which with two tenants is
+                    // "Here" means *in this organisation*. Without that, a
+                    // header naming `admin` resolves to whichever `admin` the
+                    // database returns first, which with two tenants is
                     // somebody signing in to an organisation they have no
                     // account in.
-                    let Some(org) = &org else {
+                    //
+                    // **The installation's organisation, because a proxy
+                    // request has no session to carry one.** There is no row
+                    // holding "which organisation is this browser looking
+                    // at" — `POST /auth/org/switch` says so in as many words
+                    // and refuses — so there is nothing for a switch to have
+                    // moved and the installation's own is the only answer
+                    // there is. `user_by_name` checks it against
+                    // `memberships`, which is where "somebody here" lives
+                    // after M3; before it, the same question was
+                    // `users.org_id` and the same rows answered it.
+                    let Some(org) = &installation else {
                         return Ok(None);
                     };
                     return Ok(gate
@@ -514,11 +561,16 @@ async fn admit(
             return Ok(None);
         }
 
+        // The installation's own organisation, for the proxy branch's
+        // reason: `FIRETOWER_AUTH=none` opens no session and names no
+        // person, so there is neither a row to read an organisation off nor
+        // a membership to check one against. A development mode acting as
+        // the installation is the behaviour it has always had.
         return Ok(Some(Principal {
             subject: "anyone".into(),
             via: Via::Open,
             user: None,
-            org: org.clone(),
+            org: installation.clone(),
         }));
     }
 
@@ -526,26 +578,34 @@ async fn admit(
         return Ok(None);
     };
 
-    // The token answers identity only, and deliberately so. It is globally
-    // unique, so there is no collision to filter away here. Which
-    // organisation the person is *looking at* is on the session row —
-    // `user_sessions.current_org_id`, which M2 added — rather than inside
-    // the token, so that the client never names one and switching is a
-    // server-side `UPDATE`. A claim bound into the token would be one its
-    // holder could edit.
+    // **This is M3.** The token answers identity only, and deliberately so:
+    // it is globally unique, so there is no collision to filter away, and a
+    // claim bound into it would be one its holder could edit.
     //
-    // M3 is what reads that column here. Until then the organisation on the
-    // principal is still the installation's, which on every installation
-    // that exists is the same answer.
+    // Which organisation the person is *looking at* is on the session row —
+    // `user_sessions.current_org_id`, which M2 added and
+    // `POST /auth/org/switch` moves. [`Accounts::session_holder`] reads it
+    // beside the user, in the statement that was already sliding the expiry
+    // forward, and hands it to `org::of_membership` — so the column is a
+    // claim about the past until `memberships` has confirmed it, **on this
+    // request**. Revoke somebody's membership while they are signed in and
+    // their next request acts in no organisation; it does not wait for their
+    // next sign-in.
+    //
+    // A session that resolves no organisation is still *admitted*, with
+    // `org: None`. It has to be: `/auth/me` and `/auth/logout` are how
+    // somebody in that state finds out and gets out of it, and refusing the
+    // request outright would be a sign-out dressed as a 401. Everything else
+    // refuses one layer in, at `api::access::acting_in`.
     Ok(gate
         .accounts
-        .session_user(&token)
+        .session_holder(&token)
         .await?
-        .map(|user| Principal {
+        .map(|(user, org)| Principal {
             subject: user.username.clone().into(),
             via: Via::Session,
             user: Some(user),
-            org: org.clone(),
+            org,
         }))
 }
 
@@ -945,7 +1005,12 @@ mod tests {
             .await
             .unwrap();
         gate.accounts
-            .create_user(&admin.org_id, "dana", "dana@example.com", "member")
+            .create_user(
+                &gate.accounts.org().await.unwrap(),
+                "dana",
+                "dana@example.com",
+                "member",
+            )
             .await
             .unwrap();
 

@@ -2590,7 +2590,7 @@ impl Skills {
     /// Write a bundle as a new skill in somebody's own space.
     pub async fn create(
         &self,
-        org: &str,
+        org: &crate::org::Org,
         person: &str,
         person_slug: &str,
         new: &NewSkill,
@@ -2609,14 +2609,15 @@ impl Skills {
         );
         let path = format!("u.{person_slug}.{slug}");
 
-        let mut tx = self.pool.begin().await?;
+        let acting = self.acting_in(org);
+        let mut tx = acting.pool().begin().await?;
         sqlx::query(
             "INSERT INTO skills \
                (id, org_id, path, created_by, name, display_name, slug, description, kind) \
              VALUES ($1, $2, $3::ltree, $4, $5, $6, $7, $8, $9)",
         )
         .bind(id.as_str())
-        .bind(org)
+        .bind(org.as_str())
         .bind(&path)
         .bind(person)
         .bind(&new.name)
@@ -2757,12 +2758,14 @@ impl Skills {
                 continue;
             }
             sqlx::query(
+                // Everybody in this organisation, which `memberships` is
+                // what says after M3 — `users.org_id` goes with it.
                 "INSERT INTO skill_defaults (user_id, repo_id, skill_id)
-                 SELECT u.id, NULL, k.id FROM users u
+                 SELECT m.user_id, NULL, k.id FROM memberships m
                    CROSS JOIN skills k
                   WHERE k.path = ('d.firetower.' || $1)::ltree
-                    AND k.org_id = u.org_id
-                    AND u.org_id = $2
+                    AND k.org_id = m.org_id
+                    AND m.org_id = $2
                  ON CONFLICT DO NOTHING",
             )
             .bind(one.slug)
@@ -2785,7 +2788,7 @@ impl Skills {
         sqlx::query(
             "INSERT INTO skill_defaults (user_id, repo_id, skill_id)
              SELECT $1, NULL, k.id FROM skills k
-               JOIN users u ON u.id = $1 AND u.org_id = k.org_id
+               JOIN memberships m ON m.user_id = $1 AND m.org_id = k.org_id
               WHERE k.path <@ 'd.firetower'::ltree
              ON CONFLICT DO NOTHING",
         )
@@ -3447,6 +3450,18 @@ impl Skills {
     /// see `docs/org-scoping.md`. `skill_pins` carries `org_id` since
     /// `20261204120000`, so every read and write of a session's attachments
     /// goes through here.
+    /// The pool, **keyed to the organisation a request resolved**.
+    ///
+    /// `crate::accounts::Accounts::acting_in` carries the argument in full.
+    /// The short version: the pool key is what the row-level-security
+    /// policies are set from, so a statement filtered on organisation B
+    /// through a handle that resolved the installation's A is held to A by
+    /// the database and answers nothing. M3 hands the resolved organisation
+    /// in here so that the filter and the policy follow one answer.
+    fn acting_in(&self, org: &crate::org::Org) -> crate::org::Scoped {
+        crate::org::Scoped::new(&self.pool, org.clone())
+    }
+
     async fn scoped(&self) -> Result<crate::org::Scoped> {
         self.home.scoped(&self.pool).await
     }
@@ -3880,7 +3895,8 @@ impl Skills {
         // list this is allowed to be absent from.
         let mut asked: Vec<String> = skills.to_vec();
         let required: Vec<String> = sqlx::query_scalar(
-            "SELECT k.id FROM skills k JOIN users u ON u.id = $1 AND u.org_id = k.org_id \
+            "SELECT k.id FROM skills k \
+               JOIN memberships m ON m.user_id = $1 AND m.org_id = k.org_id \
               WHERE k.path <@ 'd.firetower'::ltree AND k.name = ANY($2)",
         )
         .bind(person)
@@ -4207,7 +4223,7 @@ mod tests {
     async fn a_builtin_reaches_everybody_who_was_already_here() {
         let (db, _admin) = crate::db::Db::open_for_test_owned().await.unwrap();
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
-        let org = ft_core::OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let skills = Skills::new(db.pool().clone());
 
         // Ana predates the built-in entirely: no `d/firetower` yet, so there
@@ -7163,10 +7179,9 @@ mod tests {
         let pool = db.pool().clone();
         let skills = Skills::new(pool.clone());
         let accounts = Accounts::new(pool.clone());
-        let org = db.org().await.unwrap();
-        let org_id = ft_core::OrgId::from_stored(org.clone());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = accounts
-            .create_user(&org_id, "ana", "ana@example.test", "member")
+            .create_user(&org, "ana", "ana@example.test", "member")
             .await
             .unwrap()
             .0
@@ -7314,14 +7329,13 @@ mod tests {
         let access = Access::new(pool.clone());
         let accounts = Accounts::new(pool.clone());
         let vault = Vault::new(pool.clone(), RootKey::generate());
-        let org = db.org().await.unwrap();
-        let org_id = ft_core::OrgId::from_stored(org.clone());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let person = |name: &'static str| {
             let accounts = accounts.clone();
-            let org_id = org_id.clone();
+            let org = org.clone();
             async move {
                 accounts
-                    .create_user(&org_id, name, &format!("{name}@example.test"), "member")
+                    .create_user(&org, name, &format!("{name}@example.test"), "member")
                     .await
                     .unwrap()
                     .0
@@ -7372,7 +7386,7 @@ mod tests {
         // Filed into a directory: Bob reads it, Cal works in it.
         let team = access
             .create_directory(
-                &org_id,
+                &org,
                 "Team",
                 &ana,
                 &[
@@ -7482,10 +7496,9 @@ mod tests {
         let (db, _admin) = Db::open_for_test_owned().await.unwrap();
         let pool = db.pool().clone();
         let skills = Skills::new(pool.clone());
-        let org = db.org().await.unwrap();
-        let org_id = ft_core::OrgId::from_stored(org.clone());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = Accounts::new(pool)
-            .create_user(&org_id, "ana", "ana@example.test", "member")
+            .create_user(&org, "ana", "ana@example.test", "member")
             .await
             .unwrap()
             .0
@@ -7557,10 +7570,9 @@ mod tests {
         let (db, _admin) = Db::open_for_test_owned().await.unwrap();
         let pool = db.pool().clone();
         let skills = Skills::new(pool.clone());
-        let org = db.org().await.unwrap();
-        let org_id = ft_core::OrgId::from_stored(org.clone());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = Accounts::new(pool)
-            .create_user(&org_id, "ana", "ana@example.test", "member")
+            .create_user(&org, "ana", "ana@example.test", "member")
             .await
             .unwrap()
             .0
@@ -7630,10 +7642,9 @@ mod tests {
         let access = Access::new(pool.clone());
         let accounts = Accounts::new(pool.clone());
         let vault = Vault::new(pool.clone(), RootKey::generate());
-        let org = db.org().await.unwrap();
-        let org_id = ft_core::OrgId::from_stored(org.clone());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = accounts
-            .create_user(&org_id, "ana", "ana@example.test", "member")
+            .create_user(&org, "ana", "ana@example.test", "member")
             .await
             .unwrap()
             .0
@@ -8074,11 +8085,10 @@ mod tests {
         let pool = db.pool().clone();
         let skills = Skills::new(pool.clone());
         let accounts = crate::accounts::Accounts::new(pool.clone());
-        let org = db.org().await.unwrap();
-        let org_id = ft_core::OrgId::from_stored(org.clone());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
 
         let (ana, _) = accounts
-            .create_user(&org_id, "ana", "ana@example.test", "member")
+            .create_user(&org, "ana", "ana@example.test", "member")
             .await
             .unwrap();
 

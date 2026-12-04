@@ -129,7 +129,7 @@ pub(super) async fn create_agent_team(
     let id = state
         .agent_teams
         .create(
-            me.org_id.as_str(),
+            super::access::acting_in(&principal)?,
             me.id.as_str(),
             &me.slug,
             directory.as_deref(),

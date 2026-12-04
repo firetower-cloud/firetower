@@ -110,7 +110,13 @@ pub(super) async fn create_skill(
 
     let id = state
         .skills
-        .create(me.org_id.as_str(), me.id.as_str(), &me.slug, &new, false)
+        .create(
+            super::access::acting_in(&principal)?,
+            me.id.as_str(),
+            &me.slug,
+            &new,
+            false,
+        )
         .await?;
 
     let made = state
@@ -240,7 +246,14 @@ pub(super) async fn delete_skill(
     // Deciding that a thing stops existing is the same right as deciding where
     // it is filed, so it asks the question the sharing screen asks rather than
     // a second one that could disagree with it.
-    super::access::may_share(&state, me, crate::access::FiledKind::Skill, &id).await?;
+    super::access::may_share(
+        &state,
+        me,
+        super::access::acting_in(&principal)?,
+        crate::access::FiledKind::Skill,
+        &id,
+    )
+    .await?;
 
     state.skills.delete(&id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -817,7 +830,14 @@ pub(super) async fn share_skills(
     let mut checked = Vec::with_capacity(body.skills.len());
     let mut names = std::collections::HashSet::new();
     for one in &body.skills {
-        let from = super::access::may_share(&state, me, FiledKind::Skill, &one.id).await?;
+        let from = super::access::may_share(
+            &state,
+            me,
+            super::access::acting_in(&principal)?,
+            FiledKind::Skill,
+            &one.id,
+        )
+        .await?;
         let skill = state
             .skills
             .one(me.id.as_str(), &one.id, Level::Viewer)

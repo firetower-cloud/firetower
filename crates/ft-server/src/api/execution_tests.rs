@@ -1077,7 +1077,7 @@ fn both_machine_locations_use_the_ssh_transport() {
 async fn a_viewer_may_look_and_may_not_steer() {
     let (state, owner_principal, host, _ready, owner) = fixture().await;
 
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let bob = state
         .accounts
         .create_user(&org, "bob", "bob@example.test", "member")
@@ -1304,7 +1304,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
 async fn a_writer_may_work_in_the_place_and_not_speak_for_its_owner() {
     let (state, _owner_principal, host, _ready, owner) = fixture().await;
 
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let kevin = state
         .accounts
         .create_user(&org, "kevin", "kevin@example.test", "member")
@@ -1842,7 +1842,7 @@ async fn a_place_that_has_already_finished_is_removed_even_with_its_machine_away
 async fn ending_a_place_a_writer_may_work_in_is_not_theirs_to_dispose_of() {
     let (state, _principal, host, _ready, owner) = fixture().await;
 
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let kevin = state
         .accounts
         .create_user(&org, "kevin", "kevin@example.test", "member")
@@ -2134,7 +2134,7 @@ async fn a_place_whose_machine_is_away_is_refused_until_it_is_forced() {
 async fn a_machine_is_not_every_members_to_change() {
     let (state, _principal, host, _ready, _owner) = fixture().await;
 
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
         .create_user(&org, "ana", "ana@example.test", "member")
@@ -2221,7 +2221,7 @@ async fn a_machine_is_not_every_members_to_change() {
 async fn an_agent_is_only_updated_on_machines_somebody_administers() {
     let (state, owner_principal, host, _ready, _owner) = fixture().await;
 
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
         .create_user(&org, "ana", "ana@example.test", "member")
@@ -2413,7 +2413,7 @@ async fn an_empty_repository_is_connected_rather_than_refused() {
 #[tokio::test]
 async fn a_second_agent_takes_the_workspaces_profile_and_a_child_does_not() {
     let (state, _principal, host, _ready, owner) = fixture().await;
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(&owner).await.unwrap();
     let new: crate::roles::NewRole = serde_json::from_value(serde_json::json!({
         "name": "Orchestrator",
@@ -2608,7 +2608,7 @@ async fn one_persons_token_is_not_handed_to_another() {
 /// Returns their id and the repository, so a test can hand that id to a
 /// handler as the person who has no business with it.
 async fn somebody_elses_repository(state: &AppState, name: &str) -> (String, ft_core::Repo) {
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let them = state
         .accounts
         .create_user(&org, name, &format!("{name}@example.test"), "member")
@@ -2768,7 +2768,7 @@ async fn a_profile_hands_a_second_agent_its_own_list_and_nothing_else() {
 
     let (state, principal, host, ready, owner, launched) = watched_fixture().await;
     ready.store(true, Ordering::SeqCst);
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
 
     let repo = state
         .db
@@ -2951,7 +2951,7 @@ async fn a_profile_hands_a_second_agent_its_own_list_and_nothing_else() {
 async fn saved_profile(state: &AppState, owner: &str, fields: serde_json::Value) -> String {
     let new: crate::roles::NewRole = serde_json::from_value(fields).unwrap();
     crate::roles::check(&new).expect("a profile the server accepts");
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(owner).await.unwrap();
     state
         .roles
@@ -4675,7 +4675,7 @@ async fn a_lead_may_name_a_machine_unless_the_profile_pinned_one() {
 async fn a_machine_the_owner_may_not_use_is_named_in_the_refusal() {
     let (state, _principal, host, ready, owner) = fixture().await;
     let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
         .create_user(&org, "ana", "ana@example.test", "member")
@@ -4975,7 +4975,7 @@ async fn list_compute_answers_machines_engines_and_subscriptions_together() {
 async fn list_compute_leaves_out_a_subscription_this_person_may_only_see() {
     let (state, _principal, host, ready, owner) = fixture().await;
     let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
         .create_user(&org, "ana", "ana@example.test", "member")
@@ -6845,7 +6845,7 @@ async fn ending_a_place_with_its_machine_away_ends_what_an_already_ended_agent_s
 /// a skill with none produces no bundle, which is indistinguishable from a
 /// skill that could not be delivered.
 async fn a_skill(state: &AppState, owner: &str, name: &str) -> String {
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(owner).await.unwrap();
     state
         .skills
@@ -7256,7 +7256,7 @@ async fn a_name_two_things_answer_to_is_refused_rather_than_guessed() {
 
     // A colleague's skill of the same name, shared so this owner can see
     // both — which is the only way one person reaches two of one name.
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
         .create_user(&org, "ana", "ana@example.test", "member")
@@ -7398,7 +7398,7 @@ async fn two_profiles_of_one_name_are_read_and_written_by_neither() {
     .await;
     // A colleague's of the same name, shared — the only way one person
     // reaches two, and exactly what copying a profile tends to produce.
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
         .create_user(&org, "ana", "ana@example.test", "member")
@@ -7544,7 +7544,7 @@ async fn spawning_a_name_two_profiles_answer_to_starts_neither() {
         serde_json::json!({ "name": "Engineer", "does": "Mine", "placement": "here" }),
     )
     .await;
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
         .create_user(&org, "ana", "ana@example.test", "member")
@@ -11725,7 +11725,7 @@ identity; a team is structure; and the only thing that decides whether a
 
 /// Make a profile with nothing on it but what it is.
 async fn a_profile(state: &AppState, owner: &str, name: &str) -> String {
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(owner).await.unwrap();
     let new: crate::roles::NewRole = serde_json::from_value(serde_json::json!({
         "name": name,
@@ -11748,7 +11748,7 @@ async fn a_profile(state: &AppState, owner: &str, name: &str) -> String {
 #[tokio::test]
 async fn a_profile_in_two_teams_brings_nothing_with_it() {
     let (state, _principal, host, _ready, owner) = fixture().await;
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(&owner).await.unwrap();
     let manager = a_profile(&state, &owner, "Engineering Manager").await;
     let engineer = a_profile(&state, &owner, "Engineer").await;
@@ -11856,7 +11856,7 @@ async fn a_profile_in_two_teams_brings_nothing_with_it() {
 async fn reach_comes_from_the_position_and_nowhere_else() {
     let (state, _principal, host, ready, owner) = fixture().await;
     ready.store(true, Ordering::SeqCst);
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(&owner).await.unwrap();
     let manager = a_profile(&state, &owner, "Engineering Manager").await;
     let engineer = a_profile(&state, &owner, "Engineer").await;
@@ -12711,7 +12711,7 @@ async fn a_team_launch_does_not_widen_what_role_resolves_against() {
 async fn naming_your_own_lead_is_not_a_not_found() {
     let (state, _principal, host, ready, owner) = fixture().await;
     ready.store(true, Ordering::SeqCst);
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(&owner).await.unwrap();
     let manager = a_profile(&state, &owner, "Engineering Manager").await;
     let engineer = a_profile(&state, &owner, "Engineer").await;
@@ -12958,7 +12958,7 @@ async fn the_mcp_server_draws_a_team_and_refuses_the_old_delegation() {
 #[tokio::test]
 async fn saving_a_team_keeps_the_positions_that_survived() {
     let (state, _principal, host, _ready, owner) = fixture().await;
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(&owner).await.unwrap();
     let manager = a_profile(&state, &owner, "Engineering Manager").await;
     let engineer = a_profile(&state, &owner, "Engineer").await;
@@ -13058,7 +13058,7 @@ async fn saving_a_team_keeps_the_positions_that_survived() {
 #[tokio::test]
 async fn a_team_that_is_not_a_tree_is_refused_by_name() {
     let (state, _principal, host, _ready, owner) = fixture().await;
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(&owner).await.unwrap();
     let manager = a_profile(&state, &owner, "Engineering Manager").await;
     let engineer = a_profile(&state, &owner, "Engineer").await;
@@ -13116,7 +13116,7 @@ async fn a_team_that_is_not_a_tree_is_refused_by_name() {
 #[tokio::test]
 async fn deleting_a_profile_a_team_holds_names_the_teams() {
     let (state, principal, host, _ready, owner) = fixture().await;
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(&owner).await.unwrap();
     let manager = a_profile(&state, &owner, "Engineering Manager").await;
     let engineer = a_profile(&state, &owner, "Engineer").await;
@@ -13173,7 +13173,7 @@ async fn a_skill_holding(
     files: &[(&str, &[u8], bool)],
     hold: bool,
 ) -> String {
-    let org = state.db.org().await.unwrap();
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let slug = state.access.personal_root(owner).await.unwrap();
     let description = format!("what {name} is for");
     let skill_md = format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n");
@@ -13330,7 +13330,7 @@ async fn an_agent_can_read_a_whole_skill_and_then_one_of_its_files() {
 async fn a_skill_shared_to_read_is_read_here_and_refused_by_the_write() {
     let (state, _principal, host, ready, owner) = fixture().await;
     let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
         .create_user(&org, "ana", "ana@example.test", "member")
@@ -13452,7 +13452,7 @@ async fn a_held_skill_says_it_is_held_rather_than_missing() {
 
     // The same draft, read by somebody who may only look at it. Approving is
     // not theirs to do and the answer must not send them to do it.
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
         .create_user(&org, "ana", "ana@example.test", "member")
@@ -14260,7 +14260,7 @@ async fn a_long_name_is_kept_whole_on_both_paths() {
 #[tokio::test]
 async fn anybody_may_change_their_own_email_and_only_their_own() {
     let (state, _admin, _host, _ready, _owner) = fixture().await;
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let ana = state
         .accounts
         .create_user(&org, "ana", "ana@example.test", "member")
@@ -15531,7 +15531,7 @@ async fn a_viewer_is_not_told_about_plans_they_cannot_see() {
 
 /// Somebody else in the same organisation, for the disclosure tests.
 async fn colleague(state: &AppState, name: &str) -> crate::auth::Principal {
-    let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+    let org = crate::org::Org::resolved(state.db.org().await.unwrap());
     let (user, _) = state
         .accounts
         .create_user(&org, name, &format!("{name}@example.test"), "member")
@@ -15579,10 +15579,7 @@ async fn in_two_organisations(
     // `None` and could not fail.
     state
         .accounts
-        .finish_setup(
-            &ft_core::OrgId::from_stored(here.as_str().to_string()),
-            "Here",
-        )
+        .finish_setup(&here, "Here")
         .await
         .expect("a named organisation");
 

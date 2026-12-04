@@ -226,6 +226,33 @@ impl Db {
         Ok((db, id))
     }
 
+    /// A `Db` over a schema somebody else has already migrated.
+    ///
+    /// For `upgrade`, which brings a pre-programme installation up to date
+    /// through the real migrator and then has to ask the product questions
+    /// about it.
+    ///
+    /// **It deliberately does not migrate**, and that is not a tidiness
+    /// point. The first version of this called `migrated`, on the grounds
+    /// that re-running the set is a no-op — and it is, unless the test is
+    /// about a migration being *absent*. A mutation run that removed
+    /// `20261210120030` from the upgrade and expected
+    /// `a_session_open_before_the_upgrade_still_works_after_it` to notice
+    /// found this putting it straight back, so the test passed against a
+    /// build with the backfill deleted. The schema this adopts is the schema
+    /// the upgrade left, and nothing here is allowed to improve it.
+    #[cfg(test)]
+    pub fn adopt(raw: sqlx::PgPool) -> Self {
+        let connections = raw.options().get_max_connections() as usize;
+        Self {
+            pool: Pool::over(
+                raw,
+                pool::Settings::of(connections, connections, std::time::Duration::from_secs(10)),
+            ),
+            home: crate::org::Home::default(),
+        }
+    }
+
     /// A database of its own, for one test.
     ///
     /// A schema rather than a container: tests then run in parallel against one
@@ -1613,17 +1640,19 @@ impl Db {
         mode: AgentMode,
         enabled: bool,
     ) -> Result<()> {
-        // `org_id` is read out of the owner's row rather than bound, so a
-        // caller cannot file one person's agent under another organisation —
-        // the same shape `record_event` uses. The `WHERE` on the owner's
-        // organisation is what refuses the write when the two disagree: an
-        // insert naming a user outside this scope writes no row at all,
-        // instead of writing one with the wrong owner.
+        // The organisation is this handle's, and the `WHERE` is what makes
+        // that safe: the insert selects no row at all unless the owner is a
+        // member of it, so a caller cannot file one person's agent under
+        // another organisation. It used to read `u.org_id` out of the row
+        // for the same purpose; M3 takes that column away and `memberships`
+        // answers the same question with the same rows.
         let scoped = self.scoped().await?;
         sqlx::query(
             "INSERT INTO agents (user_id, org_id, kind, mode, enabled, updated_at)
-             SELECT u.id, u.org_id, $2, $3, $4, $5 FROM users u
-              WHERE u.id = $1 AND u.org_id = $6
+             SELECT u.id, $6, $2, $3, $4, $5 FROM users u
+              WHERE u.id = $1
+                AND EXISTS (SELECT 1 FROM memberships m
+                             WHERE m.user_id = u.id AND m.org_id = $6)
              ON CONFLICT(user_id, kind) DO UPDATE SET mode = excluded.mode,
                                                       enabled = excluded.enabled,
                                                       updated_at = excluded.updated_at",
@@ -3234,11 +3263,19 @@ impl Db {
         // `COALESCE` returning null now fails the insert.
         //
         // That is safe because the chain is `not null` end to end —
-        // `events.session_id` to `sessions`, `sessions.user_id` to `users`,
-        // `users.org_id` — and the foreign key means the session this row
-        // names exists. `backfill::tests::an_organisation_is_always_reachable_from_a_row`
+        // `events.session_id` to `sessions`, and `sessions.org_id` has been
+        // `not null` since `20261204120000_sessions_org.sql` — and the
+        // foreign key means the session this row names exists.
+        // `backfill::tests::an_organisation_is_always_reachable_from_a_row`
         // asserts every link of it against the live catalogue, and is the
         // test that fails if somebody makes one of them optional.
+        //
+        // **One hop, not two, since M3.** It went `sessions` to `users` to
+        // `users.org_id`, which is the organisation the owner's *account*
+        // was created in — not the one the session is in. With one
+        // organisation those are the same value; with two they are not, and
+        // an event filed under the owner's old organisation is a row in the
+        // wrong tenant. `sessions.org_id` is the session's own.
         //
         // A deleted host still resolves: that is what the fall-through is
         // for, and it is why the host arm is a `COALESCE` and not the only
@@ -3247,9 +3284,7 @@ impl Db {
             "INSERT INTO events (host_id, seq, session_id, payload, created_at, org_id)
              VALUES ($1, $2, $3, $4, $5, COALESCE(
                  (SELECT h.org_id FROM hosts h WHERE h.id = $1),
-                 (SELECT u.org_id FROM sessions s
-                    JOIN users u ON u.id = s.user_id
-                   WHERE s.id = $3)
+                 (SELECT s.org_id FROM sessions s WHERE s.id = $3)
              ))
              ON CONFLICT (host_id, seq) DO NOTHING
              RETURNING id",
@@ -3586,8 +3621,10 @@ impl Db {
         let scoped = self.scoped().await?;
         sqlx::query(
             "INSERT INTO agent_control_preferences (user_id, org_id, agent, kind, value) \
-             SELECT u.id, u.org_id, $2, $3, $4 FROM users u \
-              WHERE u.id = $1 AND u.org_id = $5 \
+             SELECT u.id, $5, $2, $3, $4 FROM users u \
+              WHERE u.id = $1 \
+                AND EXISTS (SELECT 1 FROM memberships m \
+                             WHERE m.user_id = u.id AND m.org_id = $5) \
              ON CONFLICT (user_id, agent, kind) DO UPDATE SET value = $4, chosen_at = now()",
         )
         .bind(user_id)
@@ -3804,11 +3841,17 @@ impl Db {
         pins: &serde_json::Value,
         delete_clean_runs: bool,
     ) -> Result<()> {
+        // **This handle's organisation, not the owner's account's.** It read
+        // `users.org_id` — the organisation the owner signed up in — so a
+        // schedule written by somebody acting in a second organisation
+        // landed in their first. M3 takes that column away and this is the
+        // value the rest of the statement is scoped to anyway.
+        let scoped = self.scoped().await?;
         sqlx::query(
             "INSERT INTO schedules
                (id, org_id, owner_id, created_by, from_session_id, name, spec, pins,
                 delete_clean_runs)
-             VALUES ($1, (SELECT org_id FROM users WHERE id = $2), $2, $3, $4, $5, $6, $7, $8)",
+             VALUES ($1, $9, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(id.as_str())
         .bind(owner)
@@ -3818,7 +3861,8 @@ impl Db {
         .bind(spec)
         .bind(pins)
         .bind(delete_clean_runs)
-        .execute(&self.pool)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
         .await?;
         Ok(())
     }
@@ -5463,7 +5507,7 @@ mod tests {
     /// there are two people.
     async fn a_colleague(db: &Db, username: &str) -> String {
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
-        let org = ft_core::OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         accounts
             .create_user(&org, username, &format!("{username}@example.com"), "member")
             .await
@@ -5554,16 +5598,25 @@ mod tests {
 
     /// Publish a page, as the real path does.
     async fn publish(db: &Db, who: &str, slug: &str, body: &[u8]) -> ft_core::ArtifactId {
-        let org = db.org().await.unwrap();
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let files = vec![(
             "index.html".to_string(),
             "text/html; charset=utf-8".to_string(),
             body.to_vec(),
         )];
-        db.publish_artifact(who, &org, slug, slug, "index.html", &files, None, None)
-            .await
-            .unwrap()
-            .0
+        db.publish_artifact(
+            who,
+            org.as_str(),
+            slug,
+            slug,
+            "index.html",
+            &files,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .0
     }
 
     async fn current_version(db: &Db, id: &ft_core::ArtifactId) -> String {
@@ -5686,12 +5739,12 @@ mod tests {
     ///     was last told to run;
     ///   * the same turn arriving twice does not bill twice.
     async fn a_session(db: &Db, who: &str) -> String {
-        let org = db.org().await.unwrap();
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         sqlx::query(
             "INSERT INTO hosts (id, org_id, name, state, compute, path, created_by)
              VALUES ('h_w', $1, 'mac', 'Online', '{}'::jsonb, 'u.admin'::ltree, $2)",
         )
-        .bind(&org)
+        .bind(org.as_str())
         .bind(who)
         .execute(db.pool())
         .await
@@ -5787,7 +5840,7 @@ mod tests {
     #[tokio::test]
     async fn the_row_for_a_slug_is_the_asker_s_own() {
         let (db, ana) = db_with_user().await;
-        let org = ft_core::OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let bob = accounts
             .create_user(&org, "bob", "bob@example.com", "member")
@@ -6207,7 +6260,7 @@ mod tests {
     #[tokio::test]
     async fn every_sort_returns_rows() {
         let (db, who) = db_with_user().await;
-        let org = db.org().await.unwrap();
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
 
         for n in 0..4 {
             sqlx::query(
@@ -6221,7 +6274,7 @@ mod tests {
                          't' || $2, 'github:acme/web#' || $2, 'github', 'acme/web',
                          'claude', 'acc', 'An account', $4, 1000, 100, 0.5)",
             )
-            .bind(&org)
+            .bind(org.as_str())
             .bind(n.to_string())
             .bind(&who)
             .bind(if n % 2 == 0 {
@@ -6293,7 +6346,7 @@ mod tests {
     #[tokio::test]
     async fn every_second_level_narrows_to_its_parent() {
         let (db, who) = db_with_user().await;
-        let org = db.org().await.unwrap();
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
 
         // Two of everything that can vary, so a second level has something to
         // be a subset of. One person throughout — a second principal is more
@@ -6313,7 +6366,7 @@ mod tests {
                          'acme/repo' || ($2 % 2), 'claude',
                          'acc' || ($2 % 2), 'Account', $4, 1000, 100, 0.5)",
             )
-            .bind(&org)
+            .bind(org.as_str())
             .bind(n)
             .bind(who.as_str())
             .bind(if n % 2 == 0 {
@@ -6598,7 +6651,7 @@ mod tests {
         let (db, owner) = db_with_user().await;
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let access = crate::access::Access::new(db.pool().clone());
-        let org = ft_core::OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let bob = accounts
             .create_user(&org, "bob", "bob@example.test", "member")
             .await
@@ -7562,7 +7615,7 @@ mod tests {
     async fn one_persons_repositories_are_not_another_persons() {
         let (db, admin) = db_with_user().await;
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
-        let org = ft_core::OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = accounts
             .create_user(&org, "ana", "ana@example.test", "member")
             .await
@@ -9413,7 +9466,7 @@ mod tests {
     /// lands at the first `insert_session` rather than here.
     async fn second_user(db: &Db) -> String {
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
-        let org = ft_core::OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         accounts
             .create_user(&org, "somebody-else", "somebody-else@example.test", "admin")
             .await
@@ -9776,7 +9829,7 @@ mod tests {
         let access = crate::access::Access::new(db.pool().clone());
         let vault =
             crate::vault::Vault::new(db.pool().clone(), crate::vault::crypto::RootKey::generate());
-        let org = ft_core::OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let admin_id = ft_core::UserId::from_stored(admin.clone());
 
         let ana = accounts
@@ -9864,7 +9917,7 @@ mod tests {
     async fn an_exception_on_a_workspace_does_not_hand_over_its_project() {
         let (db, mine) = db_with_user().await;
         let projects = crate::projects::Projects::new(db.pool().clone());
-        let org = db.org().await.unwrap();
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let my_slug = db.slug_of(&mine).await.unwrap();
 
         let ana = a_colleague(&db, "ana").await;
@@ -10469,7 +10522,7 @@ mod two_organisations {
         let accounts = crate::accounts::Accounts::new(plain.clone());
         let (user, _) = accounts
             .create_user(
-                &ft_core::OrgId::from_stored(NEXT_DOOR.to_string()),
+                &crate::org::Org::resolved(NEXT_DOOR),
                 &format!("{under}.next-door"),
                 "admin@second.test",
                 "admin",
@@ -12596,12 +12649,27 @@ impl Db {
         Ok(Some((head.get("slug"), head.get("n"), files)))
     }
 
-    /// The org a person belongs to, for stamping a new artifact.
-    pub async fn org_of_user(&self, owner: &str) -> Result<Option<String>> {
-        sqlx::query_scalar("SELECT org_id FROM users WHERE id = $1")
-            .bind(owner)
+    /// The organisation a session belongs to, for stamping an artifact a
+    /// worker left behind.
+    ///
+    /// **It used to read `users.org_id`** — the organisation the *owner's
+    /// account* was created in — and M3 takes that column away for the reason
+    /// that makes this a defect rather than a rename: somebody who switched
+    /// to another organisation and started a workspace there would have had
+    /// its artifacts stamped with the organisation they signed up in, which
+    /// is a row written into the wrong tenant by a path no filter sits on.
+    /// The session carries the answer, it is the thing the artifact is *of*,
+    /// and `sessions.org_id` has been `not null` since
+    /// `20261204120000_sessions_org.sql`.
+    ///
+    /// Keyed by a ULID, so there is nothing for an organisation to narrow —
+    /// and narrowing it would be circular, since this is what says which
+    /// organisation to narrow to.
+    pub async fn org_of_session(&self, session: &ft_core::SessionId) -> Result<Option<String>> {
+        sqlx::query_scalar("SELECT org_id FROM sessions WHERE id = $1")
+            .bind(session.as_str())
             .fetch_optional(&self.pool)
             .await
-            .context("finding somebody's organisation")
+            .context("finding which organisation a session is in")
     }
 }

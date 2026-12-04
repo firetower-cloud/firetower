@@ -715,12 +715,25 @@ impl Roles {
     /// File a new role in this person's own space.
     pub async fn create(
         &self,
-        org: &str,
+        org: &crate::org::Org,
         person: &str,
         person_slug: &str,
         new: &NewRole,
     ) -> Result<ft_core::RoleId> {
-        create_in(&self.pool, org, person, person_slug, Filing::default(), new).await
+        // Keyed to the organisation the request resolved, for the reason
+        // `crate::accounts::Accounts::acting_in` sets out: the pool key is
+        // what the row-level-security policies are set from, and a filter on
+        // one organisation through a handle keyed to another answers nothing.
+        let acting = crate::org::Scoped::new(&self.pool, org.clone());
+        create_in(
+            acting.pool(),
+            org.as_str(),
+            person,
+            person_slug,
+            Filing::default(),
+            new,
+        )
+        .await
     }
 
     /// Change a role's fields. The person must be able to work in where it is filed.
@@ -1106,7 +1119,7 @@ mod tests {
     async fn a_standing_reads_the_path_a_profile_carries() {
         let (db, admin) = Db::open_for_test_owned().await.unwrap();
         let roles = Roles::new(db.pool().clone());
-        let org = db.org().await.unwrap();
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let id = roles
             .create(&org, &admin, "admin", &new("Designer"))
             .await
@@ -1319,9 +1332,9 @@ mod tests {
         assert!(check(&r).is_ok());
     }
 
-    async fn setup() -> (Roles, String, String, String) {
+    async fn setup() -> (Roles, String, crate::org::Org, String) {
         let (db, person) = Db::open_for_test_owned().await.unwrap();
-        let org = db.org().await.unwrap();
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let slug: String = sqlx::query_scalar("SELECT slug FROM principals WHERE id = $1")
             .bind(&person)
             .fetch_one(db.pool())
@@ -1354,13 +1367,12 @@ mod tests {
         let roles = Roles::new(pool.clone());
         let skills = crate::skills::Skills::new(pool.clone());
         let accounts = Accounts::new(pool.clone());
-        let org = db.org().await.unwrap();
-        let org_id = ft_core::OrgId::from_stored(org.clone());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
 
         // Ana is who starts the run. The profile's three sources are read
         // against her, not against whoever wrote it.
         let ana = accounts
-            .create_user(&org_id, "ana", "ana@example.test", "member")
+            .create_user(&org, "ana", "ana@example.test", "member")
             .await
             .unwrap()
             .0
@@ -1718,12 +1730,7 @@ mod tests {
         // A second person in the same org, with a space of their own.
         let accounts = crate::accounts::Accounts::new(roles.pool.clone());
         let them = accounts
-            .create_user(
-                &ft_core::OrgId::from_stored(org),
-                "them",
-                "them@example.test",
-                "member",
-            )
+            .create_user(&org, "them", "them@example.test", "member")
             .await
             .unwrap()
             .0

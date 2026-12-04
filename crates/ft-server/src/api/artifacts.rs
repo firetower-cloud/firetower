@@ -397,11 +397,13 @@ pub(super) async fn publish_artifact(
             })?
     };
 
-    let org = state
-        .db
-        .org_of_user(&owner)
-        .await?
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no organisation"))?;
+    // **The organisation off the request, not off the owner's account.**
+    // It used to be `db.org_of_user`, which read `users.org_id` — so somebody
+    // who had switched organisations would publish into the one they signed
+    // up in. M3 takes that column away and this is the call site the
+    // compiler could not find, because it went through a different path to
+    // the same answer.
+    let org = super::access::acting_in(&principal)?.as_str().to_string();
     let title = req
         .title
         .as_deref()
@@ -477,7 +479,11 @@ pub(crate) async fn capture_session_artifacts(
         return;
     };
     let owner = row.owner.as_str();
-    let Ok(Some(org)) = db.org_of_user(owner).await else {
+    // The *session's* organisation. There is no request here — a worker has
+    // just finished and the control plane is sweeping up what it left — so
+    // the row is what answers, and it is the right answer rather than a
+    // stand-in: the artifact belongs to the workspace it came out of.
+    let Ok(Some(org)) = db.org_of_session(session).await else {
         return;
     };
 
@@ -1037,12 +1043,12 @@ mod tests {
         files: Vec<(String, String, Vec<u8>)>,
         from: Option<&SessionId>,
     ) -> ft_core::ArtifactId {
-        let org = state.db.org_of_user(owner).await.unwrap().unwrap();
+        let org = crate::org::Org::resolved(state.db.org().await.unwrap());
         state
             .db
             .publish_artifact(
                 owner,
-                &org,
+                org.as_str(),
                 slug,
                 "Pricing, three tiers",
                 "index.html",
@@ -1139,7 +1145,7 @@ mod tests {
     async fn a_deleted_artifact_is_not_resurrected() {
         let (state, principal, session, _worker) = fixture().await;
         let owner = principal.owner().unwrap().to_string();
-        let org = state.db.org_of_user(&owner).await.unwrap().unwrap();
+        let org = crate::org::Org::resolved(state.db.org().await.unwrap());
 
         let artifact = publish(
             &state,
@@ -1162,7 +1168,7 @@ mod tests {
             .db
             .publish_artifact(
                 &owner,
-                &org,
+                org.as_str(),
                 "ghost",
                 "Pricing, three tiers",
                 "index.html",
@@ -1230,16 +1236,10 @@ mod tests {
     #[tokio::test]
     async fn an_artifact_the_asker_cannot_see_is_not_found() {
         let (state, principal, session, worker) = fixture().await;
-        let owner = principal.owner().unwrap().to_string();
-        let org = state.db.org_of_user(&owner).await.unwrap().unwrap();
+        let org = crate::org::Org::resolved(state.db.org().await.unwrap());
         let (lisa, _password) = state
             .accounts
-            .create_user(
-                &ft_core::OrgId::from_stored(org),
-                "lisa",
-                "lisa@example.test",
-                "member",
-            )
+            .create_user(&org, "lisa", "lisa@example.test", "member")
             .await
             .unwrap();
         let hers = publish(
@@ -1299,7 +1299,7 @@ mod tests {
         let project = state
             .projects
             .create(
-                me.org_id.as_str(),
+                crate::api::access::acting_in(&principal).unwrap(),
                 &owner,
                 &crate::projects::Root::Personal(me.slug.clone()),
                 &crate::projects::NewProject {
@@ -1348,7 +1348,12 @@ mod tests {
         // Somebody with no grant on the project is not told it exists.
         let ana = state
             .accounts
-            .create_user(&me.org_id, "ana", "ana@example.test", "member")
+            .create_user(
+                crate::api::access::acting_in(&principal).unwrap(),
+                "ana",
+                "ana@example.test",
+                "member",
+            )
             .await
             .unwrap()
             .0;
@@ -1356,7 +1361,7 @@ mod tests {
             subject: "ana".into(),
             via: crate::auth::Via::Session,
             user: Some(ana),
-            org: Some(crate::org::Org::resolved(me.org_id.as_str())),
+            org: principal.org.clone(),
         };
         let error = project_artifacts(
             State(state.clone()),

@@ -841,15 +841,20 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "org.rs",
-        2,
+        3,
         "of_installation, which reads the row that says which organisation this \
          is — it cannot go through a guard that refuses what it cannot resolve, \
-         and `installation` carries no policy for the same reason; and \
+         and `installation` carries no policy for the same reason; \
          of_membership, the second resolution source, which asks whether a \
          person is in an organisation *other* than the one the connection is \
          set to and would otherwise only ever be able to confirm the one they \
-         are already in. Same shape as accounts::memberships_of, which is where \
-         the fourth shape is argued in full",
+         are already in; and at_home, the third, added by M3 — the oldest of a \
+         person's memberships, which is where a sign-in opens a session and \
+         which is asked *before* anybody has an organisation to be held to, so \
+         on the default path it could only answer with the connection's own. \
+         All three are the fourth shape, a question about a person filtered by \
+         the id their session or their password proved, and \
+         accounts::memberships_of is where it is argued in full",
     ),
 ];
 
@@ -872,11 +877,19 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
 /// M2's endpoint tests plant a second organisation and a membership of it,
 /// neither of which a request can do, and read `users.org_id` back from
 /// outside the policy to prove a switch did not move it.
+///
+/// `isolation/resolution.rs` joined with M3 and is the same shape again: a
+/// second organisation, a membership of it and a team inside it, all written
+/// from an installation that belongs to the first. What that file is *about*
+/// is the resolution path, and no assertion in it goes anywhere near an
+/// unguarded handle — `auth::admit` and a bearer token are how every one of
+/// them asks.
 const FIXTURES: &[&str] = &[
     "api/execution_tests.rs",
     "db/pool.rs",
     "db/tx_overhead.rs",
     "isolation.rs",
+    "isolation/resolution.rs",
     "isolation/rls.rs",
     "isolation/surfaces.rs",
 ];

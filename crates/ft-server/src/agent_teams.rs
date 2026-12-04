@@ -511,7 +511,7 @@ impl AgentTeams {
     /// is never briefly leadless and never briefly half a tree.
     pub async fn create(
         &self,
-        org: &str,
+        org: &crate::org::Org,
         person: &str,
         person_slug: &str,
         directory_slug: Option<&str>,
@@ -524,13 +524,21 @@ impl AgentTeams {
             Some(directory) => ft_core::ResourcePath::in_directory(directory, &slug),
             None => ft_core::ResourcePath::personal(person_slug, &slug),
         };
-        let mut tx = self.pool.begin().await.context("starting an agent team")?;
+        // Keyed to the organisation the request resolved — see
+        // `crate::accounts::Accounts::acting_in` for why the pool key and the
+        // `WHERE` clause have to be the same answer.
+        let acting = crate::org::Scoped::new(&self.pool, org.clone());
+        let mut tx = acting
+            .pool()
+            .begin()
+            .await
+            .context("starting an agent team")?;
         sqlx::query(
             "INSERT INTO agent_teams (id, org_id, path, created_by, name, slug) \
              VALUES ($1, $2, $3::ltree, $4, $5, $6)",
         )
         .bind(id.as_str())
-        .bind(org)
+        .bind(org.as_str())
         .bind(path.to_ltree())
         .bind(person)
         .bind(new.name.trim())

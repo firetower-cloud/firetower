@@ -484,9 +484,8 @@ mod tests {
     #[tokio::test]
     async fn the_installs_own_row_is_not_a_members_to_find() {
         let (vault, accounts, _admin, org) = set_up().await;
-        let org_id = ft_core::OrgId::from_stored(org.as_str().to_string());
         let member = accounts
-            .create_user(&org_id, "ana", "ana@example.test", "member")
+            .create_user(&org, "ana", "ana@example.test", "member")
             .await
             .unwrap()
             .0;

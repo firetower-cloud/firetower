@@ -801,6 +801,13 @@ async fn delete_workspace(
 
     crate::api::sessions::destroy_as(
         state.clone(),
+        // A scheduled run settling, so no principal: the installation's
+        // organisation, the same answer `launch` starts it with. See
+        // `AppState::installation_org`.
+        state
+            .installation_org()
+            .await
+            .map_err(|e| format!("{e:#}"))?,
         &me,
         session.id.clone(),
         crate::api::sessions::Removal::the_workspace(),

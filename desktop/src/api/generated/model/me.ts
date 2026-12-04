@@ -11,14 +11,22 @@ import type { User } from './user.ts';
 /**
  * Who the caller is, and what they belong to.
  *
- * **Two of these name an organisation and they are not the same
- * organisation.** `current` is the one this session is looking at and is
- * the only one a switch moves. `organization` is the *installation's* — the
- * same value `/bootstrap` returns as `serverId` — and it does not move,
- * because the server has not changed. Draw "which organisation am I in"
- * from `current`, and do not fall back to `organization` when it is absent.
+ * **Four fields here name an organisation and they do not all mean the same
+ * thing.** Read them as:
  *
- * They have been identical on every installation that has ever existed,
+ * | field | which organisation |
+ * |---|---|
+ * | `current` | the one this session is **looking at**. The only one a switch moves, and the one to draw "which organisation am I in" from |
+ * | `organizations` | every one this **person belongs to**. The list a switcher offers |
+ * | `organization` | the **installation's**, the same value `/bootstrap` returns as `serverId`. A switch does not move it, because the server has not changed |
+ * | `user.orgId` | the one this **record was read in**, which on this endpoint is `current`. Deprecated — see `User::orgId` |
+ *
+ * **Do not fall back to `organization` or to `user.orgId` when `current` is
+ * absent.** The first answers a different question; the second is a field
+ * that stops meaning anything the moment somebody is in two organisations,
+ * and it survives only because the API is additive-only.
+ *
+ * All four have been identical on every installation that has ever existed,
  * because an installation has exactly one organisation. The first switch is
  * where they stop being.
  */

@@ -1,0 +1,751 @@
+//! Which organisation a **request** acts in, proved with two of them against
+//! one database.
+//!
+//! **Why this file exists and why it is here rather than beside `auth.rs`.**
+//! M3 moves the organisation a request acts in off `users.org_id` — a column
+//! saying which organisation an *account* was created in — and onto
+//! `user_sessions.current_org_id`, checked against `memberships` on every
+//! request. The failure that change can produce does not crash and does not
+//! log: a call site that resolves the **wrong** organisation returns another
+//! tenant's rows, and every one of them looks exactly like a call site that
+//! resolved the right one.
+//!
+//! **And it cannot be caught by testing against a real installation**,
+//! because every installation has exactly one organisation, so every answer
+//! is the same answer. `users.org_id`, the `installation` row and the
+//! session's column all agree, and a test built on one of them passes
+//! whichever the code actually read. The only shape that tells them apart is
+//! two organisations against one database, which is what this directory is
+//! for.
+//!
+//! ## What each test here is for
+//!
+//! | | |
+//! |---|---|
+//! | [`a_switch_moves_which_organisation_a_request_acts_in`] | the thing M3 exists to do |
+//! | [`a_revoked_membership_stops_working_on_the_next_request`] | and the thing that makes checking it per request rather than per sign-in load-bearing |
+//! | [`a_session_with_no_organisation_is_admitted_and_can_read_nothing`] | the null branch `20261210120030` argued for |
+//! | [`an_unfiltered_read_through_the_resolved_handle_sees_one_organisation`] | the leak direction, asked the only way that distinguishes the two layers |
+//!
+//! ## The fixture, and the rule it is written to
+//!
+//! > A fixture for a test about mechanism X must not reach for a path that
+//! > switches X off. If the only convenient setup does, the test needs a
+//! > *control* that proves the mechanism was live at the moment the assertion
+//! > ran.
+//!
+//! Mechanism X here is **resolution from the session**. So:
+//!
+//! - **no `Principal` is built by hand.** Every assertion goes through
+//!   [`crate::auth::admit`] with a bearer token, which is the shipped path and
+//!   the only one that reads the column;
+//! - **no `Db::as_org`.** [`World`]'s tenants are made with it — deliberately,
+//!   it is the seam — but a handle somebody has already *keyed* never reaches
+//!   the resolution this file is about. The organisation next door is a raw
+//!   insert, the way `rls.rs` and `World::next_door` do it, and that is
+//!   planting data rather than bypassing a lookup;
+//! - **the controls are positive.** Every negative assertion below is preceded
+//!   by the same read answering with the *other* organisation's rows, so a
+//!   test cannot pass because the tables were empty or because the read was
+//!   broken in some way that returns nothing. [`Standing::audit`] counts what
+//!   was planted straight at the pool, outside both the filter and the guard,
+//!   for `World::audit`'s reason.
+
+use anyhow::Result;
+
+use crate::access::Access;
+use crate::accounts::Accounts;
+use crate::auth::{Policy, Principal};
+use crate::db::Db;
+use crate::org::Org;
+use ft_core::UserId;
+
+/// The organisation planted beside the installation's own.
+const NEXT_DOOR: &str = super::NEXT_DOOR;
+
+/// The team each organisation has, named so a failure says which one leaked.
+const TEAM_HERE: &str = "Here";
+const TEAM_NEXT_DOOR: &str = "Next door";
+
+/// One installation, two organisations, and somebody who belongs to both.
+struct Standing {
+    db: Db,
+    accounts: Accounts,
+    access: Access,
+    gate: crate::auth::Gate,
+    /// The installation's own organisation.
+    here: Org,
+    /// The second one, written in beside it.
+    next_door: Org,
+    /// Whose session moves between them.
+    kevin: UserId,
+    /// Their session token, the way a browser holds one.
+    token: String,
+}
+
+impl Standing {
+    /// Everything planted, and the fixture checked against the database
+    /// before a single assertion runs.
+    async fn built() -> Self {
+        let (db, admin) = Db::open_for_test_owned().await.expect("a test database");
+        let accounts = Accounts::new(db.pool().clone());
+        let here = Org::resolved(db.org().await.expect("the installation's organisation"));
+
+        // Somebody in the installation's organisation, through the supported
+        // path — so `20261208120100_memberships_mirrored.sql`'s trigger
+        // writes their membership of it rather than this fixture asserting
+        // one.
+        let (kevin, _password) = accounts
+            .create_user(&here, "kevin", "kevin@here.test", "member")
+            .await
+            .expect("somebody here");
+
+        // **Unguarded, and it is this fixture's only concession to slice D.**
+        // A second organisation, and a membership of it, are both things no
+        // request can create — `create_first_admin` refuses once any user
+        // exists and invitations are M4 — so they go in the way
+        // `World::next_door` and `rls.rs` put theirs in. It is planting data,
+        // not bypassing the lookup under test: every assertion below still
+        // goes through `auth::admit`.
+        let plain = db.pool().unguarded();
+        let mut tx = plain.begin().await.expect("a transaction");
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Next Door')")
+            .bind(NEXT_DOOR)
+            .execute(tx.tx().as_mut())
+            .await
+            .expect("a second organisation");
+        Access::provision_organization(
+            tx.tx(),
+            &ft_core::OrgId::from_stored(NEXT_DOOR.to_string()),
+        )
+        .await
+        .expect("the everyone team and the shared directory");
+        tx.commit().await.expect("committing a second organisation");
+
+        let done = sqlx::query(
+            "INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'member')",
+        )
+        .bind(kevin.id.as_str())
+        .bind(NEXT_DOOR)
+        .execute(&plain)
+        .await
+        .expect("a membership next door");
+        assert_eq!(
+            done.rows_affected(),
+            1,
+            "the second membership is the premise of every test in this file"
+        );
+
+        let next_door = Org::resolved(NEXT_DOOR);
+
+        // One row each, with different names, so that "which organisation did
+        // this request act in" has a visible answer rather than an inferred
+        // one. `Access` is shared by both because it is one installation's;
+        // the write next door is unguarded for the reason above.
+        let access = Access::new(db.pool().clone());
+        access
+            .create_team(&here, TEAM_HERE)
+            .await
+            .expect("a team here");
+        Access::new(plain.clone())
+            .create_team(&next_door, TEAM_NEXT_DOOR)
+            .await
+            .expect("a team next door");
+
+        let token = accounts
+            .open_session(&kevin.id, Some(&here))
+            .await
+            .expect("a session");
+
+        let gate = crate::auth::Gate {
+            policy: Policy::signing_in(),
+            accounts: accounts.clone(),
+        };
+
+        let standing = Self {
+            db,
+            accounts,
+            access,
+            gate,
+            here,
+            next_door,
+            kevin: kevin.id,
+            token,
+        };
+        standing.audit(&admin).await;
+        standing
+    }
+
+    /// Count what was planted, outside both mechanisms, and refuse to run if
+    /// any of it is missing.
+    ///
+    /// `World::audit`'s shape and its reason: the assertions below are
+    /// negatives, and a negative passes against an empty table. Straight at
+    /// the pool — no `Scoped`, no guard — because the thing under test is the
+    /// scoping, and a scoped count would be marking its own homework.
+    async fn audit(&self, admin: &str) {
+        let plain = self.db.pool().unguarded();
+        for (org, team) in [(&self.here, TEAM_HERE), (&self.next_door, TEAM_NEXT_DOOR)] {
+            let held: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM teams WHERE org_id = $1 AND name = $2 AND NOT everyone",
+            )
+            .bind(org.as_str())
+            .bind(team)
+            .fetch_one(&plain)
+            .await
+            .unwrap_or_else(|e| panic!("counting {team} in {org}: {e}"));
+            assert_eq!(
+                held, 1,
+                "{org} does not hold a team called {team}, so an assertion \
+                 that the other organisation cannot see it proves nothing"
+            );
+        }
+
+        // The installation's organisation holds somebody the organisation
+        // next door does not, so "the member list did not leak" is a claim
+        // with something behind it.
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM memberships WHERE org_id = $1")
+            .bind(self.here.as_str())
+            .fetch_one(&plain)
+            .await
+            .expect("counting who is here");
+        assert!(
+            count >= 2,
+            "the installation's organisation holds {count} member(s). It needs \
+             the administrator and kevin, or 'the list next door does not \
+             contain the administrator' is a claim about an empty set"
+        );
+        assert!(!admin.is_empty(), "the fixture planted no administrator");
+    }
+
+    /// The principal a request carries, from a bearer token, through the
+    /// shipped gate.
+    ///
+    /// **Not built by hand**, which is the whole point of this file: a
+    /// `Principal` assembled here would carry whatever organisation the test
+    /// felt like, and the three statements that decide it would never run.
+    async fn as_a_request(&self) -> Option<Principal> {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", self.token)
+                .parse()
+                .expect("a header value"),
+        );
+        crate::auth::admit(
+            &self.gate,
+            &headers,
+            None,
+            std::net::IpAddr::from([203, 0, 113, 9]),
+        )
+        .await
+        .expect("the gate answered")
+    }
+
+    /// Which organisation this request resolved, as a string for a message.
+    async fn acting_in(&self) -> Option<String> {
+        self.as_a_request()
+            .await
+            .and_then(|p| p.org)
+            .map(|o| o.as_str().to_string())
+    }
+
+    /// The teams a request can see, through the call site a handler uses.
+    ///
+    /// `api::access::list_teams` is `state.access.teams(acting_in(&principal))`
+    /// and this is that, one layer down, without an `AppState` to stand up.
+    async fn teams_this_request_can_see(&self) -> Result<Vec<String>> {
+        let principal = self.as_a_request().await.expect("admitted");
+        let org = principal
+            .org
+            .expect("this request resolved an organisation");
+        Ok(self
+            .access
+            .teams(&org)
+            .await?
+            .into_iter()
+            .map(|t| t.name)
+            .collect())
+    }
+
+    /// Move the session, the way `POST /auth/org/switch` does.
+    async fn switch_to(&self, org: &Org) {
+        assert!(
+            self.accounts
+                .switch_session_org(&self.token, org)
+                .await
+                .expect("moving the session"),
+            "the session did not move, so nothing below is testing a switch"
+        );
+    }
+}
+
+/// **The thing M3 exists to do.**
+///
+/// Before the switch a request acts in the installation's organisation and
+/// sees its team; after it, the organisation next door and its team. Neither
+/// read mentions an organisation: both go through `acting_in`, which reads
+/// the one `auth::admit` resolved from the session row.
+///
+/// **The first half is the control**, and it is not decoration. Without it
+/// the second half would pass against a build where `teams` returned nothing
+/// at all, or where the two organisations held the same rows — which is
+/// exactly the state every single-organisation installation is in, and why
+/// this test has to be here rather than in `execution_tests`.
+#[tokio::test]
+async fn a_switch_moves_which_organisation_a_request_acts_in() {
+    let it = Standing::built().await;
+
+    assert_eq!(
+        it.acting_in().await.as_deref(),
+        Some(it.here.as_str()),
+        "a session opened in the installation's organisation acts in it"
+    );
+    let before = it.teams_this_request_can_see().await.expect("the teams");
+    assert!(
+        before.iter().any(|t| t == TEAM_HERE),
+        "the control: this request can see its own organisation's team. {before:?}"
+    );
+    assert!(
+        !before.iter().any(|t| t == TEAM_NEXT_DOOR),
+        "the organisation next door's team came back here: {before:?}"
+    );
+
+    it.switch_to(&it.next_door).await;
+
+    assert_eq!(
+        it.acting_in().await.as_deref(),
+        Some(NEXT_DOOR),
+        "after a switch the request acts in the organisation it switched to. \
+         An answer of the installation's organisation here is M3 not having \
+         landed: the switcher reports a move that no query honours"
+    );
+    let after = it.teams_this_request_can_see().await.expect("the teams");
+    assert!(
+        after.iter().any(|t| t == TEAM_NEXT_DOOR),
+        "the control on the other side: this request can now see the \
+         organisation it switched to. {after:?}"
+    );
+    assert!(
+        !after.iter().any(|t| t == TEAM_HERE),
+        "the organisation this session left is still answering its reads: \
+         {after:?}"
+    );
+}
+
+/// **A membership revoked while somebody is signed in stops working on their
+/// next request.**
+///
+/// This is why the check is in `auth::admit` rather than on the row that
+/// opened the session. `current_org_id` is a claim about the past until
+/// `memberships` has confirmed it, and confirming it once at sign-in would
+/// leave somebody acting in an organisation they were removed from for up to
+/// the thirty days a session lives.
+///
+/// The control is the assertion before the revocation: the same request, the
+/// same token, resolving the organisation. Without it this passes against a
+/// build where the switch never happened.
+#[tokio::test]
+async fn a_revoked_membership_stops_working_on_the_next_request() {
+    let it = Standing::built().await;
+    it.switch_to(&it.next_door).await;
+
+    assert_eq!(
+        it.acting_in().await.as_deref(),
+        Some(NEXT_DOOR),
+        "the control: this session is acting next door before anything is revoked"
+    );
+
+    let gone = sqlx::query("DELETE FROM memberships WHERE user_id = $1 AND org_id = $2")
+        .bind(it.kevin.as_str())
+        .bind(NEXT_DOOR)
+        .execute(&it.db.pool().unguarded())
+        .await
+        .expect("revoking a membership");
+    assert_eq!(
+        gone.rows_affected(),
+        1,
+        "nothing was revoked, so the assertion below is about a membership \
+         that is still there"
+    );
+
+    let principal = it.as_a_request().await.expect(
+        "they are still signed in. Refusing the request outright would be a \
+         sign-out, and `/auth/me` is how somebody in this state finds out",
+    );
+    assert!(
+        principal.org.is_none(),
+        "a session naming an organisation this person is no longer a member \
+         of resolved one anyway: {:?}",
+        principal.org
+    );
+    assert!(
+        principal.user.is_some(),
+        "they are still that person. Losing the user here would make the \
+         refusal an `Unauthorized`, which signs them out of everything"
+    );
+}
+
+/// **A null `current_org_id` is the same branch, deliberately.**
+///
+/// `20261210120030_sessions_remember_where_they_were.sql` argues this at
+/// length and leaves the column nullable on the strength of it: null is one
+/// more way to reach a state M3 has to handle anyway — a session whose
+/// organisation is not one of theirs — rather than a new state.
+///
+/// The control is that the same session resolved an organisation a moment
+/// earlier, so this is not passing because the token was never any good.
+#[tokio::test]
+async fn a_session_with_no_organisation_is_admitted_and_can_read_nothing() {
+    let it = Standing::built().await;
+    assert_eq!(
+        it.acting_in().await.as_deref(),
+        Some(it.here.as_str()),
+        "the control: this session resolves an organisation before the column \
+         is emptied"
+    );
+
+    let emptied = sqlx::query("UPDATE user_sessions SET current_org_id = NULL")
+        .execute(&it.db.pool().unguarded())
+        .await
+        .expect("emptying the column");
+    assert_eq!(
+        emptied.rows_affected(),
+        1,
+        "no row was emptied, so this is asserting about a session that still \
+         names an organisation"
+    );
+
+    let principal = it.as_a_request().await.expect("still signed in");
+    assert!(
+        principal.org.is_none(),
+        "a session with no recorded organisation resolved one: {:?}",
+        principal.org
+    );
+
+    // And what a handler does with that, which is the half a client sees.
+    let refusal =
+        crate::api::access::acting_in(&principal).expect_err("every org-bearing read is refused");
+    assert_eq!(
+        refusal.code,
+        crate::api::ErrorCode::Forbidden,
+        "`Unauthorized` here would sign somebody out of every organisation \
+         because one of theirs went away"
+    );
+}
+
+/// **The leak direction, asked the only way that distinguishes the two
+/// layers.**
+///
+/// Slice D's note: *a handle resolving from the `installation` row while a
+/// request acts for a different organisation gets the policy set to the
+/// installation's organisation, and an unfiltered read hands back its rows.*
+///
+/// Every other assertion in this file is about a `WHERE org_id = $1` and
+/// would pass with every policy dropped. This one has no filter in it —
+/// `SELECT org_id FROM teams`, nothing more — so what answers it is the
+/// policy, and the policy is set from whichever organisation the handle was
+/// built with. A request acting next door whose handle resolved the
+/// installation's organisation fails here and passes everything else.
+///
+/// Two controls, because a negative assertion about an unfiltered read is
+/// exactly the shape that passes for the wrong reason:
+///
+/// 1. the same statement through a handle built from the *installation's*
+///    organisation returns the installation's rows and not the other's, so
+///    the statement is capable of distinguishing them;
+/// 2. both reads are non-empty, so neither is passing against nothing.
+#[tokio::test]
+async fn an_unfiltered_read_through_the_resolved_handle_sees_one_organisation() {
+    let it = Standing::built().await;
+    it.switch_to(&it.next_door).await;
+
+    let principal = it.as_a_request().await.expect("admitted");
+    let org = principal
+        .org
+        .expect("this request resolved an organisation");
+    assert_eq!(
+        org.as_str(),
+        NEXT_DOOR,
+        "the premise: this request is acting next door"
+    );
+
+    let through = |org: Org| {
+        let pool = it.db.pool().clone();
+        async move {
+            let scoped = crate::org::Scoped::new(&pool, org);
+            sqlx::query_scalar::<_, String>("SELECT org_id FROM teams")
+                .fetch_all(scoped.pool())
+                .await
+                .expect("an unfiltered read")
+        }
+    };
+
+    let theirs = through(org.clone()).await;
+    assert!(
+        !theirs.is_empty(),
+        "the unfiltered read came back empty, so this is passing because \
+         there is nothing there rather than because the policy held"
+    );
+    assert!(
+        theirs.iter().all(|o| o == NEXT_DOOR),
+        "a statement with no filter in it, through the handle this request \
+         resolved, returned another organisation's rows: {theirs:?}"
+    );
+
+    // The control: the same statement through the installation's organisation
+    // answers with the installation's rows. Without it, "they are all next
+    // door's" could be true of a build that returns one organisation's rows
+    // whatever handle it is asked through.
+    let ours = through(it.here.clone()).await;
+    assert!(
+        !ours.is_empty() && ours.iter().all(|o| o == it.here.as_str()),
+        "the control: an unfiltered read through the installation's own \
+         organisation sees its rows and only its rows. {ours:?}"
+    );
+}
+
+/// **An artifact belongs to the workspace it came out of, not to the
+/// organisation its owner signed up in.**
+///
+/// `capture_session_artifacts` runs with no request in front of it — a
+/// worker has just finished and the control plane is sweeping up what it
+/// left — so it cannot read the organisation off a principal. It used to
+/// read `users.org_id`, the organisation the *owner's account* was created
+/// in, through `Db::org_of_user`. With one organisation those are the same
+/// value; with two they are not, and the artifact lands in the wrong
+/// tenant's rows by a path no filter sits on.
+///
+/// **This exists because a mutation run said it should.** Restoring the old
+/// `users` join was MISSED by every test in the suite, which is the honest
+/// answer for a change that is invisible until an installation holds two
+/// organisations. The control is the assertion that the two answers really
+/// do differ here: the owner's home organisation is the installation's and
+/// the session is next door's, so a build reading either one is
+/// distinguishable from a build reading the other.
+#[tokio::test]
+async fn an_artifacts_organisation_is_its_sessions_and_not_its_owners() {
+    let it = Standing::built().await;
+    let plain = it.db.pool().unguarded();
+
+    // A machine, a workspace and a session **next door**, owned by somebody
+    // whose account was created here. Raw, for the fixture's reason: nothing
+    // a request can do creates a second organisation's rows.
+    for (sql, binds) in [
+        (
+            "INSERT INTO hosts (id, org_id, name, state, compute, path, created_by) \
+             VALUES ('h_next', $1, 'fire-02', 'Online', '{}'::jsonb, 'u.kevin'::ltree, $2)",
+            vec![NEXT_DOOR.to_string(), it.kevin.as_str().to_string()],
+        ),
+        (
+            "INSERT INTO workspaces (id, org_id, host_id, created_by, name, path) \
+             VALUES ('w_next', $1, 'h_next', $2, 'Ledger', 'u.kevin.ledger'::ltree)",
+            vec![NEXT_DOOR.to_string(), it.kevin.as_str().to_string()],
+        ),
+        (
+            "INSERT INTO sessions \
+                 (id, org_id, number, user_id, workspace_id, title, prompt, agent, status) \
+             VALUES ('s_next', $1, 1, $2, 'w_next', 'Weighing the log', 'do it', \
+                     'ClaudeCode', 'Running')",
+            vec![NEXT_DOOR.to_string(), it.kevin.as_str().to_string()],
+        ),
+    ] {
+        let mut q = sqlx::query(sql);
+        for bind in &binds {
+            q = q.bind(bind);
+        }
+        q.execute(&plain)
+            .await
+            .unwrap_or_else(|e| panic!("planting next door: {sql}: {e}"));
+    }
+
+    // The control. The two answers are different values, so the assertion
+    // below distinguishes two builds rather than restating one.
+    let home: String = sqlx::query_scalar("SELECT org_id FROM users WHERE id = $1")
+        .bind(it.kevin.as_str())
+        .fetch_one(&plain)
+        .await
+        .expect("the organisation this account was created in");
+    assert_eq!(
+        home,
+        it.here.as_str(),
+        "the owner's account was not created here, so reading the session \
+         and reading the owner would give the same answer and this proves \
+         nothing"
+    );
+
+    // **Asked through a handle keyed to the organisation next door**, and
+    // that is not the convenient-constructor mistake this directory keeps
+    // warning about: what is under test here is the *statement*, not the
+    // resolution, and the four tests above are the ones about resolution.
+    // The handle has to be able to see the row either way, or both the old
+    // shape and the new one answer `None` and the assertion cannot fail.
+    //
+    // It is also the shape of the remaining gap: `capture_session_artifacts`
+    // is handed the installation's `Db`, so on a second organisation's
+    // session this read finds nothing and the artifact is skipped rather
+    // than misfiled. Fail-closed, and unreachable until slice E — see
+    // `docs/org-scoping.md`, "What a request's organisation does not reach
+    // yet".
+    let got = it
+        .db
+        .as_org(it.next_door.clone())
+        .org_of_session(&ft_core::SessionId::from_stored("s_next".to_string()))
+        .await
+        .expect("asking which organisation a session is in");
+    assert_eq!(
+        got.as_deref(),
+        Some(NEXT_DOOR),
+        "an artifact captured off this session would be stamped with the \
+         organisation its owner signed up in rather than the one the \
+         workspace is in"
+    );
+}
+
+// ── the class, rather than the instances ──────────────────────────────
+//
+// Everything above is about *a* request. This is about the set of places a
+// request's organisation can fail to reach, and it is here because the four
+// tests above were each found by hitting one.
+
+/// Every component that may hold an organisation resolved from the
+/// `installation` row, with what it is for.
+///
+/// **The default is the deployment's, and that is the whole reason this
+/// needs a list.** `org::Home::default()` is `Home::of_installation()`: a
+/// component built that way answers "which organisation is this Firetower",
+/// which is the right answer for the fleet, the sweeps and session start-up,
+/// and the *wrong* answer for a request acting in a second organisation. The
+/// wrong answer is not an error — a filtered read intersects to nothing, and
+/// an unfiltered one through such a handle is held to the installation's
+/// organisation and returns its rows. That second shape is the leak direction
+/// `db::pool::Key::Installation` writes down.
+///
+/// So the set of components that can be in that state is written here, with
+/// a count per file, and a new one cannot join it silently. What the count
+/// does **not** do is catch a *handler* reaching one of these — see
+/// [`every_component_that_can_be_installation_keyed_is_named`] for the part
+/// of this that is a ticket rather than a test.
+const INSTALLATION_KEYED: &[(&str, usize, &str)] = &[
+    (
+        "access.rs",
+        1,
+        "Access, whose reads are decided by path and whose paths are built \
+         from slugs unique within an organisation. The org-taking methods go \
+         through Access::acting_in instead",
+    ),
+    (
+        "db.rs",
+        3,
+        "Db, three times: `Home::default()` in `migrated` for the handle the \
+         process starts with, the same in `adopt`, which is `migrated` for a \
+         schema somebody else has already brought up to date, and \
+         `Home::fixed` in `as_org`, which is the seam a resolved \
+         organisation is handed in through",
+    ),
+    (
+        "limits.rs",
+        1,
+        "Limits, which resolves a workspace's plan policy and is reached by \
+         the scheduler as well as by a request",
+    ),
+    ("projects.rs", 1, "Projects, same shape as Access"),
+    (
+        "skills.rs",
+        1,
+        "Skills, which the built-in seed walks at start-up with nobody \
+         signed in",
+    ),
+];
+
+/// **The set of components that can act as the installation has not grown.**
+///
+/// The `Pool::unguarded` ratchet's shape, one layer up, and for the same
+/// reason: a default that is right for background work and wrong for a
+/// request is exactly the kind of thing that spreads one reasonable call site
+/// at a time. A sixth component holding an installation-keyed `org::Home` is
+/// a failing test on the day it lands, and its author has to say in the pull
+/// request how a request's organisation reaches it.
+///
+/// **What this does not close, stated plainly so nobody reads it as more
+/// than it is.** It pins which *components* can be installation-keyed. It
+/// does not pin which *handlers* reach one: `state.db.…` in a request
+/// handler resolves the installation's organisation, and there are around
+/// 150 such call sites. Nothing in the source distinguishes a component
+/// method reached from a request from the same method reached from a sweep,
+/// so there is no cheap test for it — the fix is structural, and it is to
+/// key the handle at the door rather than at the call site. See
+/// `docs/org-scoping.md`, "What a request's organisation does not reach
+/// yet".
+#[test]
+fn every_component_that_can_be_installation_keyed_is_named() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+
+    /// Everything above a file's `mod tests` block, which is the crate's
+    /// convention for where product code stops.
+    fn product(body: &str) -> &str {
+        match body.find("\nmod tests {") {
+            Some(at) => &body[..at],
+            None => body,
+        }
+    }
+
+    let mut found: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut stack = vec![src.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("the crate's own source") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let name = path
+                .strip_prefix(&src)
+                .expect("under src")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let body = std::fs::read_to_string(&path).expect("a source file");
+            // `org.rs` declares both arms; it is the module that defines
+            // them, not a component holding one. `isolation/` is this suite,
+            // which is `#[cfg(test)]` entire (`lib.rs` gates the module) and
+            // whose files have no `mod tests` line for `product` to stop at
+            // — including this one, whose own prose names the constructors
+            // it counts.
+            if name == "org.rs" || name.starts_with("isolation") {
+                continue;
+            }
+            let code = product(&body);
+            let held = code.matches("Home::default()").count()
+                + code.matches("Home::of_installation()").count()
+                + code.matches("Home::fixed(").count();
+            if held > 0 {
+                found.insert(name, held);
+            }
+        }
+    }
+
+    for (file, expected, why) in INSTALLATION_KEYED {
+        let got = found.remove(*file).unwrap_or(0);
+        assert_eq!(
+            got, *expected,
+            "{file} holds {got} organisation(s) resolved outside a request \
+             and this test expects {expected}.\n\nWhat the {expected} are \
+             for: {why}.\n\nIf you have added one, say in the pull request \
+             how a request's organisation reaches that component, then move \
+             the number."
+        );
+    }
+
+    assert!(
+        found.is_empty(),
+        "{:?} hold an organisation resolved outside a request and are not on \
+         the list. A component built with `org::Home::default()` answers with \
+         the *installation's* organisation, which is the right answer for the \
+         fleet and the sweeps and the wrong one for a request acting in a \
+         second organisation — so joining that set has to be written down",
+        found.keys().collect::<Vec<_>>()
+    );
+}
