@@ -540,7 +540,19 @@ _APPLIED: dict[pathlib.Path, str] = {}
 # process run one more instruction; nothing covers `kill -9`, an OOM kill, or
 # the machine going away. So the undo is on the filesystem before the damage
 # is, and `--repair` replays it.
-JOURNAL = pathlib.Path(tempfile.gettempdir()) / "signin-policy-mutation-journal.json"
+#
+# **A fixed path under `target/`, not `gettempdir()`.** The first version used
+# the temporary directory and that quietly broke the one case `--repair`
+# exists for: a run dies, and somebody comes along *in a different shell* to
+# put the tree back. On macOS each session gets its own `TMPDIR`, so the
+# journal a background run wrote was invisible to a foreground `--repair` —
+# the mechanism worked and the recovery could not find it. Found by probing
+# it rather than by reading it.
+#
+# `target/` is gitignored, is per-worktree (which is the right scope: the
+# journal is about *these* files), and always exists by the time anything has
+# been built.
+JOURNAL = pathlib.Path(__file__).resolve().parents[2] / "target" / "mutation-journal.json"
 
 
 def _journal(entries: dict[pathlib.Path, str]) -> None:
