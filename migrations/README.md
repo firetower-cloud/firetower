@@ -1,7 +1,46 @@
 # Writing a migration here
 
-Two rules that are not obvious from the files, and that have each cost an
-engineer a day.
+Three rules that are not obvious from the files. Each has cost an engineer a
+day, and the first has cost three of them.
+
+## Pick the version last, not first
+
+**Choose a version strictly greater than the highest already on `main`, and
+check it again immediately before you push.** Not when you start the ticket —
+the gap between those two moments is the whole of the problem.
+
+This has happened three times:
+
+- M1's `memberships` collided with P2's `20261207120000_connectors_org.sql`;
+- M2's `user_sessions_current_org` and `identity_is_already_a_persons`
+  collided with the mail layer's `20261209120000_mail_settings.sql` and
+  `20261209120100_mail_proven.sql`, landing on the same two timestamps;
+- and once before that, two engineers picked one timestamp on the same day.
+
+Every time, the shape is identical: two people branch from the same `main`,
+both reach for the obvious timestamp — tomorrow's date at noon — and neither
+can see the other, because an unpushed branch is invisible. **Nobody did
+anything careless.** Picking a plausible version is the first thing you do
+and pushing is the last, so a version chosen at the start has had the whole
+ticket's length to go stale.
+
+So:
+
+```sh
+git fetch origin
+git ls-tree --name-only origin/main migrations/server/ | sort | tail -3
+```
+
+right before you push, and renumber if anything has arrived. Renaming an
+unpublished migration is free — sqlx has never seen it, so there is no
+checksum to invalidate — and `grep -rn <old-version>` finds the references
+to move with it. The cost of *not* doing it is a merge where two files claim
+one version and the migrator applies whichever it finds.
+
+**One collision cannot be resolved by renumbering**, which is worth knowing
+before you are in one: a version that has shipped. `main` carrying your
+number is an inconvenience; a *tag* carrying it is a migration you may not
+touch at all.
 
 ## A published migration is never edited
 
@@ -9,10 +48,10 @@ sqlx records a checksum per migration. Changing one byte of a file an
 installation has already applied makes its next upgrade fail, and the control
 plane refuses to start. That includes comments.
 
-`git cat-file -e firetower-v<version>:migrations/server/<file>` says whether a
-file has shipped, and
-`upgrade::a_published_migration_is_never_edited` holds every shipped file to
-the digest it shipped with. Add a new file; never edit a published one.
+`git cat-file -e firetower-v<version>:migrations/server/<file>` says whether
+a file has shipped, and `upgrade::a_published_migration_is_never_edited`
+holds every shipped file to the digest it shipped with. Add a new file;
+never edit a published one.
 
 ## `CREATE INDEX CONCURRENTLY` cannot be used in this repository
 
