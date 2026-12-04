@@ -13,7 +13,11 @@
 //!    hands identity to whatever is already in front — Cloudflare Access,
 //!    Authelia, oauth2-proxy, Caddy's `forward_auth`. Firetower does not learn
 //!    to speak OIDC; it learns to believe something that already does. The
-//!    header still has to name somebody who exists here.
+//!    header still has to name somebody who exists here, is a member of this
+//!    installation's organisation, and has not been switched off — the last
+//!    of those was missing, and an account an administrator switched off went
+//!    on signing in behind a proxy because the sessions `set_disabled` ends
+//!    are not what this path holds.
 //!
 //! Both produce a [`Principal`] carrying the **user**, not a yes. A password
 //! that only answered "somebody" would make every later question about who did
@@ -644,10 +648,47 @@ pub(crate) async fn admit(
                     let Some(org) = &installation else {
                         return Ok(None);
                     };
+
+                    // **And switched off is not somebody here either, which
+                    // is the third sign-in path to say so.**
+                    //
+                    // `accounts::set_disabled` is an administrator locking
+                    // somebody out of their own company, and it ends every
+                    // session they hold in the same transaction as the
+                    // column. Behind `forward_auth` that was not enough,
+                    // because this path holds no session to end — the next
+                    // request carrying the header resolved the row again and
+                    // was admitted. An account switched off on a deployment
+                    // behind a proxy went on signing in, for as long as the
+                    // proxy went on vouching for the name.
+                    //
+                    // **Here rather than inside `user_by_name`**, which is a
+                    // lookup and not an authorisation — the distinction
+                    // [`Accounts::user_by_id`] already draws, and the
+                    // argument is written out there. Its other caller is
+                    // `ft set-password`, run from a shell on the control
+                    // plane's own machine, and "there is no user called
+                    // dana" to that operator about a row that exists would
+                    // be a worse answer than the one they get now. So this
+                    // goes where the decision is, beside the two checks that
+                    // were already there: `accounts::password_opens` for both
+                    // password paths, and `accounts::session_holder` for a
+                    // token. All three refuse in the same place, in the same
+                    // way, which is the only arrangement in which the paths
+                    // cannot drift apart again.
+                    //
+                    // **`None`, and not a refusal of its own**, which is the
+                    // whole of the shape. It is the same answer as a header
+                    // naming nobody, so `require` gives the one 401 it gives
+                    // everybody and nothing announces that the account exists
+                    // and has been switched off. That is `api::auth::login`'s
+                    // one message for "no such user" and "wrong password",
+                    // applied to the path that has no password to be wrong.
                     return Ok(gate
                         .accounts
                         .user_by_name(org, who)
                         .await?
+                        .filter(|user| !user.disabled)
                         .map(|user| Principal {
                             subject: user.username.clone().into(),
                             via: Via::Proxy,
@@ -1359,6 +1400,233 @@ mod tests {
         .unwrap()
         .expect("a session is unaffected by what the proxy header may carry");
         assert_eq!(who.via, Via::Session);
+    }
+
+    /// Switching an account off has to stop it signing in through the proxy.
+    ///
+    /// `set_disabled` ends every session the account holds, in the same
+    /// transaction as the column. A proxy request holds no session, so there
+    /// was nothing for that to end: the next request carrying the header
+    /// resolved the row through `user_by_name` — which does not filter
+    /// `disabled` — and was admitted. On a deployment behind `forward_auth`,
+    /// an administrator switching somebody off did not stop them signing in.
+    ///
+    /// **The fixture is one where an enabled account and a switched-off one
+    /// are treated differently, and that is the whole of why this can
+    /// fail.** `dana` is admitted first, through the same header, from the
+    /// same address, under the same policy — so when the identical request
+    /// is refused below, the only thing that changed is the column. Written
+    /// the obvious way round, this would be a test that the proxy path works,
+    /// and it would pass against the hole.
+    #[tokio::test]
+    async fn a_proxy_header_naming_a_switched_off_account_admits_nobody() {
+        let policy = Policy {
+            disabled: false,
+            header: Some(HeaderName::from_static("x-forwarded-email")),
+            upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
+            allowed: None,
+        };
+        let gate = gate(policy).await;
+        gate.accounts
+            .create_first_admin("kevin", "a long enough password")
+            .await
+            .unwrap();
+        let org = gate.accounts.org().await.unwrap();
+        // A member rather than a second administrator: `set_disabled` refuses
+        // to switch off the last one, and a fixture that cannot be switched
+        // off is a fixture that proves nothing.
+        let (dana, _) = gate
+            .accounts
+            .create_user(&org, "dana", "dana@example.com", "member")
+            .await
+            .unwrap();
+
+        let inside: IpAddr = "172.18.0.5".parse().unwrap();
+        let claim = headers(&[("x-forwarded-email", "dana")]);
+
+        // **The control, and it is the same request.** Everything that could
+        // refuse the assertion below for some other reason is ruled out here
+        // by the request succeeding: the header is configured, the peer is
+        // inside the trusted block, the claim carries one name with no comma
+        // in it, and `dana` is somebody who exists and is a member of this
+        // installation's organisation.
+        let who = admit(&gate, &claim, None, inside)
+            .await
+            .unwrap()
+            .expect("an enabled account behind the proxy signs in");
+        assert_eq!(who.via, Via::Proxy);
+        assert_eq!(&*who.subject, "dana");
+        assert!(
+            !who.user.as_ref().unwrap().disabled,
+            "and she starts out switched on, which is what the next line changes"
+        );
+
+        let off = gate
+            .accounts
+            .set_disabled(&org, &dana.id, true)
+            .await
+            .unwrap();
+        assert!(off.disabled, "the fixture has to actually be switched off");
+
+        // And she is still the row the shared lookup finds. Without this the
+        // refusal below could be "no such user" — the hole is precisely that
+        // this answers, so a test that let the row disappear would be
+        // asserting about a fixture rather than about the gate.
+        assert!(
+            gate.accounts
+                .user_by_name(&org, "dana")
+                .await
+                .unwrap()
+                .is_some_and(|u| u.disabled),
+            "the lookup still answers with her; what changed is who may come in"
+        );
+
+        assert!(
+            admit(&gate, &claim, None, inside).await.unwrap().is_none(),
+            "an account an administrator switched off must not be admitted by \
+             a header naming it"
+        );
+
+        // The other direction, so this is a rule about `disabled` and not
+        // about the proxy branch having stopped working: `kevin` was not
+        // touched and still gets in through the same header.
+        let who = admit(
+            &gate,
+            &headers(&[("x-forwarded-email", "kevin")]),
+            None,
+            inside,
+        )
+        .await
+        .unwrap()
+        .expect("switching one account off does not close the door");
+        assert_eq!(&*who.subject, "kevin");
+
+        // And switching her back on is a way back in, so what is being
+        // refused is the state rather than the account.
+        gate.accounts
+            .set_disabled(&org, &dana.id, false)
+            .await
+            .unwrap();
+        let who = admit(&gate, &claim, None, inside)
+            .await
+            .unwrap()
+            .expect("switched back on, she signs in again");
+        assert_eq!(&*who.subject, "dana");
+    }
+
+    /// The refusal is the one a stranger gets, to the byte.
+    ///
+    /// `api::auth::login` gives one message for "no such user" and "wrong
+    /// password" because the difference is how somebody learns which
+    /// usernames exist. The same reasoning reaches here: a 401 that said the
+    /// account was switched off would confirm the account, and the proxy in
+    /// front has already decided who this is — so whoever is reading the
+    /// response is either that person or somebody who should not be told.
+    ///
+    /// Through the real middleware rather than `admit`, because the shape is
+    /// `require`'s: one status, one body, one code. `admit` answering `None`
+    /// is what makes it the same path as a name nobody has, and comparing the
+    /// two bodies is the only way to show it rather than assert it.
+    #[tokio::test]
+    async fn a_switched_off_account_is_refused_in_the_words_a_stranger_gets() {
+        use tower::ServiceExt as _;
+
+        let policy = Policy {
+            disabled: false,
+            header: Some(HeaderName::from_static("x-forwarded-email")),
+            upstreams: Arc::from(vec![Cidr::parse("172.16.0.0/12").unwrap()]),
+            allowed: None,
+        };
+        let gate = gate(policy).await;
+        gate.accounts
+            .create_first_admin("kevin", "a long enough password")
+            .await
+            .unwrap();
+        let org = gate.accounts.org().await.unwrap();
+        let (dana, _) = gate
+            .accounts
+            .create_user(&org, "dana", "dana@example.com", "member")
+            .await
+            .unwrap();
+        // `create_user` sets `must_change_password`, and the gate refuses that
+        // with a different code on every path but four. Replacing it is what
+        // makes the control below a plain 200 — otherwise the enabled case
+        // and the switched-off case would both be refusals, and the one thing
+        // this test compares would be two shades of no.
+        gate.accounts
+            .set_password(&org, &dana.id, "a long enough password")
+            .await
+            .unwrap();
+
+        // Any path the gate actually guards. Not `auth/login` or `bootstrap`,
+        // which it lets through, and not one of the four
+        // `permitted_while_locked` allows.
+        const GUARDED: &str = "/api/v1/sessions";
+
+        // The status and the body `require` produces for a header naming
+        // `who`, from inside the trusted block.
+        let asked = |who: &'static str| {
+            let gate = gate.clone();
+            async move {
+                let app = axum::Router::new()
+                    .route(GUARDED, axum::routing::get(|| async { "ok" }))
+                    .layer(axum::middleware::from_fn_with_state(gate, require));
+                let mut request = axum::http::Request::builder()
+                    .uri(GUARDED)
+                    .header("x-forwarded-email", who)
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                // What `require` reads the peer off. Inserted rather than
+                // extracted because `oneshot` is not a listener and nothing
+                // else would put it there — and the gate treats an absent one
+                // as an address no trusted block matches, which would refuse
+                // every request below for the wrong reason.
+                request
+                    .extensions_mut()
+                    .insert(ConnectInfo(SocketAddr::from(([172, 18, 0, 5], 44000))));
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (status, String::from_utf8(body.to_vec()).unwrap())
+            }
+        };
+
+        // The control: while she is switched on the gate lets the request
+        // through to the route. Without this the comparison below would hold
+        // just as well for a gate that refused everybody.
+        let (ok, _) = asked("dana").await;
+        assert_eq!(ok, axum::http::StatusCode::OK);
+
+        gate.accounts
+            .set_disabled(&org, &dana.id, true)
+            .await
+            .unwrap();
+
+        let (refused, body) = asked("dana").await;
+        let (stranger, expected) = asked("nobody-here").await;
+
+        assert_eq!(
+            stranger,
+            axum::http::StatusCode::UNAUTHORIZED,
+            "a header naming nobody is refused, and is what this is measured against"
+        );
+        assert_eq!(
+            (refused, body.as_str()),
+            (stranger, expected.as_str()),
+            "a switched-off account and a name nobody has get the same refusal"
+        );
+
+        // Said again as a property rather than as a comparison, so a day on
+        // which both answers change together cannot quietly make this pass:
+        // nothing in the response names the account or its state.
+        for giveaway in ["dana", "disabled", "switched off", "suspended"] {
+            assert!(
+                !body.to_lowercase().contains(giveaway),
+                "the refusal must not confirm the account or say why: {giveaway:?} in {body}"
+            );
+        }
     }
 
     /// The inverse of the hole above: no identity claim at all.

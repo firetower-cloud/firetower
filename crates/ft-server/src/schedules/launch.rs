@@ -11,10 +11,12 @@
 //!
 //! That function takes an owner and makes every check against it, which is
 //! correct and is why `delegate::spawn` can use it. But it is not an
-//! authorization boundary: the disabled-user check lives in `accounts.rs`, on
-//! the sign-in path, and `set_disabled` deletes `user_sessions` and nothing
-//! else. A disabled person's browser is signed out; their schedules would keep
-//! firing forever, and nothing in the launch path would notice.
+//! authorization boundary: the disabled-user checks all live on a sign-in
+//! path — `accounts::password_opens` for a password, `accounts::session_holder`
+//! for a token, `auth::admit` for a trusted proxy header — and `set_disabled`
+//! deletes `user_sessions` and nothing else. A disabled person's browser is
+//! signed out; their schedules would keep firing forever, and nothing in the
+//! launch path would notice.
 //!
 //! So a schedule is a durable authorization, and nothing is trusted from the
 //! row except *what was approved*. Every permission is read fresh,
