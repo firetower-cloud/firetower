@@ -6071,7 +6071,10 @@ mod tests {
         use crate::access::{Level, NewGrant, SubjectKind};
 
         let (state, db, _admin) = library().await;
-        let org = ft_core::OrgId::from_stored(db.org().await.unwrap());
+        // The installation's own organisation, as `Org` rather than its id:
+        // everything that files something is keyed to the organisation the
+        // request resolved. `library()` reads it the same way.
+        let org = db.scoped().await.unwrap().org().clone();
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let ana = accounts
             .create_user(&org, "ana", "ana@example.test", "member")
@@ -6116,7 +6119,7 @@ mod tests {
                 .unwrap();
                 state
                     .roles
-                    .create(org.as_str(), ana.as_str(), &anas, &new)
+                    .create(&org, ana.as_str(), &anas, &new)
                     .await
                     .unwrap()
                     .as_str()
@@ -6139,7 +6142,7 @@ mod tests {
         state
             .agent_teams
             .create(
-                org.as_str(),
+                &org,
                 ana.as_str(),
                 &anas,
                 Some(shared.slug.as_str()),
