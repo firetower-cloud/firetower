@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.25.1](https://github.com/firetower-cloud/firetower/compare/mobile-v0.25.0...mobile-v0.25.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **ci:** a squashed pull request must still say what it changes ([4fdd63e](https://github.com/firetower-cloud/firetower/commit/4fdd63e5a5006731426e96602548e7cad72d33e2))
+* **mobile:** a full window is not a spent account ([7e94592](https://github.com/firetower-cloud/firetower/commit/7e9459259b880c83a1304cf4bf2d30614ad09d31))
+* **mobile:** say nothing is left, rather than that a limit was reached ([e0fdcc7](https://github.com/firetower-cloud/firetower/commit/e0fdcc7d4c57403b36c8aa215bdd5206b9309d32))
+
 ## [0.25.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.24.0...mobile-v0.25.0) (2026-12-01)
 
 
