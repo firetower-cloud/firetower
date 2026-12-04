@@ -17,12 +17,13 @@
  * colour-code them is constant, and on a phone taking it would be a legend
  * you can never read — only one is ever on screen.
  *
- * The Firetower rows carry reachability **and the waiting count**, which is
- * what `docs/mobile.md` specifies the sheet for. **Only the current one holds
- * a socket**, so those counts are whatever was last known and the sheet says
- * so rather than implying they are live. The organisation rows carry no count
- * at all: nothing in the API can answer *what is waiting for me where I am
- * not* within one Firetower.
+ * **Neither list carries a count, for two different reasons.**
+ * `docs/mobile.md` specifies the Firetower rows with a waiting count and this
+ * file's own header has claimed one since it was written; the rows have never
+ * drawn one, and that gap is older than this change and is not touched by it.
+ * The organisation rows have no count because nothing in the API can answer
+ * *what is waiting for me where I am not* **within** one Firetower — which is
+ * why the line under them says what switching does not do instead.
  */
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
