@@ -23,16 +23,12 @@
 //! unique per root.
 
 use super::access::{at_least, whoever};
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::access::Level;
 use crate::auth::Principal;
 use crate::projects::{NewProject, Project, ProjectEdit, Refused, Root};
 use crate::AppState;
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{extract::Path, http::StatusCode, Extension, Json};
 
 /// A refusal somebody can act on, rather than a 500 with a backtrace in it.
 ///
@@ -51,7 +47,7 @@ pub(super) fn wrote(e: anyhow::Error) -> ApiError {
     responses((status = 200, body = Vec<Project>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn list_projects(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Project>>> {
     let me = whoever(&principal)?;
@@ -71,7 +67,7 @@ pub(super) async fn list_projects(
     responses((status = 201, body = Project), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn create_project(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(new): Json<NewProject>,
 ) -> ApiResult<(StatusCode, Json<Project>)> {
@@ -122,7 +118,7 @@ pub(super) async fn create_project(
     responses((status = 200, body = Project), (status = 404, body = ApiError)),
 )]
 pub(super) async fn one_project(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Project>> {
@@ -146,7 +142,7 @@ pub(super) async fn one_project(
     responses((status = 200, body = Project), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn change_project(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(edit): Json<ProjectEdit>,
@@ -182,7 +178,7 @@ pub(super) async fn change_project(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn delete_project(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -296,7 +292,7 @@ mod tests {
         let (state, me) = fixture().await;
 
         let (status, Json(made)) = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Json(asked_for("Q4 Launch")),
         )
@@ -308,7 +304,7 @@ mod tests {
         assert!(made.may_write);
 
         let Json(renamed) = change_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Path(made.id.clone()),
             Json(ProjectEdit {
@@ -321,13 +317,13 @@ mod tests {
         assert_eq!(renamed.name, "Spring Launch");
         assert_eq!(renamed.path, "u/admin/q4_launch");
 
-        let Json(listed) = list_projects(State(state.clone()), Extension(me.clone()))
+        let Json(listed) = list_projects(Acting(state.clone()), Extension(me.clone()))
             .await
             .unwrap();
         assert_eq!(listed.len(), 1);
 
         let gone = delete_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Path(made.id.clone()),
         )
@@ -335,7 +331,7 @@ mod tests {
         .unwrap();
         assert_eq!(gone, StatusCode::NO_CONTENT);
 
-        let Json(listed) = list_projects(State(state), Extension(me)).await.unwrap();
+        let Json(listed) = list_projects(Acting(state), Extension(me)).await.unwrap();
         assert!(listed.is_empty());
     }
 
@@ -348,21 +344,21 @@ mod tests {
         let bo = colleague(&state, "bo").await;
 
         let (_, Json(mine)) = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Json(asked_for("Acme")),
         )
         .await
         .unwrap();
 
-        let Json(theirs) = list_projects(State(state.clone()), Extension(bo.clone()))
+        let Json(theirs) = list_projects(Acting(state.clone()), Extension(bo.clone()))
             .await
             .unwrap();
         assert!(theirs.is_empty(), "it is not listed for them");
 
         for refusal in [
             one_project(
-                State(state.clone()),
+                Acting(state.clone()),
                 Extension(bo.clone()),
                 Path(mine.id.clone()),
             )
@@ -370,7 +366,7 @@ mod tests {
             .map(|_| ())
             .unwrap_err(),
             change_project(
-                State(state.clone()),
+                Acting(state.clone()),
                 Extension(bo.clone()),
                 Path(mine.id.clone()),
                 Json(ProjectEdit {
@@ -381,7 +377,7 @@ mod tests {
             .await
             .map(|_| ())
             .unwrap_err(),
-            delete_project(State(state.clone()), Extension(bo.clone()), Path(mine.id))
+            delete_project(Acting(state.clone()), Extension(bo.clone()), Path(mine.id))
                 .await
                 .map(|_| ())
                 .unwrap_err(),
@@ -401,14 +397,14 @@ mod tests {
     async fn a_second_project_of_one_name_is_refused_in_words() {
         let (state, me) = fixture().await;
         let _ = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Json(asked_for("Acme")),
         )
         .await
         .unwrap();
 
-        let refusal = create_project(State(state), Extension(me), Json(asked_for("ACME")))
+        let refusal = create_project(Acting(state), Extension(me), Json(asked_for("ACME")))
             .await
             .map(|_| ())
             .unwrap_err();
@@ -471,7 +467,7 @@ mod tests {
         let who = me.user.as_ref().unwrap().id.as_str().to_string();
         let (session, _) = a_workspace(&state, &who, "ledger rounding").await;
         let (_, Json(project)) = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Json(asked_for("Acme")),
         )
@@ -487,7 +483,7 @@ mod tests {
         assert_eq!(before.project_id, None);
 
         let Json(now) = sessions::set_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Path(session.clone()),
             Json(sessions::SetProject {
@@ -501,13 +497,13 @@ mod tests {
         assert_eq!(now.path, before.path);
 
         // The project now says it holds one.
-        let Json(listed) = list_projects(State(state.clone()), Extension(me.clone()))
+        let Json(listed) = list_projects(Acting(state.clone()), Extension(me.clone()))
             .await
             .unwrap();
         assert_eq!(listed[0].workspaces, 1);
 
         let Json(out) = sessions::set_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Path(session),
             Json(sessions::SetProject { project_id: None }),
@@ -529,7 +525,7 @@ mod tests {
 
         // Bo's own project, which I hold nothing on.
         let (_, Json(theirs)) = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(bo.clone()),
             Json(asked_for("Theirs")),
         )
@@ -537,7 +533,7 @@ mod tests {
         .unwrap();
 
         let refusal = sessions::set_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Path(session.clone()),
             Json(sessions::SetProject {
@@ -551,14 +547,14 @@ mod tests {
 
         // And my workspace is just as absent to them.
         let (_, Json(mine)) = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Json(asked_for("Mine")),
         )
         .await
         .unwrap();
         let refusal = sessions::set_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(bo),
             Path(session),
             Json(sessions::SetProject {
@@ -603,7 +599,7 @@ mod tests {
         let (state, me) = fixture().await;
         let bo = colleague(&state, "bo").await;
         let (_, Json(mine)) = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Json(asked_for("Acme")),
         )
@@ -647,7 +643,7 @@ mod tests {
         let directory = a_directory(&state, &me, "Backend").await;
 
         let (status, Json(made)) = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Json(NewProject {
                 name: "Q4 Launch".into(),
@@ -662,7 +658,7 @@ mod tests {
 
         // Bo holds nothing in Backend, so Backend is absent to them.
         let refusal = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(bo.clone()),
             Json(NewProject {
                 name: "Theirs".into(),
@@ -696,7 +692,7 @@ mod tests {
         let directory = a_directory(&state, &me, "Backend").await;
 
         let (_, Json(theirs)) = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Json(NewProject {
                 name: "Acme".into(),
@@ -707,7 +703,7 @@ mod tests {
         .await
         .unwrap();
         let (_, Json(mine)) = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Json(asked_for("Ledger")),
         )
@@ -798,7 +794,7 @@ mod tests {
             .unwrap();
 
         let (_, Json(project)) = create_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Json(asked_for("Acme")),
         )
@@ -807,7 +803,7 @@ mod tests {
         for name in ["ledger rounding", "invoice retries", "tax tables"] {
             let (session, _) = a_workspace(&state, &who, name).await;
             let _ = sessions::set_project(
-                State(state.clone()),
+                Acting(state.clone()),
                 Extension(me.clone()),
                 Path(session),
                 Json(sessions::SetProject {
@@ -821,7 +817,7 @@ mod tests {
         // Before: Ana is told about nothing at all.
         assert!(
             crate::api::projects::one_project(
-                State(state.clone()),
+                Acting(state.clone()),
                 Extension(ana.clone()),
                 Path(project.id.clone()),
             )
@@ -833,7 +829,7 @@ mod tests {
         // The one place a thing changes hands, through the endpoint the rest
         // of the app files with.
         crate::api::access::file_items(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(me.clone()),
             Path(directory.clone()),
             Json(crate::api::access::Placement {
@@ -847,7 +843,7 @@ mod tests {
         .unwrap();
 
         let Json(hers) = crate::api::projects::one_project(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(ana.clone()),
             Path(project.id.clone()),
         )

@@ -203,6 +203,128 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// The same application state, keyed to the organisation this request
+    /// resolved.
+    ///
+    /// **This is the door.** [`api::Acting`] is the extractor that calls it,
+    /// and a handler written `Acting(state): Acting<AppState>` is handed the
+    /// result rather than having to ask for it — so `state.db.…`, the
+    /// obvious thing to reach for, is already the right organisation's. The
+    /// alternative was an `&Org` threaded through about a hundred and fifty
+    /// call sites, which closes a hundred and fifty holes and leaves the one
+    /// written next year.
+    ///
+    /// **Why it is not only a `WHERE` clause.** `db::pool::Key` is what the
+    /// row-level-security policies are set from. A component keyed to the
+    /// installation's organisation A, serving a request acting in B, answers
+    /// a *filtered* statement with nothing — safe, and it reads as the
+    /// switcher being broken — and answers an *unfiltered* one with **A's
+    /// rows**. The second does not crash and does not log. So both halves
+    /// move together in every `as_org` below, and
+    /// `isolation::resolution::an_unfiltered_read_through_a_handlers_state_sees_one_organisation`
+    /// is that asserted the only way that can fail.
+    ///
+    /// **Every field is named on purpose.** There is no `..self.clone()`
+    /// here: a component added to [`AppState`] later is a compile error in
+    /// this function until somebody decides whether a request's organisation
+    /// reaches it. That is the control that makes forgetting safe, and it is
+    /// free. The three that deliberately do not move say why on the line.
+    pub fn acting_in(&self, org: &org::Org) -> Self {
+        Self {
+            db: self.db.as_org(org.clone()),
+            fleet: self.fleet.as_org(org),
+            accounts: self.accounts.as_org(org),
+            access: self.access.as_org(org),
+            skills: self.skills.as_org(org),
+            roles: self.roles.as_org(org),
+            agent_teams: self.agent_teams.as_org(org),
+            projects: self.projects.as_org(org),
+            limits: self.limits.as_org(org),
+
+            // **The vault's organisation is on the key, not on the handle.**
+            // Every call names one — `vault::Key::of(org, …)` and
+            // [`Self::vault_in`] — and one of them deliberately names the
+            // *installation's* rather than the caller's: the mail relay's
+            // password is the deployment's, and `mail::where_the_secret_is_filed`
+            // argues it at length. Keying this pool to the caller would hold
+            // that write to the wrong organisation and the database would
+            // refuse it.
+            vault: self.vault.clone(),
+
+            // Derived from the root key for **one** organisation, at
+            // start-up, and the installation's is the only answer there is
+            // until a preview knows whose it is. The field's own
+            // documentation names it as a site slice E has to revisit; this
+            // does not quietly change what signs a hostname that is already
+            // in flight.
+            names: self.names.clone(),
+
+            // `git_connections` carries no `org_id` — a registered OAuth
+            // application is the deployment's, which is why it is one of the
+            // nine tables in `isolation::inventory` that reach no
+            // organisation at all.
+            connections: self.connections.clone(),
+
+            // **One door lets everybody into one installation.**
+            // `auth_policy` is a singleton with no `org_id`, so the policy
+            // loop skipped it and there is nothing here for a key to set —
+            // `auth::policy::SignIn`'s two statements are on
+            // `isolation::rls::DELIBERATELY_UNGUARDED` for that reason. The
+            // handlers that read and write it take the keyed state anyway,
+            // because they reach `accounts` beside it.
+            sign_in: self.sign_in.clone(),
+
+            // Upgrading Firetower is the deployment's act and there is one
+            // control plane. `update_checks`, `update_runs` and
+            // `update_steps` carry no `org_id`, so there is no policy for a
+            // key to set and nothing here to hold to an organisation —
+            // `isolation::inventory` records all three with that reason.
+            updates: self.updates.clone(),
+
+            // The rest hold no database handle.
+            key_source: self.key_source.clone(),
+            home: self.home.clone(),
+            pending: self.pending.clone(),
+            renewals: self.renewals.clone(),
+            policy: self.policy.clone(),
+            mail: self.mail.clone(),
+            public_url: self.public_url.clone(),
+            api_url: self.api_url.clone(),
+            forwards: self.forwards.clone(),
+            previews: self.previews.clone(),
+        }
+    }
+
+    /// Every database handle in here, by the field it belongs to.
+    ///
+    /// **For the one assertion this ticket exists for.**
+    /// `isolation::resolution::an_unfiltered_read_through_a_handlers_state_sees_one_organisation`
+    /// runs a statement with no `WHERE` in it through each of these and
+    /// requires one organisation back. A filtered statement would answer that
+    /// question with its own filter; only an unfiltered one is answered by
+    /// the key, which is what [`Self::acting_in`] moves.
+    ///
+    /// **Keep it in step with [`Self::acting_in`] by hand** — there is no
+    /// way to enumerate a struct's fields in Rust, so this is a list and a
+    /// list can go stale. What catches that is the other half: `acting_in`
+    /// names every field explicitly, so a component added to [`AppState`]
+    /// stops the build there, and whoever answers it is one screen away from
+    /// this.
+    #[cfg(test)]
+    pub(crate) fn handles(&self) -> Vec<(&'static str, &db::Pool)> {
+        vec![
+            ("db", self.db.pool()),
+            ("fleet", self.fleet.db().pool()),
+            ("accounts", self.accounts.pool()),
+            ("access", self.access.pool()),
+            ("skills", self.skills.pool()),
+            ("roles", self.roles.pool()),
+            ("agent_teams", self.agent_teams.pool()),
+            ("projects", self.projects.pool()),
+            ("limits", self.limits.pool()),
+        ]
+    }
+
     /// The vault as one organisation, for the long-lived things that hold it
     /// past the end of a request: a supervised host, an ssh connection being
     /// made. See [`vault::OrgVault`].
@@ -219,11 +341,19 @@ impl AppState {
     /// background write sealed against this organisation and a scoped read
     /// filtered on one cannot disagree, and [`db::Db::as_org`] moves both.
     ///
-    /// It is the right answer for exactly as long as an installation holds
-    /// one organisation. When that stops being true, every caller of this is
-    /// a site that has to learn whose work it is doing — which is why it is
-    /// one named method rather than a lookup scattered through the background
-    /// paths.
+    /// **It answers the installation's only on the state the *process*
+    /// holds.** On a state [`Self::acting_in`] produced — which is what
+    /// every `Acting<AppState>` handler is given — `self.db` has been moved
+    /// to the request's organisation and this answers that instead. That is
+    /// the right answer there too, and it is the wrong *name* for it, which
+    /// is why a handler should read `api::access::acting_in(&principal)` and
+    /// say so on the line. Every caller here is background work holding the
+    /// process's state: `delegate`, `schedules::settle`, `schedules::launch`
+    /// and an upgrade run.
+    ///
+    /// One named method rather than a lookup scattered through the
+    /// background paths, so that the day a background job has to learn whose
+    /// work it is doing, there is one place to change.
     pub async fn installation_org(&self) -> anyhow::Result<org::Org> {
         Ok(self.db.scoped().await?.org().clone())
     }

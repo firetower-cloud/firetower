@@ -132,7 +132,7 @@ fn draft_for(sink: &Sink) -> SetMailSettings {
 async fn an_unconfigured_firetower_says_it_cannot_send_rather_than_erroring() {
     let f = fixture().await;
 
-    let read = mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
+    let read = mail_settings(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .expect("reading the settings is not an error on a deployment with none");
     assert!(!read.available);
@@ -144,7 +144,7 @@ async fn an_unconfigured_firetower_says_it_cannot_send_rather_than_erroring() {
 
     // And a test send is refused with something a person can act on rather
     // than a 500.
-    let refused = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
+    let refused = send_test_mail(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .expect_err("there is nothing to send with");
     assert_eq!(refused.message, copy::CANNOT_SEND_YET);
@@ -158,7 +158,7 @@ async fn the_api_answers_has_secret_and_never_the_secret() {
     let sink = Sink::open().await;
 
     let saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(draft_for(&sink)),
     )
@@ -173,7 +173,7 @@ async fn the_api_answers_has_secret_and_never_the_secret() {
     assert!(!body.contains("hunter2"), "{body}");
 
     // Nor on a later read.
-    let read = mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
+    let read = mail_settings(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap();
     assert!(!serde_json::to_string(&*read).unwrap().contains("hunter2"));
@@ -181,7 +181,7 @@ async fn the_api_answers_has_secret_and_never_the_secret() {
     // Saving again without the password keeps it, which is what the pane's
     // *Replace* control relies on.
     let again = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(SetMailSettings {
             password: None,
@@ -194,7 +194,7 @@ async fn the_api_answers_has_secret_and_never_the_secret() {
 
     // And an empty one removes it.
     let cleared = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(SetMailSettings {
             password: Some(String::new()),
@@ -217,7 +217,7 @@ async fn an_environment_value_locks_the_field_and_the_api_names_the_variable() {
         public_url: Some("https://acme.firetower.cloud".into()),
     };
 
-    let read = mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
+    let read = mail_settings(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap();
 
@@ -307,7 +307,7 @@ async fn a_write_to_a_locked_field_is_refused_and_says_where_to_change_it() {
 
     for (body, what, variable) in cases {
         let refused = set_mail_settings(
-            State(f.state.clone()),
+            Acting(f.state.clone()),
             Extension(f.admin.clone()),
             Json(SetMailSettings {
                 host: body.host.clone(),
@@ -331,7 +331,7 @@ async fn a_write_to_a_locked_field_is_refused_and_says_where_to_change_it() {
 
     // A field the environment has *not* taken is still this administrator's.
     let saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(SetMailSettings {
             from: Some("Westlabs <no-reply@westlabs.com>".into()),
@@ -361,7 +361,7 @@ async fn saving_one_field_does_not_overwrite_what_the_environment_has_taken() {
     // Configured in the pane first, with no environment in the way.
     let sink = Sink::open().await;
     let _saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(draft_for(&sink)),
     )
@@ -376,7 +376,7 @@ async fn saving_one_field_does_not_overwrite_what_the_environment_has_taken() {
         ..Default::default()
     };
     let _saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(SetMailSettings {
             from: Some("Westlabs <hello@westlabs.com>".into()),
@@ -412,7 +412,7 @@ async fn an_unreadable_relay_url_is_reported_without_quoting_it() {
         ..Default::default()
     };
 
-    let read = mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
+    let read = mail_settings(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap();
     assert!(!read.available);
@@ -466,7 +466,7 @@ async fn what_cannot_be_saved_says_why() {
 
     for (why, body, said) in cases {
         let refused = set_mail_settings(
-            State(f.state.clone()),
+            Acting(f.state.clone()),
             Extension(f.admin.clone()),
             Json(SetMailSettings {
                 host: body.host.clone(),
@@ -488,13 +488,13 @@ async fn what_cannot_be_saved_says_why() {
 async fn only_an_administrator_may_read_write_or_test() {
     let f = fixture().await;
 
-    let read = mail_settings(State(f.state.clone()), Extension(f.member.clone()))
+    let read = mail_settings(Acting(f.state.clone()), Extension(f.member.clone()))
         .await
         .unwrap_err();
     assert!(matches!(read.code, ErrorCode::Forbidden));
 
     let wrote = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.member.clone()),
         Json(SetMailSettings::default()),
     )
@@ -503,7 +503,7 @@ async fn only_an_administrator_may_read_write_or_test() {
     assert!(matches!(wrote.code, ErrorCode::Forbidden));
     assert_eq!(wrote.message, copy::ONLY_AN_ADMINISTRATOR_MAY_SET);
 
-    let tested = send_test_mail(State(f.state.clone()), Extension(f.member.clone()))
+    let tested = send_test_mail(Acting(f.state.clone()), Extension(f.member.clone()))
         .await
         .unwrap_err();
     assert!(matches!(tested.code, ErrorCode::Forbidden));
@@ -515,7 +515,7 @@ async fn a_test_needs_an_address_on_your_own_account() {
     let f = fixture().await;
     let sink = Sink::open().await;
     let _saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(draft_for(&sink)),
     )
@@ -528,7 +528,7 @@ async fn a_test_needs_an_address_on_your_own_account() {
     let mut without = f.admin.clone();
     without.user.as_mut().unwrap().email = None;
 
-    let refused = send_test_mail(State(f.state.clone()), Extension(without))
+    let refused = send_test_mail(Acting(f.state.clone()), Extension(without))
         .await
         .unwrap_err();
     assert_eq!(refused.message, copy::NO_ADDRESS_OF_YOUR_OWN);
@@ -542,14 +542,14 @@ async fn a_test_send_delivers_and_names_where_it_went() {
     let f = fixture().await;
     let sink = Sink::open().await;
     let _saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(draft_for(&sink)),
     )
     .await
     .unwrap();
 
-    let sent = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
+    let sent = send_test_mail(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap();
     assert_eq!(sent.to, "dan@westlabs.com");
@@ -572,7 +572,7 @@ async fn a_saved_relay_becomes_offerable_only_once_a_test_gets_through() {
     let sink = Sink::open().await;
 
     let saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(draft_for(&sink)),
     )
@@ -583,11 +583,11 @@ async fn a_saved_relay_becomes_offerable_only_once_a_test_gets_through() {
     assert_eq!(saved.proven_by, None);
     assert!(!saved.available);
 
-    let _sent = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
+    let _sent = send_test_mail(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .expect("a test send runs on an unproven relay — that is what proves it");
 
-    let read = mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
+    let read = mail_settings(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap();
     // And it says *why*, which is what makes the state legible rather than
@@ -605,18 +605,18 @@ async fn a_refused_test_leaves_the_relay_unproven() {
     let f = fixture().await;
     let sink = Sink::refusing("535 5.7.8 Error: authentication failed").await;
     let _saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(draft_for(&sink)),
     )
     .await
     .unwrap();
 
-    let _refused = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
+    let _refused = send_test_mail(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap_err();
 
-    let read = mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
+    let read = mail_settings(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap();
     assert_eq!(read.proven_by, None);
@@ -629,17 +629,17 @@ async fn changing_a_setting_through_the_route_clears_the_proof() {
     let f = fixture().await;
     let sink = Sink::open().await;
     let _saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(draft_for(&sink)),
     )
     .await
     .unwrap();
-    let _sent = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
+    let _sent = send_test_mail(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap();
     assert_eq!(
-        mail_settings(State(f.state.clone()), Extension(f.admin.clone()))
+        mail_settings(Acting(f.state.clone()), Extension(f.admin.clone()))
             .await
             .unwrap()
             .proven_by,
@@ -647,7 +647,7 @@ async fn changing_a_setting_through_the_route_clears_the_proof() {
     );
 
     let edited = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(SetMailSettings {
             from: Some("Westlabs <hello@westlabs.com>".into()),
@@ -669,14 +669,14 @@ async fn a_refused_test_send_reports_the_relays_own_answer() {
     let said = "535 5.7.8 Error: authentication failed";
     let sink = Sink::refusing(said).await;
     let _saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(draft_for(&sink)),
     )
     .await
     .unwrap();
 
-    let refused = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
+    let refused = send_test_mail(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .unwrap_err();
     // `ActionFailed`: the relay was reached and said no. Not a 401, which the
@@ -708,7 +708,7 @@ async fn a_forged_host_header_changes_nothing_about_a_delivered_link() {
     let f = fixture().await;
     let sink = Sink::open().await;
     let _saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(draft_for(&sink)),
     )
@@ -807,13 +807,13 @@ async fn configuring_mail_changes_nothing_the_door_says() {
     // A whole configuration, and a message actually delivered through it, so
     // this is the strongest version of "mail is available here".
     let _saved = set_mail_settings(
-        State(f.state.clone()),
+        Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(draft_for(&sink)),
     )
     .await
     .unwrap();
-    let _sent = send_test_mail(State(f.state.clone()), Extension(f.admin.clone()))
+    let _sent = send_test_mail(Acting(f.state.clone()), Extension(f.admin.clone()))
         .await
         .expect("the sink takes everything");
     assert!(

@@ -4,11 +4,12 @@
 //! and the one place latency is felt — which is why it is not on the event
 //! stream with everything else.
 
+use super::Acting;
 use crate::auth::Principal;
 use crate::{fleet, AppState};
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     response::Response,
     Extension,
 };
@@ -34,7 +35,7 @@ use utoipa::ToSchema;
     responses((status = 101, description = "Terminal stream")),
 )]
 pub(super) async fn session_pty(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(size): Query<TerminalSize>,

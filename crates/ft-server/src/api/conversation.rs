@@ -15,7 +15,7 @@
 //! ever recorded is correct too, without a migration.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     response::sse::{self, Sse},
     Extension, Json,
 };
@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use tokio_stream::wrappers::BroadcastStream;
 use utoipa::ToSchema;
 
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::fleet::AgentSpeech;
 use crate::AppState;
@@ -237,7 +237,7 @@ fn window(all: &[ConversationEvent], opens: &[usize], want: &Since) -> (usize, u
     responses((status = 200, body = Conversation), (status = 404, body = ApiError)),
 )]
 pub(super) async fn get_conversation(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(since): Query<Since>,
@@ -690,7 +690,7 @@ fn deliver(backlog: &mut Vec<Vec<ConversationEvent>>, batch: Vec<ConversationEve
     responses((status = 200, description = "text/event-stream of ConversationEvent")),
 )]
 pub(super) async fn stream_conversation(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     headers: axum::http::HeaderMap,
@@ -763,7 +763,7 @@ pub struct Sent {
     responses((status = 200, body = Sent), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn send_turn(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(turn): Json<Turn>,
@@ -829,7 +829,7 @@ pub(super) async fn send_turn(
     responses((status = 200, body = Sent), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn interrupt_session(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Sent>> {
@@ -865,7 +865,7 @@ pub struct Answer {
     responses((status = 200, body = Sent), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn answer_request(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(answer): Json<Answer>,
@@ -900,7 +900,7 @@ pub(super) async fn answer_request(
     responses((status = 200, body = Vec<ft_core::controls::Control>), (status = 404, body = ApiError)),
 )]
 pub(super) async fn session_controls(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<ft_core::controls::Control>>> {
@@ -926,7 +926,7 @@ pub struct Chosen {
     responses((status = 200, body = Sent), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn choose_control(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(chosen): Json<Chosen>,
@@ -1037,7 +1037,7 @@ pub struct Placed {
     responses((status = 200, body = Placed), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn attach_file(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(file): Json<Attachment>,

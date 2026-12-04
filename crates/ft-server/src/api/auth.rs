@@ -4,7 +4,7 @@
 //! a branch, and two meanings for one noun in one API is how somebody calls the
 //! wrong endpoint.
 
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::accounts::User;
 use crate::auth::copy;
 use crate::auth::policy::{standing, Change, Reachable, Step, Way};
@@ -482,7 +482,7 @@ pub(super) async fn switch_org(
     ),
 )]
 pub(super) async fn change_password(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(request): Json<NewPassword>,
 ) -> ApiResult<Json<Rotated>> {
@@ -541,7 +541,7 @@ pub(super) async fn change_password(
     ),
 )]
 pub(super) async fn change_email(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(request): Json<NewEmail>,
 ) -> ApiResult<Json<User>> {
@@ -687,7 +687,7 @@ pub struct ChangeSignInPolicy {
     ),
 )]
 pub(super) async fn sign_in_policy(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<SignInPolicy>> {
     // **Administrators only, and there is no reduced shape for a member.**
@@ -741,7 +741,7 @@ async fn said(state: &AppState) -> SignInPolicy {
     ),
 )]
 pub(super) async fn change_sign_in_policy(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<ChangeSignInPolicy>,
 ) -> ApiResult<Json<SignInPolicy>> {
@@ -1347,7 +1347,7 @@ mod tests {
         /// Make a change as the administrator.
         async fn change(&self, body: ChangeSignInPolicy) -> ApiResult<SignInPolicy> {
             change_sign_in_policy(
-                State(self.state.clone()),
+                Acting(self.state.clone()),
                 Extension(self.admin.clone()),
                 Json(body),
             )
@@ -1569,7 +1569,7 @@ mod tests {
     #[tokio::test]
     async fn the_seeded_policy_has_no_opinion_about_anything() {
         let f = fixture().await;
-        let said = sign_in_policy(State(f.state.clone()), Extension(f.admin.clone()))
+        let said = sign_in_policy(Acting(f.state.clone()), Extension(f.admin.clone()))
             .await
             .expect("an administrator may read it")
             .0;
@@ -1620,7 +1620,7 @@ mod tests {
         // It is reported on the policy payload too, because nothing else
         // there would tell an administrator that forbidding every way would
         // still leave that door open.
-        let said = sign_in_policy(State(f.state.clone()), Extension(f.admin.clone()))
+        let said = sign_in_policy(Acting(f.state.clone()), Extension(f.admin.clone()))
             .await
             .expect("an administrator may read it")
             .0;
@@ -1680,7 +1680,7 @@ mod tests {
         let f = fixture().await;
         assert_eq!(
             refusal(
-                sign_in_policy(State(f.state.clone()), Extension(f.member.clone()))
+                sign_in_policy(Acting(f.state.clone()), Extension(f.member.clone()))
                     .await
                     .expect_err("a member may not read it")
             ),
@@ -1689,7 +1689,7 @@ mod tests {
         assert_eq!(
             refusal(
                 change_sign_in_policy(
-                    State(f.state.clone()),
+                    Acting(f.state.clone()),
                     Extension(f.member.clone()),
                     Json(ChangeSignInPolicy::default()),
                 )
@@ -1931,7 +1931,7 @@ mod tests {
 
         let said = refusal(
             change_sign_in_policy(
-                State(f.state.clone()),
+                Acting(f.state.clone()),
                 Extension(bare),
                 Json(ChangeSignInPolicy {
                     permit: vec![Way::PasswordCode],
@@ -2165,7 +2165,7 @@ mod tests {
         // product that says this exception is in use on this deployment, so
         // it is asserted where the state it reports actually exists rather
         // than only where it is zero.
-        let said = sign_in_policy(State(f.state.clone()), Extension(f.admin.clone()))
+        let said = sign_in_policy(Acting(f.state.clone()), Extension(f.admin.clone()))
             .await
             .expect("an administrator may read it")
             .0;

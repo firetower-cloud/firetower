@@ -7,14 +7,14 @@
 //! So this is a thing that happens *after* connecting, and the screen before
 //! that says so rather than guessing.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::access::whoever;
-use super::{ApiError, ApiResult, AppState, ErrorCode};
+use super::{Acting, ApiError, ApiResult, AppState, ErrorCode};
 use crate::auth::Principal;
 use crate::library::{Item, LibrarySwitch};
 
@@ -23,7 +23,7 @@ use crate::library::{Item, LibrarySwitch};
     responses((status = 200, body = Vec<Item>)),
 )]
 pub(super) async fn list_library(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Item>>> {
     let me = whoever(&principal)?;
@@ -45,7 +45,7 @@ pub(super) async fn list_library(
     responses((status = 204), (status = 400, body = ApiError)),
 )]
 pub(super) async fn switch_item(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<LibrarySwitch>,
 ) -> ApiResult<StatusCode> {
@@ -84,7 +84,7 @@ pub struct Again {
     responses((status = 200, body = Tools)),
 )]
 pub(super) async fn connector_tools(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(ask_again): Query<Again>,

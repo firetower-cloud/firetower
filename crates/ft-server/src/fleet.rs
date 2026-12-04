@@ -1640,6 +1640,42 @@ impl Fleet {
         }
     }
 
+    /// The same live fleet, with its database keyed to an organisation
+    /// somebody has resolved.
+    ///
+    /// **Everything live is shared, and only the handle moves.** The workers,
+    /// the terminals, the readers and the capacity map are all behind `Arc`,
+    /// so this is the same fleet seen through a different database handle
+    /// rather than a second one — two fleets would mean a request talking to
+    /// a worker nothing else knows about.
+    ///
+    /// It is here because the fleet is reached from request handlers and
+    /// several of those paths write: `watch` starts a reader that reads the
+    /// session, `send_input` parks a turn against its lead, `controls` asks
+    /// what the agent last said. Left on the installation's handle those run
+    /// for somebody acting elsewhere and are held to the wrong organisation.
+    ///
+    /// **The vault does not move**, deliberately. [`crate::vault::OrgVault`]
+    /// is set at start-up for the long-lived things that hold it — a
+    /// supervised host, an ssh connection — and what it seals is derived from
+    /// the root key per organisation. Moving it is the same open question
+    /// [`crate::AppState::names`] already carries, and it is not this
+    /// ticket's.
+    pub fn as_org(&self, org: &crate::org::Org) -> Self {
+        Self {
+            db: self.db.as_org(org.clone()),
+            ..self.clone()
+        }
+    }
+
+    /// The database handle, for the one test that asks what a careless
+    /// statement reached through here would see. See
+    /// `crate::access::Access::pool`.
+    #[cfg(test)]
+    pub(crate) fn db(&self) -> &Db {
+        &self.db
+    }
+
     /// Hand delegation calls to whoever can answer them, from now on.
     pub async fn serve_delegations(&self, to: mpsc::Sender<crate::delegate::AgentRequest>) {
         *self.delegate.write().await = Some(to);

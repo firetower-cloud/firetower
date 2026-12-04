@@ -10,7 +10,7 @@
 //! from a file, a name for the organisation, and optionally a GitHub
 //! application to authorize against.
 
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::AppState;
 use axum::{extract::State, Extension, Json};
@@ -100,7 +100,7 @@ pub(super) async fn setup_state(
     responses((status = 204, description = "Onboarding will not be offered again")),
 )]
 pub(super) async fn complete_setup(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<axum::http::StatusCode> {
     // Marking setup finished is a write about one organisation, so it needs
@@ -126,7 +126,7 @@ pub(super) async fn complete_setup(
     ),
 )]
 pub(super) async fn name_organization(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(request): Json<NameOrganization>,
 ) -> ApiResult<Json<crate::accounts::Organization>> {

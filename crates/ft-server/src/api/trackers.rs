@@ -8,15 +8,11 @@
 //! before it is stored: one that does not work is a thing to say now, not on the
 //! next screen.
 
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{extract::Path, http::StatusCode, Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::tasks::{linear_teams, linear_viewer, TaskKind};
 use crate::trackers::{self, Auth, ScopeKind};
@@ -94,7 +90,7 @@ pub struct TaskScope {
     responses((status = 200, body = Vec<TrackerStatus>)),
 )]
 pub(super) async fn list_trackers(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<TrackerStatus>>> {
     let owner = owner(&principal)?;
@@ -182,7 +178,7 @@ pub struct Connected {
     ),
 )]
 pub(super) async fn set_tracker_key(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(request): Json<TrackerKey>,
@@ -241,7 +237,7 @@ pub(super) async fn set_tracker_key(
     responses((status = 204), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn disconnect_tracker(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -285,7 +281,7 @@ pub(super) async fn disconnect_tracker(
     ),
 )]
 pub(super) async fn list_tracker_scopes(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<TaskScope>>> {

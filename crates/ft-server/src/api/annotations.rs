@@ -1,11 +1,8 @@
 //! Durable preview feedback. Only the authenticated Firetower UI writes here;
 //! the preview runtime never receives a credential or permission to send turns.
-use super::{sessions::speaking_context, ApiError, ApiResult, ErrorCode};
+use super::{sessions::speaking_context, Acting, ApiError, ApiResult, ErrorCode};
 use crate::{auth::Principal, AppState};
-use axum::{
-    extract::{Path, State},
-    Extension, Json,
-};
+use axum::{extract::Path, Extension, Json};
 use ft_core::SessionId;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -138,7 +135,7 @@ fn validate(note: &KeepAnnotation) -> ApiResult<()> {
 #[utoipa::path(get, path = "/api/v1/sessions/{id}/annotations", tag = "sessions",
     params(("id" = String, Path)), responses((status = 200, body = Vec<PreviewAnnotation>), (status = 404, body = ApiError)))]
 pub(super) async fn list_annotations(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<PreviewAnnotation>>> {
@@ -159,7 +156,7 @@ pub(super) async fn list_annotations(
     params(("id" = String, Path)), request_body = KeepAnnotation,
     responses((status = 200, body = PreviewAnnotation), (status = 400, body = ApiError), (status = 409, body = ApiError)))]
 pub(super) async fn keep_annotation(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(note): Json<KeepAnnotation>,
@@ -206,7 +203,7 @@ pub(super) async fn keep_annotation(
     params(("id" = String, Path)), request_body = AnnotationSelection,
     responses((status = 200), (status = 409, body = ApiError)))]
 pub(super) async fn drop_annotations(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(selection): Json<AnnotationSelection>,
@@ -231,7 +228,7 @@ pub(super) async fn drop_annotations(
     params(("id" = String, Path)), request_body = AnnotationSelection,
     responses((status = 200, body = super::conversation::Sent), (status = 409, body = ApiError)))]
 pub(super) async fn send_annotations(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(selection): Json<AnnotationSelection>,
@@ -284,7 +281,7 @@ pub(super) async fn send_annotations(
     tx.commit().await.map_err(anyhow::Error::from)?;
     let text = as_message(&notes);
     let result = super::conversation::send_turn(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Path(id),
         Json(super::conversation::Turn {
@@ -495,7 +492,7 @@ mod database_tests {
     async fn drafts_survive_clients_and_reject_stale_edits_and_other_owners() {
         let (state, principal, id, _worker) = fixture().await;
         let kept = keep_annotation(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(id.clone()),
             Json(draft()),
@@ -505,7 +502,7 @@ mod database_tests {
         .0;
         assert_eq!(kept.revision, 1);
         let listed = list_annotations(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(id.clone()),
         )
@@ -517,7 +514,7 @@ mod database_tests {
         edit.revision = 1;
         edit.note = "Use more space".into();
         let _ = keep_annotation(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(id.clone()),
             Json(edit),
@@ -525,7 +522,7 @@ mod database_tests {
         .await
         .unwrap();
         assert!(drop_annotations(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(id.clone()),
             selection(1)
@@ -535,7 +532,7 @@ mod database_tests {
         let mut stranger = principal.clone();
         stranger.user.as_mut().unwrap().id = ft_core::UserId::from_stored("u_someone_else");
         let error = list_annotations(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(stranger.clone()),
             Path(id.clone()),
         )
@@ -543,7 +540,7 @@ mod database_tests {
         .unwrap_err();
         assert!(matches!(error.code, ErrorCode::NotFound));
         assert!(keep_annotation(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(stranger),
             Path(id.clone()),
             Json(draft())
@@ -551,7 +548,7 @@ mod database_tests {
         .await
         .is_err());
         let _ = drop_annotations(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(id.clone()),
             selection(2),
@@ -559,7 +556,7 @@ mod database_tests {
         .await
         .unwrap();
         assert!(
-            list_annotations(State(state), Extension(principal), Path(id))
+            list_annotations(Acting(state), Extension(principal), Path(id))
                 .await
                 .unwrap()
                 .0
@@ -570,7 +567,7 @@ mod database_tests {
     async fn concurrent_sends_cannot_duplicate_a_batch() {
         let (state, principal, id, worker) = fixture().await;
         let _ = keep_annotation(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(id.clone()),
             Json(draft()),
@@ -579,13 +576,13 @@ mod database_tests {
         .unwrap();
         let (a, b) = tokio::join!(
             send_annotations(
-                State(state.clone()),
+                Acting(state.clone()),
                 Extension(principal.clone()),
                 Path(id.clone()),
                 selection(1)
             ),
             send_annotations(
-                State(state.clone()),
+                Acting(state.clone()),
                 Extension(principal.clone()),
                 Path(id.clone()),
                 selection(1)
@@ -612,7 +609,7 @@ mod database_tests {
             .contains("Align the buttons"));
         assert!(
             send_annotations(
-                State(state.clone()),
+                Acting(state.clone()),
                 Extension(principal.clone()),
                 Path(id.clone()),
                 selection(1)
@@ -623,7 +620,7 @@ mod database_tests {
             .sent
         );
         assert!(
-            list_annotations(State(state), Extension(principal), Path(id))
+            list_annotations(Acting(state), Extension(principal), Path(id))
                 .await
                 .unwrap()
                 .0
@@ -634,7 +631,7 @@ mod database_tests {
     async fn unconfirmed_delivery_cannot_be_retried_automatically() {
         let (state, principal, id, _worker) = fixture().await;
         let _ = keep_annotation(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(id.clone()),
             Json(draft()),
@@ -646,7 +643,7 @@ mod database_tests {
             .await
             .unwrap();
         assert!(send_annotations(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(id.clone()),
             selection(1)
@@ -654,7 +651,7 @@ mod database_tests {
         .await
         .is_err());
         assert_eq!(
-            list_annotations(State(state), Extension(principal), Path(id))
+            list_annotations(Acting(state), Extension(principal), Path(id))
                 .await
                 .unwrap()
                 .0

@@ -6,17 +6,13 @@
 //! about a particular host, never a global one.
 
 use super::access::{acting_in, may_share};
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::access::FiledKind;
 use crate::auth::Principal;
 use crate::providers::PendingAuth;
 use crate::vault::Key;
 use crate::{vault, AppState};
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{extract::Path, http::StatusCode, Extension, Json};
 use ft_core::{Agent, AgentMode, SessionId};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -97,6 +93,15 @@ pub(crate) async fn agent_credential(
     tree it belongs to. Fail closed: a session whose governing policy cannot
     be found authorises nothing. */
     let policy = crate::limits::Limits::new(db.pool().clone())
+        // **`as_org`, because this is the one component in `api/` that is
+        // built rather than taken off the state.** `Limits::new` holds an
+        // `org::Home` that resolves the *installation*, while the pool it was
+        // handed has already been keyed to whoever is acting — so without
+        // this the filter and the policy name different organisations and the
+        // read intersects to nothing. Fail-closed, which is the right
+        // direction and the wrong answer: a workspace's plans would read as
+        // unauthorised.
+        .as_org(org)
         .of_session(session.as_str())
         .await?;
     if !policy.authorises(&account.id) {
@@ -316,7 +321,7 @@ fn agent_from_path(kind: &str) -> Result<Agent, ApiError> {
     responses((status = 200, body = Vec<ft_core::controls::Control>), (status = 404, body = ApiError)),
 )]
 pub(super) async fn agent_controls(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(kind): Path<String>,
 ) -> ApiResult<Json<Vec<ft_core::controls::Control>>> {
@@ -350,7 +355,7 @@ pub(super) async fn agent_controls(
     responses((status = 200, body = Vec<AgentView>)),
 )]
 pub(super) async fn list_agents(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<AgentView>>> {
     let owner = owner(&principal)?;
@@ -483,7 +488,7 @@ pub(super) async fn list_agents(
 )]
 pub(super) async fn configure_agent(
     Extension(principal): Extension<Principal>,
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Path(kind): Path<String>,
     Json(req): Json<ConfigureAgent>,
 ) -> ApiResult<StatusCode> {
@@ -610,7 +615,7 @@ pub struct SignIn {
     ),
 )]
 pub(super) async fn sign_agent_in(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(kind): Path<String>,
     Json(req): Json<SignIn>,
@@ -774,7 +779,7 @@ async fn choose_host(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn forget_agent(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(kind): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -832,7 +837,7 @@ pub struct InstallAgent {
     ),
 )]
 pub(super) async fn install_agent(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(kind): Path<String>,
     Json(req): Json<InstallAgent>,
@@ -905,7 +910,7 @@ pub(super) async fn install_agent(
         Err(e) => tracing::warn!(host = %host.name, "asking what it has now: {e:#}"),
     }
 
-    list_agents(State(state), Extension(principal)).await
+    list_agents(Acting(state), Extension(principal)).await
 }
 
 /// What one host got out of an update, named so a partial run is readable.
@@ -954,7 +959,7 @@ pub struct Updated {
     ),
 )]
 pub(super) async fn update_agent(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(kind): Path<String>,
 ) -> ApiResult<Json<Vec<Updated>>> {
@@ -1071,7 +1076,7 @@ pub(super) async fn update_agent(
     responses((status = 200, body = Vec<AgentView>)),
 )]
 pub(super) async fn check_agents(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<AgentView>>> {
     // Both halves of the comparison this button is pressed to answer. Asking
@@ -1091,5 +1096,5 @@ pub(super) async fn check_agents(
             Err(e) => tracing::warn!(host = %host.name, "asking about agents: {e:#}"),
         }
     }
-    list_agents(State(state), Extension(principal)).await
+    list_agents(Acting(state), Extension(principal)).await
 }

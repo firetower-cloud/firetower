@@ -9,14 +9,11 @@
 //! the terms the rest of the product does: an administrator is not a reader of
 //! anything they were not granted.
 
-use super::ApiResult;
+use super::{Acting, ApiResult};
 use crate::auth::Principal;
 use crate::db::{Bucket, Column, Dimension, Direction, Group, Ledger, Slice, Sort, Totals};
 use crate::AppState;
-use axum::{
-    extract::{Query, State},
-    Extension, Json,
-};
+use axum::{extract::Query, Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -93,7 +90,7 @@ pub struct Consumption {
     responses((status = 200, body = Consumption)),
 )]
 pub(super) async fn consumption(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Query(ask): Query<Ask>,
 ) -> ApiResult<Json<Consumption>> {

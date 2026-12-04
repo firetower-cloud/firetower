@@ -10,16 +10,12 @@
 //! [`crate::agent_teams::AgentTeams::replace`].
 
 use super::access::whoever;
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::access::Level;
 use crate::agent_teams::{AgentTeam, NewAgentTeam, Refused, Tree};
 use crate::auth::Principal;
 use crate::AppState;
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{extract::Path, http::StatusCode, Extension, Json};
 
 /// A refusal somebody can act on, rather than a 500 with a backtrace in it.
 fn wrote(e: anyhow::Error) -> ApiError {
@@ -79,7 +75,7 @@ async fn check(state: &AppState, owner: &str, new: &NewAgentTeam) -> ApiResult<(
     responses((status = 200, body = Vec<AgentTeam>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn list_agent_teams(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<AgentTeam>>> {
     let me = whoever(&principal)?;
@@ -97,7 +93,7 @@ pub(super) async fn list_agent_teams(
     responses((status = 201, body = AgentTeam), (status = 400, body = ApiError)),
 )]
 pub(super) async fn create_agent_team(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(new): Json<NewAgentTeam>,
 ) -> ApiResult<(StatusCode, Json<AgentTeam>)> {
@@ -151,7 +147,7 @@ pub(super) async fn create_agent_team(
     responses((status = 200, body = AgentTeam), (status = 404, body = ApiError)),
 )]
 pub(super) async fn one_agent_team(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<AgentTeam>> {
@@ -171,7 +167,7 @@ pub(super) async fn one_agent_team(
     responses((status = 200, body = AgentTeam), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn update_agent_team(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(new): Json<NewAgentTeam>,
@@ -203,7 +199,7 @@ pub(super) async fn update_agent_team(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn delete_agent_team(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {

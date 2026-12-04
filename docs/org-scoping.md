@@ -327,36 +327,129 @@ is the assertion, and it is deliberately the only test in that file with no
 filter in its statement: every other one would pass with the policies
 dropped.
 
-## What a request's organisation does not reach yet
+## How a request's organisation reaches a handler
 
-**Stated plainly, because the next person will otherwise read M3 as having
-finished.** A handler reaches the request's organisation when the method it
-calls takes one. Around **150 call sites in `api/` reach `state.db.…`**, and
-`Db` resolves through `org::Home::of_installation` — so those act in the
-installation's organisation whatever the request resolved. The same is true
-of the `Access`, `Skills`, `Projects` and `Limits` methods that take no
-organisation.
+**The section this replaces said it did not, and that was the gap.** A
+handler reaches the request's organisation when the method it calls takes
+one. **127 call sites in `api/` reach `state.db.…`** outside the test
+modules, `Db` resolves through `org::Home::of_installation`, and so did the
+`Access`, `Skills`, `Projects` and `Limits` methods that take no organisation
+— every one of them acting as the *installation* whatever the request had
+resolved. Counting every component a handler reaches that way rather than
+`Db` alone, it is **279**.
 
-**Nothing is wrong on any installation that exists**, because no supported
-path creates a second organisation: `create_first_admin` refuses once any
-user exists and invitations are M4. The two organisations in
-`isolation::resolution` are a raw insert. **It has to be closed before slice
-E**, which is the ticket that makes a second organisation reachable.
+Nothing was wrong on any installation that exists, because no supported path
+creates a second organisation. It had to close before slice E, and it has.
 
-The fix is structural rather than per-call-site, and it is to key the handle
-at the door: an `AppState::acting_in(&Org)` returning a clone whose
-components are all `Home::fixed`, handed to handlers by an extractor in place
-of `State<AppState>`. That is one line per handler and about 230 of them, and
-it has the property this document keeps asking for — forgetting is safe,
-because the handle a handler is given is already the right one.
+### The door
 
-What is pinned in the meantime is the **set of components that can be
-installation-keyed at all**:
-`isolation::resolution::every_component_that_can_be_installation_keyed_is_named`
-counts `org::Home::default()` per file with a reason each, in `Pool::unguarded`'s
-shape. A sixth component joining that set is a failing test; a handler
-reaching one of the five is not, and no cheap test can tell a component
-method reached from a request from the same method reached from a sweep.
+`AppState::acting_in(&Org)` returns the same state with every component keyed
+to that organisation, and `api::Acting` is the extractor that calls it:
+
+```rust
+// before — resolves the installation, whatever this request is acting in
+async fn list_sessions(State(state): State<AppState>, …) { state.db.sessions_for(…) }
+
+// after — the same line, the right organisation
+async fn list_sessions(Acting(state): Acting<AppState>, …) { state.db.sessions_for(…) }
+```
+
+**The call sites did not change.** That is the whole of why this is worth
+doing structurally: fixing 279 sites closes 279 holes and leaves the 280th,
+written next year by somebody reaching for the obvious constructor. Keyed at
+the door, **forgetting is safe** — which is what this document has been
+asking for since slice B.
+
+**Both halves move in every `as_org`.** The `org::Home` decides the `WHERE
+org_id = $1`; the pool key decides which organisation the policies are set
+to. A handle with one and not the other is the failure described above: filter
+B through key A answers nothing, no filter through key A answers **A's rows**.
+
+Nine components move: `db`, `fleet`, `accounts`, `access`, `skills`, `roles`,
+`agent_teams`, `projects`, `limits`. Three deliberately do not, and say so on
+the line in `acting_in`:
+
+| | why |
+|---|---|
+| `vault` | the organisation is on the `Key`, not on the handle, and one caller names the **installation's** on purpose — `mail::where_the_secret_is_filed`. Keying the pool to the caller would make the database refuse that write |
+| `names` | the preview signing key is derived for one organisation at start-up. The field's own documentation already names it as a site slice E revisits; this does not change what signs a hostname already in flight |
+| `connections` | `git_connections` carries no `org_id`. A registered OAuth application is the deployment's |
+
+**`AppState::acting_in` names every field explicitly — no `..self.clone()`.**
+A component added to `AppState` later is a compile error there until somebody
+decides whether a request's organisation reaches it. That is the control that
+makes the rest of this true, and it costs nothing.
+
+### Where `State<AppState>` survives, and why
+
+Seven handlers keep it, and `isolation::resolution::WITHOUT_AN_ORGANISATION`
+carries a sentence for each with a ratchet beside it, in `Pool::unguarded`'s
+shape. Six are the same reason — they do no organisation-scoped work, or must
+answer when there is none to do it in: `/bootstrap` and `login` are outside
+the gate and name nobody; `/auth/me`, `/auth/logout` and
+`POST /auth/org/switch` are how somebody whose organisation went away finds
+out, gets out of it, or moves to another; `/setup` answers before the first
+administrator exists, and an extractor that refused would make first boot a
+locked door.
+
+**The seventh is different in kind and should not be skimmed.** The connector
+callback *does* organisation-scoped work — it seals a customer's credential
+into the vault — and it is on the list because it has no *principal*, not
+because it has no organisation. Its organisation comes off
+`connector_pending.org_id`, written by the authenticated request that pressed
+Connect and matched by a 192-bit random primary key deleted as it is read.
+`finish` keys its own state from that row, through the same `acting_in` seam.
+Before it did, two things were wrong at once: `Skills::connector_of` resolved
+the installation and found no connector (fail-closed, visible), and
+`credential_key`'s `min()` intersected to nothing so the token was filed under
+the bundle's own id rather than the name both bundles at one address share —
+**fail-open in the direction that loses data**, with nothing to announce it.
+
+**And it was broken one line earlier than that**, which is the part worth
+carrying away. `claim_pending` has always said in as many words that it is
+deliberately not filtered by organisation — true, and only half of it.
+`connector_pending` gained `org_id` in a later migration and with it the
+`org_isolation` policy, and the policy is set from the pool key rather than
+from anything on the line: the callback could not see a second organisation's
+pending row **at all**, and answered "that authorization has already been
+used". It is unguarded now, for `org::of_installation`'s reason in a smaller
+place — the row is what answers which organisation this is.
+
+`api::connectors::tests::a_callback_does_its_work_through_the_organisation_it_claimed`
+holds every one of those. Its end-to-end half drives `finish` itself, because
+the first version of it asserted that `acting_in` *works* rather than that the
+callback *calls* it — and a mutation run said MISSED, which is how it was
+found rather than by anybody noticing.
+
+### What is pinned
+
+Three ratchets, each asserting one thing:
+
+- `every_component_that_can_be_installation_keyed_is_named` — the set of
+  components that may resolve the installation at all, five files, counted per
+  file with a reason each. It counts `Home::default()` and
+  `Home::of_installation()` and **no longer counts `Home::fixed(`**: every
+  component now has one, in its `as_org`, so counting it would raise each
+  number by one as a reward for closing the gap. A ratchet whose number goes
+  up when the code gets better is one nobody can read, and what it was pinning
+  is held by the type — `Home::fixed` takes an `Org`, which has no public
+  constructor;
+- `every_installation_keyed_component_is_moved_by_acting_in` — **the new
+  invariant.** A component may resolve the installation, so long as
+  `acting_in` hands a request a copy that does not. It checks that each of the
+  five defines `as_org`, that `acting_in` names its field, and that
+  `AppState::handles` reaches its pool so the assertion below actually asks
+  about it;
+- `the_handlers_that_take_no_organisation_are_named` — an eighth
+  `State<AppState>` handler is a failing test.
+
+And one assertion, which is the only one that distinguishes this from the
+status quo:
+`isolation::resolution::an_unfiltered_read_through_a_handlers_state_sees_one_organisation`
+runs `SELECT org_id FROM teams` — no filter — through every handle in the
+state a handler is handed, for a request acting next door, with the state the
+*process* holds asserted to answer with the installation's beside it. Every
+other test in that file would pass with the gap wide open.
 
 ## Where the organisation comes from when there is no request
 
@@ -662,33 +755,50 @@ have failed together, against exactly the failure the second one is for. It
 would have read as defence in depth in every review from then on.
 
 So **forgetting is safe, and looking at the whole deployment is the thing you
-have to write down.** `grep -n 'unguarded()'` is the complete list, and
-`DELIBERATELY_UNGUARDED` in `isolation/rls.rs` is where each one's reason is
-recorded per file. It sums to **twenty-four** today, every one carrying its
-reason at the call site as well; a twenty-fifth is a failing test
+have to write down.** `grep -n 'unguarded()'` finds every one, and
+`DELIBERATELY_UNGUARDED` in `isolation/rls.rs` is the list of them, per file
+and per statement, with each one's reason recorded there as well as at the
+call site. One more than that list is a failing test
 (`isolation::rls::the_guard_is_only_turned_off_where_it_is_meant_to_be`),
 because the way a default dies is that its opt-out becomes the cheapest way to
 make a test pass, one reasonable call site at a time.
 
-**Read the number off that list rather than off this sentence.** This
-paragraph said "eighteen" for several releases while the list it describes
-summed to twenty-two, because the list is what a failing test holds and a
-figure in prose is not — M2's and M3's additions to `accounts.rs` moved one
-and not the other. It is corrected here and it will drift again; the list is
-the thing to trust, and it is one `grep` away.
+**Read the count off that list rather than off this paragraph, which
+deliberately no longer states one.** It said "eighteen" for several releases
+while the list it describes had grown well past it, because the list is what a
+failing test holds and a figure in prose is not — M2's and M3's additions
+moved one and not the other, and nothing could notice. Correcting the figure
+only resets a counter that drifts again at the next opt-out: two engineers
+corrected it on the same day, from different vantages, and got different
+totals, because they counted at different moments with different additions in
+flight. So there is no figure here. The list is one `grep` away and it is
+enforced.
 
-The number is allowed to move, and the test exists so that moving it costs a
-pull request saying which query and why rather than a line in a diff. It went
-from fifteen to eighteen when the mail layer landed: `mail_settings` is a
-singleton row holding how the *deployment* hands a message to a mail server,
-so `read`, `write` and `mark_proven` are three more statements with no
-organisation to be held to. They are listed per statement rather than as one
-table, because "it is deployment-wide" is weaker than saying what each
-statement is for — and `read` in particular is answerable before an
-installation has been claimed, which is the state the guard refuses.
+The entries are per statement rather than per table, because "it is
+deployment-wide" is weaker than saying what each statement is for. Three are
+worth reading as worked examples. `mail_settings`' `read`, `write` and
+`mark_proven` are the easy shape — a singleton row holding how this
+*deployment* hands a message to a mail server, and `read` in particular is
+answerable before an installation has claimed itself, which is the state the
+guard refuses. `auth_policy` is the second singleton of that pair, below.
+`api::connectors::claim_pending` is the instructive one, because it shows
+*why the `WHERE` clause is only half*:
 
-It went up by two with the sign-in policy, and for the same reason read
-twice: `auth_policy` is the second singleton of that pair —
+> `connector_pending` carries `org_id`, so the catalogue loop gave it the
+> `org_isolation` policy along with every other org-bearing table — and the
+> statement that reads it has **no organisation in it at all**, which its own
+> comment said out loud and treated as the end of the matter. It was not: the
+> policy is set from the pool key rather than from anything on the line, so
+> the read was held to the installation's organisation and a second
+> organisation's pending row simply was not there. The row is what *answers*
+> which organisation the authorization belongs to, so a read of it that
+> already had to know could never work. It discloses nothing: the key is 192
+> random bits and the delete consumes the row. The *write* beside it needs no
+> opt-out, because the request that presses Connect knows its own
+> organisation — only the read has to find out.
+
+The sign-in policy added two more, for the same reason read twice:
+`auth_policy` is the second singleton of that pair —
 `mail_settings` is the operator's plumbing and this is the administrator's
 policy — so `auth::policy::SignIn`'s `read` and `apply` are two more
 statements with no organisation to be held to. **One door lets everybody into
@@ -807,8 +917,8 @@ covering more than it does.
 ### What it costs
 
 Four round trips where there was one — which is to say, on every query that
-is not one of the twenty-four: `BEGIN`, the one statement that sets the role and
-the organisation, the query, `COMMIT`.
+is not on `DELIBERATELY_UNGUARDED`: `BEGIN`, the one statement that sets the
+role and the organisation, the query, `COMMIT`.
 `db::tx_overhead` prices it — ticket D0 measured it before any of this was
 written, and the arms are still there.
 

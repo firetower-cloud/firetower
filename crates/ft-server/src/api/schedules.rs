@@ -17,7 +17,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::schedules::{cadence, launch, pause, settle};
 use crate::AppState;
@@ -188,7 +188,7 @@ pub struct RunPage {
     responses((status = 200, body = Vec<Schedule>)),
 )]
 pub(super) async fn list_schedules(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Schedule>>> {
     let person = owner(&principal)?;
@@ -225,7 +225,7 @@ pub(super) async fn list_schedules(
     ),
 )]
 pub(super) async fn create_schedule(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(req): Json<NewSchedule>,
 ) -> ApiResult<(axum::http::StatusCode, Json<Schedule>)> {
@@ -752,7 +752,7 @@ async fn pins_for(
     responses((status = 200, body = Schedule), (status = 404, body = ApiError)),
 )]
 pub(super) async fn one_schedule(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Schedule>> {
@@ -774,7 +774,7 @@ pub(super) async fn one_schedule(
     responses((status = 200, body = Schedule), (status = 404, body = ApiError)),
 )]
 pub(super) async fn update_schedule(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<NewSchedule>,
@@ -815,7 +815,7 @@ pub(super) async fn update_schedule(
     ),
 )]
 pub(super) async fn approve_schedule(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(at): Query<Reviewed>,
@@ -954,7 +954,7 @@ async fn the_subscription_to_record(
     responses((status = 200, body = Schedule), (status = 404, body = ApiError)),
 )]
 pub(super) async fn pause_schedule(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Schedule>> {
@@ -982,7 +982,7 @@ pub(super) async fn pause_schedule(
     ),
 )]
 pub(super) async fn resume_schedule(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Schedule>> {
@@ -1031,7 +1031,7 @@ async fn turn_on(state: &AppState, row: &crate::db::ScheduleRow) -> ApiResult<()
     responses((status = 202, body = StartedRun), (status = 404, body = ApiError)),
 )]
 pub(super) async fn run_schedule_now(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<(axum::http::StatusCode, Json<StartedRun>)> {
@@ -1075,7 +1075,7 @@ pub struct StartedRun {
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn delete_schedule(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<axum::http::StatusCode> {
@@ -1091,7 +1091,7 @@ pub(super) async fn delete_schedule(
     responses((status = 200, body = Vec<ScheduleRun>), (status = 404, body = ApiError)),
 )]
 pub(super) async fn schedule_runs(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(page): Query<RunPage>,
@@ -1114,7 +1114,7 @@ pub(super) async fn schedule_runs(
     responses((status = 200, body = Vec<RunOf>)),
 )]
 pub(super) async fn all_runs(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Query(limit): Query<Limit>,
 ) -> ApiResult<Json<Vec<RunOf>>> {

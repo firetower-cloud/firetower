@@ -25,11 +25,11 @@
 //! can. A session is bounded above by OpenAI's own ceiling regardless.
 
 use super::access::acting_in;
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::vault::Key;
 use crate::AppState;
-use axum::{extract::State, http::StatusCode, Extension, Json};
+use axum::{http::StatusCode, Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -123,7 +123,7 @@ fn admin_only(principal: &Principal) -> bool {
     responses((status = 200, body = VoiceState)),
 )]
 pub(super) async fn voice_state(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<VoiceState>> {
     Ok(Json(VoiceState {
@@ -142,7 +142,7 @@ pub(super) async fn voice_state(
     responses((status = 204), (status = 400, body = ApiError), (status = 403, body = ApiError)),
 )]
 pub(super) async fn set_voice_key(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(request): Json<SetVoiceKey>,
 ) -> ApiResult<StatusCode> {
@@ -229,7 +229,7 @@ const VOCABULARY: &str =
     ),
 )]
 pub(super) async fn voice_ticket(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     // Added for the organisation. The key is the organisation's own, and this
     // route already sat behind the authenticated router — so the principal
     // was there to be asked for, and asking is what makes the two

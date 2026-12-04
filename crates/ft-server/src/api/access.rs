@@ -16,7 +16,7 @@
 //! it. A directory is how somebody shares their own work, and making that an
 //! administrator's errand means it does not happen.
 
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 /// Re-exported so the generated contract keeps naming it here, where the
 /// endpoint that takes it lives.
 pub use crate::access::NewGrant;
@@ -25,7 +25,7 @@ use crate::accounts::User;
 use crate::auth::Principal;
 use crate::AppState;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     http::StatusCode,
     Extension, Json,
 };
@@ -176,7 +176,7 @@ pub struct Colleague {
     responses((status = 200, body = Vec<Colleague>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn list_colleagues(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Colleague>>> {
     whoever(&principal)?;
@@ -217,7 +217,7 @@ pub struct TeamName {
     responses((status = 200, body = Vec<Team>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn list_teams(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Team>>> {
     whoever(&principal)?;
@@ -230,7 +230,7 @@ pub(super) async fn list_teams(
     responses((status = 200, body = Team), (status = 403, body = ApiError)),
 )]
 pub(super) async fn create_team(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(request): Json<NewTeam>,
 ) -> ApiResult<Json<Team>> {
@@ -251,7 +251,7 @@ pub(super) async fn create_team(
     responses((status = 204), (status = 403, body = ApiError)),
 )]
 pub(super) async fn rename_team(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(request): Json<TeamName>,
@@ -272,7 +272,7 @@ pub(super) async fn rename_team(
     responses((status = 204), (status = 403, body = ApiError)),
 )]
 pub(super) async fn delete_team(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -293,7 +293,7 @@ pub(super) async fn delete_team(
     responses((status = 200, body = Vec<Colleague>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn list_team_members(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Colleague>>> {
@@ -318,7 +318,7 @@ pub(super) async fn list_team_members(
     responses((status = 204), (status = 403, body = ApiError)),
 )]
 pub(super) async fn add_team_member(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path((id, person)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
@@ -333,7 +333,7 @@ pub(super) async fn add_team_member(
     responses((status = 204), (status = 403, body = ApiError)),
 )]
 pub(super) async fn remove_team_member(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path((id, person)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
@@ -384,7 +384,7 @@ pub struct DirectoryName {
     responses((status = 200, body = Vec<Directory>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn list_directories(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Directory>>> {
     let me = whoever(&principal)?;
@@ -405,7 +405,7 @@ pub(super) async fn list_directories(
     responses((status = 200, body = Directory), (status = 401, body = ApiError)),
 )]
 pub(super) async fn create_directory(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(request): Json<NewDirectory>,
 ) -> ApiResult<Json<Directory>> {
@@ -457,7 +457,7 @@ pub(super) async fn create_directory(
     responses((status = 204), (status = 403, body = ApiError)),
 )]
 pub(super) async fn rename_directory(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(request): Json<DirectoryName>,
@@ -478,7 +478,7 @@ pub(super) async fn rename_directory(
     responses((status = 204), (status = 400, body = ApiError), (status = 403, body = ApiError)),
 )]
 pub(super) async fn delete_directory(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -518,7 +518,7 @@ pub(super) async fn delete_directory(
     responses((status = 200, body = Vec<Grant>), (status = 404, body = ApiError)),
 )]
 pub(super) async fn list_grants(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Grant>>> {
@@ -538,7 +538,7 @@ pub(super) async fn list_grants(
     responses((status = 204), (status = 400, body = ApiError), (status = 403, body = ApiError)),
 )]
 pub(super) async fn set_grant(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(request): Json<NewGrant>,
@@ -570,7 +570,7 @@ pub(super) async fn set_grant(
     responses((status = 204), (status = 400, body = ApiError), (status = 403, body = ApiError)),
 )]
 pub(super) async fn revoke_grant(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path((id, kind, subject)): Path<(String, String, String)>,
 ) -> ApiResult<StatusCode> {
@@ -623,7 +623,7 @@ pub struct FiledRef {
     responses((status = 200, body = Vec<Filed>), (status = 404, body = ApiError)),
 )]
 pub(super) async fn list_items(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Filed>>> {
@@ -793,7 +793,7 @@ pub struct AccessOf {
     responses((status = 200, body = AccessOf), (status = 404, body = ApiError)),
 )]
 pub(super) async fn access_of(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Query(asked): Query<FiledRef>,
 ) -> ApiResult<Json<AccessOf>> {
@@ -891,7 +891,7 @@ pub(super) async fn access_of(
     responses((status = 204), (status = 400, body = ApiError), (status = 403, body = ApiError)),
 )]
 pub(super) async fn set_exception(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(request): Json<NewException>,
 ) -> ApiResult<StatusCode> {
@@ -924,7 +924,7 @@ pub(super) async fn set_exception(
     responses((status = 204), (status = 403, body = ApiError)),
 )]
 pub(super) async fn drop_exception(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(request): Json<DropException>,
 ) -> ApiResult<StatusCode> {
@@ -982,7 +982,7 @@ pub struct DropException {
     responses((status = 204), (status = 403, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn file_items(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(request): Json<Placement>,
@@ -1028,7 +1028,7 @@ pub(super) async fn file_items(
     responses((status = 204), (status = 403, body = ApiError)),
 )]
 pub(super) async fn unfile_items(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(request): Json<Placement>,

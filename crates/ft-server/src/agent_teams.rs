@@ -262,6 +262,38 @@ impl AgentTeams {
         Self { pool }
     }
 
+    /// The same reads and writes, keyed to an organisation somebody has
+    /// resolved.
+    ///
+    /// There is no [`crate::org::Home`] here — every org-bearing statement in
+    /// this module either takes an organisation or decides by a path whose
+    /// slugs are an organisation's. What moves is the **pool key**, which is
+    /// what the row-level-security policies are set from: without it a
+    /// statement with no filter in it, run for somebody acting in B, is held
+    /// to the installation's A and hands back A's rows.
+    ///
+    /// Reached through [`crate::AppState::acting_in`]. Taking an
+    /// [`crate::org::Org`] is the whole of the check: it has no public
+    /// constructor.
+    pub fn as_org(&self, org: &crate::org::Org) -> Self {
+        Self {
+            pool: self.pool.as_org(org.as_str()),
+        }
+    }
+
+    /// The pool these statements run through, for the one test that has to
+    /// ask what a careless statement would see.
+    ///
+    /// `isolation::resolution::an_unfiltered_read_through_a_handlers_state_sees_one_organisation`
+    /// is the caller. It reaches the handle rather than a method here on
+    /// purpose: what it is about is the **key** on the handle, which is what
+    /// the row-level-security policies are set from, and every method here
+    /// would answer it with its own `WHERE` clause instead.
+    #[cfg(test)]
+    pub(crate) fn pool(&self) -> &crate::db::Pool {
+        &self.pool
+    }
+
     /// Every team this person may see, at the given level or better, with its
     /// whole tree.
     ///

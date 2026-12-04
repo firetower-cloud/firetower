@@ -4,11 +4,11 @@
 //! share a cursor. A browser that lost the stream asks for everything since
 //! the last sequence it saw and carries on.
 
-use super::ApiResult;
+use super::{Acting, ApiResult};
 use crate::auth::Principal;
 use crate::AppState;
 use axum::{
-    extract::{Query, State},
+    extract::Query,
     response::sse::{self, Sse},
     Extension, Json,
 };
@@ -39,7 +39,7 @@ pub struct Replay {
     responses((status = 200, body = Vec<Event>)),
 )]
 pub(super) async fn list_events(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Query(q): Query<Replay>,
 ) -> ApiResult<Json<Vec<Event>>> {
@@ -68,7 +68,7 @@ pub(super) async fn list_events(
     responses((status = 200, description = "text/event-stream of SessionEvent")),
 )]
 pub(super) async fn stream_events(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     headers: axum::http::HeaderMap,
 ) -> Sse<impl Stream<Item = Result<sse::Event, std::convert::Infallible>>> {
     let resume_from = headers

@@ -784,6 +784,20 @@ async fn forcing_row_level_security_would_break_the_deployment_wide_reads() {
 /// why, in the pull request, is not.
 const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     (
+        "api/connectors.rs",
+        1,
+        "claim_pending, which takes an authorization back off the row a \
+         browser returns carrying. It is the same circularity of_installation \
+         is unguarded for: `connector_pending` carries org_id and therefore a \
+         policy, the policy is set from the pool key, and the row is what \
+         *answers* which organisation the authorization is for — so a read \
+         that had to know already could only ever find rows belonging to the \
+         installation's. The key is 192 random bits and the delete consumes \
+         the row, so reaching one at all is proof of possession and there is \
+         nothing to enumerate. The write beside it needs no opt-out: \
+         remember_pending runs on the request's own keyed handle",
+    ),
+    (
         "accounts.rs",
         7,
         "deployment_claimed, which has to agree with create_first_admin about \

@@ -5,17 +5,13 @@
 //! the only thing standing between a stored token and a quiet copy of it.
 
 use super::access::{acting_in, whoever};
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::access::Level;
 use crate::accounts::User;
 use crate::auth::Principal;
 use crate::vault::{Key, Vault};
 use crate::{vault, AppState};
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{extract::Path, http::StatusCode, Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -83,7 +79,7 @@ pub struct VaultView {
     responses((status = 200, body = VaultView)),
 )]
 pub(super) async fn list_secrets(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<VaultView>> {
     // Theirs, and whatever is filed where they may work. Somebody else's git
@@ -271,7 +267,7 @@ fn nameable(what: &str, value: &str) -> Result<(), ApiError> {
     responses((status = 200, body = RevealedSecret), (status = 404, body = ApiError)),
 )]
 pub(super) async fn reveal_secret(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path((scope, name)): Path<(String, String)>,
 ) -> ApiResult<Json<RevealedSecret>> {
@@ -316,7 +312,7 @@ pub(super) async fn reveal_secret(
     responses((status = 204), (status = 400, body = ApiError)),
 )]
 pub(super) async fn replace_secret(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path((scope, name)): Path<(String, String)>,
     Json(req): Json<ReplaceSecret>,
@@ -364,7 +360,7 @@ pub(super) async fn replace_secret(
     responses((status = 204)),
 )]
 pub(super) async fn remove_secret(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path((scope, name)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {

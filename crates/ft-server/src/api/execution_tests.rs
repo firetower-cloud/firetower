@@ -617,7 +617,7 @@ async fn launch_is_rejected_before_creating_a_workspace_when_requirements_are_mi
         serde_json::json!({ "name": "test", "agent": "ClaudeCode", "hostId": host.id }),
     )
     .unwrap();
-    let error = sessions::create_session(State(state.clone()), Extension(principal), Json(req))
+    let error = sessions::create_session(Acting(state.clone()), Extension(principal), Json(req))
         .await
         .unwrap_err();
     assert!(error.message.contains("tmux"), "{}", error.message);
@@ -634,7 +634,7 @@ async fn recheck_observes_manual_repairs_and_reports_the_execution_account() {
     let (state, principal, host, ready, _) = fixture().await;
     let read = || {
         hosts::host_readiness(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(host.id.to_string()),
             Query(hosts::ReadinessQuery {
@@ -655,7 +655,7 @@ async fn missing_native_worker_has_native_setup_instructions_and_stays_unready()
     let (state, principal, host, _, _) = fixture().await;
     state.fleet.stop_supervising(&host.id).await;
     let report = hosts::host_readiness(
-        State(state),
+        Acting(state),
         Extension(principal),
         Path(host.id.to_string()),
         Query(hosts::ReadinessQuery { agent: None }),
@@ -705,7 +705,7 @@ async fn a_retired_machine_is_readable_and_unreachable() {
             .any(|h| h.id == retired.id),
         "nothing supervises or sweeps it"
     );
-    let Json(listed) = hosts::list_hosts(State(state.clone()), Extension(principal.clone()))
+    let Json(listed) = hosts::list_hosts(Acting(state.clone()), Extension(principal.clone()))
         .await
         .unwrap();
     assert!(
@@ -719,7 +719,7 @@ async fn a_retired_machine_is_readable_and_unreachable() {
 
     // And one place says it existed, so the sessions that ran there can be
     // found from the screen the row used to be on.
-    let Json(gone) = hosts::retired_hosts(State(state.clone()), Extension(principal.clone()))
+    let Json(gone) = hosts::retired_hosts(Acting(state.clone()), Extension(principal.clone()))
         .await
         .unwrap();
     assert_eq!(gone.len(), 1);
@@ -732,7 +732,7 @@ async fn a_retired_machine_is_readable_and_unreachable() {
         serde_json::json!({ "name": "t", "agent": "ClaudeCode", "hostId": retired.id }),
     )
     .unwrap();
-    let error = sessions::create_session(State(state.clone()), Extension(principal), Json(req))
+    let error = sessions::create_session(Acting(state.clone()), Extension(principal), Json(req))
         .await
         .unwrap_err();
     assert!(
@@ -838,7 +838,7 @@ async fn an_empty_fleet_refuses_the_work_and_says_what_is_missing() {
 
     let req =
         serde_json::from_value(serde_json::json!({ "name": "t", "agent": "ClaudeCode" })).unwrap();
-    let error = sessions::create_session(State(state.clone()), Extension(principal), Json(req))
+    let error = sessions::create_session(Acting(state.clone()), Extension(principal), Json(req))
         .await
         .unwrap_err();
     assert!(
@@ -882,7 +882,7 @@ async fn an_address_that_is_an_ssh_option_is_refused_at_the_api() {
     });
 
     let created = hosts::create_host(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(serde_json::from_value(payload.clone()).unwrap()),
     )
@@ -891,7 +891,7 @@ async fn an_address_that_is_an_ssh_option_is_refused_at_the_api() {
     assert!(matches!(created.code, ErrorCode::InvalidRequest));
 
     let probed = hosts::probe_host(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(serde_json::from_value(payload).unwrap()),
     )
@@ -901,7 +901,7 @@ async fn an_address_that_is_an_ssh_option_is_refused_at_the_api() {
 
     for door in [
         hosts::create_host(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Json(serde_json::from_value(as_the_account.clone()).unwrap()),
         )
@@ -909,7 +909,7 @@ async fn an_address_that_is_an_ssh_option_is_refused_at_the_api() {
         .map(|_| ())
         .unwrap_err(),
         hosts::probe_host(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Json(serde_json::from_value(as_the_account).unwrap()),
         )
@@ -925,7 +925,7 @@ async fn an_address_that_is_an_ssh_option_is_refused_at_the_api() {
     }
 
     assert!(!proof.exists(), "nothing was run");
-    let Json(listed) = hosts::list_hosts(State(state.clone()), Extension(principal))
+    let Json(listed) = hosts::list_hosts(Acting(state.clone()), Extension(principal))
         .await
         .unwrap();
     assert_eq!(listed.len(), 1, "and nothing was written down");
@@ -940,7 +940,7 @@ async fn firetower_refuses_to_add_itself() {
     let payload = serde_json::json!({ "compute": { "type": "Local" } });
 
     let created = hosts::create_host(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(serde_json::from_value(payload.clone()).unwrap()),
     )
@@ -954,7 +954,7 @@ async fn firetower_refuses_to_add_itself() {
     );
 
     let probed = hosts::probe_host(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(serde_json::from_value(payload).unwrap()),
     )
@@ -993,7 +993,7 @@ async fn connecting_a_host_path_defers_validation_to_the_execution_machine() {
     // The local worker would reject this repository; it exists only on the VM
     // that will be chosen at launch, so querying the control plane is wrong.
     let (_, Json(repo)) = repos::create_repo(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Json(repos::NewRepo {
             provider: None,
@@ -1045,7 +1045,7 @@ async fn workspace_keeps_its_environment_and_refuses_a_different_host_on_resume(
     assert_eq!(saved_host.machine.as_deref(), Some("local"));
     assert_eq!(saved_host.compute, native());
     let req = serde_json::from_value(serde_json::json!({ "workspaceId": saved.workspace_id, "agent": "ClaudeCode", "hostId": HostId::new() })).unwrap();
-    let error = sessions::create_session(State(state.clone()), Extension(principal), Json(req))
+    let error = sessions::create_session(Acting(state.clone()), Extension(principal), Json(req))
         .await
         .unwrap_err();
     assert!(
@@ -1166,7 +1166,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
     refused(
         "answering a permission prompt",
         super::conversation::answer_request(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(viewer.clone()),
             Path(id.as_str().to_string()),
             Json(
@@ -1184,7 +1184,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
     refused(
         "interrupting the agent",
         super::conversation::interrupt_session(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(viewer.clone()),
             Path(id.as_str().to_string()),
         )
@@ -1195,7 +1195,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
     refused(
         "choosing the model",
         super::conversation::choose_control(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(viewer.clone()),
             Path(id.as_str().to_string()),
             Json(
@@ -1213,7 +1213,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
     refused(
         "pushing the branch",
         super::sessions::push_session(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(viewer.clone()),
             Path(id.as_str().to_string()),
             None,
@@ -1225,7 +1225,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
     refused(
         "committing",
         super::sessions::commit_session(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(viewer.clone()),
             Path(id.as_str().to_string()),
             Json(
@@ -1240,7 +1240,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
     refused(
         "opening a pull request",
         super::sessions::open_pull_request(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(viewer.clone()),
             Path(id.as_str().to_string()),
             Json(
@@ -1257,7 +1257,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
     refused(
         "attaching another repository",
         super::sessions::add_repo(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(viewer.clone()),
             Path(id.as_str().to_string()),
             Json(
@@ -1272,7 +1272,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
     refused(
         "sending preview notes",
         super::annotations::send_annotations(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(viewer.clone()),
             Path(id.as_str().to_string()),
             Json(
@@ -1289,7 +1289,7 @@ async fn a_viewer_may_look_and_may_not_steer() {
     // And the owner is unaffected: the same call, by the person whose work it
     // is, gets past the gate and fails later on the fixture's worker.
     let mine = super::conversation::interrupt_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(owner_principal),
         Path(id.as_str().to_string()),
     )
@@ -1403,7 +1403,7 @@ async fn a_writer_may_work_in_the_place_and_not_speak_for_its_owner() {
     refused(
         "sending a turn",
         super::conversation::send_turn(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(writer.clone()),
             Path(id.as_str().to_string()),
             Json(
@@ -1418,7 +1418,7 @@ async fn a_writer_may_work_in_the_place_and_not_speak_for_its_owner() {
     refused(
         "answering a permission prompt",
         super::conversation::answer_request(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(writer.clone()),
             Path(id.as_str().to_string()),
             Json(
@@ -1435,7 +1435,7 @@ async fn a_writer_may_work_in_the_place_and_not_speak_for_its_owner() {
     refused(
         "choosing the model, which spends their subscription",
         super::conversation::choose_control(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(writer.clone()),
             Path(id.as_str().to_string()),
             Json(
@@ -1452,7 +1452,7 @@ async fn a_writer_may_work_in_the_place_and_not_speak_for_its_owner() {
     refused(
         "pushing with their git token",
         super::sessions::push_session(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(writer.clone()),
             Path(id.as_str().to_string()),
             None,
@@ -1466,7 +1466,7 @@ async fn a_writer_may_work_in_the_place_and_not_speak_for_its_owner() {
     refused(
         "ending the whole workspace",
         super::sessions::destroy_session(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(writer.clone()),
             Path(id.as_str().to_string()),
             axum::extract::Query(Default::default()),
@@ -1546,7 +1546,7 @@ async fn ending_the_first_agent_leaves_the_others_running() {
 
     // Ending the first one, without asking for the workspace.
     super::sessions::destroy_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(first.as_str().to_string()),
         axum::extract::Query(Default::default()),
@@ -1657,7 +1657,7 @@ async fn a_place_whose_founding_agent_has_ended_can_still_be_ended() {
     // the same words. The gate did not move; it only stopped answering a
     // question it was not asked.
     let refused = sessions::destroy_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(founder.as_str().to_string()),
         axum::extract::Query(Default::default()),
@@ -1679,7 +1679,7 @@ async fn a_place_whose_founding_agent_has_ended_can_still_be_ended() {
         )
     };
     sessions::destroy_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(founder.as_str().to_string()),
         whole_place(),
@@ -1730,7 +1730,7 @@ async fn a_place_whose_founding_agent_has_ended_can_still_be_ended() {
     // does. The place is gone, so saying so is the honest answer — and not a
     // 409 that leaves them where they started.
     let again = sessions::destroy_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(founder.as_str().to_string()),
         whole_place(),
@@ -1817,7 +1817,7 @@ async fn a_place_that_has_already_finished_is_removed_even_with_its_machine_away
     state.fleet.stop_supervising(&host.id).await;
 
     sessions::destroy_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(founder.as_str().to_string()),
         axum::extract::Query(
@@ -1920,7 +1920,7 @@ async fn ending_a_place_a_writer_may_work_in_is_not_theirs_to_dispose_of() {
     );
 
     let refused = sessions::destroy_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(writer),
         Path(founder.as_str().to_string()),
         axum::extract::Query(
@@ -2024,7 +2024,7 @@ async fn a_place_whose_machine_is_away_is_refused_until_it_is_forced() {
     state.fleet.stop_supervising(&host.id).await;
 
     let refused = sessions::destroy_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(founder.as_str().to_string()),
         whole_place(false),
@@ -2080,7 +2080,7 @@ async fn a_place_whose_machine_is_away_is_refused_until_it_is_forced() {
         .await
         .unwrap();
     let gone = sessions::destroy_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(there.as_str().to_string()),
         whole_place(false),
@@ -2095,7 +2095,7 @@ async fn a_place_whose_machine_is_away_is_refused_until_it_is_forced() {
 
     // Forced, so it goes here and is owed there.
     sessions::destroy_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(founder.as_str().to_string()),
         whole_place(true),
@@ -2172,7 +2172,7 @@ async fn a_machine_is_not_every_members_to_change() {
     refused(
         "renaming it",
         super::hosts::rename_host(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(member.clone()),
             Path(host.id.as_str().to_string()),
             Json(serde_json::from_value(serde_json::json!({ "name": "mine now" })).unwrap()),
@@ -2184,7 +2184,7 @@ async fn a_machine_is_not_every_members_to_change() {
     refused(
         "draining it",
         super::hosts::drain_host(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(member.clone()),
             Path(host.id.as_str().to_string()),
             Json(serde_json::from_value(serde_json::json!({ "drained": true })).unwrap()),
@@ -2196,7 +2196,7 @@ async fn a_machine_is_not_every_members_to_change() {
     refused(
         "forgetting it",
         super::hosts::delete_host(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(member.clone()),
             Path(host.id.as_str().to_string()),
             axum::extract::Query(super::hosts::Removal { force: false }),
@@ -2207,7 +2207,7 @@ async fn a_machine_is_not_every_members_to_change() {
 
     // And it is not even in their list, which is what `list_hosts` has always
     // said. The two answers have to agree.
-    let seen = super::hosts::list_hosts(State(state.clone()), Extension(member))
+    let seen = super::hosts::list_hosts(Acting(state.clone()), Extension(member))
         .await
         .unwrap();
     assert!(
@@ -2271,7 +2271,7 @@ async fn an_agent_is_only_updated_on_machines_somebody_administers() {
     // The fixture's machine was added by the administrator, so it sits in their
     // own space. Ana may be told it is stale; it is not hers to move.
     let hers = claude(
-        super::agents::list_agents(State(state.clone()), Extension(member.clone()))
+        super::agents::list_agents(Acting(state.clone()), Extension(member.clone()))
             .await
             .unwrap()
             .0,
@@ -2288,7 +2288,7 @@ async fn an_agent_is_only_updated_on_machines_somebody_administers() {
 
     // And its owner is offered it, or the flag would be saying no to everybody.
     let theirs = claude(
-        super::agents::list_agents(State(state.clone()), Extension(owner_principal))
+        super::agents::list_agents(Acting(state.clone()), Extension(owner_principal))
             .await
             .unwrap()
             .0,
@@ -2306,7 +2306,7 @@ async fn an_agent_is_only_updated_on_machines_somebody_administers() {
     // And the per-host button behind the same flag, or the fleet-wide gate is
     // decoration: both fetch the same binary onto the same machine.
     match super::agents::install_agent(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(member),
         Path("ClaudeCode".to_string()),
         Json(serde_json::from_value(serde_json::json!({ "hostId": host.id.as_str() })).unwrap()),
@@ -2361,7 +2361,7 @@ async fn an_empty_repository_is_connected_rather_than_refused() {
 
     let remote = "https://example.invalid/acme/fresh.git";
     let Json(probed) = repos::probe_repo(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(repos::ProbeRequest {
             remote: remote.into(),
@@ -2375,7 +2375,7 @@ async fn an_empty_repository_is_connected_rather_than_refused() {
     );
 
     let (status, Json(repo)) = repos::create_repo(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(repos::NewRepo {
             provider: None,
@@ -2398,7 +2398,7 @@ async fn an_empty_repository_is_connected_rather_than_refused() {
     );
 
     // The symptom, from the screen's point of view.
-    let Json(listed) = repos::list_repos(State(state.clone()), Extension(principal))
+    let Json(listed) = repos::list_repos(Acting(state.clone()), Extension(principal))
         .await
         .unwrap();
     assert!(
@@ -2691,7 +2691,7 @@ async fn another_persons_repository_cannot_be_checked_out_on_bring_up() {
     let scope = super::repos::env_scope(&hers.id);
 
     let refused = super::sessions::create_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Json(
             serde_json::from_value(serde_json::json!({
@@ -2740,7 +2740,7 @@ async fn another_persons_repository_cannot_be_added_to_a_session_of_mine() {
     .expect("my own bare session starts");
 
     let refused = super::sessions::add_repo(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Path(mine.id.as_str().to_string()),
         Json(serde_json::from_value(serde_json::json!({ "repoId": hers.id.as_str() })).unwrap()),
@@ -2908,7 +2908,7 @@ async fn a_profile_hands_a_second_agent_its_own_list_and_nothing_else() {
     }))
     .unwrap();
     let (_, Json(child)) =
-        sessions::create_session(State(state.clone()), Extension(principal), Json(req))
+        sessions::create_session(Acting(state.clone()), Extension(principal), Json(req))
             .await
             .unwrap();
     assert_ne!(child.id, lead, "a second run, not the lead");
@@ -3260,7 +3260,7 @@ fn settings_told_to(launched: &Launches, child: &ft_core::SessionId) -> String {
 async fn a_profile_may_be_saved_with_its_engine_machine_and_placement_open() {
     let (state, principal, host, _ready, _owner) = fixture().await;
     let (code, Json(made)) = super::roles::create_role(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(
             serde_json::from_value(serde_json::json!({
@@ -3284,7 +3284,7 @@ async fn a_profile_may_be_saved_with_its_engine_machine_and_placement_open() {
     // And it reads back the same way, with both fields absent from the JSON
     // rather than present and null — which is what every client already
     // expects of them.
-    let Json(listed) = super::roles::list_roles(State(state.clone()), Extension(principal))
+    let Json(listed) = super::roles::list_roles(Acting(state.clone()), Extension(principal))
         .await
         .unwrap();
     let read = listed
@@ -3304,7 +3304,7 @@ async fn a_profile_may_be_saved_with_its_engine_machine_and_placement_open() {
 async fn an_engine_by_a_name_firetower_does_not_run_is_still_refused() {
     let (state, principal, host, _ready, _owner) = fixture().await;
     let error = super::roles::create_role(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Json(
             serde_json::from_value(serde_json::json!({
@@ -3341,7 +3341,7 @@ async fn an_engine_by_a_name_firetower_does_not_run_is_still_refused() {
 async fn a_machine_id_no_machine_has_is_refused_by_name_rather_than_dumped() {
     let (state, principal, host, _ready, owner) = fixture().await;
     let error = super::roles::create_role(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(
             serde_json::from_value(serde_json::json!({
@@ -3372,7 +3372,7 @@ async fn a_machine_id_no_machine_has_is_refused_by_name_rather_than_dumped() {
 
     // The same on the way through `PUT`, which is the one the editor uses.
     let (_, Json(real)) = super::roles::create_role(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(
             serde_json::from_value(serde_json::json!({
@@ -3387,7 +3387,7 @@ async fn a_machine_id_no_machine_has_is_refused_by_name_rather_than_dumped() {
     .await
     .unwrap();
     let error = super::roles::update_role(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Path(real.id.clone()),
         Json(
@@ -3467,7 +3467,7 @@ async fn a_machine_id_no_machine_has_is_refused_by_name_rather_than_dumped() {
 async fn unpinning_a_machine_from_an_its_own_workspace_profile_succeeds() {
     let (state, principal, host, _ready, _owner) = fixture().await;
     let (_, Json(pinned)) = super::roles::create_role(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(
             serde_json::from_value(serde_json::json!({
@@ -3487,7 +3487,7 @@ async fn unpinning_a_machine_from_an_its_own_workspace_profile_succeeds() {
     // Exactly what the screen sends: the whole profile, with the machine
     // cleared and the placement left alone.
     let Json(unpinned) = super::roles::update_role(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Path(pinned.id.clone()),
         Json(
@@ -3737,7 +3737,7 @@ async fn a_model_the_picker_does_not_offer_is_imported_and_reaches_the_launch() 
     // 2 — and what the plan makes of it, through the endpoint the review
     // screen calls rather than the function underneath it.
     let Json(plan) = super::roles::plan_role_import(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(crate::roles::import::ProfileDrop {
             files: vec![crate::roles::import::DroppedFile {
@@ -4514,7 +4514,7 @@ async fn no_machine_that_can_run_the_engine_is_refused_with_no_capacity() {
     .await;
 
     let error = sessions::create_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Json(serde_json::from_value(serde_json::json!({ "name": "t", "agent": "Codex" })).unwrap()),
     )
@@ -4585,7 +4585,7 @@ async fn a_drained_machine_named_by_hand_is_refused_rather_than_swapped() {
         .unwrap();
 
     let error = sessions::create_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Json(
             serde_json::from_value(
@@ -6371,7 +6371,7 @@ async fn removed_in_the_ui(
     how: serde_json::Value,
 ) {
     sessions::destroy_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(id.as_str().to_string()),
         axum::extract::Query(serde_json::from_value::<sessions::Removal>(how).unwrap()),
@@ -7718,7 +7718,7 @@ async fn create(
         the_owners_subscription(state, owner).await;
     }
     super::schedules::create_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Json(new),
     )
@@ -7769,7 +7769,7 @@ async fn a_new_schedule_is_off_with_no_clock_until_somebody_approves_it() {
 
     // And approving arms it.
     let Json(on) = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -7896,7 +7896,7 @@ async fn approving_a_revision_that_has_moved_is_refused() {
 
     // Edited somewhere else.
     let _ = super::schedules::update_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Json(a_schedule("Read in one tab", weekdays_at("23:30"))),
@@ -7906,7 +7906,7 @@ async fn approving_a_revision_that_has_moved_is_refused() {
 
     // The stale tab's approval names what it drew, and is refused.
     let refused = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(serde_json::from_value(serde_json::json!({ "revision": read })).unwrap()),
@@ -7921,7 +7921,7 @@ async fn approving_a_revision_that_has_moved_is_refused() {
 
     // Reading it again and approving what it says now works.
     let Json(on) = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(serde_json::from_value(serde_json::json!({ "revision": row.revision })).unwrap()),
@@ -7950,7 +7950,7 @@ async fn a_claim_does_not_land_for_a_schedule_that_has_just_been_paused() {
 
     // The pause lands first.
     let _ = super::schedules::pause_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
     )
@@ -8006,7 +8006,7 @@ async fn a_claim_does_not_land_for_a_revision_that_has_moved() {
     let was = state.db.schedule(&made.id).await.unwrap().unwrap().revision;
 
     let _ = super::schedules::update_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Json(a_schedule("Edited mid-pass", weekdays_at("09:30"))),
@@ -8059,7 +8059,7 @@ async fn a_profile_changed_after_approval_does_not_run() {
     new.profile = Some(profile.clone());
     let made = create(&state, &principal, new).await.unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -8170,7 +8170,7 @@ async fn a_scheduled_run_is_refused_when_the_owner_holds_no_git_authorization() 
     new.repo_id = Some(repo.id.clone());
     let made = create(&state, &principal, new).await.unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -8274,7 +8274,7 @@ async fn a_scheduled_run_will_not_reach_a_remote_over_the_machines_own_identity(
     new.repo_id = Some(repo.id.clone());
     let made = create(&state, &principal, new).await.unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -8349,7 +8349,7 @@ async fn a_schedule_on_a_local_checkout_needs_no_git_authorization() {
     new.repo_id = Some(repo.id.clone());
     let made = create(&state, &principal, new).await.unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -8436,7 +8436,7 @@ async fn a_schedule_cannot_be_turned_on_without_a_subscription_to_spend() {
 
     // Turning it on cannot be.
     let refused = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(id.as_str().to_string()),
         Query(Default::default()),
@@ -8458,7 +8458,7 @@ async fn a_schedule_cannot_be_turned_on_without_a_subscription_to_spend() {
     // null for the trigger to fill.
     let account = the_owners_subscription(&state, &owner).await;
     let Json(on) = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(id.as_str().to_string()),
         Query(Default::default()),
@@ -8527,7 +8527,7 @@ async fn an_approval_of_a_stale_revision_writes_nothing() {
 
     // The stale tab approves what it was showing.
     let refused = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(super::schedules::Reviewed {
@@ -8723,7 +8723,7 @@ async fn an_approved_skill_that_cannot_be_delivered_stops_the_run() {
     new.skills = Some(vec![skill.clone()]);
     let made = create(&state, &principal, new).await.unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -8865,7 +8865,7 @@ async fn two_approved_skills_that_want_one_folder_stop_the_run() {
     new.account_id = Some(account);
     let made = create(&state, &principal, new).await.unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -8942,7 +8942,7 @@ async fn a_scheduled_run_is_handed_the_skills_it_was_approved_with() {
     new.account_id = Some(account);
     let made = create(&state, &principal, new).await.unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -9303,7 +9303,7 @@ async fn a_run_awaiting_teardown(
     new.repo_id = Some(repo.id.clone());
     let made = create(state, principal, new).await.unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -9761,7 +9761,7 @@ async fn no_more_than_three_launches_reach_a_worker_at_once() {
         new.account_id = Some(account.clone());
         let made = create(&state, &principal, new).await.unwrap();
         let _ = super::schedules::approve_schedule(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(made.id.as_str().to_string()),
             Query(Default::default()),
@@ -9914,7 +9914,7 @@ async fn a_scheduled_runs_workspace_is_in_the_list_the_home_page_reads() {
     new.account_id = Some(account);
     let made = create(&state, &principal, new).await.unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -10134,7 +10134,7 @@ async fn a_scheduled_run_is_handed_the_sandbox_it_was_approved_with() {
     new.account_id = Some(account);
     let made = create(&state, &principal, new).await.unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -10289,7 +10289,7 @@ async fn editing_a_schedule_takes_it_off_until_somebody_approves_again() {
     .await
     .unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -10298,7 +10298,7 @@ async fn editing_a_schedule_takes_it_off_until_somebody_approves_again() {
     .unwrap();
 
     let Json(edited) = super::schedules::update_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Json(a_schedule("Audit", weekdays_at("09:30"))),
@@ -10383,7 +10383,7 @@ async fn armed(
         .await
         .unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -10532,7 +10532,7 @@ async fn run_now_is_marked_manual_and_leaves_the_clock_where_it_is() {
     let before = state.db.triggers_of(&made.id).await.unwrap()[0].next_fire_at;
 
     let _ = super::schedules::run_schedule_now(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
     )
@@ -10578,7 +10578,7 @@ async fn run_now_works_on_a_schedule_somebody_paused() {
     new.account_id = Some(account);
     let made = create(&state, &principal, new).await.unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -10588,7 +10588,7 @@ async fn run_now_works_on_a_schedule_somebody_paused() {
 
     // Switched off by a person, which is the state under test.
     let _ = super::schedules::pause_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
     )
@@ -10598,7 +10598,7 @@ async fn run_now_works_on_a_schedule_somebody_paused() {
     assert!(!paused.active);
 
     let _ = super::schedules::run_schedule_now(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
     )
@@ -10789,7 +10789,7 @@ async fn refusals_are_stepped_over_rather_than_resetting_a_streak() {
     );
 
     let Json(read) = super::schedules::one_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
     )
@@ -10822,7 +10822,7 @@ async fn a_mixed_streak_stores_only_the_rule_and_reports_both_populations() {
         .unwrap();
 
     let Json(read) = super::schedules::one_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Path(made.id.as_str().to_string()),
     )
@@ -11194,7 +11194,7 @@ async fn nothing_turns_a_paused_schedule_back_on_by_itself() {
 
     // And a person can.
     let Json(back) = super::schedules::resume_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Path(made.id.as_str().to_string()),
     )
@@ -11217,7 +11217,7 @@ async fn the_count_of_kept_workspaces_is_reported_whether_or_not_clean_runs_are_
         new.delete_clean_runs = delete;
         let made = create(&state, &principal, new).await.unwrap();
         let Json(read) = super::schedules::one_schedule(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(made.id.as_str().to_string()),
         )
@@ -11350,7 +11350,7 @@ async fn a_schedule_left_alone_for_a_year_gets_one_history_row_rather_than_thous
     .await
     .unwrap();
     let _ = super::schedules::approve_schedule(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         Path(made.id.as_str().to_string()),
         Query(Default::default()),
@@ -11635,7 +11635,7 @@ async fn an_agent_proposes_a_schedule_that_has_never_run() {
 
     assert!(said.contains("off"), "it says so to the agent: {said}");
     let Json(library) =
-        super::schedules::list_schedules(State(state.clone()), Extension(principal.clone()))
+        super::schedules::list_schedules(Acting(state.clone()), Extension(principal.clone()))
             .await
             .unwrap();
     let proposed = library
@@ -12452,7 +12452,7 @@ async fn deleting_a_profile_a_team_holds_names_the_teams() {
         .unwrap();
 
     let refused = super::roles::delete_role(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal.clone()),
         axum::extract::Path(engineer.clone()),
     )
@@ -13529,7 +13529,7 @@ async fn a_long_name_is_kept_whole_on_both_paths() {
     assert!(typed.chars().count() > 80, "the test's own premise");
 
     let Json(renamed) = super::sessions::rename_session(
-        State(state.clone()),
+        Acting(state.clone()),
         Extension(principal),
         Path(mine.as_str().to_string()),
         Json(serde_json::from_value(serde_json::json!({ "name": typed.clone() })).unwrap()),
@@ -13601,7 +13601,7 @@ async fn anybody_may_change_their_own_email_and_only_their_own() {
     };
     let change = |email: &str| {
         super::auth::change_email(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(as_ana.clone()),
             Json(super::auth::NewEmail {
                 email: email.into(),
@@ -13893,7 +13893,7 @@ async fn a_real_failure_stops_switching_and_a_machine_that_is_not_answering_does
 
     // ── reversible in one click ─────────────────────────────────────────
     let resumed = crate::api::limits::resume_limit_policy(
-        axum::extract::State(state.clone()),
+        Acting(state.clone()),
         axum::Extension(principal.clone()),
         axum::extract::Path(workspace.as_str().to_string()),
     )
@@ -14328,7 +14328,7 @@ async fn put_policy(
     edit: serde_json::Value,
 ) -> Result<crate::limits::Policy, crate::api::ApiError> {
     crate::api::limits::set_limit_policy(
-        axum::extract::State(state.clone()),
+        Acting(state.clone()),
         axum::Extension(principal.clone()),
         axum::extract::Path(workspace.to_string()),
         axum::Json(serde_json::from_value(edit).unwrap()),
@@ -14343,7 +14343,7 @@ async fn read_policy(
     workspace: &str,
 ) -> crate::limits::Policy {
     crate::api::limits::limit_policy(
-        axum::extract::State(state.clone()),
+        Acting(state.clone()),
         axum::Extension(principal.clone()),
         axum::extract::Path(workspace.to_string()),
     )
@@ -14641,7 +14641,7 @@ async fn the_chain_the_menu_reads_is_the_one_the_sweep_takes() {
 
     // What the menu would draw.
     let drawn = crate::api::accounts::session_account(
-        axum::extract::State(state.clone()),
+        Acting(state.clone()),
         axum::Extension(principal.clone()),
         axum::extract::Path(id.as_str().to_string()),
     )

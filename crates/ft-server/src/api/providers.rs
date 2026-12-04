@@ -11,7 +11,7 @@
 //! an administrator's and connecting one is anybody's, and the endpoints below
 //! are split on that line rather than on which screen calls them.
 
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::oauth::{self, RemoteRepo};
 use crate::providers::{self, AuthMode, Connection, KindInfo, PendingAuth, ProviderStatus};
@@ -134,7 +134,7 @@ pub struct GitIdentity {
     ),
 )]
 pub(super) async fn get_identity(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<GitIdentity>> {
@@ -194,7 +194,7 @@ pub struct SetIdentity {
     responses((status = 204), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn set_identity(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<SetIdentity>,
@@ -242,7 +242,7 @@ pub(super) async fn set_identity(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn clear_identity(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -320,7 +320,7 @@ async fn status_of(
     responses((status = 200, body = Vec<ProviderStatus>)),
 )]
 pub(super) async fn list_providers(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<ProviderStatus>>> {
     // Whose connections these are. Two people on one Firetower each authorize
@@ -675,7 +675,7 @@ pub struct NewProvider {
     ),
 )]
 pub(super) async fn create_provider(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(req): Json<NewProvider>,
 ) -> ApiResult<(StatusCode, Json<ProviderStatus>)> {
@@ -801,7 +801,7 @@ pub struct ProviderChanges {
     ),
 )]
 pub(super) async fn update_provider(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<ProviderChanges>,
@@ -884,7 +884,7 @@ pub(super) async fn update_provider(
     ),
 )]
 pub(super) async fn delete_provider(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -944,7 +944,7 @@ pub(super) async fn delete_provider(
     ),
 )]
 pub(super) async fn authorize_provider(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<PendingAuth>> {
@@ -1094,7 +1094,7 @@ pub struct Authorized {
     ),
 )]
 pub(super) async fn set_provider_token(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<ProviderToken>,
@@ -1158,7 +1158,7 @@ pub(super) async fn set_provider_token(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn disconnect_provider(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -1195,7 +1195,7 @@ pub(super) async fn disconnect_provider(
     ),
 )]
 pub(super) async fn list_provider_repos(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<RemoteRepo>>> {
@@ -1262,7 +1262,7 @@ pub struct ClientId {
     ),
 )]
 pub(super) async fn set_client_id(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(request): Json<ClientId>,

@@ -6,16 +6,12 @@
 //! `FiledKind::Role`, so the sharing endpoints that already exist do it.
 
 use super::access::{acting_in, whoever};
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::access::Level;
 use crate::auth::Principal;
 use crate::roles::{import, NewRole, Role};
 use crate::AppState;
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{extract::Path, http::StatusCode, Extension, Json};
 
 /// A refusal somebody can act on, rather than a 500 with a backtrace in it.
 fn refused(e: crate::roles::Refused) -> ApiError {
@@ -150,7 +146,7 @@ async fn check_skills(state: &AppState, owner: &str, new: &NewRole) -> ApiResult
     responses((status = 200, body = Vec<Role>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn list_roles(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Role>>> {
     let me = whoever(&principal)?;
@@ -165,7 +161,7 @@ pub(super) async fn list_roles(
     responses((status = 201, body = Role), (status = 400, body = ApiError)),
 )]
 pub(super) async fn create_role(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(new): Json<NewRole>,
 ) -> ApiResult<(StatusCode, Json<Role>)> {
@@ -234,7 +230,7 @@ pub(super) async fn create_role(
     responses((status = 200, body = Role), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn update_role(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(new): Json<NewRole>,
@@ -277,7 +273,7 @@ pub struct RoleDefault {
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn set_default_role(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(body): Json<RoleDefault>,
@@ -299,7 +295,7 @@ pub(super) async fn set_default_role(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn delete_role(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -597,7 +593,7 @@ fn stored_key(role: &Role) -> Option<&str> {
     ),
 )]
 pub(super) async fn export_role(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<ProfileFile>> {
@@ -718,7 +714,7 @@ fn named(host: ft_core::Host) -> import::Named {
     ),
 )]
 pub(super) async fn plan_role_import(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(dropped): Json<import::ProfileDrop>,
 ) -> ApiResult<Json<import::ImportPlan>> {
@@ -787,7 +783,7 @@ pub(super) async fn role_import_limits(
     ),
 )]
 pub(super) async fn apply_role_import(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(accepted): Json<import::AcceptedDrop>,
 ) -> ApiResult<Json<import::ImportDone>> {
@@ -1180,7 +1176,7 @@ mod tests {
         let id = made(&state, &admin, &asked_for("Engineering Manager")).await;
 
         let Json(file) = export_role(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(admin.clone()),
             Path(id.clone()),
         )
@@ -1221,7 +1217,7 @@ mod tests {
         new.machine = Some(host.id.as_str().to_string());
         let id = made(&state, &admin, &new).await;
 
-        let Json(file) = export_role(State(state.clone()), Extension(admin), Path(id))
+        let Json(file) = export_role(Acting(state.clone()), Extension(admin), Path(id))
             .await
             .unwrap();
         assert!(file.text.contains("machine: fire-01"), "{}", file.text);
@@ -1296,14 +1292,14 @@ mod tests {
             .unwrap()
             .is_some());
 
-        let no = export_role(State(state.clone()), Extension(ana), Path(id.clone()))
+        let no = export_role(Acting(state.clone()), Extension(ana), Path(id.clone()))
             .await
             .expect_err("the machine is not hers to see");
         let said = format!("{no:?}");
         assert!(said.contains("the machine it runs on"), "{said}");
 
         // And the owner still gets a complete file.
-        let Json(file) = export_role(State(state), Extension(admin), Path(id))
+        let Json(file) = export_role(Acting(state), Extension(admin), Path(id))
             .await
             .unwrap();
         assert!(file.text.contains("machine: fire-01"), "{}", file.text);
@@ -1326,7 +1322,7 @@ mod tests {
         new.skill_scope = vec!["skill_deleted".into()];
         let id = made(&state, &admin, &new).await;
 
-        let Json(file) = export_role(State(state), Extension(admin), Path(id))
+        let Json(file) = export_role(Acting(state), Extension(admin), Path(id))
             .await
             .expect("a stale id is not a reason to refuse a file");
         assert!(file.text.contains("- Designer"), "{}", file.text);
@@ -1368,7 +1364,7 @@ mod tests {
         new.machine = Some(host.id.as_str().to_string());
         let id = made(&state, &admin, &new).await;
 
-        let Json(file) = export_role(State(state), Extension(admin), Path(id))
+        let Json(file) = export_role(Acting(state), Extension(admin), Path(id))
             .await
             .expect("retired is not the same as hidden");
         assert!(file.text.contains("machine: localhost"), "{}", file.text);
@@ -1381,7 +1377,7 @@ mod tests {
         let id = made(&state, &admin, &asked_for("Engineering Manager")).await;
         let ana = colleague(&state, "ana").await;
 
-        let no = export_role(State(state), Extension(ana), Path(id))
+        let no = export_role(Acting(state), Extension(ana), Path(id))
             .await
             .expect_err("not hers to read");
         assert!(format!("{no:?}").contains("not_found") || format!("{no:?}").contains("NotFound"));
@@ -1404,7 +1400,7 @@ mod tests {
     /// The file export writes for one profile.
     async fn exported(state: &AppState, who: &Principal, id: &str) -> ProfileFile {
         export_role(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(who.clone()),
             Path(id.to_string()),
         )
@@ -1452,7 +1448,7 @@ mod tests {
         let file = exported(&state, &admin, &id).await;
 
         let plan = plan_role_import(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(admin.clone()),
             Json(plan_for(vec![DroppedFile {
                 path: file.path.clone(),
@@ -1523,7 +1519,7 @@ mod tests {
         }
 
         let plan = plan_role_import(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(admin.clone()),
             Json(plan_for(files)),
         )
@@ -1613,7 +1609,7 @@ mod tests {
     async fn the_plan_endpoint_writes_nothing() {
         let (state, principal) = fixture().await;
         let made = create_role(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Json(NewRole {
                 name: "Designer".into(),
@@ -1640,7 +1636,7 @@ mod tests {
         assert_eq!(before.len(), 1);
 
         let plan = plan_role_import(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Json(plan_for(vec![
                 bundle("designer", "Designer"),
@@ -1750,7 +1746,7 @@ mod tests {
         .unwrap();
 
         let plan = plan_role_import(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal),
             Json(plan_for(vec![bundle("designer", "Designer")])),
         )
@@ -1801,7 +1797,7 @@ mod tests {
             .unwrap();
 
         let plan = plan_role_import(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal),
             Json(plan_for(vec![bundle("designer", "Designer")])),
         )
@@ -1840,7 +1836,7 @@ mod tests {
     }
 
     async fn planned(state: &AppState, who: &Principal, drop: ProfileDrop) -> import::ImportPlan {
-        plan_role_import(State(state.clone()), Extension(who.clone()), Json(drop))
+        plan_role_import(Acting(state.clone()), Extension(who.clone()), Json(drop))
             .await
             .expect("a plan")
             .0
@@ -1853,7 +1849,7 @@ mod tests {
         reviewed: Vec<String>,
     ) -> ApiResult<import::ImportDone> {
         apply_role_import(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(who.clone()),
             Json(import::AcceptedDrop { drop, reviewed }),
         )
