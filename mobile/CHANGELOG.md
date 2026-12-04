@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.25.1...mobile-v0.26.0) (2026-12-04)
+
+
+### Features
+
+* **server:** a mail layer, where no mail configured is a state ([#626](https://github.com/firetower-cloud/firetower/issues/626)) ([00c6395](https://github.com/firetower-cloud/firetower/commit/00c639569a5385af9c272e63e81fe441a58e1582))
+
 ## [0.25.1](https://github.com/firetower-cloud/firetower/compare/mobile-v0.25.0...mobile-v0.25.1) (2026-12-04)
 
 
