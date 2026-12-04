@@ -130,15 +130,22 @@ pub(super) async fn name_organization(
     Extension(principal): Extension<Principal>,
     Json(request): Json<NameOrganization>,
 ) -> ApiResult<Json<crate::accounts::Organization>> {
-    let user = principal
-        .user
-        .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))?;
+    if principal.user.is_none() {
+        return Err(ApiError::new(
+            ErrorCode::Unauthorized,
+            "nobody is signed in",
+        ));
+    }
+    // The organisation off the request rather than off the account. M3 takes
+    // `users.org_id` away, and naming an organisation is a write about the
+    // one this request is acting in.
+    let org = super::access::acting_in(&principal)?;
 
     // The database decides, not this handler: `installation` holds one row, so
     // two requests arriving together cannot both succeed.
     let organization = state
         .accounts
-        .finish_setup(&user.org_id, &request.name)
+        .finish_setup(org, &request.name)
         .await
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
 

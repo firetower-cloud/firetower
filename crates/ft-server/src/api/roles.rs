@@ -176,7 +176,7 @@ pub(super) async fn create_role(
 
     let id = state
         .roles
-        .create(me.org_id.as_str(), me.id.as_str(), &me.slug, &new)
+        .create(acting_in(&principal)?, me.id.as_str(), &me.slug, &new)
         .await
         .map_err(wrote)?;
 
@@ -415,7 +415,7 @@ pub struct ProfileFile {
 async fn named_for(
     state: &AppState,
     me: &str,
-    org: &str,
+    org: &crate::org::Org,
     role: &Role,
 ) -> ApiResult<crate::roles::profile_md::Named> {
     use crate::roles::profile_md::SkillRef;
@@ -612,7 +612,7 @@ pub(super) async fn export_role(
         .await?
         .ok_or_else(|| ApiError::not_found("role"))?;
 
-    let named = named_for(&state, me.id.as_str(), me.org_id.as_str(), &role).await?;
+    let named = named_for(&state, me.id.as_str(), acting_in(&principal)?, &role).await?;
     let key = profile_md::key_of(stored_key(&role), &role.name);
     let profile = profile_md::of_role(&role, &key, named).map_err(refused)?;
 
@@ -881,7 +881,7 @@ pub(super) async fn apply_role_import(
                 }
                 crate::roles::create_in(
                     &mut *tx,
-                    me.org_id.as_str(),
+                    acting_in(&principal)?.as_str(),
                     me.id.as_str(),
                     &me.slug,
                     crate::roles::Filing {
@@ -1120,7 +1120,7 @@ mod tests {
 
     /// Somebody who is not an administrator, and the principal to ask as them.
     async fn colleague(state: &AppState, name: &str) -> Principal {
-        let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+        let org = crate::org::Org::resolved(state.db.org().await.unwrap());
         let (user, _) = state
             .accounts
             .create_user(&org, name, &format!("{name}@example.test"), "member")
@@ -1157,7 +1157,7 @@ mod tests {
         let me = whoever(who).unwrap();
         state
             .roles
-            .create(me.org_id.as_str(), me.id.as_str(), &me.slug, new)
+            .create(acting_in(who).unwrap(), me.id.as_str(), &me.slug, new)
             .await
             .unwrap()
             .as_str()
@@ -1251,7 +1251,7 @@ mod tests {
         let shelf = state
             .access
             .create_directory(
-                &me.org_id,
+                acting_in(&admin).unwrap(),
                 "Platform",
                 &me.id,
                 &[NewGrant {
@@ -1682,7 +1682,7 @@ mod tests {
     async fn a_key_is_unique_within_its_parent_and_nulls_never_collide() {
         let (state, principal) = fixture().await;
         let who = whoever(&principal).unwrap().id.as_str().to_string();
-        let org = state.db.org().await.unwrap();
+        let org = crate::org::Org::resolved(state.db.org().await.unwrap());
         async fn mine(
             state: &AppState,
             org: &str,
@@ -1730,7 +1730,7 @@ mod tests {
     async fn a_row_that_carries_a_key_is_matched_by_it_and_not_by_its_name() {
         let (state, principal) = fixture().await;
         let who = whoever(&principal).unwrap().id.as_str().to_string();
-        let org = state.db.org().await.unwrap();
+        let org = crate::org::Org::resolved(state.db.org().await.unwrap());
         let id = ft_core::RoleId::new();
         sqlx::query(
             "INSERT INTO roles (id, org_id, path, created_by, name, slug, does, author_key) \
@@ -1738,7 +1738,7 @@ mod tests {
              '.designer_x')::ltree, $3, 'Something Else', $1, 'designs', 'designer')",
         )
         .bind(id.as_str())
-        .bind(&org)
+        .bind(org.as_str())
         .bind(&who)
         .execute(state.db.pool())
         .await
@@ -1767,7 +1767,7 @@ mod tests {
     #[tokio::test]
     async fn a_colleagues_profile_of_the_same_name_is_neither_matched_nor_named() {
         let (state, principal) = fixture().await;
-        let org = state.db.org().await.unwrap();
+        let org = crate::org::Org::resolved(state.db.org().await.unwrap());
         let them = whoever(&colleague(&state, "them").await).unwrap().clone();
         let theirs = state
             .roles
@@ -2187,12 +2187,12 @@ mod tests {
         let me = whoever(&admin).unwrap();
         let shelf = state
             .access
-            .create_directory(&me.org_id, "Platform", &me.id, &[])
+            .create_directory(acting_in(&admin).unwrap(), "Platform", &me.id, &[])
             .await
             .unwrap();
         crate::roles::create_in(
             state.db.pool(),
-            me.org_id.as_str(),
+            acting_in(&admin).unwrap().as_str(),
             me.id.as_str(),
             &me.slug,
             crate::roles::Filing {
@@ -2335,7 +2335,7 @@ mod tests {
         let was = row(&state, &admin, &id).await;
         let shelf = state
             .access
-            .create_directory(&me.org_id, "Platform", &me.id, &[])
+            .create_directory(acting_in(&admin).unwrap(), "Platform", &me.id, &[])
             .await
             .unwrap();
         let from = state
@@ -2486,7 +2486,7 @@ mod tests {
         let shelf = state
             .access
             .create_directory(
-                &hers.org_id,
+                acting_in(&ana).unwrap(),
                 "Ana's shelf",
                 &hers.id,
                 &[crate::access::NewGrant {
@@ -2541,7 +2541,7 @@ mod tests {
         let me = whoever(&admin).unwrap();
         let shelf = state
             .access
-            .create_directory(&me.org_id, "Platform", &me.id, &[])
+            .create_directory(acting_in(&admin).unwrap(), "Platform", &me.id, &[])
             .await
             .unwrap();
 
@@ -2549,7 +2549,7 @@ mod tests {
         // the key, which is what makes the bundle a candidate.
         crate::roles::create_in(
             state.db.pool(),
-            me.org_id.as_str(),
+            acting_in(&admin).unwrap().as_str(),
             me.id.as_str(),
             &me.slug,
             crate::roles::Filing {

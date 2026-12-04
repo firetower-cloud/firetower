@@ -69,7 +69,7 @@ pub(super) async fn rename_organization(
     let me = admin(&principal)?;
     let organization = state
         .accounts
-        .rename_organization(&me.org_id, &request.name)
+        .rename_organization(acting_in(&principal)?, &request.name)
         .await
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
     tracing::info!(by = %me.username, name = %organization.name, "organisation renamed");
@@ -85,8 +85,8 @@ pub(super) async fn list_users(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<User>>> {
-    let me = admin(&principal)?;
-    Ok(Json(state.accounts.users_of(&me.org_id).await?))
+    admin(&principal)?;
+    Ok(Json(state.accounts.users_of(acting_in(&principal)?).await?))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -122,7 +122,12 @@ pub(super) async fn create_user(
     let me = admin(&principal)?;
     let (user, password) = state
         .accounts
-        .create_user(&me.org_id, &request.username, &request.email, &request.role)
+        .create_user(
+            acting_in(&principal)?,
+            &request.username,
+            &request.email,
+            &request.role,
+        )
         .await
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
     // Somebody who joins after a built-in shipped still gets it turned on.
@@ -169,7 +174,7 @@ pub(super) async fn change_user(
     // Checked here and again inside each write. Not belt and braces for its
     // own sake: this read answers "may I see them", and a write that trusted
     // it would be trusting a check that happened earlier, somewhere else.
-    let mut user = one_of_ours(&state, me, &id).await?;
+    let mut user = one_of_ours(&state, org, &id).await?;
     if let Some(disabled) = request.disabled {
         if disabled && id == me.id {
             return Err(ApiError::new(
@@ -222,7 +227,7 @@ pub(super) async fn reset_user_password(
     let me = admin(&principal)?;
     let org = acting_in(&principal)?;
     let id = UserId::from_stored(id);
-    let user = one_of_ours(&state, me, &id).await?;
+    let user = one_of_ours(&state, org, &id).await?;
     let password = state
         .accounts
         .reset_password(org, &id)
@@ -253,9 +258,10 @@ pub(super) async fn user_reach(
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Reach>> {
-    let me = admin(&principal)?;
+    admin(&principal)?;
+    let org = acting_in(&principal)?;
     let id = UserId::from_stored(id);
-    one_of_ours(&state, me, &id).await?;
+    one_of_ours(&state, org, &id).await?;
     Ok(Json(state.access.reach(id.as_str()).await?))
 }
 
@@ -320,7 +326,7 @@ pub(super) async fn offboard_user(
             "you cannot offboard yourself",
         ));
     }
-    let user = one_of_ours(&state, me, &id).await?;
+    let user = one_of_ours(&state, org, &id).await?;
 
     let reach = state.access.reach(id.as_str()).await?;
     let remove = match request.then.as_str() {
@@ -382,11 +388,15 @@ pub(super) async fn offboard_user(
         // check in front of it, which this path has already made its own
         // decision about. The organisation filter is not optional for that
         // reason — it is the same guard every other write by id carries.
-        sqlx::query("UPDATE users SET disabled = true WHERE id = $1 AND org_id = $2")
-            .bind(id.as_str())
-            .bind(org.as_str())
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE users u SET disabled = true WHERE u.id = $1 \
+               AND EXISTS (SELECT 1 FROM memberships m \
+                            WHERE m.user_id = u.id AND m.org_id = $2)",
+        )
+        .bind(id.as_str())
+        .bind(org.as_str())
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
 
@@ -418,7 +428,7 @@ pub(super) async fn delete_user(
             "you cannot remove yourself",
         ));
     }
-    let user = one_of_ours(&state, me, &id).await?;
+    let user = one_of_ours(&state, org, &id).await?;
 
     // Refused while anything is still theirs. This used to sweep: workspaces
     // and secrets deleted, machines moved, and the only warning a sentence true
@@ -448,13 +458,19 @@ pub(super) async fn delete_user(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-/// The user, if they are in the administrator's organisation. Another
-/// organisation's user is "no such user": nothing to enumerate across a line.
-async fn one_of_ours(state: &AppState, me: &User, id: &UserId) -> ApiResult<User> {
+/// The user, if they are in the organisation this request is acting in.
+/// Somebody else's user is "no such user": nothing to enumerate across a line.
+///
+/// **The filter is in the statement, not in Rust.** It used to read every
+/// user by id and compare `u.org_id` with the administrator's own. M3 takes
+/// that column away and stamps a `User` with the organisation it was *read
+/// in* — so the comparison would have been the request's organisation
+/// agreeing with itself, which is a check that cannot fail standing where
+/// the only check was.
+async fn one_of_ours(state: &AppState, org: &crate::org::Org, id: &UserId) -> ApiResult<User> {
     state
         .accounts
-        .user_by_id(id)
+        .user_of(org, id)
         .await?
-        .filter(|u| u.org_id == me.org_id)
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no such user"))
 }

@@ -51,7 +51,25 @@ pub const MINIMUM_PASSWORD: usize = 5;
 #[serde(rename_all = "camelCase")]
 pub struct User {
     pub id: UserId,
-    pub org_id: OrgId,
+    /// The organisation this record was **read in** — the one the request was
+    /// made in, not a property of the person.
+    ///
+    /// **Deprecated, and kept only because the API is additive-only.** It
+    /// used to be `users.org_id`, the single organisation an account belonged
+    /// to. A person can be in more than one, so "their organisation" is no
+    /// longer a question with one answer, and this field answers a narrower
+    /// one instead: a lookup that named an organisation answers with that
+    /// one, and a lookup by id, by session or by password answers with the
+    /// organisation the session is looking at.
+    ///
+    /// Read `Me.current` for which organisation a session is looking at, and
+    /// `Me.organizations` for the ones a person belongs to.
+    ///
+    /// Deterministic. Where nothing named an organisation and no session is
+    /// looking at one, it is the oldest of their memberships — the first
+    /// entry of `Me.organizations`.
+    #[serde(rename = "orgId")]
+    pub viewed_in: OrgId,
     pub username: String,
     /// The label their own space is named with — the `kevin` in
     /// `u/kevin/ledger_rounding`.
@@ -104,6 +122,26 @@ impl Accounts {
         Self { pool }
     }
 
+    /// The pool, **keyed to the organisation a request resolved**.
+    ///
+    /// **This is the half of M3 that is not a `WHERE` clause**, and slice D
+    /// wrote down what happens without it: `db::pool::Key::Installation`
+    /// decides which organisation the row-level-security policies are set to,
+    /// so a statement filtered on organisation B running through a handle
+    /// that resolved the installation's A gets the policy set to A. It does
+    /// not leak — the filter and the policy intersect to nothing — but it
+    /// does return an empty answer to a request that was entitled to rows,
+    /// which is a switcher that reports a move no query honours.
+    ///
+    /// So every method here that is handed an organisation runs through this
+    /// rather than through `self.pool`, and the filter and the policy follow
+    /// the same resolved answer by construction. It is `crate::org::Scoped`,
+    /// which is the convention `docs/org-scoping.md` asks for and which these
+    /// methods were not using: they bound the id and reached for the pool.
+    fn acting_in(&self, org: &crate::org::Org) -> crate::org::Scoped {
+        crate::org::Scoped::new(&self.pool, org.clone())
+    }
+
     // ── setting up ─────────────────────────────────────────────────────
     //
     // Two questions, which were one `SELECT EXISTS (SELECT 1 FROM users)`
@@ -128,11 +166,16 @@ impl Accounts {
     /// one by accident and gets "set up" for an organisation with nobody in
     /// it.
     pub async fn any_user(&self, org: &crate::org::Org) -> Result<bool> {
-        let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM users WHERE org_id = $1) AS present")
-            .bind(org.as_str())
-            .fetch_one(&self.pool)
-            .await
-            .context("looking for a user")?;
+        // `memberships` rather than `users.org_id`: "who is in this
+        // organisation" is the membership table's question after M3, and
+        // `users` stops carrying an organisation at all.
+        let row = sqlx::query(
+            "SELECT EXISTS (SELECT 1 FROM memberships m WHERE m.org_id = $1) AS present",
+        )
+        .bind(org.as_str())
+        .fetch_one(self.acting_in(org).pool())
+        .await
+        .context("looking for a user")?;
         Ok(row.get::<bool, _>("present"))
     }
 
@@ -293,7 +336,7 @@ impl Accounts {
 
         Ok(User {
             id,
-            org_id,
+            viewed_in: org_id,
             username: username.to_string(),
             slug,
             // Made at first boot, before there is anybody to ask. They add one
@@ -308,38 +351,57 @@ impl Accounts {
     // ── the organisation, and who is in it ─────────────────────────────
 
     /// Rename the organisation. Setting up is not involved: that was `finish_setup`, once.
-    pub async fn rename_organization(&self, org: &OrgId, name: &str) -> Result<Organization> {
+    ///
+    /// Takes an [`Org`](crate::org::Org) rather than an id: it is a write
+    /// about one organisation, and the type is what says the request was
+    /// entitled to act in it. M3.
+    pub async fn rename_organization(
+        &self,
+        org: &crate::org::Org,
+        name: &str,
+    ) -> Result<Organization> {
         let name = name.trim();
         anyhow::ensure!(!name.is_empty(), "an organisation needs a name");
         anyhow::ensure!(name.chars().count() <= 80, "that name is too long");
         sqlx::query("UPDATE organizations SET name = $1 WHERE id = $2")
             .bind(name)
             .bind(org.as_str())
-            .execute(&self.pool)
+            .execute(self.acting_in(org).pool())
             .await?;
         Ok(Organization {
-            id: org.clone(),
+            id: OrgId::from_stored(org.as_str().to_string()),
             name: name.to_string(),
         })
     }
 
     /// Everyone in the organisation, administrators first, then by name.
-    pub async fn users_of(&self, org: &OrgId) -> Result<Vec<User>> {
-        let rows = sqlx::query(
-            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.org_id = $1
-             ORDER BY (role = 'admin') DESC, lower(username)",
-        )
+    pub async fn users_of(&self, org: &crate::org::Org) -> Result<Vec<User>> {
+        let viewed_in = OrgId::from_stored(org.as_str().to_string());
+        let rows = sqlx::query(&format!(
+            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE {}
+             ORDER BY (u.role = 'admin') DESC, lower(u.username)",
+            member_of(1)
+        ))
         .bind(org.as_str())
-        .fetch_all(&self.pool)
+        .fetch_all(self.acting_in(org).pool())
         .await?;
-        Ok(rows.into_iter().map(user_from_row).collect())
+        Ok(rows
+            .into_iter()
+            .map(|r| user_from_row(r, &viewed_in))
+            .collect())
     }
 
     /// How many administrators could still sign in, for the checks below.
-    async fn active_admins(tx: &mut sqlx::PgConnection, org: &OrgId) -> Result<i64> {
-        Ok(sqlx::query(
-            "SELECT count(*) AS n FROM users WHERE org_id = $1 AND role = 'admin' AND NOT disabled",
-        )
+    ///
+    /// `u.role`, not `m.role`: the two are mirrored and M3 does not move the
+    /// role onto the membership — that is a product decision about somebody
+    /// running one organisation and being an ordinary member of another, and
+    /// it is not this ticket's.
+    async fn active_admins(tx: &mut sqlx::PgConnection, org: &crate::org::Org) -> Result<i64> {
+        Ok(sqlx::query(&format!(
+            "SELECT count(*) AS n FROM users u WHERE {} AND u.role = 'admin' AND NOT u.disabled",
+            member_of(1)
+        ))
         .bind(org.as_str())
         .fetch_one(tx)
         .await?
@@ -351,7 +413,7 @@ impl Accounts {
     /// administrator who passed it on is not left holding a working one.
     pub async fn create_user(
         &self,
-        org: &OrgId,
+        org: &crate::org::Org,
         username: &str,
         email: &str,
         role: &str,
@@ -390,10 +452,12 @@ impl Accounts {
         // from. Separately, a failure between them leaves somebody who can sign
         // in and whose own space is named after their id — and nothing would
         // ever retry it.
-        let mut tx = self.pool.begin().await?;
+        let acting = self.acting_in(org);
+        let mut tx = acting.pool().begin().await?;
+        let in_org = OrgId::from_stored(org.as_str().to_string());
         let slug = crate::access::Access::provision_principal(
             tx.tx(),
-            org,
+            &in_org,
             id.as_str(),
             crate::access::SubjectKind::Person,
             username,
@@ -441,7 +505,7 @@ impl Accounts {
         Ok((
             User {
                 id,
-                org_id: org.clone(),
+                viewed_in: in_org,
                 username: username.to_string(),
                 slug,
                 email: Some(email.to_string()),
@@ -472,20 +536,22 @@ impl Accounts {
             "that does not look like an email address"
         );
 
-        let row = sqlx::query(
+        let viewed_in = OrgId::from_stored(org.as_str().to_string());
+        let row = sqlx::query(&format!(
             "UPDATE users u SET email = $2 FROM principals p
-              WHERE p.id = u.id AND u.id = $1 AND u.org_id = $3
+              WHERE p.id = u.id AND u.id = $1 AND {}
           RETURNING u.*, p.slug",
-        )
+            member_of(3)
+        ))
         .bind(id.as_str())
         .bind(email)
         .bind(org.as_str())
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.acting_in(org).pool())
         .await;
         match row {
             Err(e) if is_duplicate_email(&e) => bail!("{email} is already somebody's"),
             other => other?
-                .map(user_from_row)
+                .map(|r| user_from_row(r, &viewed_in))
                 .context("there is nobody here with that id"),
         }
     }
@@ -504,26 +570,33 @@ impl Accounts {
             matches!(role, "admin" | "member"),
             "a role is admin or member"
         );
-        let mut tx = self.pool.begin().await?;
-        let user = sqlx::query("SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1 AND u.org_id = $2 FOR UPDATE OF u")
-            .bind(id.as_str())
-            .bind(org.as_str())
-            .fetch_optional(&mut *tx)
-            .await?
-            .map(user_from_row)
-            .context("no such user")?;
-        if user.role == "admin"
-            && role != "admin"
-            && Self::active_admins(&mut tx, &user.org_id).await? <= 1
+        let acting = self.acting_in(org);
+        let mut tx = acting.pool().begin().await?;
+        let viewed_in = OrgId::from_stored(org.as_str().to_string());
+        let user = sqlx::query(&format!(
+            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
+             WHERE u.id = $1 AND {} FOR UPDATE OF u",
+            member_of(2)
+        ))
+        .bind(id.as_str())
+        .bind(org.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|r| user_from_row(r, &viewed_in))
+        .context("no such user")?;
+        if user.role == "admin" && role != "admin" && Self::active_admins(&mut tx, org).await? <= 1
         {
             bail!("{} is the only administrator", user.username);
         }
-        sqlx::query("UPDATE users SET role = $1 WHERE id = $2 AND org_id = $3")
-            .bind(role)
-            .bind(id.as_str())
-            .bind(org.as_str())
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(&format!(
+            "UPDATE users u SET role = $1 WHERE u.id = $2 AND {}",
+            member_of(3)
+        ))
+        .bind(role)
+        .bind(id.as_str())
+        .bind(org.as_str())
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(User {
             role: role.to_string(),
@@ -543,27 +616,36 @@ impl Accounts {
         id: &UserId,
         disabled: bool,
     ) -> Result<User> {
-        let mut tx = self.pool.begin().await?;
-        let user = sqlx::query("SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1 AND u.org_id = $2 FOR UPDATE OF u")
-            .bind(id.as_str())
-            .bind(org.as_str())
-            .fetch_optional(&mut *tx)
-            .await?
-            .map(user_from_row)
-            .context("no such user")?;
+        let acting = self.acting_in(org);
+        let mut tx = acting.pool().begin().await?;
+        let viewed_in = OrgId::from_stored(org.as_str().to_string());
+        let user = sqlx::query(&format!(
+            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
+             WHERE u.id = $1 AND {} FOR UPDATE OF u",
+            member_of(2)
+        ))
+        .bind(id.as_str())
+        .bind(org.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|r| user_from_row(r, &viewed_in))
+        .context("no such user")?;
         if disabled
             && user.role == "admin"
             && !user.disabled
-            && Self::active_admins(&mut tx, &user.org_id).await? <= 1
+            && Self::active_admins(&mut tx, org).await? <= 1
         {
             bail!("{} is the only administrator", user.username);
         }
-        sqlx::query("UPDATE users SET disabled = $1 WHERE id = $2 AND org_id = $3")
-            .bind(disabled)
-            .bind(id.as_str())
-            .bind(org.as_str())
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(&format!(
+            "UPDATE users u SET disabled = $1 WHERE u.id = $2 AND {}",
+            member_of(3)
+        ))
+        .bind(disabled)
+        .bind(id.as_str())
+        .bind(org.as_str())
+        .execute(&mut *tx)
+        .await?;
         if disabled {
             // No organisation on this one, and it does not need one: a
             // session belongs to the user it was opened for, so this is
@@ -589,11 +671,13 @@ impl Accounts {
     /// still hands back a password.
     pub async fn reset_password(&self, org: &crate::org::Org, id: &UserId) -> Result<String> {
         let password = temporary_password();
-        let mut tx = self.pool.begin().await?;
-        let done = sqlx::query(
-            "UPDATE users SET password_hash = $1, must_change_password = TRUE
-              WHERE id = $2 AND org_id = $3",
-        )
+        let acting = self.acting_in(org);
+        let mut tx = acting.pool().begin().await?;
+        let done = sqlx::query(&format!(
+            "UPDATE users u SET password_hash = $1, must_change_password = TRUE
+              WHERE u.id = $2 AND {}",
+            member_of(3)
+        ))
         .bind(hash_password(&password)?)
         .bind(id.as_str())
         .bind(org.as_str())
@@ -625,7 +709,8 @@ impl Accounts {
     /// Guarded by organisation for the reason [`Self::set_role`] gives, and
     /// this is the one that cannot be undone.
     pub async fn delete_user(&self, org: &crate::org::Org, id: &UserId) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let acting = self.acting_in(org);
+        let mut tx = acting.pool().begin().await?;
         self.delete_user_in(tx.tx(), org, id).await?;
         tx.commit().await?;
         Ok(())
@@ -646,17 +731,19 @@ impl Accounts {
         // The organisation is checked once, here, and everything below is
         // keyed by this row or by the slug on it. A user in another
         // organisation stops at this line, before anything has been deleted.
-        let user = sqlx::query("SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1 AND u.org_id = $2 FOR UPDATE OF u")
-            .bind(id.as_str())
-            .bind(org.as_str())
-            .fetch_optional(&mut **tx)
-            .await?
-            .map(user_from_row)
-            .context("no such user")?;
-        if user.role == "admin"
-            && !user.disabled
-            && Self::active_admins(tx, &user.org_id).await? <= 1
-        {
+        let viewed_in = OrgId::from_stored(org.as_str().to_string());
+        let user = sqlx::query(&format!(
+            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
+             WHERE u.id = $1 AND {} FOR UPDATE OF u",
+            member_of(2)
+        ))
+        .bind(id.as_str())
+        .bind(org.as_str())
+        .fetch_optional(&mut **tx)
+        .await?
+        .map(|r| user_from_row(r, &viewed_in))
+        .context("no such user")?;
+        if user.role == "admin" && !user.disabled && Self::active_admins(tx, org).await? <= 1 {
             bail!("{} is the only administrator", user.username);
         }
         // Their grants go with them. `grants.subject_id` references
@@ -747,9 +834,9 @@ impl Accounts {
         // `agent_lines` cascaded behind it. Nothing short of a restore brings
         // that back.
         //
-        // The organisation comes from the row being deleted rather than from
-        // the caller, the same way the credentials below do: removing this
-        // person's machines means the ones in this person's organisation.
+        // The organisation the caller is acting in, which the lookup at the
+        // top of this function has just shown this person to be a member of —
+        // the same value `users.org_id` held before M3 took it away.
         sqlx::query(&format!(
             "DELETE FROM hosts
               WHERE org_id = $2
@@ -759,7 +846,7 @@ impl Accounts {
             fleet = crate::db::in_the_fleet("hosts")
         ))
         .bind(id.as_str())
-        .bind(user.org_id.as_str())
+        .bind(org.as_str())
         .execute(&mut **tx)
         .await
         .context("removing the machines that were theirs")?;
@@ -771,9 +858,11 @@ impl Accounts {
         // so removing `kevin` from one organisation would have deleted the
         // secrets another organisation's `kevin` had filed in their own root.
         //
-        // The organisation comes from the row being deleted rather than from
-        // a caller — deleting this person's credentials means the ones in
-        // this person's organisation, and there is no second reading of it.
+        // The organisation the caller is acting in, which the lookup at the
+        // top of this function has just shown this person to be a member of.
+        // It used to come off `users.org_id` — the row being deleted — and
+        // M3 takes that column away; what is left is the same value, proven
+        // one line higher instead of read off the row.
         sqlx::query(
             "DELETE FROM secrets
               WHERE org_id = $2
@@ -782,16 +871,19 @@ impl Accounts {
                                            WHERE id = $1 AND org_id = $2))::ltree)",
         )
         .bind(id.as_str())
-        .bind(user.org_id.as_str())
+        .bind(org.as_str())
         .execute(&mut **tx)
         .await
         .context("removing their credentials")?;
 
-        sqlx::query("DELETE FROM users WHERE id = $1 AND org_id = $2")
-            .bind(id.as_str())
-            .bind(org.as_str())
-            .execute(&mut **tx)
-            .await?;
+        sqlx::query(&format!(
+            "DELETE FROM users u WHERE u.id = $1 AND {}",
+            member_of(2)
+        ))
+        .bind(id.as_str())
+        .bind(org.as_str())
+        .execute(&mut **tx)
+        .await?;
 
         // The account goes; the identity stays, retired. That row is what keeps
         // `kevin` from ever being issued again — so an exception somebody wrote
@@ -799,11 +891,16 @@ impl Accounts {
         // new colleague who happens to have the same name. Sweeping those
         // entries is hygiene; this is the guarantee.
         //
-        // Scoped by the organisation of the row being deleted, for the reason
+        // Scoped by the organisation the caller is acting in — the one this
+        // person was just shown to be a member of — for the reason
         // `forget_exceptions` gives: `u/<slug>` means one person here and a
         // different person next door.
-        crate::access::Access::forget_exceptions(tx, &user.org_id, &format!("u/{}", user.slug))
-            .await?;
+        crate::access::Access::forget_exceptions(
+            tx,
+            &OrgId::from_stored(org.as_str().to_string()),
+            &format!("u/{}", user.slug),
+        )
+        .await?;
         // Keyed by a principal id, which is a ULID and unique across every
         // organisation, so there is nothing for an `org_id` to narrow. See
         // `retire_principal`.
@@ -816,11 +913,12 @@ impl Accounts {
     ///
     /// The `installation` row is a table whose primary key can hold one value,
     /// so a second attempt fails in Postgres rather than in a check we wrote.
-    pub async fn finish_setup(&self, org: &OrgId, name: &str) -> Result<Organization> {
+    pub async fn finish_setup(&self, org: &crate::org::Org, name: &str) -> Result<Organization> {
         let name = name.trim();
         anyhow::ensure!(!name.is_empty(), "an organisation needs a name");
 
-        let mut tx = self.pool.begin().await?;
+        let acting = self.acting_in(org);
+        let mut tx = acting.pool().begin().await?;
 
         sqlx::query("UPDATE organizations SET name = $1 WHERE id = $2")
             .bind(name)
@@ -845,7 +943,7 @@ impl Accounts {
         tx.commit().await?;
 
         Ok(Organization {
-            id: org.clone(),
+            id: OrgId::from_stored(org.as_str().to_string()),
             name: name.to_string(),
         })
     }
@@ -881,23 +979,30 @@ impl Accounts {
     /// authentication — somebody signs in to a tenant they have no account
     /// in, as a user who exists somewhere else entirely.
     ///
-    /// `users` already carries `unique (org_id, username)`, so the pair is
-    /// exact and the index serves it directly.
+    /// **Where the organisation comes from changed in M3 and the claim did
+    /// not.** `users_by_username` is unique across the installation, so the
+    /// name alone already matches at most one row; what the organisation
+    /// decides is whether that person is somebody *here*. It used to be
+    /// `u.org_id = $1`, a column saying which single organisation an account
+    /// belonged to. It is now a membership, which is the same set of rows
+    /// today and the right question when somebody is in two.
     pub async fn user_by_name(
         &self,
         org: &crate::org::Org,
         username: &str,
     ) -> Result<Option<User>> {
-        let row = sqlx::query(
+        let viewed_in = OrgId::from_stored(org.as_str().to_string());
+        let row = sqlx::query(&format!(
             "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
-             WHERE u.org_id = $1 AND u.username = $2",
-        )
+             WHERE {} AND u.username = $2",
+            member_of(1)
+        ))
         .bind(org.as_str())
         .bind(username.trim())
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.acting_in(org).pool())
         .await
         .context("looking up a user")?;
-        Ok(row.map(user_from_row))
+        Ok(row.map(|r| user_from_row(r, &viewed_in)))
     }
 
     /// Who this id is, whoever they are.
@@ -927,14 +1032,70 @@ impl Accounts {
     /// disabled, email, both password paths, delete — carries its own
     /// `AND org_id = $n`, rather than trusting a check that happened earlier
     /// somewhere else.
+    /// Somebody in this organisation, by id.
+    ///
+    /// **The administrative read, and the one with a filter.** It is what
+    /// `api::users::one_of_ours` calls: an administrator naming an id that
+    /// belongs to another organisation is told "no such user", because
+    /// whether somebody exists over there is not a thing to be told either.
+    ///
+    /// It used to be [`Self::user_by_id`] followed by comparing
+    /// `u.org_id == me.org_id` in Rust. M3 takes that column away, and the
+    /// comparison would have become two copies of the request's own
+    /// organisation agreeing with each other — a check that cannot fail,
+    /// written where the only check was. So the filter moved into the
+    /// statement, where it is one membership lookup and cannot be optimised
+    /// into a tautology.
+    pub async fn user_of(&self, org: &crate::org::Org, id: &UserId) -> Result<Option<User>> {
+        let viewed_in = OrgId::from_stored(org.as_str().to_string());
+        let row = sqlx::query(&format!(
+            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
+             WHERE u.id = $1 AND {}",
+            member_of(2)
+        ))
+        .bind(id.as_str())
+        .bind(org.as_str())
+        .fetch_optional(self.acting_in(org).pool())
+        .await?;
+        Ok(row.map(|r| user_from_row(r, &viewed_in)))
+    }
+
+    /// **What organisation it answers with**, now that the row no longer
+    /// carries one: the person's home organisation, which is the oldest of
+    /// their memberships and is what `users.org_id` held. See
+    /// [`User::viewed_in`] and [`crate::org::at_home`]. It is one extra
+    /// statement, on the six cold call sites above; the authenticated
+    /// request path goes through [`Self::session_holder`], which already
+    /// knows the organisation and does not pay for it.
     pub async fn user_by_id(&self, id: &UserId) -> Result<Option<User>> {
-        let row = sqlx::query(
+        let Some(row) = self.user_row_by_id(id).await? else {
+            return Ok(None);
+        };
+        let viewed_in = match self.home_org(id).await? {
+            Some(org) => OrgId::from_stored(org.as_str().to_string()),
+            None => OrgId::from_stored(
+                crate::org::of_installation(&self.pool)
+                    .await?
+                    .as_str()
+                    .to_string(),
+            ),
+        };
+        Ok(Some(user_from_row(row, &viewed_in)))
+    }
+
+    /// The row behind [`Self::user_by_id`], without deciding what
+    /// organisation to stamp it with.
+    ///
+    /// Split out for [`Self::session_holder`], which has already resolved one
+    /// and would otherwise pay for a second lookup on every authenticated
+    /// request.
+    async fn user_row_by_id(&self, id: &UserId) -> Result<Option<sqlx::postgres::PgRow>> {
+        Ok(sqlx::query(
             "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1",
         )
         .bind(id.as_str())
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(user_from_row))
+        .await?)
     }
 
     /// The password, checked.
@@ -952,16 +1113,18 @@ impl Accounts {
         username: &str,
         password: &str,
     ) -> Result<Option<User>> {
-        let row = sqlx::query(
+        let viewed_in = OrgId::from_stored(org.as_str().to_string());
+        let row = sqlx::query(&format!(
             "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
-             WHERE u.org_id = $1 AND u.username = $2",
-        )
+             WHERE {} AND u.username = $2",
+            member_of(1)
+        ))
         .bind(org.as_str())
         .bind(username.trim())
-        .fetch_optional(&self.pool)
+        .fetch_optional(self.acting_in(org).pool())
         .await?;
 
-        password_opens(row, password)
+        password_opens(row, password, &viewed_in)
     }
 
     /// The password, checked — against a **person**, naming no organisation.
@@ -998,7 +1161,7 @@ impl Accounts {
         &self,
         username: &str,
         password: &str,
-    ) -> Result<Option<User>> {
+    ) -> Result<Option<(User, Option<crate::org::Org>)>> {
         let row = sqlx::query(
             "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
              WHERE u.username = $1",
@@ -1007,7 +1170,68 @@ impl Accounts {
         .fetch_optional(&self.pool)
         .await?;
 
-        password_opens(row, password)
+        // The organisation this sign-in opens a session in, resolved before
+        // the `User` is built because it is also what stamps it. It used to
+        // be `users.org_id` read straight off the row; M3 takes that column
+        // away and [`Self::home_org`] is the same answer from `memberships`.
+        let Some(row) = row else {
+            // Hash anyway, in `password_opens`: answering a missing username
+            // faster than a wrong password is how an unauthenticated caller
+            // enumerates accounts with a stopwatch. The organisation lookup
+            // below is skipped because there is no id to look one up for, and
+            // that is not a timing channel — it happens after the password
+            // has already matched.
+            return Ok(
+                password_opens(None, password, &OrgId::from_stored(String::new()))?
+                    .map(|user| (user, None)),
+            );
+        };
+        let who = UserId::from_stored(row.get::<String, _>("id"));
+        let home = self.home_org(&who).await?;
+        let stamp = match &home {
+            Some(org) => OrgId::from_stored(org.as_str().to_string()),
+            // Nobody's organisation. The trigger in
+            // `20261208120100_memberships_mirrored.sql` makes this
+            // unreachable through the product, and the installation's own
+            // organisation is what `Me::organization` already answers with —
+            // so it is the least misleading thing to stamp a row with when
+            // there is genuinely nothing else. The session still opens
+            // looking at nothing, and every handler refuses.
+            None => OrgId::from_stored(
+                crate::org::of_installation(&self.pool)
+                    .await?
+                    .as_str()
+                    .to_string(),
+            ),
+        };
+
+        Ok(password_opens(Some(row), password, &stamp)?.map(|user| (user, home)))
+    }
+
+    /// The organisation an account is **at home** in: the oldest of their
+    /// memberships.
+    ///
+    /// **Deterministic, and that is not a detail.** `memberships` is
+    /// one-to-many, so "this person's organisation" has no single answer any
+    /// more — a `LIMIT 1` with no `ORDER BY` would be a value that can change
+    /// between two identical requests. The order is `created_at` then
+    /// `org_id`, the same order [`Self::memberships_of`] lists them in, so
+    /// this is always the first entry of the list a switcher draws.
+    ///
+    /// On every installation that exists it is exactly `users.org_id`: that
+    /// is what `20261208120200_memberships_backfill.sql` wrote, and the
+    /// mirror trigger has kept it true since.
+    ///
+    /// **`unguarded`, and it is [`Self::memberships_of`]'s reason** — the
+    /// fourth shape in `docs/org-scoping.md`. It is a question about a
+    /// *person*, filtered by the user id their session proved, and it is
+    /// asked at sign-in, before anybody has chosen an organisation to be
+    /// held to. On the default path it could only ever answer "the
+    /// organisation the connection is already set to", which for somebody
+    /// whose only membership is elsewhere is not a narrower answer but a
+    /// wrong one.
+    pub(crate) async fn home_org(&self, user: &UserId) -> Result<Option<crate::org::Org>> {
+        crate::org::at_home(&self.pool, user.as_str()).await
     }
 
     /// Which organisations this person belongs to, and what they are called.
@@ -1091,10 +1315,11 @@ impl Accounts {
 
         let mut tx = self.pool.begin().await?;
 
-        let done = sqlx::query(
-            "UPDATE users SET password_hash = $1, must_change_password = FALSE
-              WHERE id = $2 AND org_id = $3",
-        )
+        let done = sqlx::query(&format!(
+            "UPDATE users u SET password_hash = $1, must_change_password = FALSE
+              WHERE u.id = $2 AND {}",
+            member_of(3)
+        ))
         .bind(hash_password(password)?)
         .bind(id.as_str())
         .bind(org.as_str())
@@ -1155,11 +1380,11 @@ impl Accounts {
     /// a reload, two browsers can sit in different organisations at once,
     /// and the client never gets to name one.
     ///
-    /// **Nothing resolves a query from it yet.** Until M3, `users.org_id`
-    /// is still where every organisation comes from, so what this column
-    /// changes today is what `/auth/me` reports and nothing else. Writing it
-    /// now is what makes M3 a change of readers rather than a change of
-    /// shape.
+    /// **Every request resolves from it.** `auth::admit` reads it through
+    /// [`Self::session_holder`] and checks it against `memberships`, so what
+    /// is written here decides what every query on this session returns.
+    /// M2 wrote the column and M3 moved the readers onto it, which is why
+    /// that landed as a change of readers rather than a change of shape.
     ///
     /// `in_org` is an [`crate::org::Org`] rather than a string for the usual
     /// reason: it has no public constructor, so a session cannot be opened
@@ -1176,10 +1401,12 @@ impl Accounts {
     /// for a session that is looking at nothing — every session opened
     /// before this release is one. `login` logs it at `error`.
     ///
-    /// **M3 has to decide that question properly**, because from M3 on a
-    /// person with no membership is somebody who signs in and can see
-    /// nothing, and at that point refusing may well be the kinder answer.
-    /// It is not M2's to decide: M2 may not change who can sign in.
+    /// **M3 kept that answer rather than changing it.** A person with no
+    /// membership now signs in and can see nothing: every request resolves
+    /// no organisation and `api::access::acting_in` refuses it. Refusing the
+    /// sign-in itself may well be kinder, and it is still a decision about
+    /// who may sign in rather than about where a query reads — so it stays
+    /// where M2 left it, for whoever owns invitations.
     pub async fn open_session(
         &self,
         user: &UserId,
@@ -1202,12 +1429,27 @@ impl Accounts {
         Ok(token)
     }
 
+    /// Who this token belongs to, discarding which organisation they are
+    /// looking at.
+    ///
+    /// For the tests that are about identity — a token that expired, a
+    /// person switched off, an expiry sliding forward — and that existed
+    /// before a session recorded an organisation. It runs the shipped path
+    /// and throws half the answer away; it does not stand in for it. The
+    /// tests that are about *which organisation* ask
+    /// [`Self::session_holder`] directly, and `auth::admit` is the only
+    /// production caller of either.
+    #[cfg(test)]
+    pub async fn session_user(&self, token: &str) -> Result<Option<User>> {
+        Ok(self.session_holder(token).await?.map(|(user, _)| user))
+    }
+
     /// [`Self::open_session`], in the installation's own organisation.
     ///
     /// For the tests that existed before a session recorded one, and want
     /// the answer those tests have always had. Production callers pass an
     /// organisation they resolved, because which one a session opens in is
-    /// a decision and M3 is where it stops always having the same answer.
+    /// a decision that stopped always having the same answer in M3.
     #[cfg(test)]
     pub async fn open_session_for_test(&self, user: &UserId) -> Result<String> {
         let org = self.org().await?;
@@ -1261,10 +1503,14 @@ impl Accounts {
     /// password — a trusted proxy, or `FIRETOWER_AUTH=none` — and has no row
     /// to move.
     ///
-    /// **What it deliberately does not do is anything else.** Until M3 every
-    /// query still resolves its organisation from `users.org_id`, so moving
-    /// this column changes what `/auth/me` reports and nothing a user can
-    /// see. The switcher is inert on purpose; M3 is what makes it bite.
+    /// **This is the whole of what a switch does, and after M3 that is a
+    /// lot.** Every request resolves its organisation from this column —
+    /// `auth::admit` through [`crate::org::of_membership`] — so moving it
+    /// moves what every query returns from the next request onward. What it
+    /// must still not move is the installation's own organisation:
+    /// `/auth/me`'s `organization` and `/bootstrap`'s `serverId` are read
+    /// from the `installation` row and a client may be keying its stored
+    /// token on the second.
     pub async fn switch_session_org(&self, token: &str, to: &crate::org::Org) -> Result<bool> {
         let done = sqlx::query(
             "UPDATE user_sessions SET current_org_id = $2
@@ -1300,14 +1546,22 @@ impl Accounts {
     ///
     /// The same reasoning, from the other end, is in `auth::admit`, which is
     /// where the organisation a request acts in is actually decided.
-    pub async fn session_user(&self, token: &str) -> Result<Option<User>> {
+    ///
+    /// **M3 answers with the organisation as well as the person**, because
+    /// the two come off the same row and splitting them would be a second
+    /// read of `user_sessions` on every authenticated request. See
+    /// [`Self::session_holder`].
+    pub async fn session_holder(
+        &self,
+        token: &str,
+    ) -> Result<Option<(User, Option<crate::org::Org>)>> {
         let hash = fingerprint(token);
 
         let row = sqlx::query(
             "UPDATE user_sessions
                 SET last_seen_at = now(), expires_at = $2
               WHERE token_hash = $1 AND expires_at > now()
-          RETURNING user_id",
+          RETURNING user_id, current_org_id",
         )
         .bind(&hash)
         .bind(chrono::Utc::now() + SESSION_LIFETIME)
@@ -1318,13 +1572,64 @@ impl Accounts {
         let Some(row) = row else {
             return Ok(None);
         };
+        let who = UserId::from_stored(row.get::<String, _>("user_id"));
 
+        // **The organisation this session is looking at, checked against
+        // membership — on this request, not on the one that opened it.**
+        //
+        // `current_org_id` is a column somebody could have been removed from
+        // since it was written, so it is a *claim about the past* until it is
+        // checked. `org::of_membership` is what turns it into an `Org`, and
+        // produces nothing when the membership has gone. That is why this is
+        // done per request rather than cached on the session: a membership
+        // revoked while somebody is signed in has to stop working on their
+        // next request, not at their next sign-in.
+        //
+        // **A null `current_org_id` is the same branch**, deliberately, and
+        // `20261210120030_sessions_remember_where_they_were.sql` is where
+        // that was decided: it is one more way to reach a state this already
+        // has to handle, not a new one. Every session that existed before
+        // that migration was filled in from `users.org_id`, so after an
+        // upgrade a null here means a person with no membership at all, or
+        // an organisation deleted out from under a live session.
+        let looking_at = match row.get::<Option<String>, _>("current_org_id") {
+            Some(wanted) => crate::org::of_membership(&self.pool, who.as_str(), &wanted).await?,
+            None => None,
+        };
+
+        // The organisation to stamp the row with. The one they are looking
+        // at when there is one; their home organisation when there is not,
+        // so a `User` always carries a well-formed id — see
+        // [`User::viewed_in`], and `home_org` for why a person with no
+        // membership at all is unreachable through the product.
+        let stamp = match &looking_at {
+            Some(org) => OrgId::from_stored(org.as_str().to_string()),
+            None => match self.home_org(&who).await? {
+                Some(org) => OrgId::from_stored(org.as_str().to_string()),
+                None => OrgId::from_stored(
+                    crate::org::of_installation(&self.pool)
+                        .await?
+                        .as_str()
+                        .to_string(),
+                ),
+            },
+        };
+
+        // **Not held to the organisation**, and that is deliberate: a token
+        // proves identity, identity is not org-shaped, and somebody whose
+        // membership was revoked a moment ago still has to be able to reach
+        // `/auth/me` and `/auth/logout` to find out and get out. What they
+        // cannot do is read anything — `org` on the principal is `None` and
+        // `access::acting_in` refuses.
+        //
         // Switched off since this token was last checked: the sessions went
         // then, but belt and braces.
         Ok(self
-            .user_by_id(&UserId::from_stored(row.get::<String, _>("user_id")))
+            .user_row_by_id(&who)
             .await?
-            .filter(|u| !u.disabled))
+            .map(|row| user_from_row(row, &stamp))
+            .filter(|u| !u.disabled)
+            .map(|user| (user, looking_at)))
     }
 
     /// End one session.
@@ -1394,7 +1699,7 @@ impl Accounts {
         let row = sqlx::query("SELECT value FROM org_settings WHERE org_id = $1 AND key = $2")
             .bind(org.as_str())
             .bind(key)
-            .fetch_optional(&self.pool)
+            .fetch_optional(self.acting_in(org).pool())
             .await?;
         Ok(row.map(|r| r.get::<String, _>("value")))
     }
@@ -1412,7 +1717,7 @@ impl Accounts {
         .bind(org.as_str())
         .bind(key)
         .bind(value.trim())
-        .execute(&self.pool)
+        .execute(self.acting_in(org).pool())
         .await?;
         Ok(())
     }
@@ -1463,7 +1768,11 @@ impl Accounts {
 /// they look the row up by and everything *after* the lookup is the part
 /// that has to be identical. Two copies would be two places for the
 /// equal-time hash below to be left out of.
-fn password_opens(row: Option<sqlx::postgres::PgRow>, password: &str) -> Result<Option<User>> {
+fn password_opens(
+    row: Option<sqlx::postgres::PgRow>,
+    password: &str,
+    viewed_in: &OrgId,
+) -> Result<Option<User>> {
     let Some(row) = row else {
         // Hash anyway. Answering a missing username faster than a wrong
         // password is how an unauthenticated caller enumerates accounts
@@ -1476,7 +1785,7 @@ fn password_opens(row: Option<sqlx::postgres::PgRow>, password: &str) -> Result<
     if !verify_password(password, &stored)? {
         return Ok(None);
     }
-    let user = user_from_row(row);
+    let user = user_from_row(row, viewed_in);
     // Switched off reads as a wrong password from outside, for the same
     // reason a missing username does: nothing to enumerate.
     if user.disabled {
@@ -1485,10 +1794,17 @@ fn password_opens(row: Option<sqlx::postgres::PgRow>, password: &str) -> Result<
     Ok(Some(user))
 }
 
-fn user_from_row(r: sqlx::postgres::PgRow) -> User {
+/// A row, read in an organisation.
+///
+/// **The organisation comes in rather than off the row**, and that is the
+/// whole of M3 in one function. `users.org_id` was the single organisation an
+/// account belonged to; M3 takes it away because a person can be in several.
+/// What a caller actually wants back on the row is the organisation *they
+/// asked in*, which only they know. See [`User::viewed_in`].
+fn user_from_row(r: sqlx::postgres::PgRow, viewed_in: &OrgId) -> User {
     User {
         id: UserId::from_stored(r.get::<String, _>("id")),
-        org_id: OrgId::from_stored(r.get::<String, _>("org_id")),
+        viewed_in: viewed_in.clone(),
         username: r.get("username"),
         slug: r.get("slug"),
         email: r.try_get("email").ok().flatten(),
@@ -1496,6 +1812,32 @@ fn user_from_row(r: sqlx::postgres::PgRow) -> User {
         must_change_password: r.get("must_change_password"),
         disabled: r.try_get("disabled").unwrap_or(false),
     }
+}
+
+/// `this account is in the organisation bound to $n`, as a `WHERE` fragment.
+///
+/// **The replacement for `u.org_id = $n`**, which M3 takes away. "Which
+/// organisation is this person in" stops being a column on `users` and
+/// becomes `memberships` — one row per person per organisation, which is the
+/// only shape that can hold more than one answer.
+///
+/// **It is the same set of rows on every installation that exists.**
+/// `20261208120100_memberships_mirrored.sql` keeps a membership in step with
+/// `users.org_id` for every account written through any path, raw inserts
+/// included, and `20261208120200_memberships_backfill.sql` filled in the ones
+/// that predate it — so `exists(membership)` and `u.org_id = $n` select
+/// exactly the same rows today. `upgrade::every_existing_user_gets_the_
+/// membership_they_already_had` is that asserted rather than assumed.
+///
+/// It expects the `users` row to be aliased `u`, which every query here does.
+///
+/// **Not a second filter on top of the policy.** `memberships` carries the
+/// `org_isolation` policy every org-bearing table does, so on the default
+/// path this subquery can only ever see the organisation the connection is
+/// already set to — which, after M3, is the organisation the request
+/// resolved. The two agree by construction.
+fn member_of(n: usize) -> String {
+    format!("EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.org_id = ${n})")
 }
 
 /// Whether a database error is the email index refusing a second copy.
@@ -1559,7 +1901,12 @@ fn mint_token() -> String {
 /// No salt and no work factor: this is 32 bytes of randomness rather than
 /// something a person chose, so there is no dictionary to run and nothing a
 /// slow hash would buy.
-fn fingerprint(token: &str) -> String {
+/// What a session row stores instead of the token.
+///
+/// `pub(crate)` so that `upgrade` can plant a session the way an installation
+/// already holds one — before the migrations run, which is the only shape of
+/// upgrade test that can fail.
+pub(crate) fn fingerprint(token: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(token.as_bytes())
         .iter()
@@ -1623,7 +1970,7 @@ mod tests {
     async fn an_address_belongs_to_one_person() {
         let (db, _admin) = Db::open_for_test_owned().await.unwrap();
         let accounts = Accounts::new(db.pool().clone());
-        let org = OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
 
         accounts
             .create_user(&org, "ana", "ana@westlabs.com", "member")
@@ -1664,7 +2011,7 @@ mod tests {
     async fn a_slug_is_never_issued_twice() {
         let (db, _admin) = Db::open_for_test_owned().await.unwrap();
         let accounts = Accounts::new(db.pool().clone());
-        let org = OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
 
         let first = accounts
             .create_user(&org, "ana", "ana@example.test", "member")
@@ -1711,7 +2058,7 @@ mod tests {
         let (db, admin) = Db::open_for_test_owned().await.unwrap();
         let accounts = Accounts::new(db.pool().clone());
         let access = crate::access::Access::new(db.pool().clone());
-        let org = OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let admin = UserId::from_stored(admin);
 
         let ana = accounts
@@ -1761,7 +2108,7 @@ mod tests {
     async fn nothing_is_left_behind_at_a_deleted_persons_root() {
         let (db, admin) = Db::open_for_test_owned().await.unwrap();
         let accounts = Accounts::new(db.pool().clone());
-        let org = OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let ana = accounts
             .create_user(&org, "ana", "ana@example.test", "member")
             .await
@@ -1851,7 +2198,7 @@ mod tests {
         let (db, founder) = Db::open_for_test_owned().await.unwrap();
         let accounts = Accounts::new(db.pool().clone());
         let access = crate::access::Access::new(db.pool().clone());
-        let org = OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
 
         // Written the way a version that still had the feature wrote it, under
         // whoever happened to be here first.
@@ -2197,7 +2544,7 @@ mod tests {
         // Step two.
         assert!(accounts.organization().await.unwrap().is_none());
         accounts
-            .finish_setup(&who.org_id, "Westlabs")
+            .finish_setup(&accounts.org().await.unwrap(), "Westlabs")
             .await
             .unwrap();
         assert_eq!(
@@ -2215,7 +2562,7 @@ mod tests {
     #[tokio::test]
     async fn setting_up_finishes_exactly_once() {
         let accounts = accounts().await;
-        let admin = accounts
+        accounts
             .create_first_admin("kevin", "a long enough password")
             .await
             .unwrap();
@@ -2226,7 +2573,7 @@ mod tests {
         );
 
         let org = accounts
-            .finish_setup(&admin.org_id, "Westlabs")
+            .finish_setup(&accounts.org().await.unwrap(), "Westlabs")
             .await
             .unwrap();
         assert_eq!(org.name, "Westlabs");
@@ -2237,7 +2584,7 @@ mod tests {
 
         assert!(
             accounts
-                .finish_setup(&admin.org_id, "Someone Else")
+                .finish_setup(&accounts.org().await.unwrap(), "Someone Else")
                 .await
                 .is_err(),
             "the second attempt is refused by the database, not by us"
@@ -2324,7 +2671,7 @@ mod tests {
             .unwrap();
         let (user, _) = accounts
             .create_user(
-                &OrgId::from_stored("org_second".to_string()),
+                &crate::org::Org::resolved("org_second"),
                 username,
                 "admin@second.test",
                 "admin",
@@ -2379,7 +2726,7 @@ mod tests {
         // between the id and the write.
         accounts
             .create_user(
-                &OrgId::from_stored("org_second".to_string()),
+                &crate::org::Org::resolved("org_second"),
                 "dana",
                 "dana@second.test",
                 "admin",
@@ -2748,10 +3095,7 @@ mod tests {
         // Named, so that `organization()` answers — which is what
         // `/bootstrap` returns as `serverId` and what the switch test below
         // holds still.
-        accounts
-            .finish_setup(&OrgId::from_stored(here.as_str().to_string()), "Here")
-            .await
-            .unwrap();
+        accounts.finish_setup(&here, "Here").await.unwrap();
 
         let planting = db.pool().unguarded();
         sqlx::query("INSERT INTO organizations (id, name) VALUES ('org_second', 'Second')")
@@ -2828,8 +3172,11 @@ mod tests {
     /// `upgrade::an_upgrade_leaves_every_session_in_the_organisation_it_was_already_in`
     /// is where that is proved against a seeded installation. This is the
     /// two states that survive it: a person with no membership at all, and
-    /// an organisation deleted out from under a live session. M3 has to
-    /// handle both, so M2 has to answer them rather than fail.
+    /// an organisation deleted out from under a live session. M3 handles
+    /// both by resolving no organisation and refusing at
+    /// `api::access::acting_in` — see
+    /// `isolation::resolution::a_session_with_no_organisation_is_admitted_and_can_read_nothing`,
+    /// which asserts the same thing one layer up.
     #[tokio::test]
     async fn a_session_with_no_organisation_says_so_and_still_works() {
         let accounts = accounts().await;
@@ -2900,12 +3247,7 @@ mod tests {
     async fn one_persons_organisations_are_not_anothers() {
         let (accounts, kevin, here, next_door) = in_two_organisations().await;
         let (ana, _) = accounts
-            .create_user(
-                &OrgId::from_stored(here.as_str().to_string()),
-                "ana",
-                "ana@here.test",
-                "member",
-            )
+            .create_user(&here, "ana", "ana@here.test", "member")
             .await
             .unwrap();
 
@@ -3038,7 +3380,7 @@ mod tests {
         let (accounts, kevin, _here, next_door) = in_two_organisations().await;
         let (ana, _) = accounts
             .create_user(
-                &OrgId::from_stored(accounts.org().await.unwrap().as_str().to_string()),
+                &accounts.org().await.unwrap(),
                 "ana",
                 "ana@here.test",
                 "member",
@@ -3091,7 +3433,7 @@ mod tests {
             .execute(&accounts.pool)
             .await
             .unwrap();
-        let second = OrgId::from_stored("org_second".to_string());
+        let second = crate::org::Org::resolved("org_second");
 
         let refused = accounts
             .create_user(&second, "kevin", "kevin@second.test", "member")
@@ -3117,15 +3459,11 @@ mod tests {
     #[tokio::test]
     async fn an_email_address_is_refused_a_second_time_anywhere() {
         let accounts = accounts_across_organisations().await;
-        let here = OrgId::from_stored(
-            accounts
-                .create_first_admin("kevin", "a long enough password")
-                .await
-                .unwrap()
-                .org_id
-                .as_str()
-                .to_string(),
-        );
+        accounts
+            .create_first_admin("kevin", "a long enough password")
+            .await
+            .unwrap();
+        let here = accounts.org().await.unwrap();
         accounts
             .create_user(&here, "ana", "ana@acme.test", "member")
             .await
@@ -3134,7 +3472,7 @@ mod tests {
             .execute(&accounts.pool)
             .await
             .unwrap();
-        let second = OrgId::from_stored("org_second".to_string());
+        let second = crate::org::Org::resolved("org_second");
 
         let refused = accounts
             .create_user(&second, "ana2", "ana@acme.test", "member")
@@ -3172,7 +3510,7 @@ mod tests {
             .await
             .unwrap();
 
-        let found = accounts
+        let (found, _) = accounts
             .authenticate_person("kevin", "a long enough password")
             .await
             .unwrap()

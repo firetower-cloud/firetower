@@ -258,6 +258,18 @@ impl Projects {
     }
 
     /// The pool, scoped to this installation's organisation.
+    /// The pool, **keyed to the organisation a request resolved**.
+    ///
+    /// `crate::accounts::Accounts::acting_in` carries the argument in full.
+    /// The short version: the pool key is what the row-level-security
+    /// policies are set from, so a statement filtered on organisation B
+    /// through a handle that resolved the installation's A is held to A by
+    /// the database and answers nothing. M3 hands the resolved organisation
+    /// in here so that the filter and the policy follow one answer.
+    fn acting_in(&self, org: &crate::org::Org) -> crate::org::Scoped {
+        crate::org::Scoped::new(&self.pool, org.clone())
+    }
+
     async fn scoped(&self) -> Result<crate::org::Scoped> {
         self.home.scoped(&self.pool).await
     }
@@ -332,7 +344,7 @@ impl Projects {
     /// `access` decides who may reach one.
     pub async fn create(
         &self,
-        org: &str,
+        org: &crate::org::Org,
         person: &str,
         where_: &Root,
         new: &NewProject,
@@ -363,12 +375,12 @@ impl Projects {
                  VALUES ($1, $2, $3, $4, $5::ltree, $6) ON CONFLICT DO NOTHING",
             )
             .bind(id.as_str())
-            .bind(org)
+            .bind(org.as_str())
             .bind(&name)
             .bind(&description)
             .bind(path.to_ltree())
             .bind(person)
-            .execute(&self.pool)
+            .execute(self.acting_in(org).pool())
             .await
             .context("creating a project")?;
             if done.rows_affected() == 1 {
@@ -758,14 +770,14 @@ mod tests {
     use super::*;
     use crate::accounts::Accounts;
     use crate::db::Db;
-    use ft_core::{OrgId, UserId};
+    use ft_core::UserId;
 
     /// A database with an organisation and an administrator.
-    async fn set_up() -> (Db, Projects, Accounts, OrgId, UserId, String) {
+    async fn set_up() -> (Db, Projects, Accounts, crate::org::Org, UserId, String) {
         let (db, admin) = Db::open_for_test_owned().await.unwrap();
         let accounts = Accounts::new(db.pool().clone());
         let projects = Projects::new(db.pool().clone());
-        let org = OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let slug = slug_of(&db, &admin).await;
         (
             db,
@@ -777,7 +789,7 @@ mod tests {
         )
     }
 
-    async fn person(accounts: &Accounts, org: &OrgId, name: &str) -> UserId {
+    async fn person(accounts: &Accounts, org: &crate::org::Org, name: &str) -> UserId {
         accounts
             .create_user(org, name, &format!("{name}@example.test"), "member")
             .await
@@ -809,7 +821,7 @@ mod tests {
     }
 
     /// A machine for workspaces to be made on. One per test schema.
-    async fn a_machine(db: &Db, org: &OrgId, who: &str, root: &str) -> String {
+    async fn a_machine(db: &Db, org: &crate::org::Org, who: &str, root: &str) -> String {
         sqlx::query(
             "INSERT INTO hosts (id, org_id, name, state, compute, path, created_by) \
              VALUES ('h_p', $1, 'mac', 'Online', '{}'::jsonb, $2::ltree, $3) \
@@ -827,7 +839,13 @@ mod tests {
     /// A workspace in somebody's own space, through the one thing that makes
     /// one — so the row is shaped the way the product shapes it rather than
     /// the way a test would.
-    async fn a_workspace(db: &Db, org: &OrgId, who: &str, root: &str, name: &str) -> String {
+    async fn a_workspace(
+        db: &Db,
+        org: &crate::org::Org,
+        who: &str,
+        root: &str,
+        name: &str,
+    ) -> String {
         let host = a_machine(db, org, who, root).await;
         let id = ft_core::SessionId::new();
         db.insert_session(
@@ -870,12 +888,7 @@ mod tests {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
 
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Q4 Launch"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Q4 Launch"))
             .await
             .unwrap();
 
@@ -897,12 +910,7 @@ mod tests {
     async fn renaming_never_rewrites_the_path() {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Q4 Launch"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Q4 Launch"))
             .await
             .unwrap();
 
@@ -942,23 +950,13 @@ mod tests {
         let ana_slug = slug_of(&db, ana.as_str()).await;
 
         projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
 
         // Said, and said about the project they already have.
         let again = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("acme"))
             .await
             .unwrap_err();
         assert_eq!(
@@ -968,12 +966,7 @@ mod tests {
 
         // Ana's own root is a different root, and the same name is hers to use.
         projects
-            .create(
-                org.as_str(),
-                ana.as_str(),
-                &own(&ana_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, ana.as_str(), &own(&ana_slug), &asked_for("Acme"))
             .await
             .unwrap();
     }
@@ -984,21 +977,11 @@ mod tests {
     async fn two_names_that_slug_the_same_both_get_a_path() {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
         let first = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Q4 Launch"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Q4 Launch"))
             .await
             .unwrap();
         let second = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Q4-Launch!"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Q4-Launch!"))
             .await
             .unwrap();
 
@@ -1027,12 +1010,7 @@ mod tests {
         let (_db, projects, accounts, org, me, my_slug) = set_up().await;
         let bo = person(&accounts, &org, "bo").await;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
 
@@ -1064,12 +1042,7 @@ mod tests {
         // Ana's project, filed in her own space, with me named on it as a
         // viewer. `extra_perms` is the fourth route into `filed_where`.
         let id = projects
-            .create(
-                org.as_str(),
-                ana.as_str(),
-                &own(&ana_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, ana.as_str(), &own(&ana_slug), &asked_for("Acme"))
             .await
             .unwrap();
         sqlx::query("UPDATE projects SET extra_perms = $2::jsonb WHERE id = $1")
@@ -1108,12 +1081,7 @@ mod tests {
         let root = format!("u.{my_slug}");
 
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         for name in ["ledger rounding", "invoice retries", "tax tables"] {
@@ -1170,7 +1138,7 @@ mod tests {
     /// and all, because the provenance is the thing under test.
     async fn published(
         db: &Db,
-        org: &OrgId,
+        org: &crate::org::Org,
         owner: &str,
         session: &str,
         workspace_name: &str,
@@ -1224,12 +1192,7 @@ mod tests {
         let root = format!("u.{my_slug}");
 
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
@@ -1288,12 +1251,7 @@ mod tests {
         let root = format!("u.{my_slug}");
 
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
 
@@ -1360,12 +1318,7 @@ mod tests {
         let root = format!("u.{my_slug}");
 
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
@@ -1416,12 +1369,7 @@ mod tests {
         let root = format!("u.{my_slug}");
 
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
@@ -1456,12 +1404,7 @@ mod tests {
     async fn deleting_a_project_releases_its_workspaces_and_destroys_none() {
         let (db, projects, _accounts, org, me, my_slug) = set_up().await;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
 
@@ -1519,23 +1462,13 @@ mod tests {
     async fn deleting_a_project_frees_its_name_for_use_again() {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         assert!(projects.delete(me.as_str(), id.as_str()).await.unwrap());
 
         let again = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         let made = projects
@@ -1554,7 +1487,7 @@ mod tests {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
 
         let empty = projects
-            .create(org.as_str(), me.as_str(), &own(&my_slug), &asked_for("   "))
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("   "))
             .await
             .unwrap_err();
         assert_eq!(
@@ -1564,7 +1497,7 @@ mod tests {
 
         let long = projects
             .create(
-                org.as_str(),
+                &org,
                 me.as_str(),
                 &own(&my_slug),
                 &NewProject {
@@ -1587,12 +1520,7 @@ mod tests {
     async fn keeping_the_name_and_changing_the_description_is_not_a_collision() {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
 
@@ -1615,21 +1543,11 @@ mod tests {
     async fn renaming_onto_a_taken_name_is_refused_with_the_scoped_sentence() {
         let (_db, projects, _accounts, org, me, my_slug) = set_up().await;
         projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         let other = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Q4 Launch"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Q4 Launch"))
             .await
             .unwrap();
 
@@ -1700,12 +1618,7 @@ mod tests {
         assert_eq!(none, None, "it starts in no project");
 
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
@@ -1734,12 +1647,7 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
 
@@ -1805,12 +1713,7 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         sqlx::query(
@@ -1845,12 +1748,7 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
@@ -1870,12 +1768,7 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
@@ -1903,12 +1796,7 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
@@ -1960,12 +1848,7 @@ mod tests {
         let root = format!("u.{my_slug}");
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         assert!(projects.assign(me.as_str(), &w, id.as_str()).await.unwrap());
@@ -1992,7 +1875,7 @@ mod tests {
     // ── filing a project ────────────────────────────────────────────────
 
     /// A directory, and a grant on it for somebody.
-    async fn a_directory(db: &Db, org: &OrgId, id: &str, name: &str, slug: &str) {
+    async fn a_directory(db: &Db, org: &crate::org::Org, id: &str, name: &str, slug: &str) {
         sqlx::query("INSERT INTO directories (id, org_id, name, slug) VALUES ($1, $2, $3, $4)")
             .bind(id)
             .bind(org.as_str())
@@ -2040,12 +1923,7 @@ mod tests {
         let ana = person(&accounts, &org, "ana").await;
 
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         let mut held = Vec::new();
@@ -2141,12 +2019,7 @@ mod tests {
         let root = format!("u.{my_slug}");
 
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
@@ -2198,12 +2071,7 @@ mod tests {
         let ana_slug = slug_of(&db, ana.as_str()).await;
 
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         let mine = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
@@ -2271,12 +2139,7 @@ mod tests {
         let (db, projects, _accounts, org, me, my_slug) = set_up().await;
         let (access, vault) = moving(&db);
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         a_directory(&db, &org, "d_b", "Backend", "backend").await;
@@ -2321,12 +2184,7 @@ mod tests {
         let (db, projects, _accounts, org, me, my_slug) = set_up().await;
         let (access, vault) = moving(&db);
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         let to = ft_core::ResourcePath::personal(&my_slug, "acme");
@@ -2359,12 +2217,7 @@ mod tests {
         let (db, projects, _accounts, org, me, my_slug) = set_up().await;
         let (access, vault) = moving(&db);
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         a_directory(&db, &org, "d_b", "Backend", "backend").await;
@@ -2422,12 +2275,7 @@ mod tests {
         let w = a_workspace(&db, &org, me.as_str(), &root, "ledger rounding").await;
         let was = placed(&db, &w).await.0;
         let id = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         a_directory(&db, &org, "d_b", "Backend", "backend").await;
@@ -2511,7 +2359,7 @@ mod tests {
             name: "Backend".into(),
         };
         let id = projects
-            .create(org.as_str(), me.as_str(), &there, &asked_for("Q4 Launch"))
+            .create(&org, me.as_str(), &there, &asked_for("Q4 Launch"))
             .await
             .unwrap();
         let made = projects
@@ -2539,7 +2387,7 @@ mod tests {
         // says whose. This is the prototype's directory sentence, reachable
         // for the first time.
         let again = projects
-            .create(org.as_str(), me.as_str(), &there, &asked_for("q4 launch"))
+            .create(&org, me.as_str(), &there, &asked_for("q4 launch"))
             .await
             .unwrap_err();
         assert_eq!(
@@ -2547,12 +2395,7 @@ mod tests {
             Some("Backend already has a project called q4 launch."),
         );
         projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Q4 Launch"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Q4 Launch"))
             .await
             .unwrap();
     }
@@ -2575,22 +2418,12 @@ mod tests {
             .await
             .unwrap();
         let mine = projects
-            .create(
-                org.as_str(),
-                me.as_str(),
-                &own(&my_slug),
-                &asked_for("Acme"),
-            )
+            .create(&org, me.as_str(), &own(&my_slug), &asked_for("Acme"))
             .await
             .unwrap();
         // Ana's own project, which she may write.
         let hers = projects
-            .create(
-                org.as_str(),
-                ana.as_str(),
-                &own(&ana_slug),
-                &asked_for("Hers"),
-            )
+            .create(&org, ana.as_str(), &own(&ana_slug), &asked_for("Hers"))
             .await
             .unwrap();
 

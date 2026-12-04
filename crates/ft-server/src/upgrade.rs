@@ -405,7 +405,11 @@ const THE_PROGRAMME: [i64; 35] = [
     // drops the column it reads from.
     // `an_upgrade_leaves_every_session_in_the_organisation_it_was_already_in`
     // seeds the sessions *before* the migrations, which is the only shape
-    // of that test that can fail.
+    // of that test that can fail, and
+    // `a_session_open_before_the_upgrade_still_works_after_it` is the same
+    // seed taken one step further: it sends that browser's token through
+    // `auth::admit` on the upgraded schema and reads back the work it had
+    // open. M3 landed and both still hold.
     20261210120000, // user_sessions_current_org     the column a switch moves
     20261210120030, // sessions_remember_where_they_were  nobody is signed out
     20261210120100, // identity_is_already_a_persons the read-only gate
@@ -1140,6 +1144,185 @@ async fn an_upgrade_leaves_every_session_in_the_organisation_it_was_already_in()
     assert_eq!(
         crossed, 0,
         "a session was filed in an organisation that is not its own user's"
+    );
+}
+
+/// **The acceptance test for M3, in the owner's words: "a user who upgrades
+/// does not have any issue or see any major difference. It should just
+/// work."**
+///
+/// M3 moves the organisation every request acts in off `users.org_id` and
+/// onto `user_sessions.current_org_id`, checked against `memberships`. The
+/// thing that could go wrong on an upgrade is not subtle: every browser open
+/// at the moment it happens holds a session row written before that column
+/// existed, and a session that resolves no organisation can read nothing.
+/// That is everybody signed out at once, which is the largest available
+/// violation of the sentence above.
+///
+/// **The shape is the whole point, and it is the one
+/// [`an_upgrade_leaves_every_session_in_the_organisation_it_was_already_in`]
+/// already uses.** The session is planted *before the migrations run*, on a
+/// schema where `current_org_id` does not exist. A test that opened a session
+/// afterwards would be testing `open_session`, which records an organisation
+/// on purpose, and could not fail however the backfill or the resolution were
+/// written.
+///
+/// That one asserts about the *column*. This one asserts about the
+/// *request*: it brings the installation up to date, puts a `Db` and a
+/// `Gate` over the upgraded schema, and sends the token that browser has been
+/// holding through `auth::admit` — the shipped path, the one that reads the
+/// column. Then it reads what the seed planted, through the organisation the
+/// request resolved, because "signed in" is not the claim; "still sees their
+/// work" is.
+///
+/// **Four controls**, because this is a test whose every assertion is a
+/// positive one and those are the ones that pass for the wrong reason:
+///
+/// 1. `current_org_id` genuinely does not exist on the schema the session is
+///    planted into, asked of the catalogue rather than assumed. Without it,
+///    "planted before the migrations" is a claim about the order of two
+///    function calls;
+/// 2. the session is the one that was planted, not one the product opened:
+///    the row count is held at one across the upgrade;
+/// 3. what the request reads is non-empty, so "it saw its own rows" is not
+///    passing against an empty database;
+/// 4. the organisation it resolved is the seeded one by name, so a build
+///    that resolved *any* organisation would not pass.
+#[tokio::test]
+async fn a_session_open_before_the_upgrade_still_works_after_it() {
+    /// The token the browser has been holding since before the upgrade.
+    ///
+    /// Planted as its fingerprint, which is what the row stores, through the
+    /// product's own `fingerprint` — so this is the token `auth::admit` will
+    /// accept rather than a value this test hopes it will.
+    const TOKEN: &str = "a-token-from-before-the-upgrade";
+
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // Control 1. The column M3 reads does not exist yet, so this session is
+    // unambiguously older than the migration that adds it.
+    let column: Option<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'user_sessions' AND column_name = 'current_org_id'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        column.is_none(),
+        "`user_sessions.current_org_id` already exists, so the session below \
+         is not being planted before the migration that adds it and this test \
+         cannot fail"
+    );
+
+    // Their browser, left signed in. `an_installation_in_use` plants one of
+    // its own with a token nobody knows; this is the same row with a token
+    // this test can present.
+    sqlx::query("DELETE FROM user_sessions")
+        .execute(&pool)
+        .await
+        .expect("clearing the seed's own session");
+    sqlx::query(
+        "INSERT INTO user_sessions (token_hash, user_id, expires_at)
+         VALUES ($1, 'org_one_p', now() + interval '30 days')",
+    )
+    .bind(crate::accounts::fingerprint(TOKEN))
+    .execute(&pool)
+    .await
+    .expect("a browser somebody left open");
+
+    and_then_the_upgrade(&pool).await;
+
+    // Control 2. One row, and it is the one that was planted: nothing opened
+    // a session during the upgrade and nothing deleted this one.
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM user_sessions").await,
+        1,
+        "the session that was open before the upgrade is not the session \
+         being asked about afterwards"
+    );
+
+    // The product, over the schema that was just upgraded.
+    let db = crate::db::Db::adopt(pool.clone());
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+    let gate = crate::auth::Gate {
+        policy: crate::auth::Policy::signing_in(),
+        accounts: accounts.clone(),
+    };
+
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {TOKEN}").parse().expect("a header value"),
+    );
+    let principal = crate::auth::admit(
+        &gate,
+        &headers,
+        None,
+        std::net::IpAddr::from([203, 0, 113, 9]),
+    )
+    .await
+    .expect("the gate answered")
+    .expect(
+        "the session that was open before the upgrade still admits its \
+         holder. Nothing here signs anybody out: `20261210120030` filled \
+         this row's organisation in from `users.org_id` precisely so that M3 \
+         would not",
+    );
+
+    // Control 4, and the claim. Not "it resolved something": the organisation
+    // it resolved is the one this installation has always been.
+    assert_eq!(
+        principal.org.as_ref().map(|o| o.as_str()),
+        Some("org_one"),
+        "the request resolved no organisation, or resolved the wrong one. A \
+         `None` here is a person who is signed in and can read nothing, which \
+         is the failure this release exists to avoid"
+    );
+    assert_eq!(
+        principal.user.as_ref().map(|u| u.username.as_str()),
+        Some("kevin"),
+        "and it is still them"
+    );
+
+    // **And they still see their work.** Signed in is not the claim; the
+    // workspace that was open and the agent that was running are. Read
+    // through the organisation the *request* resolved, which is the path
+    // every handler takes after M3.
+    let acting = crate::api::access::acting_in(&principal)
+        .expect("a request with an organisation to act in");
+    let as_them = db.as_org(acting.clone());
+
+    let theirs = as_them
+        .sessions("org_one_p")
+        .await
+        .expect("the agents they had running");
+    // Control 3.
+    assert!(
+        !theirs.is_empty(),
+        "the upgraded installation holds no sessions for this person, so \
+         'they still see their work' is a claim about an empty set. \
+         `AN_INSTALLATION_IN_USE` plants one"
+    );
+    assert!(
+        theirs.iter().any(|s| s.title == "Weighing the log"),
+        "the agent this person had running before the upgrade is not in what \
+         they can see afterwards: {:?}",
+        theirs.iter().map(|s| &s.title).collect::<Vec<_>>()
+    );
+
+    let people = accounts
+        .users_of(acting)
+        .await
+        .expect("who is in this organisation");
+    assert!(
+        people.iter().any(|u| u.username == "kevin"),
+        "the member list the request resolved does not hold the one account \
+         this installation has: {:?}",
+        people.iter().map(|u| &u.username).collect::<Vec<_>>()
     );
 }
 

@@ -441,15 +441,21 @@ async fn to_administer(
     id: &str,
 ) -> ApiResult<ft_core::HostId> {
     let me = whoever(principal)?;
-    super::access::may_share(state, me, crate::access::FiledKind::Machine, id)
-        .await
-        .map_err(|e| match e.code {
-            ErrorCode::NotFound => e,
-            _ => ApiError::new(
-                ErrorCode::Forbidden,
-                "that machine is somebody else's to change",
-            ),
-        })?;
+    super::access::may_share(
+        state,
+        me,
+        super::access::acting_in(principal)?,
+        crate::access::FiledKind::Machine,
+        id,
+    )
+    .await
+    .map_err(|e| match e.code {
+        ErrorCode::NotFound => e,
+        _ => ApiError::new(
+            ErrorCode::Forbidden,
+            "that machine is somebody else's to change",
+        ),
+    })?;
     Ok(ft_core::HostId::from_stored(id.to_string()))
 }
 

@@ -99,7 +99,12 @@ pub(super) async fn create_project(
     };
     let id = state
         .projects
-        .create(me.org_id.as_str(), me.id.as_str(), &where_, &new)
+        .create(
+            crate::api::access::acting_in(&principal)?,
+            me.id.as_str(),
+            &where_,
+            &new,
+        )
         .await
         .map_err(wrote)?;
     let made = state
@@ -257,7 +262,7 @@ mod tests {
 
     /// Somebody who is not an administrator, and the principal to ask as them.
     async fn colleague(state: &AppState, name: &str) -> Principal {
-        let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+        let org = crate::org::Org::resolved(state.db.org().await.unwrap());
         let (user, _) = state
             .accounts
             .create_user(&org, name, &format!("{name}@example.test"), "member")
@@ -408,7 +413,7 @@ mod tests {
 
     /// A workspace with a session on it, made the way the product makes one.
     async fn a_workspace(state: &AppState, owner: &str, name: &str) -> (String, String) {
-        let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+        let org = crate::org::Org::resolved(state.db.org().await.unwrap());
         let slug: String = sqlx::query_scalar("SELECT slug FROM principals WHERE id = $1")
             .bind(owner)
             .fetch_one(state.db.pool())
@@ -565,7 +570,7 @@ mod tests {
 
     /// A directory, and a grant on it.
     async fn a_directory(state: &AppState, who: &Principal, name: &str) -> String {
-        let org = ft_core::OrgId::from_stored(state.db.org().await.unwrap());
+        let org = crate::org::Org::resolved(state.db.org().await.unwrap());
         let made = state
             .access
             .create_directory(
@@ -601,9 +606,15 @@ mod tests {
         .unwrap();
 
         let my_user = me.user.as_ref().unwrap();
-        let path = may_share(&state, my_user, crate::access::FiledKind::Project, &mine.id)
-            .await
-            .unwrap();
+        let path = may_share(
+            &state,
+            my_user,
+            crate::api::access::acting_in(&me).unwrap(),
+            crate::access::FiledKind::Project,
+            &mine.id,
+        )
+        .await
+        .unwrap();
         assert_eq!(path.to_string(), "u/admin/acme");
 
         // Somebody else's own space is absent, not refused — and being an
@@ -612,6 +623,7 @@ mod tests {
         let refusal = may_share(
             &state,
             bo.user.as_ref().unwrap(),
+            crate::api::access::acting_in(&bo).unwrap(),
             crate::access::FiledKind::Project,
             &mine.id,
         )
@@ -673,6 +685,7 @@ mod tests {
     async fn a_project_in_a_directory_says_where_a_new_workspace_is_born() {
         use crate::api::sessions::born_in;
         let (state, me) = fixture().await;
+        let org = crate::api::access::acting_in(&me).unwrap().clone();
         let bo = colleague(&state, "bo").await;
         let who = me.user.as_ref().unwrap().id.as_str().to_string();
         let directory = a_directory(&state, &me, "Backend").await;
@@ -707,7 +720,7 @@ mod tests {
 
         // The project is in Backend, so that is where the workspace is born.
         assert_eq!(
-            born_in(&state, &who, &asking(Some(&theirs.id), None))
+            born_in(&state, &org, &who, &asking(Some(&theirs.id), None))
                 .await
                 .unwrap(),
             Some(directory.clone()),
@@ -716,7 +729,7 @@ mod tests {
         // A project in the asker's own space implies nothing: that is where a
         // workspace starts anyway.
         assert_eq!(
-            born_in(&state, &who, &asking(Some(&mine.id), None))
+            born_in(&state, &org, &who, &asking(Some(&mine.id), None))
                 .await
                 .unwrap(),
             None,
@@ -724,7 +737,9 @@ mod tests {
 
         // Neither, which is the ordinary start.
         assert_eq!(
-            born_in(&state, &who, &asking(None, None)).await.unwrap(),
+            born_in(&state, &org, &who, &asking(None, None))
+                .await
+                .unwrap(),
             None
         );
 
@@ -732,9 +747,14 @@ mod tests {
         // rather than resolved — the assignment says so in words if the two
         // disagree.
         assert_eq!(
-            born_in(&state, &who, &asking(Some(&mine.id), Some(&directory)))
-                .await
-                .unwrap(),
+            born_in(
+                &state,
+                &org,
+                &who,
+                &asking(Some(&mine.id), Some(&directory))
+            )
+            .await
+            .unwrap(),
             Some(directory.clone()),
         );
 
@@ -743,7 +763,7 @@ mod tests {
         // strength of a project they were never told exists.
         let them = bo.user.as_ref().unwrap().id.as_str().to_string();
         assert_eq!(
-            born_in(&state, &them, &asking(Some(&theirs.id), None))
+            born_in(&state, &org, &them, &asking(Some(&theirs.id), None))
                 .await
                 .unwrap(),
             None,

@@ -36,14 +36,22 @@ pub struct SignedIn {
 
 /// Who the caller is, and what they belong to.
 ///
-/// **Two of these name an organisation and they are not the same
-/// organisation.** `current` is the one this session is looking at and is
-/// the only one a switch moves. `organization` is the *installation's* — the
-/// same value `/bootstrap` returns as `serverId` — and it does not move,
-/// because the server has not changed. Draw "which organisation am I in"
-/// from `current`, and do not fall back to `organization` when it is absent.
+/// **Four fields here name an organisation and they do not all mean the same
+/// thing.** Read them as:
 ///
-/// They have been identical on every installation that has ever existed,
+/// | field | which organisation |
+/// |---|---|
+/// | `current` | the one this session is **looking at**. The only one a switch moves, and the one to draw "which organisation am I in" from |
+/// | `organizations` | every one this **person belongs to**. The list a switcher offers |
+/// | `organization` | the **installation's**, the same value `/bootstrap` returns as `serverId`. A switch does not move it, because the server has not changed |
+/// | `user.orgId` | the one this **record was read in**, which on this endpoint is `current`. Deprecated — see `User::orgId` |
+///
+/// **Do not fall back to `organization` or to `user.orgId` when `current` is
+/// absent.** The first answers a different question; the second is a field
+/// that stops meaning anything the moment somebody is in two organisations,
+/// and it survives only because the API is additive-only.
+///
+/// All four have been identical on every installation that has ever existed,
 /// because an installation has exactly one organisation. The first switch is
 /// where they stop being.
 #[derive(Debug, Serialize, ToSchema)]
@@ -83,6 +91,10 @@ pub struct Me {
     /// session that predates this release: upgrading fills every one of
     /// those in with the organisation it was already acting in, so nobody
     /// signed in at the moment of an upgrade sees this go empty.
+    ///
+    /// Also absent when the membership behind it has gone — somebody removed
+    /// from an organisation while signed in. They stay signed in and every
+    /// other request is refused; `organizations` is what they can move to.
     ///
     /// **Do not fall back to `organization` when this is absent.**
     /// That field is the installation's and answers a different question.
@@ -155,7 +167,7 @@ pub(super) async fn login(
     // matches at most one row. The filter was never the control against two
     // organisations' `admin` accounts answering each other's sign-in; the
     // index is, and it is a stronger one.
-    let Some(user) = state
+    let Some((user, home)) = state
         .accounts
         .authenticate_person(&username, &credentials.password)
         .await?
@@ -171,22 +183,20 @@ pub(super) async fn login(
 
     forget_failures(&username);
 
-    // The organisation the session is opened in. `users.org_id` is still
-    // where a person's organisation comes from until M3, and
-    // `20261208120100_memberships_mirrored.sql` guarantees it is one of
-    // their memberships — so this resolves rather than asserts, and what it
-    // returns is an organisation checked against the same table M3 will
-    // check every request against.
-    let home = state
-        .accounts
-        .membership(&user.id, user.org_id.as_str())
-        .await?;
+    // The organisation the session is opened in, resolved by
+    // `authenticate_person` from `memberships` rather than from
+    // `users.org_id` — M3 takes that column away, and the oldest membership
+    // is the same value on every installation that exists
+    // (`20261208120200_memberships_backfill.sql`). `org::at_home` is where
+    // the ordering is argued.
     if home.is_none() {
         // A person with no membership at all, which the trigger makes
         // unreachable through the product. The session opens anyway, looking
-        // at nothing — see `Accounts::open_session` for why that is the
-        // right branch and why M3 has to revisit it. Loud, because the row
-        // ought to exist.
+        // at nothing: signing in is how somebody finds out, and refusing
+        // here would be a lock-out wearing a different error — M2 declined
+        // to change who may sign in and M3 keeps that. Every request they
+        // make then resolves no organisation and is refused one layer in, at
+        // `access::acting_in`. Loud, because the row ought to exist.
         tracing::error!(
             user = %user.username,
             "signed in, but belongs to no organisation. The session will not \
@@ -236,11 +246,13 @@ pub(super) async fn me(
     // principal. Which organisation a session is looking at is a property of
     // the session row, so the token is what finds it.
     //
-    // **Not on `Principal`, deliberately.** Putting it there would mean
-    // `auth::admit` resolving it on every request, and the thing that reads
-    // it would then be one line away from the 55 call sites that resolve an
-    // organisation from `users.org_id`. M3 is where those move onto the
-    // session together; a seam opened early is a seam somebody uses early.
+    // **The id is already on the principal after M3 — the *name* is not.**
+    // `auth::admit` resolves `current_org_id` against `memberships` on every
+    // request and carries the `Org` on `Principal`, so this read is for the
+    // name beside it, which only `organizations` holds. It is deliberately
+    // the same statement M2 shipped: a second way of answering "which
+    // organisation is this session looking at" is a second thing to keep in
+    // step with the first.
     let current = match bearer(&headers) {
         Some(token) => state.accounts.current_org_of_session(&token).await?,
         None => None,
@@ -265,10 +277,10 @@ pub(super) async fn me(
 /// answer** — same status, same body, same time taken. There is no way to
 /// learn from this endpoint whether an organisation exists.
 ///
-/// Today it changes what `/auth/me` reports and nothing else: every other
-/// request still resolves its organisation the way it always has. A later
-/// release moves that onto the session, and this endpoint does not change
-/// when it does.
+/// **M3 is what made this bite.** Every request now resolves its
+/// organisation from the column this moves, so switching changes what every
+/// query returns from the next request onward. This endpoint did not change
+/// when that landed, which was the point of writing it this way.
 ///
 /// 403 with no session to move means this deployment identifies you some way
 /// other than a password — a trusted proxy, or authentication switched off —
@@ -291,10 +303,13 @@ pub(super) async fn me(
 // there is none to keep in step. `login` above makes the same decision about
 // usernames and says why.
 //
-// **And it is deliberately inert.** Until M3 every query resolves its
-// organisation from `users.org_id`, so moving this column changes what
-// `/auth/me` reports and nothing a user can see. If you find yourself making
-// a switch change what a query returns, that is M3 and not this.
+// **What it must still not move.** `/auth/me`'s `organization` and
+// `/bootstrap`'s `serverId` both name the *installation* and are read from
+// the `installation` row, not from here — a client that keyed its stored
+// token on `serverId` would otherwise read a switch as a connection to a
+// different server.
+// `execution_tests::switching_moves_current_and_leaves_the_server_where_it_
+// was` is that pinned.
 pub(super) async fn switch_org(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,

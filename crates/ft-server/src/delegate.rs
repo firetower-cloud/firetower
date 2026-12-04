@@ -1995,9 +1995,18 @@ async fn remove(state: &AppState, lead: &Session, child: &Session) -> Result<Str
         true => crate::api::sessions::Removal::default(),
         false => crate::api::sessions::Removal::the_workspace(),
     };
-    crate::api::sessions::destroy_as(state.clone(), &me, child.id.clone(), how)
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    crate::api::sessions::destroy_as(
+        state.clone(),
+        // An agent tool, so no principal: the installation's organisation.
+        // The same answer, and the same limitation, as the `create_session_as`
+        // above — see `AppState::installation_org`.
+        state.installation_org().await?,
+        &me,
+        child.id.clone(),
+        how,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{}", e.message))?;
 
     let mut said = match shares {
         true => format!(
@@ -2237,7 +2246,7 @@ async fn file_profile(
     let org = state.installation_org().await?;
     let target = state
         .access
-        .directory_by_slug(org.as_str(), &name)
+        .directory_by_slug(&org, &name)
         .await?
         .with_context(|| format!("there is no directory called \"{name}\" you can file it in"))?;
     let may = matches!(
@@ -2337,7 +2346,7 @@ async fn refile(
         Some(name) => {
             let target = state
                 .access
-                .directory_by_slug(org.as_str(), &name)
+                .directory_by_slug(&org, &name)
                 .await?
                 .with_context(|| format!("there is no directory called \"{name}\""))?;
             let may = matches!(
@@ -2674,7 +2683,9 @@ async fn create_profile(state: &AppState, request: &AgentRequest) -> Result<Stri
     let mut new = new_role_from(&request.input)?;
     resolve_scopes(state, owner, &request.input, &mut new, &[]).await?;
     crate::roles::check(&new).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let org = state.db.org().await?;
+    // The installation's organisation: an agent tool, so no
+    // principal. See `AppState::installation_org`.
+    let org = state.installation_org().await?;
     let (slug, whose) = owner_of(state, &session).await?;
     let id = state.roles.create(&org, owner, &slug, &new).await?;
     let where_it_is = file_profile(state, id.as_str(), &request.input, owner, &whose).await?;
@@ -3270,7 +3281,7 @@ async fn create_team(state: &AppState, request: &AgentRequest) -> Result<String>
     let (slug, _) = owner_of(state, &session).await?;
     let where_it_is = match text(&request.input, "directory") {
         Some(asked) => {
-            let org = state.db.org().await?;
+            let org = state.installation_org().await?;
             let target = state
                 .access
                 .directory_by_slug(&org, &asked)
@@ -3292,7 +3303,9 @@ async fn create_team(state: &AppState, request: &AgentRequest) -> Result<String>
         None => "your own space".to_string(),
     };
 
-    let org = state.db.org().await?;
+    // The installation's organisation: an agent tool, so no
+    // principal. See `AppState::installation_org`.
+    let org = state.installation_org().await?;
     let id = state
         .agent_teams
         .create(&org, owner, &slug, new.directory.as_deref(), &new)
@@ -3851,7 +3864,7 @@ async fn file_skill(
     let org = state.installation_org().await?;
     let target = state
         .access
-        .directory_by_slug(org.as_str(), &name)
+        .directory_by_slug(&org, &name)
         .await?
         .with_context(|| format!("there is no directory called \"{name}\" you can file it in"))?;
     let may = matches!(
@@ -3904,7 +3917,9 @@ async fn create_skill(state: &AppState, request: &AgentRequest) -> Result<String
     // Writer on it below.
     let because = held_because(&new);
     let hold = because.is_some();
-    let org = state.db.org().await?;
+    // The installation's organisation: an agent tool, so no
+    // principal. See `AppState::installation_org`.
+    let org = state.installation_org().await?;
     let (slug, whose) = owner_of(state, &session).await?;
     let id = state.skills.create(&org, owner, &slug, &new, hold).await?;
     let where_it_is = file_skill(state, id.as_str(), &request.input, owner, &whose).await?;
@@ -4964,7 +4979,7 @@ mod tests {
         use crate::access::{FiledKind, NewGrant, SubjectKind};
 
         let (state, db, _admin) = library().await;
-        let org = ft_core::OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let ana = accounts
             .create_user(&org, "ana", "ana@example.test", "member")
@@ -5707,7 +5722,7 @@ mod tests {
         use crate::access::{FiledKind, NewGrant, SubjectKind};
 
         let (state, db, _admin) = library().await;
-        let org = ft_core::OrgId::from_stored(db.org().await.unwrap());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
         let accounts = crate::accounts::Accounts::new(db.pool().clone());
         let ana = accounts
             .create_user(&org, "ana", "ana@example.test", "member")

@@ -35,6 +35,25 @@ export interface User {
      * sends `POST /auth/password` with the temporary password and the new one.
      */
   mustChangePassword: boolean;
+  /**
+     * The organisation this record was **read in** — the one the request was
+     * made in, not a property of the person.
+     *
+     * **Deprecated, and kept only because the API is additive-only.** It
+     * used to be `users.org_id`, the single organisation an account belonged
+     * to. A person can be in more than one, so "their organisation" is no
+     * longer a question with one answer, and this field answers a narrower
+     * one instead: a lookup that named an organisation answers with that
+     * one, and a lookup by id, by session or by password answers with the
+     * organisation the session is looking at.
+     *
+     * Read `Me.current` for which organisation a session is looking at, and
+     * `Me.organizations` for the ones a person belongs to.
+     *
+     * Deterministic. Where nothing named an organisation and no session is
+     * looking at one, it is the oldest of their memberships — the first
+     * entry of `Me.organizations`.
+     */
   orgId: OrgId;
   role: string;
   /**
