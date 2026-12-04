@@ -662,12 +662,20 @@ have failed together, against exactly the failure the second one is for. It
 would have read as defence in depth in every review from then on.
 
 So **forgetting is safe, and looking at the whole deployment is the thing you
-have to write down.** `grep -n 'unguarded()'` is the complete list. There are
-twenty in the product and each carries its reason at the call site; a
-twenty-first is a failing test
+have to write down.** `grep -n 'unguarded()'` is the complete list, and
+`DELIBERATELY_UNGUARDED` in `isolation/rls.rs` is where each one's reason is
+recorded per file. It sums to **twenty-four** today, every one carrying its
+reason at the call site as well; a twenty-fifth is a failing test
 (`isolation::rls::the_guard_is_only_turned_off_where_it_is_meant_to_be`),
 because the way a default dies is that its opt-out becomes the cheapest way to
 make a test pass, one reasonable call site at a time.
+
+**Read the number off that list rather than off this sentence.** This
+paragraph said "eighteen" for several releases while the list it describes
+summed to twenty-two, because the list is what a failing test holds and a
+figure in prose is not — M2's and M3's additions to `accounts.rs` moved one
+and not the other. It is corrected here and it will drift again; the list is
+the thing to trust, and it is one `grep` away.
 
 The number is allowed to move, and the test exists so that moving it costs a
 pull request saying which query and why rather than a line in a diff. It went
@@ -679,8 +687,8 @@ table, because "it is deployment-wide" is weaker than saying what each
 statement is for — and `read` in particular is answerable before an
 installation has been claimed, which is the state the guard refuses.
 
-It went from eighteen to twenty with the sign-in policy, and for the same
-reason read twice: `auth_policy` is the second singleton of that pair —
+It went up by two with the sign-in policy, and for the same reason read
+twice: `auth_policy` is the second singleton of that pair —
 `mail_settings` is the operator's plumbing and this is the administrator's
 policy — so `auth::policy::SignIn`'s `read` and `apply` are two more
 statements with no organisation to be held to. **One door lets everybody into
@@ -799,7 +807,7 @@ covering more than it does.
 ### What it costs
 
 Four round trips where there was one — which is to say, on every query that
-is not one of the twenty: `BEGIN`, the one statement that sets the role and
+is not one of the twenty-four: `BEGIN`, the one statement that sets the role and
 the organisation, the query, `COMMIT`.
 `db::tx_overhead` prices it — ticket D0 measured it before any of this was
 written, and the arms are still there.
