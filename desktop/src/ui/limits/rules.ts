@@ -340,7 +340,17 @@ export function qualifier(a: Plan, st: ChipState, now: number): string {
      gauge a click away; the switcher being off is nowhere else on the bar. */
   if (st.stopped) return mode;
   if (b && (b.status === "blocked" || b.status === "rejected")) {
-    return b.resetsAt ? untilText(b.resetsAt * 1000 - now) : mode;
+    if (!b.resetsAt) return mode;
+    const left = b.resetsAt * 1000 - now;
+    /* **A deadline that has passed is not `under a minute`.** `untilText()`
+       rounds to minutes and anything under one of them — including every
+       negative number — is `under a minute`, which is right for a countdown
+       and wrong the moment one runs out. A refusal only lifts when the
+       provider says so, so an idle blocked plan sat on `Nothing left · under
+       a minute` for twenty hours. `resets()` guards this already and says
+       `due to reset`; this is the same state, said where the slot wants a
+       capital. */
+    return left <= 0 ? "Due to reset" : untilText(left);
   }
   if (st.switched) return `${shortName(a)} · ${mode}`;
   /* **The age of the reading does not get the slot.** A stale figure is
@@ -464,9 +474,15 @@ export function modelReach(
       .map(binding)
       .filter((b): b is Limit => !!b && b.resetsAt != null)
       .sort((x, y) => (x.resetsAt ?? 0) - (y.resetsAt ?? 0))[0];
-    return soonest
-      ? { note: `No plan for another ${untilText((soonest.resetsAt as number) * 1000 - now)}`, tone: "brick" }
-      : { note: "No reading yet", tone: "mute" };
+    if (!soonest) return { note: "No reading yet", tone: "mute" };
+    const left = (soonest.resetsAt as number) * 1000 - now;
+    /* The same passed deadline as the chip's, in a sentence. `Due to reset`
+       will not drop in mid-clause, and nothing here may imply the plan is
+       back: the reset time we were told has gone by and no reading has
+       arrived to replace it, which is all we know. */
+    return left <= 0
+      ? { note: "No plan. Due to reset, with no reading since.", tone: "brick" }
+      : { note: `No plan for another ${untilText(left)}`, tone: "brick" };
   }
 
   /* **The best plan is the one with the most room**, which is what the

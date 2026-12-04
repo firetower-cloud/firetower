@@ -352,6 +352,19 @@ describe("what a model's reach line says", () => {
     expect(modelReach("ClaudeCode", "Claude Code", [spent], NOW).note).toBe("No plan for another 1h 12m");
   });
 
+  /* The same passed deadline as the chip's, in the sentence that cannot take
+     `Due to reset` whole. It claims no duration and does not say the plan is
+     back: the time we were told has gone by and nothing has reported since. */
+  it("claims no duration once the nearest reset has gone by", () => {
+    const stuck = plan("stuck", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 100, status: "blocked", resetsAt: inMinutes(-20 * 60) }),
+    ]);
+    const { note, tone } = modelReach("ClaudeCode", "Claude Code", [stuck], NOW);
+    expect(note).toBe("No plan. Due to reset, with no reading since.");
+    expect(note).not.toMatch(/under a minute|for another/);
+    expect(tone).toBe("brick");
+  });
+
   /* A window reading 100% has not refused anything, but it is not headroom
      either — so the plan is still a target and still has nothing to give. */
   it("counts a full window as no room, without calling it a refusal", () => {
@@ -476,6 +489,41 @@ describe("what the chip and its tooltip say when things are bad", () => {
 
   it("still gives the reset time when the switcher is fine", () => {
     expect(qualifier(refusing, { mode: "smart" }, NOW)).toBe("40m");
+  });
+
+  /**
+   * **A countdown that has run out is not `under a minute`.**
+   *
+   * `untilText()` rounds to minutes, so every negative number satisfies its
+   * `mins < 1` and comes back as `under a minute`. A refusal lifts only when
+   * the provider reports again, so an idle blocked plan held that string for
+   * the twenty hours this case is drawn from. The word is right for a
+   * deadline about to arrive and wrong for one that already has.
+   */
+  it("says Due to reset once the reset time has gone by", () => {
+    const passed = plan("alex", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 100, status: "blocked", resetsAt: inMinutes(-20 * 60) }),
+    ]);
+    expect(qualifier(passed, { mode: "smart" }, NOW)).toBe("Due to reset");
+    expect(qualifier(passed, { mode: "smart" }, NOW)).not.toBe("under a minute");
+  });
+
+  /* The boundary belongs to the passed side, which is where `resets()` puts
+     it: a reset due this instant is not a countdown with time on it. */
+  it("treats the reset moment itself as passed", () => {
+    const now = plan("alex", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 100, status: "rejected", resetsAt: inMinutes(0) }),
+    ]);
+    expect(qualifier(now, { mode: "smart" }, NOW)).toBe("Due to reset");
+  });
+
+  /* And `under a minute` survives where it is true, which is the reason the
+     guard is here and not inside `untilText()`. */
+  it("still says under a minute for a reset that really is imminent", () => {
+    const soon = plan("alex", "ClaudeCode", [
+      limit({ scope: "five_hour", usedPercent: 100, status: "blocked", resetsAt: inMinutes(0.3) }),
+    ]);
+    expect(qualifier(soon, { mode: "smart" }, NOW)).toBe("under a minute");
   });
 
   /* v37 removed `0% left` so that nought is not read as a quantity — and
