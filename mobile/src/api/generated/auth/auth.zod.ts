@@ -58,10 +58,18 @@ export const LoginResponse = zod.object({
 export const LogoutResponse = zod.void()
 
 export const MeResponse = zod.object({
+  "current": zod.union([zod.null(),zod.object({
+  "id": zod.string().describe('Identifies an organisation.'),
+  "name": zod.string()
+}).describe('The organisation this session is looking at.\n\n**The only field a switch moves.** It is a property of the session,\nso two browsers signed in as the same person can be in different\norganisations, and it survives a reload.\n\nAbsent for a caller identified by a trusted proxy or by\n`FIRETOWER_AUTH=none`, who has no session row at all. **Not** for a\nsession that predates this release: upgrading fills every one of\nthose in with the organisation it was already acting in, so nobody\nsigned in at the moment of an upgrade sees this go empty.\n\n**Do not fall back to `organization` when this is absent.**\nThat field is the installation\'s and answers a different question.')]).optional(),
   "organization": zod.union([zod.null(),zod.object({
   "id": zod.string().describe('Identifies an organisation.'),
   "name": zod.string()
-}).describe('Absent until setting up has finished.')]).optional(),
+}).describe('**This installation\'s** organisation, not the one being looked at.\n\nThe same value `/bootstrap` answers with, read from the\n`installation` row. It names which Firetower this is and **a switch\ndoes not move it**, because the server has not changed. The field\nthat moves is `current`.\n\nThe two have been identical on every installation that has ever\nexisted, because an installation has exactly one organisation. They\nstop being identical the moment somebody switches, and anything\ndrawing "which organisation am I in" from this field will keep\nshowing the old one.\n\nAbsent until setting up has finished.')]).optional(),
+  "organizations": zod.array(zod.object({
+  "id": zod.string().describe('Identifies an organisation.'),
+  "name": zod.string()
+})).describe('Every organisation this person belongs to, oldest membership first.\n\nThe list a switcher offers. Stable between requests, so it does not\nreshuffle under a pointer.\n\nEmpty for a caller with no account, which is `FIRETOWER_AUTH=none`.'),
   "user": zod.object({
   "disabled": zod.boolean().optional().describe('Switched off by an administrator: cannot sign in, keeps what they made.'),
   "email": zod.string().nullish().describe('Where to write to them. Absent on accounts made before one was asked\nfor, and never filled in with a guess: a placeholder address cannot be\ntold apart from a real one that bounces.'),
@@ -72,7 +80,33 @@ export const MeResponse = zod.object({
   "slug": zod.string().describe('The label their own space is named with — the `kevin` in\n`u/kevin/ledger_rounding`.\n\nSent because a client cannot otherwise tell whether a path it is looking\nat is *theirs*. "Is this mine" is the first half of "may I decide where\nthis goes", and a client that has to guess gets it wrong in the generous\ndirection: it offers a control that the server then refuses.\n\nNot the username. That is chosen by people and may yet become an email\naddress; this is derived once and never changes, so renaming somebody\nnever moves anything.'),
   "username": zod.string()
 }).describe('Someone who can sign in.')
-}).describe('Who the caller is, and what they belong to.')
+}).describe('Who the caller is, and what they belong to.\n\n**Two of these name an organisation and they are not the same\norganisation.** `current` is the one this session is looking at and is\nthe only one a switch moves. `organization` is the *installation\'s* — the\nsame value `/bootstrap` returns as `serverId` — and it does not move,\nbecause the server has not changed. Draw "which organisation am I in"\nfrom `current`, and do not fall back to `organization` when it is absent.\n\nThey have been identical on every installation that has ever existed,\nbecause an installation has exactly one organisation. The first switch is\nwhere they stop being.')
+
+/**
+ * Moves this session and nothing else. `/auth/me`'s `current` is the field
+ * that changes. `/auth/me`'s `organization` and `/bootstrap`'s `serverId`
+ * both name the installation and do not move, because the server has not
+ * changed.
+ *
+ * **An organisation you are not in and one that does not exist are the same
+ * answer** — same status, same body, same time taken. There is no way to
+ * learn from this endpoint whether an organisation exists.
+ *
+ * Today it changes what `/auth/me` reports and nothing else: every other
+ * request still resolves its organisation the way it always has. A later
+ * release moves that onto the session, and this endpoint does not change
+ * when it does.
+ *
+ * 403 with no session to move means this deployment identifies you some way
+ * other than a password — a trusted proxy, or authentication switched off —
+ * so there is no session row holding a current organisation.
+ * @summary Look at another organisation you belong to.
+ */
+export const SwitchOrgBody = zod.object({
+  "orgId": zod.string()
+}).describe('Which organisation to move this session to.')
+
+export const SwitchOrgResponse = zod.void()
 
 export const ChangePasswordBody = zod.object({
   "current": zod.string().describe('The one in use. Required even when it came from a file: knowing the\nsession token should not be enough to lock the owner out.'),

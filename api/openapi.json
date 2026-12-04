@@ -1204,6 +1204,51 @@
         }
       }
     },
+    "/api/v1/auth/org/switch": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Look at another organisation you belong to.",
+        "description": "Moves this session and nothing else. `/auth/me`'s `current` is the field\nthat changes. `/auth/me`'s `organization` and `/bootstrap`'s `serverId`\nboth name the installation and do not move, because the server has not\nchanged.\n\n**An organisation you are not in and one that does not exist are the same\nanswer** — same status, same body, same time taken. There is no way to\nlearn from this endpoint whether an organisation exists.\n\nToday it changes what `/auth/me` reports and nothing else: every other\nrequest still resolves its organisation the way it always has. A later\nrelease moves that onto the session, and this endpoint does not change\nwhen it does.\n\n403 with no session to move means this deployment identifies you some way\nother than a password — a trusted proxy, or authentication switched off —\nso there is no session row holding a current organisation.",
+        "operationId": "switch_org",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwitchTo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Looking at that organisation"
+          },
+          "403": {
+            "description": "No session to move",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not one of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/password": {
       "post": {
         "tags": [
@@ -13636,7 +13681,7 @@
       },
       "ErrorCode": {
         "type": "string",
-        "description": "The catalogue is the type, so there is no separate list to keep in sync.",
+        "description": "The catalogue is the type, so there is no separate list to keep in sync.\n\n`PartialEq` so a test can hold two refusals to the same code. That is\nload-bearing for exactly one claim —\n`a_refused_switch_cannot_tell_you_whether_the_organisation_exists`, where\ntwo failures being the *same* failure is the property.",
         "enum": [
           "InvalidRequest",
           "NotFound",
@@ -15517,11 +15562,23 @@
       },
       "Me": {
         "type": "object",
-        "description": "Who the caller is, and what they belong to.",
+        "description": "Who the caller is, and what they belong to.\n\n**Two of these name an organisation and they are not the same\norganisation.** `current` is the one this session is looking at and is\nthe only one a switch moves. `organization` is the *installation's* — the\nsame value `/bootstrap` returns as `serverId` — and it does not move,\nbecause the server has not changed. Draw \"which organisation am I in\"\nfrom `current`, and do not fall back to `organization` when it is absent.\n\nThey have been identical on every installation that has ever existed,\nbecause an installation has exactly one organisation. The first switch is\nwhere they stop being.",
         "required": [
-          "user"
+          "user",
+          "organizations"
         ],
         "properties": {
+          "current": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Organization",
+                "description": "The organisation this session is looking at.\n\n**The only field a switch moves.** It is a property of the session,\nso two browsers signed in as the same person can be in different\norganisations, and it survives a reload.\n\nAbsent for a caller identified by a trusted proxy or by\n`FIRETOWER_AUTH=none`, who has no session row at all. **Not** for a\nsession that predates this release: upgrading fills every one of\nthose in with the organisation it was already acting in, so nobody\nsigned in at the moment of an upgrade sees this go empty.\n\n**Do not fall back to `organization` when this is absent.**\nThat field is the installation's and answers a different question."
+              }
+            ]
+          },
           "organization": {
             "oneOf": [
               {
@@ -15529,9 +15586,16 @@
               },
               {
                 "$ref": "#/components/schemas/Organization",
-                "description": "Absent until setting up has finished."
+                "description": "**This installation's** organisation, not the one being looked at.\n\nThe same value `/bootstrap` answers with, read from the\n`installation` row. It names which Firetower this is and **a switch\ndoes not move it**, because the server has not changed. The field\nthat moves is `current`.\n\nThe two have been identical on every installation that has ever\nexisted, because an installation has exactly one organisation. They\nstop being identical the moment somebody switches, and anything\ndrawing \"which organisation am I in\" from this field will keep\nshowing the old one.\n\nAbsent until setting up has finished."
               }
             ]
+          },
+          "organizations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Organization"
+            },
+            "description": "Every organisation this person belongs to, oldest membership first.\n\nThe list a switcher offers. Stable between requests, so it does not\nreshuffle under a pointer.\n\nEmpty for a caller with no account, which is `FIRETOWER_AUTH=none`."
           },
           "user": {
             "$ref": "#/components/schemas/User"
@@ -20840,6 +20904,18 @@
             "items": {
               "$ref": "#/components/schemas/FileChoice"
             }
+          }
+        }
+      },
+      "SwitchTo": {
+        "type": "object",
+        "description": "Which organisation to move this session to.",
+        "required": [
+          "orgId"
+        ],
+        "properties": {
+          "orgId": {
+            "type": "string"
           }
         }
       },

@@ -358,6 +358,7 @@ export * from './switch.ts';
 export * from './switchAccount.ts';
 export * from './switchedAccount.ts';
 export * from './switchRequest.ts';
+export * from './switchTo.ts';
 export * from './targets.ts';
 export * from './task.ts';
 export * from './taskId.ts';

@@ -358,6 +358,7 @@ export * from './switch';
 export * from './switchAccount';
 export * from './switchedAccount';
 export * from './switchRequest';
+export * from './switchTo';
 export * from './targets';
 export * from './task';
 export * from './taskId';

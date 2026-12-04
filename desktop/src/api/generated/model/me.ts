@@ -10,8 +10,29 @@ import type { User } from './user.ts';
 
 /**
  * Who the caller is, and what they belong to.
+ *
+ * **Two of these name an organisation and they are not the same
+ * organisation.** `current` is the one this session is looking at and is
+ * the only one a switch moves. `organization` is the *installation's* — the
+ * same value `/bootstrap` returns as `serverId` — and it does not move,
+ * because the server has not changed. Draw "which organisation am I in"
+ * from `current`, and do not fall back to `organization` when it is absent.
+ *
+ * They have been identical on every installation that has ever existed,
+ * because an installation has exactly one organisation. The first switch is
+ * where they stop being.
  */
 export interface Me {
+  current?: null | Organization;
   organization?: null | Organization;
+  /**
+     * Every organisation this person belongs to, oldest membership first.
+     *
+     * The list a switcher offers. Stable between requests, so it does not
+     * reshuffle under a pointer.
+     *
+     * Empty for a caller with no account, which is `FIRETOWER_AUTH=none`.
+     */
+  organizations: Organization[];
   user: User;
 }
