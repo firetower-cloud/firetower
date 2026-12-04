@@ -269,7 +269,6 @@ export function OnLimit({
               onChange={onMode}
               options={[
                 ["smart", COPY.mode.smart, COPY.menu.smartHint],
-                ["manual", COPY.mode.manual, COPY.menu.manualHint],
                 ["ask", COPY.mode.ask, COPY.menu.askHint],
               ] as const}
             />

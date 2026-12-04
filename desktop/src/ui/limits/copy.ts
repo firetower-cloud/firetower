@@ -121,9 +121,21 @@ export const COPY = {
     cannotStart: "Work cannot start until a plan is ticked.",
   },
 
-  /** The mode, in the segmented control's own words, so the chip and the
-   *  menu can never disagree. */
-  mode: { smart: "Smart", manual: "Manual", ask: "Ask me", stopped: "Switching off" },
+  /**
+   * The mode, as the segmented control offers it.
+   *
+   * **The switch and the readouts are allowed to differ, and do.** This names
+   * the thing being turned on — `Smart switch` — because that is what somebody
+   * is choosing between at the moment they are in the control. Everywhere the
+   * mode is *reported* rather than chosen — the composer chip's qualifier, the
+   * collapsed `On limit` summary, the settings rows — goes through
+   * `modeSaid()` in `rules.ts`, which says `Smart`. A name for the choice and
+   * a name for the state, on purpose; `modeSaid()` is not downstream of this.
+   *
+   * `manual` is here with no segment offering it: Manual is off the control
+   * for now, and everything behind it still works. See `PlanMenu`.
+   */
+  mode: { smart: "Smart switch", manual: "Manual", ask: "Ask me", stopped: "Switching off" },
 
   /* ── the context window ───────────────────────────────────────────── */
   context: {
