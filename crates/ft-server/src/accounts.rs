@@ -232,6 +232,31 @@ impl Accounts {
         }))
     }
 
+    /// Which Firetower this is, independent of any organisation it holds.
+    ///
+    /// The `installation` row's own id, minted once by
+    /// `20261211120000_the_installation_has_an_identity.sql` and never
+    /// derived from anything. It is what `/bootstrap` answers as
+    /// `installationId`, and it is the identifier a client should file a
+    /// token, a cache or a registry row under.
+    ///
+    /// **Not `org_id`.** That is what `/bootstrap` answers as `serverId`, and
+    /// it is this installation's *organisation* — a value that answers
+    /// "which Firetower is this" only while an installation has exactly one
+    /// organisation to be confused with.
+    ///
+    /// `None` before `create_first_admin` has written the row, which is a
+    /// first boot that has not finished. `unguarded` for the same reason
+    /// [`Self::organization`] is: the row carries no `org_id` and is read
+    /// before there is an organisation to hold anything to.
+    pub async fn installation_id(&self) -> Result<Option<String>> {
+        let row: Option<(String,)> = sqlx::query_as("SELECT installation_id FROM installation")
+            .fetch_optional(&self.pool.unguarded())
+            .await
+            .context("reading which Firetower this is")?;
+        Ok(row.map(|r| r.0))
+    }
+
     /// Create the first administrator.
     ///
     /// The organisation comes with it, unnamed, because a user needs one to

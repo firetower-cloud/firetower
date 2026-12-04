@@ -79,6 +79,14 @@ export function origin(typed) {
  * would pass it. What that costs is bounded — a server nobody has set up has
  * nothing in it to lose, and the explicit variable is what stops the accident
  * this backs up.
+ *
+ * **`installationId` must not be added here, and the reason is the one that
+ * makes it the better identifier everywhere else.** It is the installation's
+ * own id and exists from the first boot, so it is present on a Firetower
+ * nobody has set up — which is precisely the server this script is looking
+ * for. Reading it would refuse every valid target. The question here is not
+ * *which Firetower is this* but *has anybody set it up*, and the two fields
+ * gated on `named_at` are what answer that.
  */
 export function refusal(at, where) {
   if (!at || typeof at.version !== "string" || !Array.isArray(at.authModes)) {

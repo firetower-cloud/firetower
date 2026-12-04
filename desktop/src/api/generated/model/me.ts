@@ -18,7 +18,7 @@ import type { User } from './user.ts';
  * |---|---|
  * | `current` | the one this session is **looking at**. The only one a switch moves, and the one to draw "which organisation am I in" from |
  * | `organizations` | every one this **person belongs to**. The list a switcher offers |
- * | `organization` | the **installation's**, the same value `/bootstrap` returns as `serverId`. A switch does not move it, because the server has not changed |
+ * | `organization` | the **installation's**, the same value `/bootstrap` returns as `serverId`. A switch does not move it, because the server has not changed. To tell one Firetower from another, read `/bootstrap`'s `installationId` instead — `serverId` is this organisation's id and is deprecated |
  * | `user.orgId` | the one this **record was read in**, which on this endpoint is `current`. Deprecated — see `User::orgId` |
  *
  * **Do not fall back to `organization` or to `user.orgId` when `current` is

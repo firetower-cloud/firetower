@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 35] = [
+const THE_PROGRAMME: [i64; 36] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -416,6 +416,42 @@ const THE_PROGRAMME: [i64; 35] = [
     20261210120200, // users_by_username             a name is a person's
     20261210120300, // users_by_email_global         an address is a person's
     20261210120400, // a_username_is_a_persons       the old claims go
+    // ── the installation gets an identity of its own ────────────────────
+    //
+    // One file, and the smallest in the programme. `/bootstrap` has answered
+    // `serverId: installation.org_id` since the first release, so the value a
+    // client files its token, its cache and its registry row under is an
+    // *organisation* id. That answered "which Firetower is this" for exactly
+    // as long as an installation had one organisation to be confused with.
+    // `installation_id` is the installation's own, and `/bootstrap` answers it
+    // as `installationId` beside the deprecated `serverId`, which is unchanged
+    // because the API is additive-only.
+    //
+    // **Can it refuse?** No. Three statements over a table with
+    // `singleton boolean primary key`, so there is exactly one row and no
+    // `UPDATE` that can leave anything behind. Nothing it adds can conflict:
+    // the column is new and carries no constraint but `not null`, which the
+    // backfill has already satisfied by the time it is applied.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `installation`, three
+    // times, for a catalogue write and an `UPDATE` of one row. The table has
+    // one row on every installation that has ever existed, so none of it
+    // depends on a row count. What reads it is `org::of_installation` and
+    // `db::pool::Pool::org` — asked when a host comes up and when a pool
+    // resolves — and `accounts::organization`, which `/bootstrap` reads.
+    // Those block for the length of the three statements and no longer.
+    //
+    // **May it share a transaction?** With itself, and it must: the backfill
+    // has to see the column the first statement adds and the `SET NOT NULL`
+    // has to see what the backfill wrote. Not with anything else, and there
+    // is nothing else here.
+    //
+    // **Why three statements and not one.**
+    // `ADD COLUMN ... NOT NULL DEFAULT <volatile>` would do it, and its
+    // behaviour — a rewrite, the default evaluated per row — is correct but
+    // is a property of the planner rather than of anything written down. The
+    // long form says what every existing row gets.
+    20261211120000, // the_installation_has_an_identity  not an organisation's
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -1711,6 +1747,7 @@ fn a_published_migration_is_never_edited() {
         20261210120200, // users_by_username
         20261210120300, // users_by_email_global
         20261210120400, // a_username_is_a_persons
+        20261211120000, // the_installation_has_an_identity
     ];
 
     let mut accounted: Vec<i64> = PUBLISHED

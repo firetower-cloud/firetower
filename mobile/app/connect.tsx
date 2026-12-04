@@ -30,8 +30,8 @@ import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { router } from "expo-router";
 import * as Linking from "expo-linking";
 import { ArrowRight, CircleSlash2, Lock, ShieldOff } from "lucide-react-native";
-import { cleartext, reach, signIn, type Bootstrap } from "~/api/probe";
-import { remember } from "~/native/servers";
+import { cleartext, firetowerId, reach, signIn, type Bootstrap } from "~/api/probe";
+import { remember, servers } from "~/native/servers";
 import { Mark } from "~/ui/Mark";
 import { ReplacePassword } from "~/ui/ReplacePassword";
 import { READING } from "~/ui/measure";
@@ -130,7 +130,10 @@ export default function Connect() {
           onBack={() => setStage({ at: "where" })}
           onLocked={(user) => setStage({ at: "locked", url: stage.url, boot: stage.boot, user })}
           onIn={(token, user) => {
-            const serverId = stage.boot.serverId ?? stage.url;
+            /* **Which Firetower this is, and it is no longer an organisation
+               id.** See `api/probe.ts`'s `firetowerId`. The registry field
+               keeps its name because the rows already on this phone do. */
+            const serverId = firetowerId(stage.boot, stage.url, servers());
             remember(
               {
                 url: stage.url,

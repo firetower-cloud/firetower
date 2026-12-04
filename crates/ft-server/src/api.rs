@@ -235,15 +235,42 @@ pub struct Bootstrap {
     pub events_path: String,
     /// Which Firetower this is, independent of the address it answers on.
     ///
-    /// The installation's organisation id, which already exists, is already
-    /// unique and is already stable. A client pins its token to this rather
-    /// than to a URL, so the same server on a new address is still the same
-    /// server — and a different server on a familiar address is not, which is
-    /// the case worth catching.
+    /// **Deprecated, and kept only because the API is additive-only.** Read
+    /// `installationId` instead; this field is unchanged and will keep
+    /// answering what it always has, because a client out there is keying
+    /// local state on it.
+    ///
+    /// It is the installation's **organisation** id. That answered "which
+    /// Firetower is this" for exactly as long as an installation had exactly
+    /// one organisation to be confused with. It now answers a different
+    /// question from the one it is read for: `/auth/me`'s `current` moves
+    /// when somebody switches and this does not, so the two stop agreeing
+    /// the first time anybody does.
     ///
     /// `None` before the setup wizard has been finished, because until then
     /// there is nothing here to be trusted yet.
+    #[schema(deprecated)]
     pub server_id: Option<String>,
+    /// Which Firetower this is, independent of the address it answers on and
+    /// of any organisation on it.
+    ///
+    /// The installation's own id, which belongs to the installation and to
+    /// nothing else. A client pins its token to this rather than to a URL, so
+    /// the same server on a new address is still the same server — and a
+    /// different server on a familiar address is not, which is the case worth
+    /// catching.
+    ///
+    /// **It does not move, ever.** Not when somebody switches organisation,
+    /// not when an organisation is renamed, and not when one is added or
+    /// removed. That is the whole of what it is for: `serverId`, which this
+    /// replaces, is an organisation id, so an installation with two
+    /// organisations has one identity and two answers for it.
+    ///
+    /// `None` on a first boot that has not written the `installation` row
+    /// yet. A client with nothing here should fall back to `serverId` and
+    /// then to the address it typed, in that order — the first is what it
+    /// has always used, and the second is all there is.
+    pub installation_id: Option<String>,
     /// What the people who run it call it. For a client that is about to ask
     /// somebody to hand over a password, and should say whose.
     pub organization: Option<String>,
@@ -271,6 +298,7 @@ async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
         build: crate::web::interface_build(),
         events_path: "/api/v1/events".to_string(),
         server_id: org.as_ref().map(|o| o.id.as_str().to_string()),
+        installation_id: state.accounts.installation_id().await.ok().flatten(),
         organization: org.map(|o| o.name),
         auth_modes: state.policy.modes(),
     })

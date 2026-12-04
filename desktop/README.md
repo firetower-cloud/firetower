@@ -48,7 +48,8 @@ tokens in `src/globals.css`. That sheet is the source now rather than a copy:
 
 ## Several servers, not one
 
-`src/servers.ts` is the registry — url, `serverId` from `/bootstrap`,
+`src/servers.ts` is the registry — url, the Firetower's id from
+`/bootstrap`'s `installationId`,
 organisation, user, token — and `src/fleet.ts` asks each one for its sessions
 so the strip's counts, the palette, `#/fleet` and the dock badge can read
 across all of them; each server's own screens are on its event stream. A
