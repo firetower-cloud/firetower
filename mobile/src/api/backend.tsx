@@ -106,9 +106,8 @@ export function BackendProvider({ server, children }: { server: Who; children: R
           <Sessions cache={client} />
           {/* Inside the client, because it reads `/auth/me` through it, and
               above every screen: the header chip and the sheet it opens are
-              two halves of one control. `reach` is the socket's rather than
-              the fleet's — this client talks to one server at a time. */}
-          <OrgProvider reach="live">{children}</OrgProvider>
+              two halves of one control. */}
+          <OrgProvider>{children}</OrgProvider>
         </SocketProvider>
       </QueryClientProvider>
     </Ctx.Provider>

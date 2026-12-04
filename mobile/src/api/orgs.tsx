@@ -162,7 +162,16 @@ export type Orgs = {
 
 const Ctx = createContext<Orgs | null>(null);
 
-export function OrgProvider({ reach, children }: { reach: "live" | "unreachable"; children: ReactNode }) {
+/**
+ * Holds the switch for the chip and the sheet it opens.
+ *
+ * **Reachability is this read's own.** The desk has a fleet sweep to ask; a
+ * phone talks to one Firetower at a time and has nothing equivalent, so what
+ * stands in for it is whether `/auth/me` is currently failing. Which is the
+ * honest answer for this control: the rows it draws come from that read, so a
+ * read that is not succeeding is rows that are last known.
+ */
+export function OrgProvider({ children }: { children: ReactNode }) {
   const me = useMe();
   /* `refetch` rather than the query object: `useMe()` answers a new object
      every render, so depending on it would rebuild `switchTo` — and with it
@@ -188,6 +197,7 @@ export function OrgProvider({ reach, children }: { reach: "live" | "unreachable"
      the two deps are the whole of what this reads. Memoised because the
      value below is built from it. */
   // eslint-disable-next-line react-hooks/exhaustive-deps
+  const reach: "live" | "unreachable" = me.isError ? "unreachable" : "live";
   const chrome = useMemo(
     () => orgChrome({ me: me.data, answered: !!me.data, lastSeen: lastSeen.current, reach }),
     [me.data, reach],
