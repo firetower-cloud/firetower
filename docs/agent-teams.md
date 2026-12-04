@@ -89,7 +89,11 @@ Three refusals are their own sentences rather than "no subagent called that":
   work to.
 * **Naming yourself** — a position cannot hand work to itself.
 * **A session with no position** — it does the work itself, and the refusal
-  says where to make a team.
+  names the teams its owner can see, each with its lead, so the agent can say
+  which one would have done the work. With none to name it says where to make
+  one instead. A team whose lead sits on a profile that owner cannot see is
+  listed by name alone rather than left out: a gap would under-report what
+  they have.
 
 ## Starting one
 
