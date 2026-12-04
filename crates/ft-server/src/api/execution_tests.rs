@@ -14958,6 +14958,121 @@ async fn auth_me_lists_every_organisation_and_the_one_being_looked_at() {
     state.fleet.stop_supervising(&host.id).await;
 }
 
+/// **`/bootstrap` answers an identity that is the installation's own.**
+///
+/// `serverId` is `installation.org_id` — the id of the organisation this
+/// Firetower was seeded with — and it answered *which Firetower is this* for
+/// exactly as long as an installation had one organisation to be confused
+/// with. `installationId` replaces it, and the whole of what it is for is
+/// that it is **not** an organisation id by any route.
+///
+/// So the assertion is not that the field is present. It is that the value
+/// is not any organisation's, which is the way a rename ships that changes
+/// nothing: a field called `installationId` returning `org.id` would pass
+/// every test that only checked it was there, and would be harder to spot
+/// next time because the name no longer admits what it is.
+#[tokio::test]
+async fn bootstrap_names_the_installation_rather_than_its_organisation() {
+    let (state, _admin, host, _ready, _owner) = fixture().await;
+    let (_person, _token, here, next_door) = in_two_organisations(&state).await;
+
+    let boot = super::bootstrap(State(state.clone())).await.0;
+    let id = boot
+        .installation_id
+        .clone()
+        .expect("an installation that has written its row has an identity");
+
+    assert_ne!(
+        id,
+        here.as_str(),
+        "installationId must not be the installation's organisation id. That \
+         is `serverId`, and replacing it with the same value under a new name \
+         is the defect with better camouflage"
+    );
+    assert_ne!(
+        id, next_door,
+        "nor any other organisation's — a client that namespaced its cache on \
+         it would file one organisation's answers under another's key"
+    );
+
+    // And it is not derived from one either: nothing of the organisation's id
+    // is in it. Weaker than the two above on its own, and worth saying,
+    // because `'ft_' || org_id` would satisfy both of them.
+    assert!(
+        !id.contains(here.as_str()) && !id.contains(&next_door),
+        "and it is not built out of one: {id}"
+    );
+    assert!(
+        id.starts_with("ft_"),
+        "a Firetower's id says so, which is what tells somebody reading a log \
+         line or a keychain entry that this is not an organisation: {id}"
+    );
+
+    // Every organisation on this installation reads the same one.
+    let again = super::bootstrap(State(state.clone())).await.0;
+    assert_eq!(
+        again.installation_id, boot.installation_id,
+        "one installation, one identity, read twice"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **`/auth/me` carries the role you hold in each organisation.**
+///
+/// Not one role for the person. Somebody can run one organisation and be an
+/// ordinary member of another, which is exactly what the switcher draws on
+/// every row — and `users.role` is a single scalar with nowhere to put the
+/// second answer. M3b drops it.
+///
+/// So the fixture is deliberately lopsided: `member` here, `admin` next door.
+/// Wired to `users.role` both rows would read `member` and this fails; wired
+/// to `memberships.role` they differ, which is the fact the row exists to
+/// show.
+#[tokio::test]
+async fn auth_me_carries_the_role_in_each_organisation() {
+    let (state, _admin, host, _ready, _owner) = fixture().await;
+    let (person, token, here, next_door) = in_two_organisations(&state).await;
+    let user = person.user.clone().expect("a signed-in person");
+
+    // `colleague` makes them a `member`, and the mirror trigger has written
+    // that into `memberships` for this organisation. Next door they run the
+    // place.
+    sqlx::query("UPDATE memberships SET role = 'admin' WHERE user_id = $1 AND org_id = $2")
+        .bind(user.id.as_str())
+        .bind(&next_door)
+        .execute(&state.db.pool().unguarded())
+        .await
+        .expect("a role next door");
+
+    let Json(me) = super::auth::me(
+        State(state.clone()),
+        bearing(&token),
+        Extension(person.clone()),
+    )
+    .await
+    .expect("signed in");
+
+    let role = |id: &str| {
+        me.organizations
+            .iter()
+            .find(|o| o.id.as_str() == id)
+            .unwrap_or_else(|| panic!("{id} is one of theirs"))
+            .role
+            .clone()
+    };
+
+    assert_eq!(role(here.as_str()), "member", "their role in this one");
+    assert_eq!(role(&next_door), "admin", "and in the other one");
+    assert_eq!(
+        me.user.role, "member",
+        "while the account's single role is one of the two and cannot be \
+         both — which is why the row reads the membership's"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
 /// **Switching moves `current`, and moves nothing else.**
 ///
 /// Three things are held still, and each is a failure a client would hit
@@ -14972,12 +15087,17 @@ async fn switching_moves_current_and_leaves_the_server_where_it_was() {
     let user = person.user.clone().unwrap();
 
     let before = super::bootstrap(State(state.clone())).await.0;
-    // The control on the two pins below: they compare `before` with `after`,
-    // and `None == None` is not evidence of anything.
+    // The control on the pins below: they compare `before` with `after`, and
+    // `None == None` is not evidence of anything.
     assert!(
         before.server_id.is_some(),
         "the installation has to be named, or holding serverId still proves \
          nothing"
+    );
+    assert!(
+        before.installation_id.is_some(),
+        "and it has to have an identity, or holding installationId still \
+         proves nothing"
     );
 
     let moved = super::auth::switch_org(
@@ -15021,6 +15141,11 @@ async fn switching_moves_current_and_leaves_the_server_where_it_was() {
     assert_eq!(
         after.organization, before.organization,
         "and so must the name beside it"
+    );
+    assert_eq!(
+        after.installation_id, before.installation_id,
+        "and so must installationId, which is what a client keys its token, \
+         its cache and its registry row on from this release"
     );
 
     let still: String = sqlx::query_scalar("SELECT org_id FROM users WHERE id = $1")

@@ -1210,7 +1210,7 @@
           "auth"
         ],
         "summary": "Look at another organisation you belong to.",
-        "description": "Moves this session and nothing else. `/auth/me`'s `current` is the field\nthat changes. `/auth/me`'s `organization` and `/bootstrap`'s `serverId`\nboth name the installation and do not move, because the server has not\nchanged.\n\n**An organisation you are not in and one that does not exist are the same\nanswer** — same status, same body, same time taken. There is no way to\nlearn from this endpoint whether an organisation exists.\n\n**M3 is what made this bite.** Every request now resolves its\norganisation from the column this moves, so switching changes what every\nquery returns from the next request onward. This endpoint did not change\nwhen that landed, which was the point of writing it this way.\n\n403 with no session to move means this deployment identifies you some way\nother than a password — a trusted proxy, or authentication switched off —\nso there is no session row holding a current organisation.",
+        "description": "Moves this session and nothing else. `/auth/me`'s `current` is the field\nthat changes. `/auth/me`'s `organization`, `/bootstrap`'s `serverId` and\n`/bootstrap`'s `installationId` do not move, because the server has not\nchanged.\n\n**An organisation you are not in and one that does not exist are the same\nanswer** — same status, same body, same time taken. There is no way to\nlearn from this endpoint whether an organisation exists.\n\n**M3 is what made this bite.** Every request now resolves its\norganisation from the column this moves, so switching changes what every\nquery returns from the next request onward. This endpoint did not change\nwhen that landed, which was the point of writing it this way.\n\n403 with no session to move means this deployment identifies you some way\nother than a password — a trusted proxy, or authentication switched off —\nso there is no session row holding a current organisation.",
         "operationId": "switch_org",
         "requestBody": {
           "content": {
@@ -11962,6 +11962,13 @@
             "type": "string",
             "description": "Where the event stream lives. Config, never assumed same-origin — which\nis what lets one bundle serve localhost and a hosted deployment alike."
           },
+          "installationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which Firetower this is, independent of the address it answers on and\nof any organisation on it.\n\nThe installation's own id, which belongs to the installation and to\nnothing else. A client pins its token to this rather than to a URL, so\nthe same server on a new address is still the same server — and a\ndifferent server on a familiar address is not, which is the case worth\ncatching.\n\n**It does not move, ever.** Not when somebody switches organisation,\nnot when an organisation is renamed, and not when one is added or\nremoved. That is the whole of what it is for: `serverId`, which this\nreplaces, is an organisation id, so an installation with two\norganisations has one identity and two answers for it.\n\n`None` on a first boot that has not written the `installation` row\nyet. A client with nothing here should fall back to `serverId` and\nthen to the address it typed, in that order — the first is what it\nhas always used, and the second is all there is."
+          },
           "organization": {
             "type": [
               "string",
@@ -11974,7 +11981,8 @@
               "string",
               "null"
             ],
-            "description": "Which Firetower this is, independent of the address it answers on.\n\nThe installation's organisation id, which already exists, is already\nunique and is already stable. A client pins its token to this rather\nthan to a URL, so the same server on a new address is still the same\nserver — and a different server on a familiar address is not, which is\nthe case worth catching.\n\n`None` before the setup wizard has been finished, because until then\nthere is nothing here to be trusted yet."
+            "description": "Which Firetower this is, independent of the address it answers on.\n\n**Deprecated, and kept only because the API is additive-only.** Read\n`installationId` instead; this field is unchanged and will keep\nanswering what it always has, because a client out there is keying\nlocal state on it.\n\nIt is the installation's **organisation** id. That answered \"which\nFiretower is this\" for exactly as long as an installation had exactly\none organisation to be confused with. It now answers a different\nquestion from the one it is read for: `/auth/me`'s `current` moves\nwhen somebody switches and this does not, so the two stop agreeing\nthe first time anybody does.\n\n`None` before the setup wizard has been finished, because until then\nthere is nothing here to be trusted yet.",
+            "deprecated": true
           },
           "version": {
             "type": "string"
@@ -15797,7 +15805,7 @@
       },
       "Me": {
         "type": "object",
-        "description": "Who the caller is, and what they belong to.\n\n**Four fields here name an organisation and they do not all mean the same\nthing.** Read them as:\n\n| field | which organisation |\n|---|---|\n| `current` | the one this session is **looking at**. The only one a switch moves, and the one to draw \"which organisation am I in\" from |\n| `organizations` | every one this **person belongs to**. The list a switcher offers |\n| `organization` | the **installation's**, the same value `/bootstrap` returns as `serverId`. A switch does not move it, because the server has not changed |\n| `user.orgId` | the one this **record was read in**, which on this endpoint is `current`. Deprecated — see `User::orgId` |\n\n**Do not fall back to `organization` or to `user.orgId` when `current` is\nabsent.** The first answers a different question; the second is a field\nthat stops meaning anything the moment somebody is in two organisations,\nand it survives only because the API is additive-only.\n\nAll four have been identical on every installation that has ever existed,\nbecause an installation has exactly one organisation. The first switch is\nwhere they stop being.",
+        "description": "Who the caller is, and what they belong to.\n\n**Four fields here name an organisation and they do not all mean the same\nthing.** Read them as:\n\n| field | which organisation |\n|---|---|\n| `current` | the one this session is **looking at**. The only one a switch moves, and the one to draw \"which organisation am I in\" from |\n| `organizations` | every one this **person belongs to**. The list a switcher offers |\n| `organization` | the **installation's**, the same value `/bootstrap` returns as `serverId`. A switch does not move it, because the server has not changed. To tell one Firetower from another, read `/bootstrap`'s `installationId` instead — `serverId` is this organisation's id and is deprecated |\n| `user.orgId` | the one this **record was read in**, which on this endpoint is `current`. Deprecated — see `User::orgId` |\n\n**Do not fall back to `organization` or to `user.orgId` when `current` is\nabsent.** The first answers a different question; the second is a field\nthat stops meaning anything the moment somebody is in two organisations,\nand it survives only because the API is additive-only.\n\nAll four have been identical on every installation that has ever existed,\nbecause an installation has exactly one organisation. The first switch is\nwhere they stop being.",
         "required": [
           "user",
           "organizations"
@@ -15821,19 +15829,40 @@
               },
               {
                 "$ref": "#/components/schemas/Organization",
-                "description": "**This installation's** organisation, not the one being looked at.\n\nThe same value `/bootstrap` answers with, read from the\n`installation` row. It names which Firetower this is and **a switch\ndoes not move it**, because the server has not changed. The field\nthat moves is `current`.\n\nThe two have been identical on every installation that has ever\nexisted, because an installation has exactly one organisation. They\nstop being identical the moment somebody switches, and anything\ndrawing \"which organisation am I in\" from this field will keep\nshowing the old one.\n\nAbsent until setting up has finished."
+                "description": "**This installation's** organisation, not the one being looked at.\n\nThe same value `/bootstrap` answers with as `serverId`, read from the\n`installation` row. **A switch does not move it**, because the server\nhas not changed. The field that moves is `current`.\n\n**It does not name which Firetower this is, either.** It is the\norganisation this installation was seeded with, which answers that\nquestion only while an installation has one organisation.\n`/bootstrap`'s `installationId` is the identity to key anything on.\n\nThe two have been identical on every installation that has ever\nexisted, because an installation has exactly one organisation. They\nstop being identical the moment somebody switches, and anything\ndrawing \"which organisation am I in\" from this field will keep\nshowing the old one.\n\nAbsent until setting up has finished."
               }
             ]
           },
           "organizations": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Organization"
+              "$ref": "#/components/schemas/Membership"
             },
-            "description": "Every organisation this person belongs to, oldest membership first.\n\nThe list a switcher offers. Stable between requests, so it does not\nreshuffle under a pointer.\n\nEmpty for a caller with no account, which is `FIRETOWER_AUTH=none`."
+            "description": "Every organisation this person belongs to, oldest membership first.\n\nThe list a switcher offers. Stable between requests, so it does not\nreshuffle under a pointer.\n\nEmpty for a caller with no account, which is `FIRETOWER_AUTH=none`.\n\nEach entry carries the caller's **role in that organisation**, read\nfrom `memberships.role`. A switcher draws it on every row because\nsomebody can be an administrator of one organisation and an ordinary\nmember of another, and arriving is different in each."
           },
           "user": {
             "$ref": "#/components/schemas/User"
+          }
+        }
+      },
+      "Membership": {
+        "type": "object",
+        "description": "An organisation somebody belongs to, and what they are in it.\n\nAn [`Organization`] with the one fact that is about the *pair* rather than\nabout the organisation: the role. It is a separate type for that reason —\n`Organization` is also the installation's and the one a session is looking\nat, where \"your role in it\" is either unasked or a different question.",
+        "required": [
+          "id",
+          "name",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "description": "`admin` or `member`, **in this organisation**.\n\nRead from `memberships.role` and not from `users.role`. The two are\nmirrored today by `20261208120100_memberships_mirrored.sql`'s trigger\nand they answer different questions: `users.role` is one scalar for a\nperson, which has nowhere to put the second answer when somebody runs\none organisation and is an ordinary member of another. M3b drops it."
           }
         }
       },

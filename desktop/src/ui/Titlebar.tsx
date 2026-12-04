@@ -48,6 +48,8 @@ import { isMac } from "~/platform";
 import { usePathname } from "~/shims/next-navigation";
 import { usePanel } from "~/ui/panel";
 import { FiretowerSwitcher } from "~/ui/ProfileMenu";
+import { SWITCH_FIRETOWER } from "~/ui/org-copy";
+import { useSeveralOrganisations } from "~/ui/orgs";
 import { Pop } from "~/ui/Pop";
 
 /**
@@ -68,6 +70,22 @@ export function Titlebar({ serverId, onSwitch }: { serverId: string | null; onSw
 function Bar({ serverId, onSwitch }: { serverId: string | null; onSwitch: (id: string) => void }) {
   const fleet = useFleet();
   const here = fleet.find((f) => f.backend.id === serverId)?.backend;
+  /* **The organisation's name comes off this bar once there is more than one
+     of them**, which is the designer's finding 8 and the half of it that is
+     free. `here.org` is `Backend.org` — a field on this Mac's registry row,
+     written once at sign-in by `Connect.tsx` and corrected only by
+     `renamed()`. It names an organisation, so with two memberships it keeps
+     saying the one you signed in to while the rail says the one you are in,
+     and two controls disagreeing about one word is worse than one of them
+     saying less.
+     Pointing it at `me.current` was the other option and is wrong: this bar
+     answers **which Firetower**, which is the one axis a browser tab cannot
+     ask about, and the rail answers **which organisation**. Two questions,
+     two controls.
+     **With one organisation nothing moves.** The rail draws no control at
+     all there, so taking the name off here would leave the window naming it
+     nowhere — and one organisation is every installation today. */
+  const several = useSeveralOrganisations();
   const path = usePathname();
   const [pinned, setPinned] = usePanel(path);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -84,18 +102,23 @@ function Bar({ serverId, onSwitch }: { serverId: string | null; onSwitch: (id: s
         <span className="text-ui text-bone">Firetower</span>
       ) : (
         <button
+          data-testid="firetower-control"
           onClick={(e) => setAnchor((held) => (held ? null : e.currentTarget))}
           aria-haspopup="menu"
           aria-expanded={!!anchor}
-          title="Switch Firetower"
+          title={SWITCH_FIRETOWER}
           className="no-drag flex h-7 items-center gap-2 rounded-lg py-0 pr-2.5 pl-1.5 transition-colors hover:bg-raise"
         >
           <span className="server-mark grid h-5 w-5 place-items-center text-micro" data-reach={here.reach}>
             {here.mark}
           </span>
-          <span className="text-ui font-medium text-bone">{here.org}</span>
-          <span className="text-ui text-line">/</span>
-          <span className="text-ui text-mute">{here.user}</span>
+          {!several && (
+            <>
+              <span className="text-ui font-medium text-bone">{here.org}</span>
+              <span className="text-ui text-line">/</span>
+            </>
+          )}
+          <span className={`text-ui ${several ? "font-medium text-bone" : "text-mute"}`}>{here.user}</span>
           <span className="text-mute">
             <Icon of={ChevronDown} size={12} />
           </span>
@@ -124,11 +147,16 @@ function Bar({ serverId, onSwitch }: { serverId: string | null; onSwitch: (id: s
 
       {anchor && (
         <Pop anchor={anchor} onClose={() => setAnchor(null)} width={296}>
-          <FiretowerSwitcher
-            backend={here ?? null}
-            onSwitch={onSwitch}
-            onClose={() => setAnchor(null)}
-          />
+          {/* `contents`, so the card's own layout is unchanged. Named because
+              the two controls answer two questions and a check that cannot
+              tell them apart is a check that passes when they swap. */}
+          <div data-testid="firetower-menu" className="contents">
+            <FiretowerSwitcher
+              backend={here ?? null}
+              onSwitch={onSwitch}
+              onClose={() => setAnchor(null)}
+            />
+          </div>
         </Pop>
       )}
 

@@ -43,6 +43,8 @@ import { useStart } from "~/start";
 import { SETTINGS_HOME } from "~/ui/config/panes";
 import { DESTINATIONS, destinationAt, type DestinationId } from "~/ui/destinations";
 import { usePanel } from "~/ui/panel";
+import { OrgControl } from "~/ui/OrgSwitcher";
+import { useOrgs } from "~/ui/orgs";
 import { Palette } from "~/ui/Palette";
 import { ProfileMenu } from "~/ui/ProfileMenu";
 import { RailPanel } from "~/ui/RailPanel";
@@ -120,6 +122,7 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
   const here = destinationAt(path);
   const start = useStart();
   const fleet = useFleet();
+  const org = useOrgs();
   /* One ember dot on the avatar, meaning *waiting somewhere you are not*. It
      is the whole of what the "all servers" scope and the Fleet screen used to
      do inside the window; the dock badge and the island still carry the
@@ -228,6 +231,11 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
   });
 
   const showing = peek ?? here ?? "home";
+  /* **No panel once the membership behind this organisation has gone.** Its
+     reads are refused too, and a list of the organisation you have been
+     removed from, beside the surface saying so, is the defect wearing the
+     fix's clothes. */
+  const revoked = org.chrome.at === "gone";
   const floating = !pinned && !!peek;
 
   return (
@@ -237,6 +245,13 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
         onMouseLeave={endPeek}
         className="rail relative z-5 flex w-(--rail) shrink-0 flex-col items-center gap-1 pt-0.5 pb-3.5"
       >
+        {/* **Above the destinations, and nothing at all with one
+            organisation.** The rail is the one piece of chrome both
+            renderings of this bundle draw, which is what decides that the
+            organisation lives here rather than on the title bar. See
+            `~/ui/OrgSwitcher`. */}
+        <OrgControl />
+
         {DESTINATIONS.map((d) => (
           <RailButton
             key={d.id}
@@ -262,7 +277,7 @@ export function Rail({ backend, onSwitch, onForgot }: { backend: Backend; onSwit
 
       <Palette open={palette} onClose={() => setPalette(false)} />
 
-      {(pinned || floating) && (
+      {(pinned || floating) && !revoked && (
         <RailPanel
           at={showing}
           floating={floating}

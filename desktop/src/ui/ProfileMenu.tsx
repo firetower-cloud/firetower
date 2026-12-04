@@ -83,6 +83,7 @@ import { navigate } from "~/shims/next-navigation";
 import { useTheme, type Theme } from "~/theme";
 import { SETTINGS_HOME } from "~/ui/config/panes";
 import { useConfirm } from "~/ui/Confirm";
+import { SIGN_OUT } from "~/ui/org-copy";
 import { GetTheMobileApp } from "~/ui/GetTheMobileApp";
 import { Pop } from "~/ui/Pop";
 
@@ -360,13 +361,19 @@ export function Profile({
       </div>
 
       <Rule />
+      {/* **It names no organisation any more.** With three memberships,
+          *Sign out of Acme* is wrong twice over: what ends is a session on a
+          Firetower, not a membership, and the organisation it named is the
+          one you signed in to rather than the one you are in. The Firetower
+          is what this act is about, and the confirmation is where it is
+          said. */}
       <Item
         icon={LogOut}
-        label={`Sign out of ${backend.org}`}
+        label={SIGN_OUT}
         tone="danger"
         onPick={() =>
           void confirm({
-            title: `Sign out of ${backend.org}?`,
+            title: "Sign out of this Firetower?",
             body: "This sign-in is revoked on the server. The sessions carry on; you can sign in again with your password.",
             action: "Sign out",
             tone: "danger",

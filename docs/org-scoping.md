@@ -128,11 +128,33 @@ into an `Org` or into nothing.
 **M3 is what reads that column.** `auth::admit` resolves it through
 `org::of_membership` on every request and puts the answer on
 `Principal::org`, so switching changes what a query returns from the next
-request onward. The two fields that must *not* move are `/auth/me`'s
-`organization` and `/bootstrap`'s `serverId`: both name the installation,
-both are read from the `installation` row, and
+request onward. The fields that must *not* move are `/auth/me`'s
+`organization` and `/bootstrap`'s `serverId` and `installationId`: all three
+are read from the `installation` row, and
 `execution_tests::switching_moves_current_and_leaves_the_server_where_it_was`
 holds them byte-identical across a switch.
+
+### The installation has an identity of its own
+
+`/bootstrap`'s **`serverId` is `installation.org_id`** — the id of the
+organisation this Firetower was seeded with — and it is what both clients
+file their token, their cache and their registry row under. That was a
+correct answer to *which Firetower is this* for exactly as long as an
+installation had one organisation to be confused with. With two,
+"which Firetower am I connected to" and "which organisation am I looking at"
+are different questions sharing one value.
+
+So `installation` carries an **`installation_id`** as of
+`20261211120000_the_installation_has_an_identity.sql`: `ft_` and 32 hex
+characters, minted by a column default, **not derived from any
+organisation**. `/bootstrap` answers it as `installationId` and the clients
+read it. `serverId` is unchanged and deprecated in its own documentation,
+because the API is additive-only and a client out there is keying local state
+on it.
+
+`execution_tests::bootstrap_names_the_installation_rather_than_its_organisation`
+is what stops it being a rename: it asserts the value is not any
+organisation's id and is not built out of one.
 
 ## Signing in names a person, not an organisation
 

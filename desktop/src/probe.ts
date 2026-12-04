@@ -10,10 +10,51 @@
 export type Bootstrap = {
   version: string;
   eventsPath: string;
+  /**
+   * Which Firetower this is, independent of its address **and of any
+   * organisation on it**. The field to key local state on.
+   */
+  installationId?: string | null;
+  /**
+   * Deprecated on the server, and read here only as a fallback for a control
+   * plane too old to answer `installationId`. It is the installation's
+   * *organisation* id, which stops being an answer to "which Firetower is
+   * this" the moment an installation has two organisations.
+   */
   serverId?: string | null;
   organization?: string | null;
   authModes: string[];
 };
+
+/**
+ * Which Firetower this is, as this client files it.
+ *
+ * **Three sources, in order, and the order is the whole of it.**
+ *
+ * 1. `installationId` — the installation's own id. What a server from this
+ *    release on answers, and the only one of the three that cannot be made to
+ *    name something else.
+ * 2. `serverId` — the installation's *organisation* id, which is what every
+ *    release before this one answered. Still correct for a server that has
+ *    one organisation, which is every server that is too old to have two.
+ * 3. the address — a server that has not finished setting up has neither.
+ *
+ * **An address this client already knows keeps the key it was filed under.**
+ * The token for it is in the keychain under that key and the cache is warm
+ * under it; re-connecting to a Firetower already in the registry has to land
+ * on the same row rather than adding a second one for the same machine. So
+ * the upgrade happens for connections made from here on, and a stored row is
+ * left alone — which is also what makes this release not a sign-out.
+ */
+export function firetowerId(
+  at: Pick<Bootstrap, "installationId" | "serverId">,
+  url: string,
+  known: readonly { url: string; serverId: string }[],
+): string {
+  const already = known.find((s) => s.url === url);
+  if (already) return already.serverId;
+  return at.installationId || at.serverId || url;
+}
 
 export type Reached =
   | { ok: true; url: string; at: Bootstrap }

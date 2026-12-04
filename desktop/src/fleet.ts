@@ -25,7 +25,11 @@ export type Reach = "live" | "unreachable";
 
 /** A connected server, as the screens see it. */
 export type Backend = {
-  /** The `serverId` from `/bootstrap`. */
+  /**
+   * Which Firetower this is — `/bootstrap`'s `installationId`, through the
+   * registry. Never an organisation id, and never the one being looked at:
+   * see `Connected.serverId` and `probe.ts`'s `firetowerId`.
+   */
   id: string;
   org: string;
   user: string;

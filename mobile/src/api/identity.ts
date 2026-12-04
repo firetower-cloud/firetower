@@ -17,10 +17,10 @@
  *
  * ## And then nobody asked "which machine"
  *
- * `serverId` comes from the organisation's **database id**
- * (`crates/ft-server/src/api.rs:221`), which makes it precisely the field a
- * restored copy keeps. `remember()` files a connection under that id and
- * replaces whatever was there, URL and token together
+ * `serverId` is a **database id** — the installation's own, since this
+ * release, and the installation's organisation's before it — which makes it
+ * precisely the field a restored copy keeps. `remember()` files a connection
+ * under that id and replaces whatever was there, URL and token together
  * (`native/servers.ts:97`). So staging restored from production, signed into
  * as the same person, is *the same pair at a different address* — and a cache
  * keyed on the pair stayed warm while every byte underneath it started going
@@ -47,8 +47,9 @@
  *
  * ## Why the join is encoded rather than concatenated
  *
- * `serverId` comes from `/bootstrap`, `url` is an address somebody typed, and
- * `user` is whatever they typed at a sign-in field. Joined with *any*
+ * `serverId` comes from `/bootstrap` (`installationId`), `url` is an address
+ * somebody typed, and `user` is whatever they typed at a sign-in field.
+ * Joined with *any*
  * separator, `a<SEP>b` + `c` and `a` + `b<SEP>c` are the same string — so one
  * identity could be made to spell another, which is this whole defect
  * arriving by a second route.

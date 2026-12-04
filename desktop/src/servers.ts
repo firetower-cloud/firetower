@@ -54,6 +54,14 @@ export const Connected = z.object({
    * The token is filed under this and never under the URL: the same server on
    * a new address is still the same server, and a different server on a
    * familiar address is not — which is the case worth catching.
+   *
+   * **It is `installationId` now, not `serverId`.** The field keeps its name
+   * because the rows already on disk do, and renaming it would sign everybody
+   * out; what changed is where the value comes from. `/bootstrap`'s `serverId`
+   * is the installation's *organisation* id, and an installation with two
+   * organisations cannot be told apart from itself by one of them.
+   * `probe.ts`'s `firetowerId` is the one place that decides, and it leaves a
+   * row already filed under the old value alone.
    */
   serverId: z.string(),
   org: z.string(),

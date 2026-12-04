@@ -56,6 +56,7 @@ import { useAccounts, useAgents, useHosts, useProfiles, useRepos, useSessions, w
 import { takeConnected } from "~/workspace/connected";
 import { useServer } from "~/native/current";
 import { ServerChip } from "~/ui/ServerChip";
+import { chipFace, useOrgs } from "~/api/orgs";
 import { ArtifactCard } from "~/ui/ArtifactCard";
 import { useAnswering } from "~/api/answering";
 import { BandLabel } from "~/ui/BandLabel";
@@ -148,6 +149,7 @@ export default function Home() {
   const pose = usePose();
   const rail = useRail();
   const here = useServer();
+  const { chrome } = useOrgs();
   const cache = useQueryClient();
 
   const { data: sessions, loading, error } = useSessions();
@@ -444,8 +446,12 @@ export default function Home() {
        Raising the 2 here instead would have fixed the home and left Tasks,
        Artifacts, You and Workspaces exactly as they were. */
     <View className="flex-row items-center px-2 pb-2 pt-0.5" style={[COLUMN, { zIndex: 20 }]}>
+      {/* **What it names is `me.current`, through `chipFace`.** `here.org` is
+          the registry's — the *installation's* organisation, written down at
+          sign-in — so it is what the chip falls back to when there is one
+          organisation and nothing to choose between. */}
       <ServerChip
-        org={here?.org ?? "—"}
+        {...chipFace(chrome, here?.org ?? "—")}
         reach={error ? "unreachable" : "live"}
         onPress={() => setServers(true)}
       />

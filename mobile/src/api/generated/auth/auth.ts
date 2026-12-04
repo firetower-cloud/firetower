@@ -419,8 +419,8 @@ export const getSwitchOrgUrl = () => {
 
 /**
  * Moves this session and nothing else. `/auth/me`'s `current` is the field
- * that changes. `/auth/me`'s `organization` and `/bootstrap`'s `serverId`
- * both name the installation and do not move, because the server has not
+ * that changes. `/auth/me`'s `organization`, `/bootstrap`'s `serverId` and
+ * `/bootstrap`'s `installationId` do not move, because the server has not
  * changed.
  *
  * **An organisation you are not in and one that does not exist are the same

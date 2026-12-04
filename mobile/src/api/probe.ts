@@ -24,10 +24,46 @@
 export type Bootstrap = {
   version: string;
   eventsPath: string;
+  /**
+   * Which Firetower this is, independent of its address **and of any
+   * organisation on it**. The field to key local state on.
+   */
+  installationId?: string | null;
+  /**
+   * Deprecated on the server, and read here only as a fallback for a control
+   * plane too old to answer `installationId`. It is the installation's
+   * *organisation* id, which stops being an answer to "which Firetower is
+   * this" the moment an installation has two organisations.
+   */
   serverId?: string | null;
   organization?: string | null;
   authModes: string[];
 };
+
+/**
+ * Which Firetower this is, as this client files it.
+ *
+ * The port of `desktop/src/probe.ts`'s `firetowerId`, and the same three
+ * sources in the same order: the installation's own id, then the
+ * installation's organisation id for a server too old to have one, then the
+ * address for a server that has neither because it has not finished setting
+ * up.
+ *
+ * **An address this phone already knows keeps the key it was filed under.**
+ * The token for it is in the Keychain under that key (`native/servers.ts`'s
+ * `slot`) and `api/identity.ts` builds the cache identity from it, so
+ * re-connecting to a Firetower already in the registry has to land on the
+ * same row. The upgrade happens for connections made from here on.
+ */
+export function firetowerId(
+  at: Pick<Bootstrap, "installationId" | "serverId">,
+  url: string,
+  known: readonly { url: string; serverId: string }[],
+): string {
+  const already = known.find((s) => s.url === url);
+  if (already) return already.serverId;
+  return at.installationId || at.serverId || url;
+}
 
 export type Reached =
   | { ok: true; url: string; at: Bootstrap }

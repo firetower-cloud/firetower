@@ -785,16 +785,32 @@ async fn forcing_row_level_security_would_break_the_deployment_wide_reads() {
 const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     (
         "accounts.rs",
-        6,
+        7,
         "deployment_claimed, which has to agree with create_first_admin about \
          whether anybody exists anywhere; create_first_admin itself, which \
          writes the organisation a policy would hold it to; organization(), the \
          \"has setting up finished\" question; deployment_setting with its \
          setter, which are the operator's and are read before an installation \
-         has claimed itself; and memberships_of, which is M2's fourth shape — \
+         has claimed itself; memberships_of, which is M2's fourth shape — \
          a question about a *person*, filtered by the user id their session \
          proved, whose whole content is the organisations that are not the one \
-         the connection is set to",
+         the connection is set to; and installation_id, which answers *which \
+         Firetower is this* and is the clearest deployment-wide row there is. \
+         It reads `installation`, the one table this programme's policies \
+         exclude by name, so there is no policy for it to be outside of — what \
+         it would be outside of is the resolution the guard needs first, which \
+         is `org::of_installation`'s argument one row over. Its only caller is \
+         `/bootstrap`, which is unauthenticated: no principal, no session, and \
+         on a first boot no administrator either. And there is no organisation \
+         that *could* scope it, which is the part specific to this one — the \
+         whole reason the column exists is that a deployment's identity is not \
+         an organisation's, so holding the read to an organisation would be \
+         the confusion it was added to undo. It is a read and only a read: \
+         nothing in this crate writes the column, which is minted by its own \
+         default when the row is inserted and backfilled once by \
+         `20261211120000_the_installation_has_an_identity.sql`, so there is no \
+         endpoint by which one organisation could move what the deployment is \
+         called out from under another",
     ),
     (
         "backfill.rs",
@@ -876,7 +892,12 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
 /// `api/execution_tests.rs` joined with it, for the same kind of reason:
 /// M2's endpoint tests plant a second organisation and a membership of it,
 /// neither of which a request can do, and read `users.org_id` back from
-/// outside the policy to prove a switch did not move it.
+/// outside the policy to prove a switch did not move it. The organisation
+/// switcher added one more of the same kind — setting the role on the
+/// membership *next door*, so that `/auth/me` can be shown answering
+/// `member` here and `admin` there. A request cannot reach another
+/// organisation's membership row to write it, which is exactly why the
+/// fixture has to.
 ///
 /// `isolation/resolution.rs` joined with M3 and is the same shape again: a
 /// second organisation, a membership of it and a team inside it, all written

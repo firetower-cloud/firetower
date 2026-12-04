@@ -43,7 +43,7 @@ pub struct SignedIn {
 /// |---|---|
 /// | `current` | the one this session is **looking at**. The only one a switch moves, and the one to draw "which organisation am I in" from |
 /// | `organizations` | every one this **person belongs to**. The list a switcher offers |
-/// | `organization` | the **installation's**, the same value `/bootstrap` returns as `serverId`. A switch does not move it, because the server has not changed |
+/// | `organization` | the **installation's**, the same value `/bootstrap` returns as `serverId`. A switch does not move it, because the server has not changed. To tell one Firetower from another, read `/bootstrap`'s `installationId` instead — `serverId` is this organisation's id and is deprecated |
 /// | `user.orgId` | the one this **record was read in**, which on this endpoint is `current`. Deprecated — see `User::orgId` |
 ///
 /// **Do not fall back to `organization` or to `user.orgId` when `current` is
@@ -60,10 +60,14 @@ pub struct Me {
     pub user: User,
     /// **This installation's** organisation, not the one being looked at.
     ///
-    /// The same value `/bootstrap` answers with, read from the
-    /// `installation` row. It names which Firetower this is and **a switch
-    /// does not move it**, because the server has not changed. The field
-    /// that moves is `current`.
+    /// The same value `/bootstrap` answers with as `serverId`, read from the
+    /// `installation` row. **A switch does not move it**, because the server
+    /// has not changed. The field that moves is `current`.
+    ///
+    /// **It does not name which Firetower this is, either.** It is the
+    /// organisation this installation was seeded with, which answers that
+    /// question only while an installation has one organisation.
+    /// `/bootstrap`'s `installationId` is the identity to key anything on.
     ///
     /// The two have been identical on every installation that has ever
     /// existed, because an installation has exactly one organisation. They
@@ -79,7 +83,12 @@ pub struct Me {
     /// reshuffle under a pointer.
     ///
     /// Empty for a caller with no account, which is `FIRETOWER_AUTH=none`.
-    pub organizations: Vec<crate::accounts::Organization>,
+    ///
+    /// Each entry carries the caller's **role in that organisation**, read
+    /// from `memberships.role`. A switcher draws it on every row because
+    /// somebody can be an administrator of one organisation and an ordinary
+    /// member of another, and arriving is different in each.
+    pub organizations: Vec<crate::accounts::Membership>,
     /// The organisation this session is looking at.
     ///
     /// **The only field a switch moves.** It is a property of the session,
@@ -269,8 +278,8 @@ pub(super) async fn me(
 /// Look at another organisation you belong to.
 ///
 /// Moves this session and nothing else. `/auth/me`'s `current` is the field
-/// that changes. `/auth/me`'s `organization` and `/bootstrap`'s `serverId`
-/// both name the installation and do not move, because the server has not
+/// that changes. `/auth/me`'s `organization`, `/bootstrap`'s `serverId` and
+/// `/bootstrap`'s `installationId` do not move, because the server has not
 /// changed.
 ///
 /// **An organisation you are not in and one that does not exist are the same
@@ -303,11 +312,11 @@ pub(super) async fn me(
 // there is none to keep in step. `login` above makes the same decision about
 // usernames and says why.
 //
-// **What it must still not move.** `/auth/me`'s `organization` and
-// `/bootstrap`'s `serverId` both name the *installation* and are read from
-// the `installation` row, not from here — a client that keyed its stored
-// token on `serverId` would otherwise read a switch as a connection to a
-// different server.
+// **What it must still not move.** `/auth/me`'s `organization`,
+// `/bootstrap`'s `serverId` and `/bootstrap`'s `installationId` are all read
+// from the `installation` row, not from here — a client keys its stored token
+// on the third of those (and, before this release, on the second), and either
+// moving would read a switch as a connection to a different server.
 // `execution_tests::switching_moves_current_and_leaves_the_server_where_it_
 // was` is that pinned.
 pub(super) async fn switch_org(

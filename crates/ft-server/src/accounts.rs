@@ -111,6 +111,27 @@ pub struct Organization {
     pub name: String,
 }
 
+/// An organisation somebody belongs to, and what they are in it.
+///
+/// An [`Organization`] with the one fact that is about the *pair* rather than
+/// about the organisation: the role. It is a separate type for that reason —
+/// `Organization` is also the installation's and the one a session is looking
+/// at, where "your role in it" is either unasked or a different question.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Membership {
+    pub id: OrgId,
+    pub name: String,
+    /// `admin` or `member`, **in this organisation**.
+    ///
+    /// Read from `memberships.role` and not from `users.role`. The two are
+    /// mirrored today by `20261208120100_memberships_mirrored.sql`'s trigger
+    /// and they answer different questions: `users.role` is one scalar for a
+    /// person, which has nowhere to put the second answer when somebody runs
+    /// one organisation and is an ordinary member of another. M3b drops it.
+    pub role: String,
+}
+
 /// Everything account-shaped, over the control plane's pool.
 #[derive(Clone)]
 pub struct Accounts {
@@ -230,6 +251,55 @@ impl Accounts {
             id: OrgId::from_stored(r.get::<String, _>("id")),
             name: r.get("name"),
         }))
+    }
+
+    /// Which Firetower this is, independent of any organisation it holds.
+    ///
+    /// The `installation` row's own id, minted once by
+    /// `20261211120000_the_installation_has_an_identity.sql` and never
+    /// derived from anything. It is what `/bootstrap` answers as
+    /// `installationId`, and it is the identifier a client should file a
+    /// token, a cache or a registry row under.
+    ///
+    /// **Not `org_id`.** That is what `/bootstrap` answers as `serverId`, and
+    /// it is this installation's *organisation* — a value that answers
+    /// "which Firetower is this" only while an installation has exactly one
+    /// organisation to be confused with.
+    ///
+    /// `None` before `create_first_admin` has written the row, which is a
+    /// first boot that has not finished.
+    ///
+    /// **`unguarded`, and it is on the list.** Three reasons, and the third
+    /// is this query's alone:
+    ///
+    /// * `installation` is the one table the row-level-security policies
+    ///   exclude by name — it is the row that *answers* which organisation
+    ///   this is, so a policy requiring one to be resolved already would make
+    ///   it unreadable and nothing could ever resolve one. There is no policy
+    ///   here to be outside of; what this would be outside of is the
+    ///   resolution the guard needs first. [`crate::org::of_installation`]
+    ///   makes the argument in full, one row over.
+    /// * Its only caller is `/bootstrap`, which is **unauthenticated**. No
+    ///   principal, no session, and on a first boot no administrator either —
+    ///   a guard that refuses what it cannot resolve would refuse every one
+    ///   of those.
+    /// * **No organisation could scope it.** The whole reason this column
+    ///   exists is that a deployment's identity is not an organisation's, so
+    ///   holding the read to an organisation would be the confusion it was
+    ///   added to undo. That is the part `organization()` above cannot say
+    ///   about itself.
+    ///
+    /// **A read, and only ever a read.** Nothing in this crate writes
+    /// `installation_id`: it is minted by the column's own default when the
+    /// row is inserted and backfilled once by the migration, so there is no
+    /// endpoint through which one organisation could move what the deployment
+    /// is called out from under another.
+    pub async fn installation_id(&self) -> Result<Option<String>> {
+        let row: Option<(String,)> = sqlx::query_as("SELECT installation_id FROM installation")
+            .fetch_optional(&self.pool.unguarded())
+            .await
+            .context("reading which Firetower this is")?;
+        Ok(row.map(|r| r.0))
     }
 
     /// Create the first administrator.
@@ -1267,9 +1337,9 @@ impl Accounts {
     ///
     /// Ordered by when the membership was created, so the list a switcher
     /// draws does not reshuffle between requests.
-    pub async fn memberships_of(&self, user: &UserId) -> Result<Vec<Organization>> {
+    pub async fn memberships_of(&self, user: &UserId) -> Result<Vec<Membership>> {
         let rows = sqlx::query(
-            "SELECT o.id, o.name FROM memberships m JOIN organizations o ON o.id = m.org_id
+            "SELECT o.id, o.name, m.role FROM memberships m JOIN organizations o ON o.id = m.org_id
               WHERE m.user_id = $1
               ORDER BY m.created_at, o.id",
         )
@@ -1280,9 +1350,14 @@ impl Accounts {
 
         Ok(rows
             .into_iter()
-            .map(|r| Organization {
+            .map(|r| Membership {
                 id: OrgId::from_stored(r.get::<String, _>("id")),
                 name: r.get("name"),
+                // `m.role`, the membership's. See `Membership::role`: a switcher
+                // draws a role per row because somebody can be an administrator
+                // of one organisation and a member of another, which is exactly
+                // the fact `users.role` cannot hold.
+                role: r.get("role"),
             })
             .collect())
     }

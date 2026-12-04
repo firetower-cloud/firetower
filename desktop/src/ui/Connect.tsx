@@ -17,8 +17,8 @@ import { ArrowRight, CircleSlash2, Loader2, Lock, Server, UserRound, X } from "l
 import { Icon, IconButton } from "~/components/ui";
 import { markOf } from "~/fleet";
 import { Mark } from "~/ui/Mark";
-import { candidates, MIN_SERVER, packaged, reach, signIn, type Bootstrap } from "~/probe";
-import { remember } from "~/servers";
+import { candidates, firetowerId, MIN_SERVER, packaged, reach, signIn, type Bootstrap } from "~/probe";
+import { remember, servers } from "~/servers";
 import { holdTemporary } from "~/ui/NewPassword";
 
 type Stage =
@@ -198,9 +198,15 @@ export function Connect({
                before anything else — handed the one just typed, so it is not
                asked for twice. It used to keep nothing and point at the old
                administration site to do the replacing. */
-            onLocked={(password) => holdTemporary(stage.boot.serverId ?? stage.url, password)}
+            onLocked={(password) => holdTemporary(firetowerId(stage.boot, stage.url, servers()), password)}
             onIn={(token, user) => {
-              const serverId = stage.boot.serverId ?? stage.url;
+              /* **Which Firetower this is, and it is no longer an
+                 organisation id.** `firetowerId` prefers `/bootstrap`'s
+                 `installationId`; `serverId`, which this used to read, is the
+                 installation's organisation and answers a different question
+                 the moment one has two. The registry field keeps its name
+                 because the rows on disk do. */
+              const serverId = firetowerId(stage.boot, stage.url, servers());
               remember({
                 url: stage.url,
                 serverId,
