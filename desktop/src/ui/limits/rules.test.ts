@@ -151,11 +151,14 @@ describe("the qualifier, which is where the policy lives", () => {
     expect(qualifier(damien, { mode: "smart", switched: true }, NOW)).toBe("Damien · Smart");
   });
 
-  it("puts the reading's age in front of the mode when it has gone stale", () => {
+  /* The staleness is still on the chip — `readout()` mutes the figure and
+     `Twin` hollows the fill. What a stale reading does not get is the one
+     qualifier, which the mode keeps. The age is in the menu, in words. */
+  it("spends no qualifier on the age of a stale reading", () => {
     const stale = plan("s", "ClaudeCode", [
       limit({ scope: "five_hour", usedPercent: 44, observedAt: minutes(60 * 48) }),
     ]);
-    expect(qualifier(stale, { mode: "smart" }, NOW)).toBe("2d ago · Smart");
+    expect(qualifier(stale, { mode: "smart" }, NOW)).toBe("Smart");
   });
 });
 

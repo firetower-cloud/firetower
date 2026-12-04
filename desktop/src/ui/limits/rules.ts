@@ -343,8 +343,12 @@ export function qualifier(a: Plan, st: ChipState, now: number): string {
     return b.resetsAt ? untilText(b.resetsAt * 1000 - now) : mode;
   }
   if (st.switched) return `${shortName(a)} · ${mode}`;
-  const checked = checkedAt(a);
-  if (staleAccount(a, now) && b && checked != null) return `${ageShort(now - checked)} · ${mode}`;
+  /* **The age of the reading does not get the slot.** A stale figure is
+     already drawn as one — `readout()` mutes it and `Twin` hollows the fill
+     — so `2d ago` spent the chip's only qualifier saying a second time what
+     the colour had said, and pushed the mode out of a chip whose subject is
+     the mode. The menu a click away still reports the age, in words, on the
+     row it belongs to. */
   return mode;
 }
 
