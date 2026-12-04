@@ -505,9 +505,14 @@ MUTATIONS = [
         "a client draws a code form on a deployment that cannot send one",
         "        auth_modes: state.sign_in.modes(&there).await,",
         "        auth_modes: state.sign_in.ways().await.into_iter().map(crate::auth::Way::name).collect(),",
+        # **The two fixtures where `modes` and `ways` give different answers.**
+        # This mutation was MISSED on its first run, against a list that named
+        # the default-installation test — where the two coincide, so nothing
+        # could tell them apart. Behind a proxy they differ by `proxy`; with a
+        # permitted-but-unsendable code they differ by completability.
         [
-            "api::auth::tests::a_deployment_that_configures_nothing_signs_in_with_a_password",
             "api::auth::tests::a_trusted_proxy_is_reported_beside_the_ways_and_is_not_one_of_them",
+            "api::auth::tests::a_way_that_needs_mail_may_be_permitted_before_mail_exists",
         ],
     ),
     (

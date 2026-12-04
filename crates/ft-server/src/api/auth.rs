@@ -1279,6 +1279,30 @@ mod tests {
             self.state.sign_in.modes(&there).await
         }
 
+        /// The same question asked of **the handler**.
+        ///
+        /// **Both exist because asserting only the first one is decorative,
+        /// and a mutation run proved it.** Replacing `/bootstrap`'s body with
+        /// `sign_in.ways()` — reporting what policy *permits* rather than
+        /// what this deployment can *finish*, and dropping `proxy` — passed
+        /// every test here. The one test that did call the handler was the
+        /// default-installation one, where `modes` and `ways` happen to give
+        /// the same answer, so it could not tell them apart.
+        ///
+        /// So the handler is asserted in the two fixtures where the two
+        /// genuinely differ: behind a proxy, and where a permitted way cannot
+        /// be completed. Either one kills that mutation; both are here
+        /// because they are two different reasons for the difference.
+        async fn bootstrap_modes(&self) -> Vec<String> {
+            super::super::bootstrap(State(self.state.clone()))
+                .await
+                .0
+                .auth_modes
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        }
+
         /// Point this deployment's mail at a sink, and prove the relay the
         /// way the pane does — a test send that got through.
         ///
@@ -1508,13 +1532,18 @@ mod tests {
         );
 
         // **Through `/bootstrap` itself**, not only through the method it
-        // calls. What a client reads is the handler, and a test one layer
-        // underneath it would pass against a handler that had been wired to
-        // something else — which is the failure this programme has produced
-        // three times.
-        let said = super::super::bootstrap(State(f.state.clone())).await.0;
+        // calls. What a client reads is the handler.
+        //
+        // **On its own this assertion is decorative, and saying so is the
+        // point.** On a default installation `modes` and `ways` give the same
+        // answer, so this cannot tell a handler wired to one from a handler
+        // wired to the other — a mutation run proved exactly that. What
+        // kills that mutation is `bootstrap_modes` in the proxy and
+        // unsendable-code fixtures, where the two differ. This one is still
+        // worth keeping: it is the claim that the *default* installation's
+        // answer is `password`, read from the endpoint a client calls.
         assert_eq!(
-            said.auth_modes,
+            f.bootstrap_modes().await,
             vec!["password"],
             "the unauthenticated answer a client actually reads"
         );
@@ -1578,6 +1607,14 @@ mod tests {
             f.modes().await,
             vec!["password", "proxy"],
             "both doors, in that order, exactly as before this release"
+        );
+        assert_eq!(
+            f.bootstrap_modes().await,
+            vec!["password", "proxy"],
+            "and the handler a client actually reads says the same. This is \
+             the assertion that tells `modes` apart from `ways`: a build that \
+             reported what policy permits would drop `proxy` here and nothing \
+             else in this file would notice"
         );
 
         // It is reported on the policy payload too, because nothing else
@@ -1746,6 +1783,14 @@ mod tests {
             f.modes().await,
             vec!["password"],
             "and the door does not advertise a code it cannot send"
+        );
+        assert_eq!(
+            f.bootstrap_modes().await,
+            vec!["password"],
+            "through the handler too. `ways` is `password, password+code` \
+             here, so a `/bootstrap` built on it would offer a code with no \
+             relay to send it — which is the defect, and this is where the \
+             two functions differ by completability rather than by `proxy`"
         );
     }
 
