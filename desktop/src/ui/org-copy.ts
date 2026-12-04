@@ -22,10 +22,22 @@
  * handling goes unanswered.
  */
 
-/** The second half of the rail control's tooltip and label. */
+/**
+ * What the control does, as the prototype's table of strings names it.
+ *
+ * Nothing renders it on its own — the control composes it with the
+ * organisation's name through [`switchOrganisationFrom`], which is lowercase
+ * after the dash. It is here because this module is the set of strings, and a
+ * set with a member missing is not reviewable as one.
+ */
 export const SWITCH_ORGANISATION = "Switch organisation";
 
-/** The title bar's, unchanged. One axis each: this one is which Firetower. */
+/**
+ * The other axis, unchanged: which Firetower.
+ *
+ * Rendered on its own by the desk's title bar, and composed by the phone's
+ * chip where there is one organisation — see [`switchFiretowerFrom`].
+ */
 export const SWITCH_FIRETOWER = "Switch Firetower";
 
 /**
