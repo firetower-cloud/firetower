@@ -10,6 +10,24 @@
  *
  * British spelling, as `destinations.ts` has it.
  *
+ * ## Where these came from, which is not this file
+ *
+ * The approved prototype, `.firetower/artifacts/org-switcher/index.html`.
+ * Nineteen strings, every one of them already through the `human-ui-copy`
+ * skill, and six reused verbatim from elsewhere in the product — *— you are
+ * here* from `FiretowerSwitcher`, *Nothing matches.* from `Dashboard.tsx`,
+ * *Switching…* from `AccountSwitcher`, *Switch Firetower* and *Firetowers*
+ * from the fleet switcher — so that the two switchers read alike.
+ *
+ * **Say that plainly, because the check beside this one cannot.**
+ * `org-copy-port.test.ts` holds the desk's copy and the phone's in agreement
+ * with each other, and nothing anchors either to what was designed: a word
+ * changed in both stays green while both have moved. Anchoring it is not
+ * cheap — the prototype is a session artifact and is not in this repository,
+ * so a test reading it would pass on the machine that has it and fail
+ * everywhere else. So the anchor is this sentence: **there is a source, and
+ * it is not these two files agreeing.**
+ *
  * ## The one string that is not the prototype's
  *
  * [`RUNNING_CARRIES_ON`]. The prototype cut a sentence promising that

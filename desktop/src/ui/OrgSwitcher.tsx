@@ -166,7 +166,11 @@ export function OrgMenu({ here, orgs, onClose }: { here: Org; orgs: Org[]; onClo
   const shown = many && q ? offered.filter((o) => o.name.toLowerCase().includes(q)) : offered;
 
   return (
-    <>
+    /* `contents`, so the card's own flex column is unchanged and the
+       scrolling list still shrinks against the header above it — `Pop` argues
+       that layout. The element is here for its name: QA checks these by
+       name, and `Pop`'s card is shared by every menu in the app. */
+    <div data-testid="org-menu" className="contents">
       {many && (
         <div className="mx-0.5 mt-0.5 mb-1.5 flex h-[30px] items-center gap-2 rounded-lg border border-line-soft bg-ground px-2.5">
           <input
@@ -209,7 +213,7 @@ export function OrgMenu({ here, orgs, onClose }: { here: Org; orgs: Org[]; onClo
       </div>
 
       <Foot trouble={trouble} stale={stale} />
-    </>
+    </div>
   );
 }
 

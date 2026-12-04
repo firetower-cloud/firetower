@@ -411,6 +411,23 @@ async function menu(
 }
 
 describe("the organisations it offers", () => {
+  /**
+   * **The names are the contract.** The prototype declares them and QA checks
+   * them by name, so an implementation that draws the right thing under the
+   * wrong id has shipped something nobody downstream can see. `org-menu` is
+   * the one that is easy to lose: the card it would naturally sit on is
+   * `Pop`'s, which every menu in the app shares.
+   */
+  it("carries the names the prototype declared", async () => {
+    const html = await menu({});
+    expect(html).toContain('data-testid="org-menu"');
+    expect(html).toContain('data-testid="org-menu-note"');
+    expect(html).toContain('data-testid="org-menu-row-o_acme"');
+    const many = Array.from({ length: 9 }, (_, i) => ({ id: `o_${i}`, name: `Org ${i}`, role: "member" }));
+    expect(await menu({ orgs: many, here: many[0] })).toContain('data-testid="org-menu-filter"');
+    expect(await menu({ trouble: { kind: "gone", org: "Northwind" } })).toContain('data-testid="org-menu-error"');
+  });
+
   it("names every one, with your role in it and where you are", async () => {
     const html = await menu({});
     expect(html).toContain('data-testid="org-menu-row-o_acme"');

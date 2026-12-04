@@ -102,6 +102,7 @@ function Bar({ serverId, onSwitch }: { serverId: string | null; onSwitch: (id: s
         <span className="text-ui text-bone">Firetower</span>
       ) : (
         <button
+          data-testid="firetower-control"
           onClick={(e) => setAnchor((held) => (held ? null : e.currentTarget))}
           aria-haspopup="menu"
           aria-expanded={!!anchor}
@@ -146,11 +147,16 @@ function Bar({ serverId, onSwitch }: { serverId: string | null; onSwitch: (id: s
 
       {anchor && (
         <Pop anchor={anchor} onClose={() => setAnchor(null)} width={296}>
-          <FiretowerSwitcher
-            backend={here ?? null}
-            onSwitch={onSwitch}
-            onClose={() => setAnchor(null)}
-          />
+          {/* `contents`, so the card's own layout is unchanged. Named because
+              the two controls answer two questions and a check that cannot
+              tell them apart is a check that passes when they swap. */}
+          <div data-testid="firetower-menu" className="contents">
+            <FiretowerSwitcher
+              backend={here ?? null}
+              onSwitch={onSwitch}
+              onClose={() => setAnchor(null)}
+            />
+          </div>
         </Pop>
       )}
 
