@@ -967,6 +967,188 @@ fn every_installation_keyed_component_is_moved_by_acting_in() {
     }
 }
 
+/// **The handlers that are handed `State<AppState>` rather than
+/// `Acting<AppState>`, and why each one is.**
+///
+/// `Acting<AppState>` is the default and `State<AppState>` is now the
+/// deliberate act, so the deliberate acts are written down — the shape
+/// `Pool::unguarded` and the list above already have. Without this an eighth
+/// arrives in six months because somebody copied the nearest handler, and
+/// "every handler is keyed" quietly becomes "most of them are". That is the
+/// difference between a default and a convention.
+///
+/// **Two different reasons live here and they are not interchangeable**,
+/// which is the whole point of writing a sentence per handler rather than a
+/// number:
+///
+/// - six of them do no organisation-scoped work, or must answer when there
+///   is no organisation to do it in;
+/// - the connector callback **does** organisation-scoped work. It is on this
+///   list because it has no *principal*, not because it has no organisation,
+///   and it is the one entry a reviewer should not skim.
+const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
+    (
+        "api.rs",
+        "bootstrap",
+        "Outside the gate entirely — a client has to be able to tell one \
+         Firetower from another before it holds a credential for either. \
+         `serverId` is the *installation's* organisation and a switch must \
+         never move it",
+    ),
+    (
+        "api/auth.rs",
+        "login",
+        "Outside the gate: signing in cannot require being signed in. It \
+         names a person and no organisation, which is M2",
+    ),
+    (
+        "api/auth.rs",
+        "logout",
+        "Ends the session the request carried. Reachable by a session that \
+         resolves nothing, because this is how somebody in that state gets \
+         out of it",
+    ),
+    (
+        "api/auth.rs",
+        "me",
+        "The other half of that: how somebody finds out. `organizations` is \
+         the list they can move to and it is a question about a *person*, \
+         filtered by the user id their session proved",
+    ),
+    (
+        "api/auth.rs",
+        "switch_org",
+        "The move itself. Refusing this for want of an organisation would \
+         leave somebody whose membership was revoked unable to reach any of \
+         the others",
+    ),
+    (
+        "api/auth.rs",
+        "open_challenge",
+        "Outside the gate, like `login` and for the same reason: it is the \
+         first half of signing in, it carries no principal, and it names a \
+         person rather than an organisation. `auth::require` lists the path \
+         beside `login`'s",
+    ),
+    (
+        "api/auth.rs",
+        "answer_challenge",
+        "The second half of the same door. It opens the session, which is \
+         what *records* an organisation — so there is none to act in until \
+         after it has run",
+    ),
+    (
+        "api/setup.rs",
+        "setup_state",
+        "Answers before there is an organisation — first boot, between the \
+         migrations running and the first administrator existing. It already \
+         branches on `principal.org` being absent, and an extractor that \
+         refused would turn first boot into a locked door",
+    ),
+    (
+        "api/connectors.rs",
+        "connector_callback",
+        "**Not for the others' reason.** This one does organisation-scoped \
+         work — it seals a credential into the vault — and it has no \
+         principal to key a state from, because the browser arrives as a \
+         redirect from somebody else's authorization server. Its \
+         organisation comes off `connector_pending.org_id`, written by the \
+         authenticated request that started the authorization and matched by \
+         a 192-bit random primary key that is deleted as it is read. \
+         `finish` keys its own state from that row — `state.acting_in(&org)` \
+         — which is the same seam the extractor uses, reached the one way \
+         available here. \
+         `api::connectors::tests::a_callback_does_its_work_through_the_organisation_it_claimed` \
+         is that asserted",
+    ),
+];
+
+/// **An eighth handler taking `State<AppState>` is a failing test.**
+///
+/// Scans for the extractor rather than for a route, because the extractor is
+/// what decides: a handler written `State(state): State<AppState>` resolves
+/// the installation's organisation for every component it touches, and one
+/// written `Acting(state): Acting<AppState>` cannot.
+///
+/// **What it deliberately does not count.** Three handlers take
+/// `State(_state)` — they are handed a state and use none of it — and three
+/// routes in `lib.rs` are outside the generated contract altogether
+/// (`/readyz`, the poster route and the preview middleware, all of which
+/// answer on a signed hostname or on no identity at all). Neither group can
+/// reach an organisation's rows, so neither is what this is about, and
+/// pinning them here would be a number that moves for reasons unrelated to
+/// the question.
+#[test]
+fn the_handlers_that_take_no_organisation_are_named() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut files = vec![src.join("api.rs")];
+    let mut stack = vec![src.join("api")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("the api module") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+
+    for path in files {
+        let name = path
+            .strip_prefix(&src)
+            .expect("under src")
+            .to_string_lossy()
+            .replace('\\', "/");
+        // `acting.rs` is the extractor's own module and its documentation
+        // shows the before and the after side by side.
+        if name == "api/acting.rs" {
+            continue;
+        }
+        let body = std::fs::read_to_string(&path).expect("a source file");
+        let mut last = String::new();
+        for line in body.lines() {
+            if let Some(rest) = line.trim_start().split_once("fn ") {
+                if let Some(ident) = rest.1.split(['(', '<']).next() {
+                    last = ident.to_string();
+                }
+            }
+            if line.contains("State(state): State<AppState>") {
+                found.push((name.clone(), last.clone()));
+            }
+        }
+    }
+
+    for (file, handler, why) in WITHOUT_AN_ORGANISATION {
+        let at = found
+            .iter()
+            .position(|(f, h)| f == file && h == handler)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{file}::{handler} no longer takes `State<AppState>`. If it \
+                     takes `Acting<AppState>` now, take it off this list — the \
+                     list is the set of handlers that deliberately do not, and \
+                     one too many entries invites the next reader to add \
+                     another.\n\nWhy it was on it: {why}"
+                )
+            });
+        found.remove(at);
+    }
+
+    assert!(
+        found.is_empty(),
+        "{found:?} take `State<AppState>` and are not on the list. A handler \
+         with that extractor resolves the *installation's* organisation for \
+         every component it touches, whatever the request is acting in — so \
+         it either wants `Acting<AppState>`, which is one word, or it has a \
+         reason that belongs in `WITHOUT_AN_ORGANISATION` beside the other \
+         seven."
+    );
+}
+
 /// Every file under `src` that builds an installation-keyed `org::Home`, by
 /// how many it builds.
 ///

@@ -4,11 +4,11 @@
 //! on the form rather than a host that quietly never works.
 
 use super::access::{acting_in, whoever};
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::{fleet, AppState};
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     http::StatusCode,
     Extension, Json,
 };
@@ -45,7 +45,7 @@ pub struct NewHost {
     responses((status = 201, body = Host), (status = 400, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn create_host(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(req): Json<NewHost>,
 ) -> ApiResult<(StatusCode, Json<Host>)> {
@@ -260,7 +260,7 @@ fn given(value: Option<String>) -> Option<String> {
     ),
 )]
 pub(super) async fn rename_host(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<Rename>,
@@ -317,7 +317,7 @@ pub struct Rename {
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn drain_host(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<Drain>,
@@ -360,7 +360,7 @@ pub struct Removal {
     responses((status = 204), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn delete_host(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(req): Query<Removal>,
@@ -507,7 +507,7 @@ pub struct RetiredMachine {
     responses((status = 200, body = Vec<RetiredMachine>)),
 )]
 pub(super) async fn retired_hosts(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<RetiredMachine>>> {
     let me = whoever(&principal)?;
@@ -530,7 +530,7 @@ pub(super) async fn retired_hosts(
     responses((status = 200, body = Vec<Host>)),
 )]
 pub(super) async fn list_hosts(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Host>>> {
     // Filtered, and by the same predicate as everything else. A machine is
@@ -595,7 +595,7 @@ pub struct Installed {
     ),
 )]
 pub(super) async fn install_worker(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Installed>> {
@@ -646,7 +646,7 @@ pub(super) async fn install_worker(
     responses((status = 202), (status = 404, body = ApiError)),
 )]
 pub(super) async fn connect_host(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -816,7 +816,7 @@ mod tests {
     responses((status = 200, body = crate::sshkey::PublicIdentity)),
 )]
 pub(super) async fn ssh_key(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     // The key is the organisation's own, so this needs to know whose. The
     // route already sat behind the authenticated router.
     Extension(principal): Extension<Principal>,
@@ -861,7 +861,7 @@ pub struct Reached {
     responses((status = 200, body = Reached), (status = 400, body = ApiError)),
 )]
 pub(super) async fn probe_host(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     // A probe dials the machine with the organisation's own ssh key, so it
     // has to know whose. Behind the authenticated router already.
     Extension(principal): Extension<Principal>,
@@ -932,7 +932,7 @@ pub struct ReadinessQuery {
     responses((status = 200, body = ft_core::Readiness), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn host_readiness(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(query): Query<ReadinessQuery>,

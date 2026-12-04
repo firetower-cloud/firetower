@@ -7,15 +7,12 @@
 //! Passwords made here are said once, in the answer, and never again: the
 //! person they are for has to replace them the first time they sign in.
 
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::access::Reach;
 use crate::accounts::{Organization, User};
 use crate::auth::Principal;
 use crate::AppState;
-use axum::{
-    extract::{Path, State},
-    Extension, Json,
-};
+use axum::{extract::Path, Extension, Json};
 use ft_core::UserId;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -62,7 +59,7 @@ pub struct OrganizationName {
     responses((status = 200, body = Organization), (status = 403, body = ApiError)),
 )]
 pub(super) async fn rename_organization(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(request): Json<OrganizationName>,
 ) -> ApiResult<Json<Organization>> {
@@ -82,7 +79,7 @@ pub(super) async fn rename_organization(
     responses((status = 200, body = Vec<User>), (status = 403, body = ApiError)),
 )]
 pub(super) async fn list_users(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<User>>> {
     admin(&principal)?;
@@ -115,7 +112,7 @@ pub struct CreatedUser {
     responses((status = 200, body = CreatedUser), (status = 400, body = ApiError), (status = 403, body = ApiError)),
 )]
 pub(super) async fn create_user(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(request): Json<NewUser>,
 ) -> ApiResult<Json<CreatedUser>> {
@@ -163,7 +160,7 @@ pub struct UserChange {
     responses((status = 200, body = User), (status = 400, body = ApiError), (status = 403, body = ApiError)),
 )]
 pub(super) async fn change_user(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(request): Json<UserChange>,
@@ -220,7 +217,7 @@ pub struct TemporaryPassword {
     responses((status = 200, body = TemporaryPassword), (status = 403, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn reset_user_password(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<TemporaryPassword>> {
@@ -254,7 +251,7 @@ pub(super) async fn reset_user_password(
     responses((status = 200, body = Reach), (status = 403, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn user_reach(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Reach>> {
@@ -312,7 +309,7 @@ pub struct Offboarding {
     ),
 )]
 pub(super) async fn offboard_user(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(request): Json<Offboarding>,
@@ -415,7 +412,7 @@ pub(super) async fn offboard_user(
     responses((status = 204), (status = 400, body = ApiError), (status = 403, body = ApiError)),
 )]
 pub(super) async fn delete_user(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<axum::http::StatusCode> {

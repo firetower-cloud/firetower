@@ -5,15 +5,11 @@
 //! would be a guess about someone else's network.
 
 use super::access::acting_in;
-use super::{credential_for, ApiError, ApiResult, ErrorCode};
+use super::{credential_for, Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::vault::Key;
 use crate::AppState;
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{extract::Path, http::StatusCode, Extension, Json};
 use ft_core::{Repo, RepoId};
 use ft_proto::ProbeFailure;
 use serde::{Deserialize, Serialize};
@@ -66,7 +62,7 @@ async fn mine(state: &AppState, principal: &Principal, id: &RepoId) -> ApiResult
     responses((status = 200, body = Vec<Repo>)),
 )]
 pub(super) async fn list_repos(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Repo>>> {
     let mut repos = state.db.repos_of(owner(&principal)?).await?;
@@ -118,7 +114,7 @@ pub struct RepoChanges {
     responses((status = 200, body = Repo), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn update_repo(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<RepoChanges>,
@@ -153,7 +149,7 @@ pub(super) async fn update_repo(
         )
         .await?;
 
-    let repos = list_repos(State(state), Extension(principal)).await?;
+    let repos = list_repos(Acting(state), Extension(principal)).await?;
     repos
         .0
         .into_iter()
@@ -172,7 +168,7 @@ pub(super) async fn update_repo(
     responses((status = 200, body = Vec<String>), (status = 404, body = ApiError)),
 )]
 pub(super) async fn list_repo_env(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<String>>> {
@@ -232,7 +228,7 @@ pub struct StoredEnv {
     responses((status = 200, body = StoredEnv), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn put_repo_env(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<NewEnv>,
@@ -294,7 +290,7 @@ pub(super) async fn put_repo_env(
             .await?;
     }
 
-    let names = list_repo_env(State(state), Extension(principal), Path(id.to_string()))
+    let names = list_repo_env(Acting(state), Extension(principal), Path(id.to_string()))
         .await?
         .0;
     Ok(Json(StoredEnv { names, skipped }))
@@ -309,7 +305,7 @@ pub(super) async fn put_repo_env(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn remove_repo_env(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path((id, name)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
@@ -610,7 +606,7 @@ async fn no_machine(state: &AppState, asking: &str, remote: &str, savable: bool)
     ),
 )]
 pub(super) async fn probe_repo(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(req): Json<ProbeRequest>,
 ) -> ApiResult<Json<ProbeResponse>> {
@@ -662,7 +658,7 @@ pub(super) async fn probe_repo(
     responses((status = 201, body = Repo), (status = 400, body = ApiError)),
 )]
 pub(super) async fn create_repo(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(req): Json<NewRepo>,
 ) -> ApiResult<(StatusCode, Json<Repo>)> {
@@ -790,7 +786,7 @@ pub(super) async fn create_repo(
     responses((status = 200, body = Branches), (status = 404, body = ApiError)),
 )]
 pub(super) async fn repo_branches(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Branches>> {
@@ -871,7 +867,7 @@ pub struct Branches {
     responses((status = 204), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn delete_repo(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {

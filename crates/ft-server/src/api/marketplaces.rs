@@ -6,14 +6,14 @@
 //! and from then on that copy is yours — an upstream that changes, renames
 //! itself or disappears cannot reach it.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::access::{acting_in, whoever};
-use super::{ApiError, ApiResult, AppState, ErrorCode};
+use super::{Acting, ApiError, ApiResult, AppState, ErrorCode};
 use crate::auth::Principal;
 use crate::marketplace::{self, Listed, Market};
 
@@ -68,7 +68,7 @@ pub struct Shelf {
     responses((status = 200, body = Vec<Market>)),
 )]
 pub(super) async fn list_marketplaces(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Market>>> {
     whoever(&principal)?;
@@ -89,7 +89,7 @@ pub(super) async fn list_marketplaces(
     responses((status = 201, body = Market), (status = 400, body = ApiError)),
 )]
 pub(super) async fn add_marketplace(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<AddMarket>,
 ) -> ApiResult<(StatusCode, Json<Market>)> {
@@ -128,7 +128,7 @@ pub(super) async fn add_marketplace(
     responses((status = 200, body = Market), (status = 404, body = ApiError)),
 )]
 pub(super) async fn refresh_marketplace(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Market>> {
@@ -156,7 +156,7 @@ pub(super) async fn refresh_marketplace(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn remove_marketplace(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -181,7 +181,7 @@ pub(super) async fn remove_marketplace(
     responses((status = 200, body = Shelf)),
 )]
 pub(super) async fn list_entries(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Query(search): Query<Search>,
 ) -> ApiResult<Json<Shelf>> {
@@ -250,7 +250,7 @@ pub(super) async fn list_entries(
     responses((status = 201, body = crate::skills::Skill), (status = 400, body = ApiError)),
 )]
 pub(super) async fn install_entry(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path((id, slug)): Path<(String, String)>,
 ) -> ApiResult<(StatusCode, Json<crate::skills::Skill>)> {
@@ -470,7 +470,7 @@ async fn mine(state: &AppState, org: &crate::org::Org, id: &str) -> Result<Marke
     ),
 )]
 pub(super) async fn preview_entry(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path((id, slug)): Path<(String, String)>,
 ) -> ApiResult<Json<crate::skills::Inside>> {

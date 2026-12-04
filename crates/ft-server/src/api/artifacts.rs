@@ -4,17 +4,13 @@
 //! that produced it, so "the artifacts in this session" is a filter on the
 //! list and not the shape of it.
 
-use axum::{
-    extract::{Path, State},
-    http::HeaderMap,
-    Extension, Json,
-};
+use axum::{extract::Path, http::HeaderMap, Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::conversation::host_to_speak_in;
 use super::sessions::session_context;
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::db::ArtifactRow;
 use crate::AppState;
@@ -78,7 +74,7 @@ fn present(state: &AppState, headers: &HeaderMap, row: ArtifactRow) -> Artifact 
     responses((status = 200, body = Vec<Artifact>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn list_artifacts(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
 ) -> ApiResult<Json<Vec<Artifact>>> {
@@ -115,7 +111,7 @@ pub(super) async fn list_artifacts(
     responses((status = 200, body = Vec<Artifact>), (status = 404, body = ApiError)),
 )]
 pub(super) async fn project_artifacts(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -144,7 +140,7 @@ pub(super) async fn project_artifacts(
     responses((status = 200, body = Artifact), (status = 404, body = ApiError)),
 )]
 pub(super) async fn artifact_address(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -212,7 +208,7 @@ pub struct ArtifactNaming {
     responses((status = 200, body = Artifact), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn rename_artifact(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -257,7 +253,7 @@ pub(super) async fn rename_artifact(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn delete_artifact(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<axum::http::StatusCode> {
@@ -310,7 +306,7 @@ pub struct Publish {
     responses((status = 201, body = Artifact), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn publish_artifact(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -649,7 +645,7 @@ pub struct Mentioned {
     responses((status = 200, body = Mentioned), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn mention_artifact(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<Mention>,
@@ -743,7 +739,7 @@ const BIGGEST_POSTER: usize = 4 * 1024 * 1024;
     responses((status = 204), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn put_artifact_poster(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     body: axum::body::Bytes,
@@ -808,7 +804,7 @@ pub struct Folder {
     responses((status = 200, body = Vec<Folder>), (status = 404, body = ApiError)),
 )]
 pub(super) async fn session_artifact_folders(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Folder>>> {
@@ -897,7 +893,7 @@ pub(super) async fn session_artifact_folders(
     responses((status = 200, description = "A zip of the current version"), (status = 404, body = ApiError)),
 )]
 pub(super) async fn download_artifact(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> Result<axum::response::Response, ApiError> {
@@ -1073,7 +1069,7 @@ mod tests {
         artifact: &ft_core::ArtifactId,
     ) -> ApiResult<Mentioned> {
         mention_artifact(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             Path(session.to_string()),
             Json(Mention {
@@ -1337,7 +1333,7 @@ mod tests {
         .await;
 
         let listed = project_artifacts(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(principal.clone()),
             HeaderMap::new(),
             Path(project.to_string()),
@@ -1369,7 +1365,7 @@ mod tests {
             org: principal.org.clone(),
         };
         let error = project_artifacts(
-            State(state.clone()),
+            Acting(state.clone()),
             Extension(hers),
             HeaderMap::new(),
             Path(project.to_string()),

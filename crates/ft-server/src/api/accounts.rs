@@ -13,17 +13,14 @@
 //! default are decisions about somebody's own subscription, and a grant to use
 //! one is not a grant to reorganise it.
 use super::access::acting_in;
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::access::{filed_where, Level};
 use crate::{
     auth::Principal,
     vault::{self, Key},
     AppState,
 };
-use axum::{
-    extract::{Path, State},
-    Extension, Json,
-};
+use axum::{extract::Path, Extension, Json};
 use ft_core::{Agent, AgentMode, ResourcePath, SessionId, TurnEvent};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -610,7 +607,7 @@ pub(super) async fn pin(
 
 #[utoipa::path(get, path="/api/v1/agent-accounts", tag="accounts", responses((status=200, body=Vec<Account>)))]
 pub(super) async fn list_accounts(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Account>>> {
     // Theirs and anything lent to them, their own first — a list that buried
@@ -644,7 +641,7 @@ pub struct CreateAccount {
 
 #[utoipa::path(post, path="/api/v1/agent-accounts", tag="accounts", request_body=CreateAccount, responses((status=200, body=Account)))]
 pub(super) async fn create_account(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
     Json(req): Json<CreateAccount>,
 ) -> ApiResult<Json<Account>> {
@@ -920,7 +917,7 @@ pub struct UpdateAccount {
 }
 #[utoipa::path(put, path="/api/v1/agent-accounts/{id}", tag="accounts", params(("id"=String,Path)), request_body=UpdateAccount, responses((status=200,body=Account)))]
 pub(super) async fn update_account(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<UpdateAccount>,
@@ -1175,7 +1172,7 @@ pub(crate) async fn ranked_chain(
 
 #[utoipa::path(get, path="/api/v1/sessions/{id}/account", tag="accounts", params(("id"=String,Path)), responses((status=200,body=SessionAccount)))]
 pub(super) async fn session_account(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<SessionAccount>> {
@@ -1259,7 +1256,7 @@ pub struct SwitchedAccount {
 }
 #[utoipa::path(post, path="/api/v1/sessions/{id}/account", tag="accounts", params(("id"=String,Path)), request_body=SwitchAccount, responses((status=200,body=SwitchedAccount)))]
 pub(super) async fn switch_account(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<SwitchAccount>,
@@ -1539,7 +1536,7 @@ pub struct Fallback {
 
 #[utoipa::path(get, path="/api/v1/sessions/{id}/fallback", tag="accounts", params(("id"=String,Path)), responses((status=200, body=Fallback)))]
 pub(super) async fn get_fallback(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Fallback>> {
@@ -1555,7 +1552,7 @@ pub(super) async fn get_fallback(
 
 #[utoipa::path(put, path="/api/v1/sessions/{id}/fallback", tag="accounts", params(("id"=String,Path)), request_body=Fallback, responses((status=200, body=Fallback)))]
 pub(super) async fn set_fallback(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
     Path(id): Path<String>,
     Json(_req): Json<Fallback>,

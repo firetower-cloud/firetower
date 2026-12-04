@@ -22,14 +22,11 @@
 //! send; it asks what is owed and is told nothing. The enforcement is on the
 //! server, where it cannot be skipped by an old or modified build.
 
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::telemetry;
 use crate::AppState;
-use axum::{
-    extract::{Query, State},
-    Extension, Json,
-};
+use axum::{extract::Query, Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -84,7 +81,7 @@ pub struct Outbox {
     responses((status = 200, body = Outbox)),
 )]
 pub async fn pending(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Query(who): Query<Collecting>,
 ) -> ApiResult<Json<Outbox>> {
@@ -142,7 +139,7 @@ pub struct Acknowledged {
     responses((status = 200, body = Acknowledged)),
 )]
 pub async fn delivered(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<Delivered>,
 ) -> ApiResult<Json<Acknowledged>> {
@@ -177,7 +174,7 @@ pub struct Preview {
     responses((status = 200, body = Preview)),
 )]
 pub async fn preview(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Preview>> {
     principal
@@ -214,7 +211,7 @@ pub struct SetSettings {
     responses((status = 200, body = Settings)),
 )]
 pub async fn telemetry_settings(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Settings>> {
     principal
@@ -233,7 +230,7 @@ pub async fn telemetry_settings(
     responses((status = 200, body = Settings)),
 )]
 pub async fn set_telemetry_settings(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<SetSettings>,
 ) -> ApiResult<Json<Settings>> {

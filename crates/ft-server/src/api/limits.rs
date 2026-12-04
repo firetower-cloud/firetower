@@ -18,14 +18,11 @@
 //! other kind follows, and the reason a 403 here would be a disclosure.
 
 use super::access::whoever;
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::limits::{Policy, PolicyEdit, Refused};
 use crate::AppState;
-use axum::{
-    extract::{Path, State},
-    Extension, Json,
-};
+use axum::{extract::Path, Extension, Json};
 
 /// A refusal somebody can act on, rather than a 500 with a backtrace in it.
 ///
@@ -44,7 +41,7 @@ fn wrote(e: anyhow::Error) -> ApiError {
     responses((status = 200, body = Policy), (status = 404, body = ApiError)),
 )]
 pub(super) async fn limit_policy(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
     Path(workspace_id): Path<String>,
 ) -> ApiResult<Json<Policy>> {
@@ -64,7 +61,7 @@ pub(super) async fn limit_policy(
     responses((status = 200, body = Policy), (status = 400, body = ApiError), (status = 404, body = ApiError)),
 )]
 pub(super) async fn set_limit_policy(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
     Path(workspace_id): Path<String>,
     Json(edit): Json<PolicyEdit>,
@@ -115,7 +112,7 @@ pub(super) async fn set_limit_policy(
     responses((status = 200, body = Option<Policy>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn default_limit_policy(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
 ) -> ApiResult<Json<Option<Policy>>> {
     let me = whoever(&p)?;
@@ -134,7 +131,7 @@ pub(super) async fn default_limit_policy(
     responses((status = 200, body = Policy), (status = 400, body = ApiError)),
 )]
 pub(super) async fn set_default_limit_policy(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
     Json(edit): Json<PolicyEdit>,
 ) -> ApiResult<Json<Policy>> {
@@ -188,7 +185,7 @@ pub(super) async fn set_default_limit_policy(
     responses((status = 200, body = Policy), (status = 401, body = ApiError)),
 )]
 pub(super) async fn new_workspace_limit_policy(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
 ) -> ApiResult<Json<Policy>> {
     let me = whoever(&p)?;
@@ -215,7 +212,7 @@ pub(super) async fn new_workspace_limit_policy(
     responses((status = 200, body = Policy), (status = 404, body = ApiError)),
 )]
 pub(super) async fn resume_limit_policy(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(p): Extension<Principal>,
     Path(workspace_id): Path<String>,
 ) -> ApiResult<Json<Policy>> {

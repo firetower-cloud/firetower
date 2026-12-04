@@ -5,18 +5,14 @@
 //! one action here that touches every person's work at once.
 
 use super::access::{acting_in, may_share};
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::access::FiledKind;
 use crate::auth::Principal;
 use crate::updates::{
     channel, runs, status, store, version, NewRun, UpdateRun, UpdateStatus, UpgradePlan,
 };
 use crate::AppState;
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{extract::Path, http::StatusCode, Extension, Json};
 use serde::Deserialize;
 use utoipa::ToSchema;
 
@@ -134,7 +130,7 @@ fn level_with_the_control_plane(to: &str) -> ApiResult<()> {
     responses((status = 200, body = UpdateStatus)),
 )]
 pub(super) async fn get_updates(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<UpdateStatus>> {
     let status = status::status(&state).await?;
@@ -147,7 +143,7 @@ pub(super) async fn get_updates(
     responses((status = 200, body = UpdateStatus)),
 )]
 pub(super) async fn check_updates(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<UpdateStatus>> {
     status::check(&state).await?;
@@ -182,7 +178,7 @@ fn planning_the_control_plane() -> bool {
     responses((status = 200, body = UpgradePlan), (status = 400, body = ApiError)),
 )]
 pub(super) async fn plan_update(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(req): Json<PlanRequest>,
 ) -> ApiResult<Json<UpgradePlan>> {
@@ -220,7 +216,7 @@ pub(super) async fn plan_update(
     responses((status = 200, body = channel::ChannelStatus)),
 )]
 pub(super) async fn get_channel(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<channel::ChannelStatus>> {
     let mut found = channel::status(&state, None).await;
@@ -255,7 +251,7 @@ pub struct ChannelPlanRequest {
     responses((status = 200, body = UpgradePlan), (status = 400, body = ApiError)),
 )]
 pub(super) async fn plan_channel(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(req): Json<ChannelPlanRequest>,
 ) -> ApiResult<Json<UpgradePlan>> {
@@ -324,7 +320,7 @@ pub struct SwitchRequest {
     ),
 )]
 pub(super) async fn switch_channel(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(req): Json<SwitchRequest>,
 ) -> ApiResult<(StatusCode, Json<UpdateRun>)> {
@@ -425,7 +421,7 @@ pub(super) async fn switch_channel(
     ),
 )]
 pub(super) async fn create_run(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(req): Json<NewRun>,
 ) -> ApiResult<(StatusCode, Json<UpdateRun>)> {
@@ -606,7 +602,7 @@ fn ours(principal: &Principal, run: &UpdateRun) -> ApiResult<()> {
     responses((status = 200, body = Vec<UpdateRun>)),
 )]
 pub(super) async fn list_runs(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<UpdateRun>>> {
     let mut views = Vec::new();
@@ -626,7 +622,7 @@ pub(super) async fn list_runs(
     responses((status = 200, body = UpdateRun), (status = 404, body = ApiError)),
 )]
 pub(super) async fn get_run(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<UpdateRun>> {
@@ -646,7 +642,7 @@ pub(super) async fn get_run(
     responses((status = 200, body = UpdateRun), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn cancel_run(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<UpdateRun>> {
@@ -675,7 +671,7 @@ pub(super) async fn cancel_run(
     responses((status = 200, body = UpdateRun), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn continue_run(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<UpdateRun>> {
@@ -706,7 +702,7 @@ pub(super) async fn continue_run(
     responses((status = 200, body = String), (status = 409, body = ApiError)),
 )]
 pub(super) async fn back_up_now(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<String>> {
     admin_only(&principal)?;

@@ -33,12 +33,12 @@
 //! are free, and request/response is what they are for. This socket carries
 //! streams with a cursor, and invalidations.
 
+use super::Acting;
 use crate::api::conversation::conversation_events;
 use crate::auth::Principal;
 use crate::AppState;
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
-    extract::State,
     response::Response,
     Extension,
 };
@@ -168,7 +168,7 @@ pub enum ServerFrame {
     responses((status = 200, body = ServerFrame, description = "Frames the server sends")),
 )]
 pub(super) async fn stream(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     upgrade: WebSocketUpgrade,
 ) -> Response {

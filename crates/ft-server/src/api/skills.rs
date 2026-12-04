@@ -6,17 +6,13 @@
 //! `FiledKind::Skill`, so the sharing endpoints that already exist do it.
 
 use super::access::whoever;
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::skills::{
     Asking, Collision, Match, NewSkill, Resolve, Skill, SkillDetail, SkillReview, SkillVersion,
 };
 use crate::AppState;
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{extract::Path, http::StatusCode, Extension, Json};
 use ft_core::SessionId;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -47,7 +43,7 @@ fn maybe_refused(e: anyhow::Error) -> ApiError {
     responses((status = 200, body = Vec<Skill>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn list_skills(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Skill>>> {
     let me = whoever(&principal)?;
@@ -62,7 +58,7 @@ pub(super) async fn list_skills(
     responses((status = 201, body = Skill), (status = 400, body = ApiError)),
 )]
 pub(super) async fn create_skill(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(new): Json<NewSkill>,
 ) -> ApiResult<(StatusCode, Json<Skill>)> {
@@ -138,7 +134,7 @@ pub(super) async fn create_skill(
     responses((status = 200, body = Vec<Match>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn match_skills(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(asking): Json<Vec<Asking>>,
 ) -> ApiResult<Json<Vec<Match>>> {
@@ -161,7 +157,7 @@ pub struct SkillNaming {
     responses((status = 200, body = Skill), (status = 404, body = ApiError)),
 )]
 pub(super) async fn rename_skill(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(body): Json<SkillNaming>,
@@ -219,7 +215,7 @@ pub(super) async fn rename_skill(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn delete_skill(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -265,7 +261,7 @@ pub(super) async fn delete_skill(
     responses((status = 200, body = SkillDetail), (status = 404, body = ApiError)),
 )]
 pub(super) async fn skill_detail(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<SkillDetail>> {
@@ -284,7 +280,7 @@ pub(super) async fn skill_detail(
     responses((status = 200, body = Vec<SkillVersion>), (status = 404, body = ApiError)),
 )]
 pub(super) async fn list_versions(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<SkillVersion>>> {
@@ -299,7 +295,7 @@ pub(super) async fn list_versions(
     responses((status = 201, body = Skill), (status = 400, body = ApiError)),
 )]
 pub(super) async fn add_version(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(new): Json<NewSkill>,
@@ -359,7 +355,7 @@ pub(super) async fn add_version(
     responses((status = 200, body = SkillReview), (status = 404, body = ApiError)),
 )]
 pub(super) async fn review_skill(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<SkillReview>> {
@@ -378,7 +374,7 @@ pub(super) async fn review_skill(
     responses((status = 200, body = Skill), (status = 404, body = ApiError)),
 )]
 pub(super) async fn approve_skill(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Skill>> {
@@ -408,7 +404,7 @@ pub(super) async fn approve_skill(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn discard_skill(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -436,7 +432,7 @@ pub struct DefaultIn {
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn set_default(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(body): Json<DefaultIn>,
@@ -521,7 +517,7 @@ pub struct RepoSkillDefaults {
     responses((status = 204), (status = 401, body = ApiError)),
 )]
 pub(super) async fn set_repo_defaults(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(body): Json<RepoSkillDefaults>,
@@ -591,7 +587,7 @@ pub struct ChooseSkills {
     responses((status = 200, body = SessionSkills), (status = 404, body = ApiError)),
 )]
 pub(super) async fn session_skills(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<SessionId>,
 ) -> ApiResult<Json<SessionSkills>> {
@@ -615,7 +611,7 @@ pub(super) async fn session_skills(
     responses((status = 200, body = SessionSkills), (status = 404, body = ApiError)),
 )]
 pub(super) async fn choose_skills(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<SessionId>,
     Json(body): Json<ChooseSkills>,
@@ -765,7 +761,7 @@ pub struct SkillIds {
     responses((status = 200, body = Vec<Collision>), (status = 403, body = ApiError)),
 )]
 pub(super) async fn skill_collisions(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(body): Json<SkillIds>,
@@ -813,7 +809,7 @@ pub struct ShareSkills {
     responses((status = 204), (status = 400, body = ApiError), (status = 403, body = ApiError)),
 )]
 pub(super) async fn share_skills(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(body): Json<ShareSkills>,
@@ -949,7 +945,7 @@ pub(super) async fn share_skills(
     ),
 )]
 pub(super) async fn skill_inside(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<crate::skills::Inside>> {

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::access::{acting_in, whoever};
-use super::{ApiError, ApiResult, AppState, ErrorCode};
+use super::{Acting, ApiError, ApiResult, AppState, ErrorCode};
 use crate::auth::Principal;
 use crate::connectors::{self, Discovered};
 use crate::vault::Key;
@@ -88,7 +88,7 @@ pub struct Returned {
     responses((status = 200, body = ConnectorState), (status = 404, body = ApiError)),
 )]
 pub(super) async fn connector_state(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<ConnectorState>> {
@@ -185,7 +185,7 @@ pub(super) async fn connector_state(
     ),
 )]
 pub(super) async fn connect(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Opened>> {
@@ -314,6 +314,34 @@ async fn remember_pending(
 /// organisation comes from.
 ///
 /// The delete is the match, so a replayed callback finds nothing.
+///
+/// ## Unguarded, and the `WHERE` clause was only half of it
+///
+/// **A statement with no organisation in it is not therefore unscoped**, and
+/// the paragraph above said the first half and stopped. `connector_pending`
+/// gained `org_id` in `20261205120000`, a day before slice D, so the
+/// catalogue loop in `20261206120000` gave it the `org_isolation` policy
+/// along with every other org-bearing table — and the policy is set from
+/// `db::pool::Key` rather than from anything on the line. So this statement
+/// was held to whichever organisation the handle it ran through had resolved,
+/// which is the **installation's**. The row it is looking for may
+/// belong to another, and then there is no row: the browser coming back from
+/// GitHub is told the authorization has already been used, the pending row is
+/// left behind, and nothing says why.
+///
+/// It is the same circularity `org::of_installation` is unguarded for, in a
+/// smaller place. The row is what *answers* which organisation this
+/// authorization is for; a read of it that already had to know could never
+/// run. So it is the second shape in `docs/org-scoping.md` — asked before
+/// there is an organisation to be held to — and it goes on the
+/// `Pool::unguarded` list with the rest.
+///
+/// **It discloses nothing.** The key is 192 random bits and the delete
+/// consumes the row, so a caller reaching a row at all has proved possession
+/// of a handle that was minted for it; there is no id to guess and nothing to
+/// enumerate. The *write* needs no opt-out and does not have one —
+/// [`remember_pending`] runs on the request's own keyed handle and binds the
+/// organisation it resolved. Only the read has to find out.
 async fn claim_pending(
     pool: &crate::db::Pool,
     handle: &str,
@@ -324,7 +352,7 @@ async fn claim_pending(
          RETURNING skill_id, owner, org_id, verifier",
     )
     .bind(handle)
-    .fetch_optional(pool)
+    .fetch_optional(&pool.unguarded())
     .await?;
 
     Ok(row.map(|row| Pending {
@@ -369,6 +397,16 @@ async fn finish(state: &AppState, back: Returned) -> Result<String, String> {
         // Consumed on use, so a replayed callback finds nothing — which is the
         // same answer as one the control plane restarted out from under.
         .ok_or("that authorization has already been used, or this Firetower restarted during it")?;
+
+    // **The one place off a request that keys its own state.** Everywhere
+    // else [`crate::api::Acting`] does it at the door, from the principal;
+    // this callback has no principal to read one off, so it reads the
+    // organisation the request that *started* the authorization wrote down
+    // and keys the state to that instead. Same seam, same
+    // [`crate::org::Org`], and the reads below — the connector row, the
+    // shared credential name — are then held to the organisation the
+    // authorization belongs to rather than to the installation's.
+    let state = &state.acting_in(&org);
 
     let connector = one(state, &skill_id).await.map_err(|e| e.message.clone())?;
     let (found, client_id) = client_for(state, &org, &skill_id, &connector.url)
@@ -426,7 +464,7 @@ async fn finish(state: &AppState, back: Returned) -> Result<String, String> {
     responses((status = 204, description = "Forgotten"), (status = 404, body = ApiError)),
 )]
 pub(super) async fn disconnect(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -826,7 +864,7 @@ pub struct AddFromUrl {
     ),
 )]
 pub(super) async fn add_from_url(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<AddFromUrl>,
 ) -> ApiResult<(StatusCode, Json<crate::skills::Skill>)> {
@@ -943,7 +981,11 @@ pub(super) async fn add_from_url(
 
 #[cfg(test)]
 mod tests {
-    use super::{as_name, brand_origins, claim_pending, name_from, remember_pending};
+    use super::{
+        as_name, brand_origins, claim_pending, finish, name_from, one, remember_pending, ApiError,
+        Returned,
+    };
+    use crate::AppState;
 
     /// **The callback connects a plugin to the organisation that started the
     /// authorization, not to the installation's.**
@@ -1105,6 +1147,253 @@ mod tests {
         assert_eq!(ours_back.org, Org::resolved(here));
     }
 
+    /// **And the work it does afterwards goes through that organisation
+    /// too.**
+    ///
+    /// The test above proves the callback *reads* the right organisation off
+    /// the row. This is the half after it, and until this ticket it was
+    /// wrong: `finish` held the organisation in a variable and then reached
+    /// for `state.skills`, which resolves the **installation's** through
+    /// `org::Home`. Two things went wrong at once, in opposite directions:
+    ///
+    /// 1. `one()` looks the connector up with `Skills::scoped`, so a bundle
+    ///    belonging to the organisation next door is not found at all and the
+    ///    browser is told the plugin has no connector. Fail-closed, visible,
+    ///    annoying;
+    /// 2. `credential_key` binds the right organisation into its `WHERE` and
+    ///    ran through a pool keyed to the installation's — so the
+    ///    row-level-security policy and the filter intersected to nothing,
+    ///    the `min()` came back null, and the key fell back to the bundle's
+    ///    own id. That is **fail-open in the direction that loses data**: the
+    ///    token is sealed under a name no other read ever looks for, and
+    ///    `disconnect` and the session path both compute the shared name.
+    ///    Nothing announces it.
+    ///
+    /// Both are one line now — `let state = &state.acting_in(&org)` — and
+    /// both halves are asserted here with the installation-keyed answer
+    /// beside them, so this distinguishes two builds rather than restating
+    /// one.
+    #[tokio::test]
+    async fn a_callback_does_its_work_through_the_organisation_it_claimed() {
+        use crate::connectors::credential_key;
+        use crate::org::Org;
+
+        let (db, _admin) = crate::db::Db::open_for_test_owned().await.unwrap();
+        let plain = db.pool().unguarded();
+        let here = Org::resolved(db.org().await.unwrap());
+
+        // A second organisation with **two** bundles pointing at one address,
+        // which is the shape `credential_key` exists for: Anthropic's own
+        // catalogue has a `slack` plugin and a `business` plugin both naming
+        // `mcp.slack.com`, and one account is one authorization.
+        let next_door = Org::resolved("org_second");
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Second')")
+            .bind(next_door.as_str())
+            .execute(&plain)
+            .await
+            .unwrap();
+
+        // **One address, and nothing listens on it.** Two bundles naming the
+        // same server is the whole shape `credential_key` exists for, and
+        // port 1 is refused instantly — which is what lets the end-to-end
+        // half below drive `finish` past the lookup without reaching
+        // anybody's real authorization server.
+        const SHARED: &str = "http://127.0.0.1:1/mcp";
+        for (org, id) in [
+            (&here, "sk_here_slack"),
+            (&next_door, "sk_next_a"),
+            (&next_door, "sk_next_b"),
+            // A bundle next door with **no** connector row, for the control
+            // below: it is the one that must fail at the lookup in every
+            // build.
+            (&next_door, "sk_next_bare"),
+        ] {
+            sqlx::query(
+                "INSERT INTO skills (id, org_id, path, name, slug, description, kind) \
+                 VALUES ($1, $2, ('d.test.' || $1)::ltree, $1, $1, 'A plugin.', 'plugin')",
+            )
+            .bind(id)
+            .bind(org.as_str())
+            .execute(&plain)
+            .await
+            .unwrap_or_else(|e| panic!("planting {id}: {e}"));
+            if id == "sk_next_bare" {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO connectors (skill_id, org_id, server, url, auth) \
+                 VALUES ($1, $2, $1, $3, 'oauth')",
+            )
+            .bind(id)
+            .bind(org.as_str())
+            .bind(SHARED)
+            .execute(&plain)
+            .await
+            .unwrap_or_else(|e| panic!("planting the connector {id}: {e}"));
+        }
+
+        // The control, counted straight at the pool — outside both the filter
+        // and the guard, for `isolation::World::audit`'s reason. Every
+        // assertion below is about what one organisation can see of another's
+        // rows, and a negative passes against an empty table.
+        for (org, want) in [(&here, 1i64), (&next_door, 2)] {
+            let held: i64 = sqlx::query_scalar("SELECT count(*) FROM connectors WHERE org_id = $1")
+                .bind(org.as_str())
+                .fetch_one(&plain)
+                .await
+                .unwrap();
+            assert_eq!(
+                held, want,
+                "{org} holds {held} connector(s) and the fixture needs {want}"
+            );
+        }
+
+        // Somebody next door to own the authorization. `connector_pending`
+        // references `principals(id)`, which is how the organisation got
+        // onto that row in the first place.
+        let bo = crate::accounts::Accounts::new(plain.clone())
+            .create_user(&next_door, "bo", "bo@next.test", "admin")
+            .await
+            .expect("somebody next door")
+            .0
+            .id;
+
+        let state = bare_state(&db).await;
+        let acting = state.acting_in(&next_door);
+
+        // 1. The connector is reachable through the organisation that started
+        //    the authorization, and not through the installation's.
+        assert!(
+            one(&state, "sk_next_a").await.is_err(),
+            "the installation's handle found a bundle that belongs next door, \
+             so the assertion below is not about resolution at all"
+        );
+        assert_eq!(
+            one(&acting, "sk_next_a")
+                .await
+                .expect("the callback can see the bundle it is finishing")
+                .url,
+            SHARED,
+        );
+
+        // 2. The name the credential is filed under. `sk_next_b` is the
+        //    higher id of the pair, so the shared name is `sk_next_a` — and
+        //    an answer of `sk_next_b` is the fallback, which is the token
+        //    going into the vault under a name nothing else looks for.
+        assert_eq!(
+            credential_key(acting.skills.pool(), &next_door, "sk_next_b").await,
+            "sk_next_a",
+            "the callback filed this organisation's token under the bundle's \
+             own id rather than the name both bundles at this address share. \
+             Nothing crashes; the credential is simply not there the next \
+             time anybody looks"
+        );
+        assert_eq!(
+            credential_key(state.skills.pool(), &next_door, "sk_next_b").await,
+            "sk_next_b",
+            "the control: through the installation's handle the shared name \
+             cannot be computed, which is the answer this test exists to \
+             distinguish from"
+        );
+
+        // ── and that `finish` is what reaches for it ──────────────────
+        //
+        // **Everything above would pass with the callback left on the
+        // installation's state**, and a mutation run said so rather than
+        // this being noticed in review: deleting `state.acting_in(&org)`
+        // from `finish` was MISSED, because what was asserted was that
+        // `acting_in` works and not that the callback calls it. That is the
+        // shape `docs/org-scoping.md` names — a check that cannot fail —
+        // and this is the half that fixes it.
+        //
+        // Driven through `finish`, which is the whole function behind the
+        // route. It cannot run to completion without an authorization
+        // server to exchange the code with, and it does not need to: the
+        // question is only whether it gets **past the connector lookup**,
+        // which is the first thing the organisation decides.
+        //
+        // **The discriminator is a comparison between two runs of this same
+        // code, not a sentence typed into this file.** The control is a
+        // bundle next door with no connector at all, which stops at the
+        // lookup in every build; the subject is one that has a connector,
+        // which stops there only when the callback is looking in the wrong
+        // organisation. Reword either message and both move together.
+        for (handle, skill) in [("h-bare", "sk_next_bare"), ("h-next", "sk_next_a")] {
+            remember_pending(&plain, handle, skill, bo.as_str(), &next_door, "v")
+                .await
+                .unwrap_or_else(|e| panic!("planting {handle}: {e}"));
+        }
+        let back = |handle: &str| Returned {
+            code: Some("an-authorization-code".into()),
+            state: Some(handle.to_string()),
+            error: None,
+            error_description: None,
+        };
+
+        let bare = finish(&state, back("h-bare"))
+            .await
+            .expect_err("a bundle with no connector cannot be connected");
+        assert_eq!(
+            bare,
+            ApiError::not_found("connector").message,
+            "the control did not stop at the lookup, so the comparison below \
+             is between two things that fail for reasons nobody checked"
+        );
+
+        let next = finish(&state, back("h-next"))
+            .await
+            .expect_err("there is no authorization server on port 1");
+        assert_ne!(
+            next, bare,
+            "the callback could not find the connector it was finishing, so \
+             it is looking in the installation's organisation rather than \
+             the one the pending row named. The browser is told the plugin \
+             has no connector and the authorization is spent"
+        );
+    }
+
+    /// Just enough `AppState` to call [`one`] and [`crate::AppState::acting_in`].
+    ///
+    /// Built from **installation-keyed** components on purpose: what is under
+    /// test is `acting_in` moving them, and a fixture that handed over a
+    /// state somebody had already keyed would be the convenient-constructor
+    /// mistake `docs/org-scoping.md` names three times.
+    async fn bare_state(db: &crate::db::Db) -> AppState {
+        let vault = std::sync::Arc::new(crate::vault::Vault::new(
+            db.pool().clone(),
+            crate::vault::crypto::RootKey::generate(),
+        ));
+        let org = db.scoped().await.unwrap().org().clone();
+        AppState {
+            names: crate::preview::Names::from_vault(&vault, &org),
+            updates: crate::updates::Updates::new(db.pool().clone()),
+            policy: crate::auth::Policy::open(),
+            sign_in: crate::auth::SignIn::new(crate::auth::Policy::open(), db.pool().clone()),
+            access: crate::access::Access::new(db.pool().clone()),
+            skills: crate::skills::Skills::new(db.pool().clone()),
+            roles: crate::roles::Roles::new(db.pool().clone()),
+            agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
+            projects: crate::projects::Projects::new(db.pool().clone()),
+            limits: crate::limits::Limits::new(db.pool().clone()),
+            connections: crate::providers::Connections::opened(db.pool().clone())
+                .await
+                .unwrap(),
+            accounts: crate::accounts::Accounts::new(db.pool().clone()),
+            fleet: crate::fleet::Fleet::new(db.clone()),
+            db: db.clone(),
+            vault,
+            key_source: "test".into(),
+            home: std::env::temp_dir(),
+            pending: Default::default(),
+            renewals: Default::default(),
+            forwards: Default::default(),
+            previews: Default::default(),
+            mail: Default::default(),
+            public_url: "http://localhost".into(),
+            api_url: "http://localhost".into(),
+        }
+    }
+
     /// The column is required, so nothing can write an authorization with no
     /// organisation on it and leave the callback guessing again.
     #[tokio::test]
@@ -1233,7 +1522,7 @@ pub struct HandMade {
     responses((status = 204), (status = 400, body = ApiError)),
 )]
 pub(super) async fn set_client(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(body): Json<HandMade>,

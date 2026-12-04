@@ -6,14 +6,14 @@
 
 use super::access::acting_in;
 use super::agents::{agent_credential, agent_env, agent_home};
-use super::{credential_for, ApiError, ApiResult, ErrorCode};
+use super::{credential_for, Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::oauth;
 use crate::tasks;
 use crate::vault::Key;
 use crate::AppState;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     http::StatusCode,
     Extension, Json,
 };
@@ -122,7 +122,7 @@ fn in_gb(mb: u64) -> String {
     responses((status = 200, body = Vec<Session>)),
 )]
 pub(super) async fn list_sessions(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Query(page): Query<Page>,
 ) -> ApiResult<Json<Vec<Session>>> {
@@ -162,7 +162,7 @@ pub struct SessionTokens {
     responses((status = 200, body = Vec<SessionTokens>), (status = 401, body = ApiError)),
 )]
 pub(super) async fn token_usage(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(q): Json<UsageQuery>,
 ) -> ApiResult<Json<Vec<SessionTokens>>> {
@@ -199,7 +199,7 @@ pub struct Page {
     responses((status = 200, body = EndedAll)),
 )]
 pub(super) async fn end_all_sessions(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(req): Json<EndAll>,
 ) -> ApiResult<Json<EndedAll>> {
@@ -311,7 +311,7 @@ pub struct EndedAll {
     responses((status = 200, body = Session), (status = 404, body = ApiError)),
 )]
 pub(super) async fn get_session(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Session>> {
@@ -348,7 +348,7 @@ pub struct Persona {
     responses((status = 200, body = Persona), (status = 404, body = ApiError)),
 )]
 pub(super) async fn session_persona(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Persona>> {
@@ -383,7 +383,7 @@ pub(super) async fn session_persona(
     ),
 )]
 pub(super) async fn create_session(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(req): Json<NewSession>,
 ) -> ApiResult<(StatusCode, Json<Session>)> {
@@ -1755,7 +1755,7 @@ pub(crate) async fn create_session_as(
     ),
 )]
 pub(super) async fn relaunch_session(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Done>> {
@@ -2595,7 +2595,7 @@ async fn start_another_agent(
     responses((status = 202), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn destroy_session(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(req): Query<Removal>,
@@ -3027,7 +3027,7 @@ pub struct Done {
     responses((status = 200, body = Vec<ft_core::FileEntry>), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn list_files(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(req): Query<FilePath>,
@@ -3060,7 +3060,7 @@ pub(super) async fn list_files(
     responses((status = 200, body = Vec<String>), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn find_files(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(req): Query<FileQuery>,
@@ -3095,7 +3095,7 @@ pub(super) async fn find_files(
     responses((status = 200, description = "The file"), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn download_file(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(req): Query<FilePath>,
@@ -3152,7 +3152,7 @@ pub(super) async fn download_file(
     responses((status = 200, description = "The zip"), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn download_archive(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(req): Query<FilePath>,
@@ -3481,7 +3481,7 @@ async fn act(
     ),
 )]
 pub(super) async fn rename_session(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<RenameSession>,
@@ -3565,7 +3565,7 @@ pub struct RenameSession {
     ),
 )]
 pub(super) async fn set_share(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<SetShare>,
@@ -3648,7 +3648,7 @@ pub struct SetProject {
     ),
 )]
 pub(super) async fn set_project(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<SetProject>,
@@ -3698,7 +3698,7 @@ pub(super) async fn set_project(
     responses((status = 200, body = Done), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn stop_session(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Done>> {
@@ -3732,7 +3732,7 @@ pub struct Only {
     responses((status = 200, body = Done), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn push_session(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     body: Option<Json<Only>>,
@@ -3835,7 +3835,7 @@ pub struct Commit {
     responses((status = 200, body = Done), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn commit_session(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<Commit>,
@@ -4237,7 +4237,7 @@ pub struct Proposal {
     responses((status = 200, body = Proposal), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn describe_session(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Proposal>> {
@@ -4268,7 +4268,12 @@ pub(crate) async fn propose(
         .run_action(
             &host,
             id,
-            describing(state, &state.installation_org().await?, &session).await,
+            // The request's organisation, off the principal. This read
+            // `AppState::installation_org`, which is the right answer where
+            // there is no request — and this is the only caller of `propose`
+            // and it is a handler, so there always is one. The organisation
+            // is what the agent's credential is sealed against.
+            describing(state, super::access::acting_in(principal)?, &session).await,
             None,
         )
         .await
@@ -4415,7 +4420,7 @@ async fn read_task(
     responses((status = 200, body = Done), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn add_repo(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<ft_core::session::NewCheckout>,
@@ -4552,7 +4557,7 @@ pub(super) async fn add_repo(
     responses((status = 200, body = Vec<ft_core::CheckoutWork>), (status = 404, body = ApiError)),
 )]
 pub(super) async fn session_work(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<ft_core::CheckoutWork>>> {
@@ -4746,7 +4751,7 @@ struct Held {
     responses((status = 200, body = Vec<ft_core::FileDiff>), (status = 404, body = ApiError)),
 )]
 pub(super) async fn session_diff(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(which): Query<Which>,
@@ -4867,7 +4872,7 @@ pub(super) struct Which {
     ),
 )]
 pub(super) async fn open_pull_request(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Json(req): Json<NewPullRequest>,

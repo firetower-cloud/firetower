@@ -14,12 +14,12 @@
 //! [`crate::forward`].
 
 use super::sessions::session_context;
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::forward::Forwarded;
 use crate::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::Path,
     http::{header, HeaderMap, StatusCode},
     Extension, Json,
 };
@@ -56,7 +56,7 @@ pub(super) struct WhichPort {
     responses((status = 200, body = PreviewAddress), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn preview_address(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -165,7 +165,7 @@ pub struct NewForward {
     responses((status = 200, body = Ports), (status = 404, body = ApiError), (status = 409, body = ApiError)),
 )]
 pub(super) async fn list_forwards(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -196,7 +196,7 @@ pub(super) async fn list_forwards(
     ),
 )]
 pub(super) async fn create_forward(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -236,7 +236,7 @@ pub(super) async fn create_forward(
     responses((status = 204), (status = 404, body = ApiError)),
 )]
 pub(super) async fn delete_forward(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Path((id, port)): Path<(String, u16)>,
 ) -> ApiResult<StatusCode> {

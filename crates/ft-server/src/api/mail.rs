@@ -32,11 +32,11 @@
 //! `HeaderMap`, no `Host` and no `Uri`, so there is nothing in scope here that
 //! a `Host` header could be read out of.
 
-use super::{ApiError, ApiResult, ErrorCode};
+use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::mail::{self, copy, Field, Locked, Proof, Security};
 use crate::AppState;
-use axum::{extract::State, Extension, Json};
+use axum::{Extension, Json};
 use lettre::message::Mailbox;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
@@ -171,7 +171,7 @@ pub struct TestSent {
     ),
 )]
 pub async fn mail_settings(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<MailSettings>> {
     admin(&principal, copy::ONLY_AN_ADMINISTRATOR_MAY_SET)?;
@@ -192,7 +192,7 @@ pub async fn mail_settings(
     ),
 )]
 pub async fn set_mail_settings(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<SetMailSettings>,
 ) -> ApiResult<Json<MailSettings>> {
@@ -333,7 +333,7 @@ pub async fn set_mail_settings(
     ),
 )]
 pub async fn send_test_mail(
-    State(state): State<AppState>,
+    Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<TestSent>> {
     let me = admin(&principal, copy::ONLY_AN_ADMINISTRATOR_MAY_TEST)?;
