@@ -712,6 +712,39 @@ pub(crate) fn position_label(position: &crate::agent_teams::Position, ambiguous:
     }
 }
 
+/// What to say to a session with no team, which is the teams its owner has.
+///
+/// **Scoped to the owner, at Viewer**, the same read `api::sessions`'
+/// `standing_for` makes before it starts one: a team somebody cannot see is
+/// not a team to offer them. A lead whose profile is redacted is listed by
+/// team name alone rather than left out — the team is still startable, and a
+/// gap would read as *you have fewer teams than you have*.
+async fn teams_to_start(state: &AppState, owner: &str) -> Result<String> {
+    let teams = state
+        .agent_teams
+        .visible(owner, crate::access::Level::Viewer)
+        .await?;
+    let named: Vec<String> = teams
+        .iter()
+        .map(
+            |t| match t.lead().map(|l| l.name.as_str()).unwrap_or_default() {
+                "" => t.name.clone(),
+                lead => format!("{} (led by {lead})", t.name),
+            },
+        )
+        .collect();
+    Ok(match named.is_empty() {
+        true => "Start it as a team on the Agent teams screen — a team is a lead and the profiles \
+             under it, and the profiles under the lead are the ones it can hand work to."
+            .to_string(),
+        false => format!(
+            "Teams that exist: {}. A session joins a team when it starts, so name the one that \
+             fits and ask the person to start it.",
+            named.join(", ")
+        ),
+    })
+}
+
 /// Resolve what this session may hand work to.
 async fn reach_of(
     state: &AppState,
@@ -749,10 +782,15 @@ async fn reach_of(
     started before the cut, and an installation that upgraded this morning,
     working until somebody draws the team. */
     let Some(profile) = profile else {
+        /* **Named, because a screen is not an answer.** This refusal used to
+        point at Agent teams and stop, so an agent could not tell the person
+        the one thing they could act on: that a team they already drew would
+        have done the work. The teams are read as `standing_for` reads one,
+        scoped to the lead's owner at Viewer — what somebody cannot see is
+        not something to offer them. */
         bail!(
-            "this session is not in a team, so it does the work itself. Start it as a team on the \
-             Agent teams screen — a team is a lead and the profiles under it, and the profiles \
-             under the lead are the ones it can hand work to."
+            "this session is not in a team, so it does the work itself. {}",
+            teams_to_start(state, lead.owner.as_str()).await?
         );
     };
     if !profile.can_delegate {
@@ -5911,6 +5949,71 @@ mod tests {
             .await
             .unwrap()
             .contains("Nothing sits under you"));
+    }
+
+    /// A session with no position is refused, and the refusal names the teams
+    /// its owner already has.
+    ///
+    /// The refusal used to point at the Agent teams screen and stop, so the
+    /// agent could not say the one useful thing: that a team is already drawn
+    /// and the person only has to start it.
+    #[tokio::test]
+    async fn a_session_with_no_team_is_told_which_teams_there_are() {
+        /// Standing nowhere and carrying no profile, which is "Just an agent".
+        async fn refusal(state: &AppState, session: &Session) -> String {
+            match reach_of(state, session, None, None).await {
+                Ok(_) => panic!("a session with no position cannot spawn"),
+                Err(e) => e.to_string(),
+            }
+        }
+
+        let (state, db, admin) = library().await;
+        let (host, lead) = lead_for(&db, &admin).await;
+        let bare = db.session(&lead).await.unwrap().expect("the session");
+
+        // Before any team exists, the sentence that was always there.
+        let refused = refusal(&state, &bare).await;
+        assert!(refused.contains("Agent teams screen"), "{refused}");
+
+        for (name, does) in [("Boss", "Leads."), ("Writer", "Writes.")] {
+            handle(
+                &state,
+                &call(
+                    host.clone(),
+                    &lead,
+                    "create_profile",
+                    json!({ "name": name, "does": does }),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        handle(
+            &state,
+            &call(
+                host.clone(),
+                &lead,
+                "create_team",
+                json!({
+                    "name": "Product",
+                    "lead": "Boss",
+                    "members": [{ "profile": "Writer" }],
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+
+        let refused = refusal(&state, &bare).await;
+        // The rule is unchanged; what it offers is not.
+        assert!(
+            refused.contains("this session is not in a team"),
+            "{refused}"
+        );
+        assert!(refused.contains("Product (led by Boss)"), "{refused}");
+        assert!(refused.contains("ask the person to start it"), "{refused}");
+        // A team is named by its lead, not by everybody in it.
+        assert!(!refused.contains("Writer"), "{refused}");
     }
 
     // ── asking is not doing ────────────────────────────────────────────
