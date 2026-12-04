@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.46.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.45.0...desktop-v0.46.0) (2026-12-04)
+
+
+### Features
+
+* **server:** sign in as a person, and pick an organisation (M2) ([#631](https://github.com/firetower-cloud/firetower/issues/631)) ([565363e](https://github.com/firetower-cloud/firetower/commit/565363e2e7c6002b1b5f9c96ddfae92e4d757ea7))
+
+
+### Bug Fixes
+
+* **desktop:** a passed reset is not `under a minute`, and the chip's qualifier is the mode ([#632](https://github.com/firetower-cloud/firetower/issues/632)) ([13854f4](https://github.com/firetower-cloud/firetower/commit/13854f4c851980dfd022e8ac62e3570da42e188e))
+
 ## [0.45.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.44.0...desktop-v0.45.0) (2026-12-04)
 
 

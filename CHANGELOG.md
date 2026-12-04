@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.74.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.73.0...firetower-v0.74.0) (2026-12-04)
+
+
+### Features
+
+* **server:** sign in as a person, and pick an organisation (M2) ([#631](https://github.com/firetower-cloud/firetower/issues/631)) ([565363e](https://github.com/firetower-cloud/firetower/commit/565363e2e7c6002b1b5f9c96ddfae92e4d757ea7))
+
 ## [0.73.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.72.0...firetower-v0.73.0) (2026-12-04)
 
 
