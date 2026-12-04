@@ -53,7 +53,7 @@ const PLATFORM: Colleague[] = [
   { id: "u_ana", username: "ana" },
 ];
 
-const me = (user: User): Me => ({ user, organization: { id: "o_1", name: "Acme" } });
+const me = (user: User): Me => ({ user, organization: { id: "o_1", name: "Acme" }, organizations: [] });
 
 function cacheFor(signedIn: User) {
   const cache = new QueryClient({

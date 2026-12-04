@@ -31,6 +31,40 @@ use super::*;
 use crate::access::Level;
 use ft_core::{Agent, AgentMode, ArtifactId, HostId, RepoId, WorkspaceSize};
 
+/// File somebody under a slug the product would not have given them.
+///
+/// **The one thing in this suite that is about M2 rather than about
+/// isolation.** A slug comes from a username, and `users_by_username` is
+/// unique across the installation, so two organisations cannot reach the
+/// same slug by the supported route any more. The collision itself is still
+/// a shape the schema permits — `principals_by_slug` is `(org_id, slug)` —
+/// and it is the one `access::filed_where` has to defend against, so the
+/// fixture reaches it directly.
+///
+/// The same kind of act as [`World::next_door`]'s raw `INSERT INTO
+/// organizations`: something no request can do, done on purpose, with the
+/// reason written down. Unguarded for the same reason everything else in
+/// the fixture is — it writes into the organisation next door from a handle
+/// that belongs to this one.
+///
+/// Refuses to do nothing. A silent no-op here would leave every assertion
+/// built on the collision passing against no collision at all, which is the
+/// shape of failure this programme has shipped more than ten of.
+async fn refile(w: &World, who: &str, slug: &str) {
+    let done = sqlx::query("UPDATE principals SET slug = $2 WHERE id = $1")
+        .bind(who)
+        .bind(slug)
+        .execute(&w.a.db.pool().unguarded())
+        .await
+        .unwrap_or_else(|e| panic!("filing {who} under {slug}: {e}"));
+    assert_eq!(
+        done.rows_affected(),
+        1,
+        "filing {who} under {slug} changed no row, so the collision every \
+         assertion below rests on was never set up"
+    );
+}
+
 /// Declare a surface: what it plants, what that must leave behind, and what
 /// organisation A is refused.
 ///
@@ -120,27 +154,39 @@ surfaces! {
 /// That is the exact failure this programme hit the night before this ticket.
 users {
     plants(w) {
-        // This organisation's second account, so that B's `deputy` has a
-        // name this organisation also uses.
+        // This organisation's second account, filed at `u.deputy`.
         let (deputy, _) = w.accounts
             .create_user(&w.a.org_id, DEPUTY, "deputy@here.test", "member")
             .await
             .expect("a second account here");
         w.a.plant("deputy", deputy.id.as_str());
 
-        // Next door: the same two names, and one nobody here has.
+        // Next door: two people with names of their own, re-filed under the
+        // slugs this organisation already uses, and one nobody here has.
+        //
+        // **The names differ and the slugs collide, and M2 is why those are
+        // now two separate facts.** `users_by_username` is unique across the
+        // installation, so two organisations cannot both hold an `admin` —
+        // the same person in two organisations is one row with two
+        // memberships, and two people who happen to share a name is not a
+        // thing this product has. `principals_by_slug` is still
+        // `(org_id, slug)`, so two organisations filing somebody at
+        // `u.admin` still is, and that is the collision every assertion
+        // below is about.
         let (admin, _) = w.accounts
-            .create_user(&w.b.org_id, ADMIN, "admin@next-door.test", "admin")
+            .create_user(&w.b.org_id, ADMIN_NEXT_DOOR, "admin@next-door.test", "admin")
             .await
             .expect("an administrator next door");
         w.b.plant("admin", admin.id.as_str());
+        refile(w, admin.id.as_str(), ADMIN).await;
 
         let (deputy, password) = w.accounts
-            .create_user(&w.b.org_id, DEPUTY, "deputy@next-door.test", "member")
+            .create_user(&w.b.org_id, DEPUTY_NEXT_DOOR, "deputy@next-door.test", "member")
             .await
             .expect("a member next door");
         w.b.plant("deputy", deputy.id.as_str());
         w.b.plant("deputy-password", password);
+        refile(w, deputy.id.as_str(), DEPUTY).await;
 
         let (solo, password) = w.accounts
             .create_user(&w.b.org_id, SOLO, "solo@next-door.test", "member")
@@ -151,12 +197,28 @@ users {
 
         // The collision is the premise, so it is checked rather than
         // assumed: a slug is what every path of theirs is built from, and
-        // `filed_where` matches on the path alone.
+        // `filed_where` matches on the path alone. It is checked *after*
+        // the re-filing, so a `refile` that silently did nothing fails here
+        // rather than turning every assertion below into a tautology.
         assert_eq!(
             w.access.personal_root(w.a.id("admin")).await.unwrap(),
             w.access.personal_root(w.b.id("admin")).await.unwrap(),
             "the two organisations' administrators must slug the same, or \
              nothing below is testing a collision"
+        );
+        assert_eq!(
+            w.access.personal_root(w.a.id("deputy")).await.unwrap(),
+            w.access.personal_root(w.b.id("deputy")).await.unwrap(),
+            "and so must their deputies"
+        );
+
+        // And the names really are different, which is the other half: if
+        // global uniqueness were ever relaxed and somebody put the names
+        // back, this would still pass while the comment above stopped being
+        // true.
+        assert_ne!(
+            ADMIN, ADMIN_NEXT_DOOR,
+            "the two administrators have names of their own"
         );
     }
 
@@ -842,9 +904,11 @@ narration {
 /// that a build where the `hosts` delete does nothing at all cannot pass.
 offboarding {
     plants(w) {
-        // A `kevin` in each organisation. `principals_by_slug` is
-        // `(org_id, slug)`, so the schema permits both, and both then file
-        // under `u.kevin` — which was the whole of what the delete matched.
+        // Somebody filed at `u.kevin` in each organisation.
+        // `principals_by_slug` is `(org_id, slug)`, so the schema permits
+        // both — which was the whole of what the delete matched. They have
+        // names of their own, because `users_by_username` no longer permits
+        // one name twice; `refile` puts the second under the colliding slug.
         let (ours, _) = w.accounts
             .create_user(&w.a.org_id, KEVIN, "kevin@here.test", "member")
             .await
@@ -852,10 +916,11 @@ offboarding {
         w.a.plant("kevin", ours.id.as_str());
 
         let (theirs, _) = w.accounts
-            .create_user(&w.b.org_id, KEVIN, "kevin@next-door.test", "member")
+            .create_user(&w.b.org_id, KEVIN_NEXT_DOOR, "kevin@next-door.test", "member")
             .await
             .expect("a kevin next door");
         w.b.plant("kevin", theirs.id.as_str());
+        refile(w, theirs.id.as_str(), KEVIN).await;
 
         // The collision is the premise, so it is checked rather than assumed.
         assert_eq!(
@@ -1133,7 +1198,7 @@ skills {
                 "INSERT INTO skills (id, org_id, path, name, slug, description, kind)
                  SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $5, 'A skill.', 'skill'
                    FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND u.username = $4",
+                  WHERE u.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1334,7 +1399,7 @@ connectors {
                 "INSERT INTO skills (id, org_id, path, name, slug, description, kind)
                  SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $5, 'A plugin.', 'plugin'
                    FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND u.username = $4",
+                  WHERE u.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1452,7 +1517,7 @@ profiles {
                 "INSERT INTO roles (id, org_id, path, name, slug, does, created_by)
                  SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $5, 'Do the thing', p.id
                    FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND u.username = $4",
+                  WHERE u.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1505,7 +1570,7 @@ agent_teams {
                 "INSERT INTO agent_teams (id, org_id, path, name, slug, created_by)
                  SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, $5, p.id
                    FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND u.username = $4",
+                  WHERE u.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1591,7 +1656,7 @@ projects {
                 "INSERT INTO projects (id, org_id, path, name, created_by)
                  SELECT $1, $2, ('u.' || p.slug || '.' || $5)::ltree, $3, p.id
                    FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND u.username = $4",
+                  WHERE u.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1657,7 +1722,7 @@ artifacts {
                      (id, org_id, owner_id, title, slug, path, created_by, from_project_id)
                  SELECT $1, $2, p.id, $3, $5, ('u.' || p.slug || '.' || $5)::ltree, p.id, $6
                    FROM principals p JOIN users u ON u.id = p.id
-                  WHERE u.org_id = $2 AND u.username = $4",
+                  WHERE u.org_id = $2 AND p.slug = $4",
             )
             .bind(id)
             .bind(tenant.org.as_str())
@@ -1751,7 +1816,7 @@ spend {
              SELECT $1, now(), ('u.' || p.slug)::ltree, $2, $2, $3, 'ClaudeCode', 'opus',
                     1000, 2000
                FROM principals p JOIN users u ON u.id = p.id
-              WHERE u.org_id = $1 AND u.username = $4",
+              WHERE u.org_id = $1 AND p.slug = $4",
         )
         .bind(w.b.org.as_str())
         .bind(w.b.id("session"))
@@ -2133,9 +2198,17 @@ pub(super) const COLLIDING_REMOTE: &str = "git@github.com:acme/payments.git";
 pub(super) const NEXT_DOOR_REPO: &str = "nextdoor/ledger";
 pub(super) const NEXT_DOOR_REMOTE: &str = "git@github.com:nextdoor/ledger.git";
 pub(super) const NEXT_DOOR_REPO_ID: &str = "r_next_door";
-/// The person both organisations offboard, and what each of their kevins
-/// owns. Both slug to `kevin`, so both file at `u.kevin` — see `offboarding`.
+/// The **slug** both organisations offboard somebody under, and what each of
+/// their kevins owns. Both file at `u.kevin`, which was the whole of what
+/// the unscoped delete matched — see `offboarding`.
+///
+/// Two names and one slug, for [`ADMIN`]'s reason: `users_by_username` is
+/// unique across the installation, so the two people cannot both be called
+/// `kevin`, while `principals_by_slug` is `(org_id, slug)`, so they can
+/// both be filed at `u.kevin`. The second is the collision this surface is
+/// about.
 pub(super) const KEVIN: &str = "kevin";
+pub(super) const KEVIN_NEXT_DOOR: &str = "kevin.next-door";
 pub(super) const KEVINS_MACHINE: &str = "kevins-laptop";
 pub(super) const KEVINS_SESSION: &str = "Kevin's run";
 

@@ -33,6 +33,7 @@ import type {
   NewPassword,
   Rotated,
   SignedIn,
+  SwitchTo,
   User
 } from '../model';
 
@@ -408,7 +409,111 @@ export const useGetMeQueryData = () => {
 }
 
 
-export const getChangePasswordUrl = () => {
+export const getSwitchOrgUrl = () => {
+
+
+
+
+  return `/api/v1/auth/org/switch`
+}
+
+/**
+ * Moves this session and nothing else. `/auth/me`'s `current` is the field
+ * that changes. `/auth/me`'s `organization` and `/bootstrap`'s `serverId`
+ * both name the installation and do not move, because the server has not
+ * changed.
+ *
+ * **An organisation you are not in and one that does not exist are the same
+ * answer** — same status, same body, same time taken. There is no way to
+ * learn from this endpoint whether an organisation exists.
+ *
+ * Today it changes what `/auth/me` reports and nothing else: every other
+ * request still resolves its organisation the way it always has. A later
+ * release moves that onto the session, and this endpoint does not change
+ * when it does.
+ *
+ * 403 with no session to move means this deployment identifies you some way
+ * other than a password — a trusted proxy, or authentication switched off —
+ * so there is no session row holding a current organisation.
+ * @summary Look at another organisation you belong to.
+ */
+export const switchOrg = async (switchTo: SwitchTo, options?: Parameters<typeof http>[1]): Promise<void> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<void>(getSwitchOrgUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(switchTo)
+  }
+);}
+
+
+
+
+
+export const getSwitchOrgMutationKey = () => ['switchOrg'] as const;
+
+export const getSwitchOrgMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof switchOrg>>, TError,SwitchOrgMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof switchOrg>>, TError,SwitchOrgMutationVariables, TContext> => {
+
+const mutationKey = getSwitchOrgMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof switchOrg>>, SwitchOrgMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  switchOrg(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SwitchOrgMutationResult = NonNullable<Awaited<ReturnType<typeof switchOrg>>>
+    export type SwitchOrgMutationBody = SwitchTo
+    export type SwitchOrgMutationError = ApiError
+    export type SwitchOrgMutationVariables = {data: SwitchTo}
+
+    /**
+ * @summary Look at another organisation you belong to.
+ */
+export const useSwitchOrg = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof switchOrg>>, TError,SwitchOrgMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof switchOrg>>,
+        TError,
+        SwitchOrgMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSwitchOrgMutationOptions(options), queryClient);
+    }
+    export const getChangePasswordUrl = () => {
 
 
 

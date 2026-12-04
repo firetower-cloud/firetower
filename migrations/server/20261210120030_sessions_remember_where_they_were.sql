@@ -1,0 +1,142 @@
+-- Everybody already signed in keeps the organisation they are already in.
+--
+-- `20261210120000` added the column, nullable, and left every existing row
+-- null. **That is a sign-out for everybody, one release late.** Nothing in
+-- M2 resolves a query from this column, so a null costs nothing here — but
+-- M3 resolves the request's organisation from it, and slice D made an
+-- organisation the guard cannot work out **refuse the query** rather than
+-- run it unguarded. A session that reaches M3 with no recorded organisation
+-- is therefore a session that cannot read anything: signed in, and unable
+-- to see a single row. Every browser open on an installation at the moment
+-- it upgrades would be in that state.
+--
+-- ── why it has to be here and not in M3 ─────────────────────────────────
+--
+-- **Because M3 drops `users.org_id`, and that is the only thing there is to
+-- backfill from.** Right now `user_sessions` and a per-user organisation
+-- exist in the same schema; after M3 they do not, and the answer is simply
+-- gone. The window for this migration is one release wide and this is it.
+--
+-- ── it is not a guess ───────────────────────────────────────────────────
+--
+-- The first version of this release left the column null on purpose, on the
+-- grounds that inventing an organisation for a session nobody recorded one
+-- for would be writing a fact nobody established. That reasoning was wrong,
+-- and the correction is worth keeping: **`users.org_id` is not an
+-- invention, it is the established answer.** It is what every one of the 55
+-- call sites resolves an organisation from today, so it is, by definition,
+-- the organisation every one of those sessions has been acting in since it
+-- was opened. Recording it is writing down what was already true. Leaving
+-- it out would have been the guess — the guess that nobody minds being
+-- signed out.
+--
+-- ── the pass is total by construction ───────────────────────────────────
+--
+-- The same argument `20261208120200_memberships_backfill.sql` makes, and
+-- for the same two facts: `user_sessions.user_id` is
+-- `not null references users(id)`, and `users.org_id` is `not null`. So
+-- every session has a user, every user has an organisation, and there is no
+-- row the `UPDATE` can leave behind. No gate after it and nothing to
+-- re-run, unlike `20261205130200_high_volume_org_checked.sql`, whose rows
+-- could genuinely reach no organisation.
+--
+-- **The `DELETE` below is that argument's insurance and it is expected to
+-- match nothing.** It is the shape `20261205120000_connector_pending_org.sql`
+-- took for the same reason: the chain above holds today, and a statement
+-- that still holds if somebody ever relaxes a foreign key costs one
+-- sequential scan of a small table. What it does when it matches is a
+-- decision rather than a leftover: a session that cannot be given an
+-- organisation is a session that will refuse every request from M3 onward,
+-- and signing that person out — so they sign in again and get a session
+-- that works — is better than leaving them one that fails silently. It is
+-- the same judgement `accounts::sweep_sessions` makes about an expired row.
+--
+-- ── why the column stays nullable ───────────────────────────────────────
+--
+-- **M3 must handle `NULL`. It is not impossible and it should not be made
+-- to look impossible.** `SET NOT NULL` was considered and rejected, because
+-- the three things that would have to be true for it are each a decision
+-- beyond this ticket:
+--
+--   * **sign-in would have to refuse a person with no membership.** The
+--     trigger in `20261208120100` makes that unreachable through the
+--     product, but M2 may not change who can sign in, and a `not null`
+--     violation at sign-in is a lock-out wearing a different error;
+--   * **`on delete set null` would have to go**, and its replacements are
+--     both worse. `cascade` signs somebody out of *every* organisation
+--     because one of theirs was deleted; `restrict` makes a live session
+--     block deleting an organisation. Nothing deletes one today, so this
+--     would be choosing badly about a case that does not arise;
+--   * **and it would buy M3 less than it looks.** M3 checks the session's
+--     organisation against `memberships` on every request, so it already
+--     needs a branch for "this session names an organisation this person is
+--     no longer in" — a membership can be revoked. `NULL` folds into that
+--     branch. It is one more way to reach a state M3 has to handle anyway,
+--     not a new state.
+--
+-- So, for M3's author, in one line: **`current_org_id` is null when the
+-- person has no membership at all, or when their organisation was deleted
+-- out from under the session. Treat it exactly as you treat a session whose
+-- organisation is no longer one of theirs.** After this file no *existing*
+-- session is null, and `upgrade::an_upgrade_leaves_every_session_in_the_
+-- organisation_it_was_already_in` is that asserted against a seeded
+-- installation rather than against a fresh one.
+--
+-- ── what this locks ─────────────────────────────────────────────────────
+--
+-- `ROW EXCLUSIVE` on `user_sessions` and `ACCESS SHARE` on `users`. It takes
+-- no table-level lock that conflicts with a reader, so `session_user`'s
+-- `SELECT` is never blocked — but it is an `UPDATE` of every row, so it
+-- holds a **row** lock on each until it commits, and `session_user` also
+-- writes (`last_seen_at`). A request arriving mid-pass for a session this
+-- has already touched waits for the commit.
+--
+-- That wait is the whole of the backfill, because the row a request wants is
+-- a row this is rewriting. Measured on PostgreSQL 17.11 with a reader and a
+-- writer on `user_sessions` and a writer on `users` throughout:
+--
+--       1,000 sessions      76 ms      worst write wait      12.6 ms
+--      10,000 sessions     164 ms      worst write wait      98.8 ms
+--     100,000 sessions    1.12 s       worst write wait       1.06 s
+--   1,000,000 sessions   12.52 s       worst write wait      12.33 s
+--
+-- **No read ever waited longer than 0.51 ms** at any size, which is steady
+-- state — so `/auth/me`, `/bootstrap` and every `SELECT` in the product are
+-- untouched. It is `session_user`'s `UPDATE` that waits, and it is on every
+-- authenticated request, so the number to look at is the write column.
+--
+-- It is bounded by the row count rather than by anybody else's transaction,
+-- so there is no `lock_timeout` and no retry: there is nothing to retry.
+--
+-- ── and why it is one statement and not a batched pass ──────────────────
+--
+-- Twelve seconds at a million rows is the only figure in this release large
+-- enough to be worth refusing, and the reason it is not is **what bounds
+-- this table**. `user_sessions` holds one row per signed-in browser, not
+-- one per sign-in ever: `accounts::sweep_sessions` removes expired rows and
+-- the lifetime is 30 days, so the ceiling is people times devices. A
+-- thousand people on three devices each is three thousand rows, which is
+-- 100 ms on the figures above. A million rows would be a million browsers
+-- open at once.
+--
+-- So this is `20261208120200`'s judgement in the other direction, with the
+-- same discipline: batch when the reason applies, not because batching is
+-- available. `20261205130100` commits every 2,000 rows because its `UPDATE`
+-- rewrote multi-gigabyte tables and the dead tuples could fill a disk; this
+-- one leaves a dead tuple per row too, but 211 MB at a million and 2 MB at
+-- ten thousand, so the transient doubling is megabytes.
+--
+-- **If an installation ever does hold six figures of live sessions**, the
+-- answer is `20261205130100`'s shape — a procedure that commits every few
+-- thousand rows, in a `-- no-transaction` file — and the trigger for
+-- writing it is a `user_sessions` whose row count is in the six figures,
+-- not a hunch.
+update user_sessions s
+   set current_org_id = u.org_id
+  from users u
+ where u.id = s.user_id
+   and s.current_org_id is null;
+
+-- Expected to match nothing. See above for why it is here anyway, and what
+-- it means when it does match.
+delete from user_sessions where current_org_id is null;

@@ -58,7 +58,7 @@ const EVERYBODY: User[] = [
 /** The same organisation as a member is told it: a name and an id. */
 const COLLEAGUES: Colleague[] = EVERYBODY.map((u) => ({ id: u.id, username: u.username }));
 
-const me = (user: User): Me => ({ user, organization: { id: "org_1", name: "Northwind" } });
+const me = (user: User): Me => ({ user, organization: { id: "org_1", name: "Northwind" }, organizations: [] });
 
 /**
  * Render the pane for one signed-in person.

@@ -322,15 +322,31 @@ async fn two_populated_orgs(rows: usize) -> Bench {
     let (theirs, _) = accounts
         .create_user(
             &ft_core::OrgId::from_stored(NEXT_DOOR.to_string()),
-            // The same username, so the same slug: two organisations whose
-            // people file at the identical `u.admin`, which is the collision
-            // the organisation equality in `filed_where` exists to settle.
-            "admin",
+            // A name of their own, re-filed below under the slug this
+            // organisation already uses. Those were one thing until M2 made
+            // `users_by_username` unique across the installation; the slug
+            // collision is what `filed_where`'s organisation equality exists
+            // to settle, and `principals_by_slug` still permits it.
+            "admin.next-door",
             "admin@second.test",
             "admin",
         )
         .await
         .unwrap();
+
+    // Two organisations whose people file at the identical `u.admin`.
+    // Refuses to do nothing, because a silent no-op would leave this
+    // measuring a boundary that was never set up.
+    let filed = sqlx::query("UPDATE principals SET slug = 'admin' WHERE id = $1")
+        .bind(theirs.id.as_str())
+        .execute(&plain)
+        .await
+        .unwrap();
+    assert_eq!(
+        filed.rows_affected(),
+        1,
+        "the neighbour was not filed at u.admin, so there is no collision here"
+    );
 
     seed(&db, &org, &mine, rows, "a").await;
     seed(

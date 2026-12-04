@@ -50,8 +50,9 @@ pub(super) fn whoever(principal: &Principal) -> ApiResult<&User> {
 /// The companion to [`whoever`], and the one every vault call site on a
 /// request goes through. Read off the principal rather than resolved from the
 /// installation, for the reason `docs/org-scoping.md` gives: when the
-/// organisation starts coming from the URL and being checked against
-/// membership, every one of these call sites keeps working untouched.
+/// organisation starts coming from the session and being checked against
+/// membership — M3, through `user_sessions.current_org_id` — every one of
+/// these call sites keeps working untouched.
 ///
 /// Refuses rather than falling back. There is exactly one moment with no
 /// organisation to act in — first boot, between the migrations running and the

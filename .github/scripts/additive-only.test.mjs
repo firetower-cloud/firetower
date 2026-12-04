@@ -216,6 +216,43 @@ describe("what is still allowed, because the whole point is to add", () => {
     assert.deepEqual(breaches(was, now), []);
   });
 
+  it("passes a second field of a type another field already uses", () => {
+    // **The walk used to share one `seen` set across siblings**, so the first
+    // field of a given type claimed that type's properties and every later
+    // field of the same type was walked as if it had none. Whether `a.id` was
+    // visible then depended on whether some sibling `b` of the same type
+    // sorted before `a` — and adding `b` read as the *removal* of `a.id`.
+    //
+    // Found on exactly the additive change this script exists to permit:
+    // `/auth/me` gaining `current: Organization` beside `organization:
+    // Organization` was reported as taking `organization.id` and
+    // `organization.name` away. Nothing had been removed.
+    const org = { $ref: "#/components/schemas/Organization" };
+    const schemas = { Organization: object({ id: str, name: str }) };
+    const was = doc({ get: object({ organization: org }), schemas });
+    const now = doc({ get: object({ current: org, organization: org }), schemas });
+    assert.deepEqual(breaches(was, now), []);
+  });
+
+  it("still sees a removal inside a type two fields share", () => {
+    // The control on the fix above. Loosening the cycle guard must not make
+    // the walk blind: if `Organization` genuinely loses a field, both paths
+    // to it have to report the loss.
+    const org = { $ref: "#/components/schemas/Organization" };
+    const was = doc({
+      get: object({ current: org, organization: org }),
+      schemas: { Organization: object({ id: str, name: str }) },
+    });
+    const now = doc({
+      get: object({ current: org, organization: org }),
+      schemas: { Organization: object({ id: str }) },
+    });
+    const gone = breaches(was, now)
+      .map((b) => b.where)
+      .sort();
+    assert.deepEqual(gone, ["GET /api/v1/thing → current.name", "GET /api/v1/thing → organization.name"]);
+  });
+
   it("passes a required field added inside an array element or a map", () => {
     // An array can be empty and a map can have no keys, so neither is a place
     // every caller already sends.

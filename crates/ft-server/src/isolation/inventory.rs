@@ -559,15 +559,20 @@ pub(super) const INHERITED: &[Inherited] = &[
         table: "user_sessions",
         parent: "users",
         hops: 1,
-        holds: "A signed-in browser session — the hash of its token, and when \
-                it expires.",
+        holds: "A signed-in browser session — the hash of its token, when it \
+                expires, and which organisation it is looking at.",
         reached: Reached::ByOwnKey,
         note: "Read by `token_hash`, which is globally unique, and by \
-               `user_id`. `docs/org-scoping.md` says what it carries: a \
-               session answers identity only and deliberately does not name an \
-               organisation, because the next programme has the URL say which \
-               one a person is acting in. The sweep that deletes expired rows \
-               is deployment-wide and carries its reason.",
+               `user_id`. **`current_org_id` is deliberately not called \
+               `org_id`**, and the difference is the whole of why this table \
+               is here rather than among the org-bearing ones: a session \
+               belongs to a *person*, and the column says which organisation \
+               that person is looking at, not which one owns the row. A \
+               policy on it would be the `installation` mistake one table \
+               along — this is a row that *answers* which organisation a \
+               request is for, so holding it to one already set would mean \
+               the answer could never be read. The sweep that deletes expired \
+               rows is deployment-wide and carries its reason.",
     },
 ];
 

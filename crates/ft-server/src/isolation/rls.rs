@@ -785,13 +785,16 @@ async fn forcing_row_level_security_would_break_the_deployment_wide_reads() {
 const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     (
         "accounts.rs",
-        5,
+        6,
         "deployment_claimed, which has to agree with create_first_admin about \
          whether anybody exists anywhere; create_first_admin itself, which \
          writes the organisation a policy would hold it to; organization(), the \
-         \"has setting up finished\" question; and deployment_setting with its \
+         \"has setting up finished\" question; deployment_setting with its \
          setter, which are the operator's and are read before an installation \
-         has claimed itself",
+         has claimed itself; and memberships_of, which is M2's fourth shape — \
+         a question about a *person*, filtered by the user id their session \
+         proved, whose whole content is the organisations that are not the one \
+         the connection is set to",
     ),
     (
         "backfill.rs",
@@ -838,24 +841,44 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "org.rs",
-        1,
+        2,
         "of_installation, which reads the row that says which organisation this \
-         is. It cannot go through a guard that refuses what it cannot resolve, \
-         and `installation` carries no policy for the same reason",
+         is — it cannot go through a guard that refuses what it cannot resolve, \
+         and `installation` carries no policy for the same reason; and \
+         of_membership, the second resolution source, which asks whether a \
+         person is in an organisation *other* than the one the connection is \
+         set to and would otherwise only ever be able to confirm the one they \
+         are already in. Same shape as accounts::memberships_of, which is where \
+         the fourth shape is argued in full",
     ),
 ];
 
 /// Where the guard is off in a whole-file test module.
 ///
-/// `db/pool.rs` defines the opt-out; the other three are fixtures that stand
-/// up a second organisation from one installation's handle, which is a thing
-/// no request can do. Named rather than pattern-matched, so a new file that
-/// reaches for `unguarded()` trips the ratchet instead of joining a category.
+/// `db/pool.rs` defines the opt-out; the other five are fixtures that stand
+/// up a second organisation from one installation's handle, or write into
+/// it, which is a thing no request can do. Named rather than
+/// pattern-matched, so a new file that reaches for `unguarded()` trips the
+/// ratchet instead of joining a category.
+///
+/// `isolation/surfaces.rs` joined the list with M2 and holds exactly one:
+/// `refile`, which files somebody next door under a slug colliding with
+/// this organisation's. A username is unique across the installation now,
+/// so the slug collision these surfaces are built on is no longer reachable
+/// through `create_user` — the fixture writes it directly, into the
+/// organisation next door, which is the thing a policy exists to refuse.
+///
+/// `api/execution_tests.rs` joined with it, for the same kind of reason:
+/// M2's endpoint tests plant a second organisation and a membership of it,
+/// neither of which a request can do, and read `users.org_id` back from
+/// outside the policy to prove a switch did not move it.
 const FIXTURES: &[&str] = &[
+    "api/execution_tests.rs",
     "db/pool.rs",
     "db/tx_overhead.rs",
     "isolation.rs",
     "isolation/rls.rs",
+    "isolation/surfaces.rs",
 ];
 
 /// How the count tells the product apart from its tests.
@@ -1072,8 +1095,16 @@ async fn plant(pool: &crate::db::Pool, org: &str, tag: &str) {
             ],
         ),
         (
-            "INSERT INTO users (id, org_id, username, password_hash) VALUES ($1, $2, 'admin', 'x')",
-            vec![format!("u_{tag}"), org.into()],
+            // **The name is the tag's and the slug above is not**, which M2
+            // made two separate facts. `users_by_username` is unique across
+            // the installation, so two organisations cannot both hold an
+            // `admin`; `principals_by_slug` is still `(org_id, slug)`, so
+            // both of these people are still filed at `u.admin` and the
+            // paths below still collide. Nothing in this file reads the
+            // username — it reads `org_id` with no filter at all, which is
+            // the whole point — so the name only has to be distinct.
+            "INSERT INTO users (id, org_id, username, password_hash) VALUES ($1, $2, $3, 'x')",
+            vec![format!("u_{tag}"), org.into(), format!("admin_{tag}")],
         ),
         (
             "INSERT INTO hosts (id, org_id, name, state, compute, path) \

@@ -41,6 +41,7 @@ const ME: Me = {
     mustChangePassword: false,
   },
   organization: null,
+  organizations: [],
 };
 
 const ACME: Project = {

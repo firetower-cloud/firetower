@@ -35,12 +35,65 @@ pub struct SignedIn {
 }
 
 /// Who the caller is, and what they belong to.
+///
+/// **Two of these name an organisation and they are not the same
+/// organisation.** `current` is the one this session is looking at and is
+/// the only one a switch moves. `organization` is the *installation's* — the
+/// same value `/bootstrap` returns as `serverId` — and it does not move,
+/// because the server has not changed. Draw "which organisation am I in"
+/// from `current`, and do not fall back to `organization` when it is absent.
+///
+/// They have been identical on every installation that has ever existed,
+/// because an installation has exactly one organisation. The first switch is
+/// where they stop being.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Me {
     pub user: User,
+    /// **This installation's** organisation, not the one being looked at.
+    ///
+    /// The same value `/bootstrap` answers with, read from the
+    /// `installation` row. It names which Firetower this is and **a switch
+    /// does not move it**, because the server has not changed. The field
+    /// that moves is `current`.
+    ///
+    /// The two have been identical on every installation that has ever
+    /// existed, because an installation has exactly one organisation. They
+    /// stop being identical the moment somebody switches, and anything
+    /// drawing "which organisation am I in" from this field will keep
+    /// showing the old one.
+    ///
     /// Absent until setting up has finished.
     pub organization: Option<crate::accounts::Organization>,
+    /// Every organisation this person belongs to, oldest membership first.
+    ///
+    /// The list a switcher offers. Stable between requests, so it does not
+    /// reshuffle under a pointer.
+    ///
+    /// Empty for a caller with no account, which is `FIRETOWER_AUTH=none`.
+    pub organizations: Vec<crate::accounts::Organization>,
+    /// The organisation this session is looking at.
+    ///
+    /// **The only field a switch moves.** It is a property of the session,
+    /// so two browsers signed in as the same person can be in different
+    /// organisations, and it survives a reload.
+    ///
+    /// Absent for a caller identified by a trusted proxy or by
+    /// `FIRETOWER_AUTH=none`, who has no session row at all. **Not** for a
+    /// session that predates this release: upgrading fills every one of
+    /// those in with the organisation it was already acting in, so nobody
+    /// signed in at the moment of an upgrade sees this go empty.
+    ///
+    /// **Do not fall back to `organization` when this is absent.**
+    /// That field is the installation's and answers a different question.
+    pub current: Option<crate::accounts::Organization>,
+}
+
+/// Which organisation to move this session to.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchTo {
+    pub org_id: String,
 }
 
 /// What the browser that changed a password gets back.
@@ -91,17 +144,20 @@ pub(super) async fn login(
         ));
     }
 
-    // Sign-in is the one place there is no principal to read the organisation
-    // from — proving who you are is what this request is for. So it comes
-    // from the installation, which is the same answer every request on this
-    // deployment gets today. When a person can belong to several
-    // organisations, the organisation will come from the URL and this is the
-    // line that reads it from there instead.
-    let org = state.accounts.org().await?;
-
+    // **No organisation is resolved first, and that is ticket M2.** Signing
+    // in and choosing an organisation are two acts: you sign in as a person,
+    // and the session that opens records which organisation you are looking
+    // at. This used to read the installation's organisation and filter the
+    // lookup by it, which made a username a property of an organisation.
+    //
+    // What replaces the filter is that `users.username` is unique across the
+    // installation (`20261210120200_users_by_username.sql`), so the lookup
+    // matches at most one row. The filter was never the control against two
+    // organisations' `admin` accounts answering each other's sign-in; the
+    // index is, and it is a stronger one.
     let Some(user) = state
         .accounts
-        .authenticate(&org, &username, &credentials.password)
+        .authenticate_person(&username, &credentials.password)
         .await?
     else {
         record_failure(&username);
@@ -114,7 +170,31 @@ pub(super) async fn login(
     };
 
     forget_failures(&username);
-    let token = state.accounts.open_session(&user.id).await?;
+
+    // The organisation the session is opened in. `users.org_id` is still
+    // where a person's organisation comes from until M3, and
+    // `20261208120100_memberships_mirrored.sql` guarantees it is one of
+    // their memberships — so this resolves rather than asserts, and what it
+    // returns is an organisation checked against the same table M3 will
+    // check every request against.
+    let home = state
+        .accounts
+        .membership(&user.id, user.org_id.as_str())
+        .await?;
+    if home.is_none() {
+        // A person with no membership at all, which the trigger makes
+        // unreachable through the product. The session opens anyway, looking
+        // at nothing — see `Accounts::open_session` for why that is the
+        // right branch and why M3 has to revisit it. Loud, because the row
+        // ought to exist.
+        tracing::error!(
+            user = %user.username,
+            "signed in, but belongs to no organisation. The session will not \
+             be looking at one"
+        );
+    }
+
+    let token = state.accounts.open_session(&user.id, home.as_ref()).await?;
 
     tracing::info!(user = %user.username, "signed in");
     Ok(Json(SignedIn { token, user }))
@@ -143,16 +223,124 @@ pub(super) async fn logout(
 )]
 pub(super) async fn me(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Me>> {
     let user = principal
         .user
         .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))?;
 
+    // The token off the request, the way `logout` does and for the same
+    // reason: the middleware has already checked it, it cannot be a
+    // different one, and reading it here is cheaper than carrying it on the
+    // principal. Which organisation a session is looking at is a property of
+    // the session row, so the token is what finds it.
+    //
+    // **Not on `Principal`, deliberately.** Putting it there would mean
+    // `auth::admit` resolving it on every request, and the thing that reads
+    // it would then be one line away from the 55 call sites that resolve an
+    // organisation from `users.org_id`. M3 is where those move onto the
+    // session together; a seam opened early is a seam somebody uses early.
+    let current = match bearer(&headers) {
+        Some(token) => state.accounts.current_org_of_session(&token).await?,
+        None => None,
+    };
+
     Ok(Json(Me {
+        organizations: state.accounts.memberships_of(&user.id).await?,
         user,
         organization: state.accounts.organization().await?,
+        current,
     }))
+}
+
+/// Look at another organisation you belong to.
+///
+/// Moves this session and nothing else. `/auth/me`'s `current` is the field
+/// that changes. `/auth/me`'s `organization` and `/bootstrap`'s `serverId`
+/// both name the installation and do not move, because the server has not
+/// changed.
+///
+/// **An organisation you are not in and one that does not exist are the same
+/// answer** — same status, same body, same time taken. There is no way to
+/// learn from this endpoint whether an organisation exists.
+///
+/// Today it changes what `/auth/me` reports and nothing else: every other
+/// request still resolves its organisation the way it always has. A later
+/// release moves that onto the session, and this endpoint does not change
+/// when it does.
+///
+/// 403 with no session to move means this deployment identifies you some way
+/// other than a password — a trusted proxy, or authentication switched off —
+/// so there is no session row holding a current organisation.
+#[utoipa::path(
+    post, path = "/api/v1/auth/org/switch", tag = "auth",
+    request_body = SwitchTo,
+    responses(
+        (status = 204, description = "Looking at that organisation"),
+        (status = 404, body = ApiError, description = "Not one of yours"),
+        (status = 403, body = ApiError, description = "No session to move"),
+    ),
+)]
+// **Why the refusal cannot be an oracle, which is the part that is not in
+// the contract above.** It is structural rather than careful:
+// `org::of_membership` never reads `organizations` at all. It asks
+// `memberships` for a row naming this person, and an id no organisation has
+// is simply an id no membership has — same statement, same index, same work,
+// same `None`. There is no branch here that could know the difference, so
+// there is none to keep in step. `login` above makes the same decision about
+// usernames and says why.
+//
+// **And it is deliberately inert.** Until M3 every query resolves its
+// organisation from `users.org_id`, so moving this column changes what
+// `/auth/me` reports and nothing a user can see. If you find yourself making
+// a switch change what a query returns, that is M3 and not this.
+pub(super) async fn switch_org(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Extension(principal): Extension<Principal>,
+    Json(request): Json<SwitchTo>,
+) -> ApiResult<StatusCode> {
+    let user = principal
+        .user
+        .ok_or_else(|| ApiError::new(ErrorCode::Unauthorized, "nobody is signed in"))?;
+
+    // The membership check comes first and the session is found second, so
+    // that the work done before the refusal is the same whether or not the
+    // caller holds a session. Ordered the other way, a caller with no
+    // session would be refused without the `memberships` lookup ever
+    // running, which is a different amount of time for a different reason —
+    // not the oracle this endpoint is guarding against, but a difference
+    // that would have to be reasoned about every time somebody edits this.
+    let Some(org) = state
+        .accounts
+        .membership(&user.id, request.org_id.trim())
+        .await?
+    else {
+        return Err(ApiError::new(
+            ErrorCode::NotFound,
+            "that isn't one of your organisations",
+        ));
+    };
+
+    let moved = match bearer(&headers) {
+        Some(token) => state.accounts.switch_session_org(&token, &org).await?,
+        None => false,
+    };
+
+    if !moved {
+        // Signed in through a trusted proxy, or with `FIRETOWER_AUTH=none`:
+        // there is no `user_sessions` row, so there is nothing holding a
+        // current organisation and nothing to move. Says so rather than
+        // answering 204 over a change that did not happen.
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "there is no session to switch. That needs signing in with a password",
+        ));
+    }
+
+    tracing::info!(user = %user.username, org = %org, "looking at another organisation");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(

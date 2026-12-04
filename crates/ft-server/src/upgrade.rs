@@ -59,14 +59,14 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// again** — not even their comments, because sqlx checksums the bytes. See
 /// [`a_published_migration_is_never_edited`].
 ///
-/// **Eleven of the nineteen do one table's worth of work each**, which is the
-/// shape of the fix rather than an accident of taste. Two of them hold a
-/// single statement because a procedure may only commit part-way through
-/// when the `CALL` that reached it is outside a transaction block — see
+/// **Most of them do one table's worth of work each**, which is the shape of
+/// the fix rather than an accident of taste. Two hold a single statement
+/// because a procedure may only commit part-way through when the `CALL` that
+/// reached it is outside a transaction block — see
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
-/// that no transaction ever holds `ACCESS EXCLUSIVE` on one of the two large
-/// tables while waiting for a lock on the other.
-const THE_PROGRAMME: [i64; 29] = [
+/// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
+/// waiting for a lock on another.
+const THE_PROGRAMME: [i64; 35] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -288,6 +288,130 @@ const THE_PROGRAMME: [i64; 29] = [
     // would also have been defensible; neither has shipped.
     20261209120000, // mail_settings  how this deployment hands over a message
     20261209120100, // mail_proven    when a test send last got through
+    // ── M2: you sign in as a person, and then pick an organisation ──────
+    //
+    // Six files. One adds a column and one fills it in, one is a read-only
+    // gate, two build a unique index, and the last takes the
+    // organisation-scoped claims away. Nothing a user can see behaves
+    // differently after them: `users.org_id` is untouched, nothing resolves
+    // a query from the new column, and both new indexes are satisfied by
+    // every row on every installation that exists.
+    //
+    // **Can they refuse?** Four of them can, and each refusal is a decision
+    // rather than a hazard.
+    //
+    //   * `20261210120100` refuses if two accounts share a username or an
+    //     email address, naming them. On an installation that reached here
+    //     through the product that is unreachable: `create_first_admin` is
+    //     the only statement in the crate that writes `organizations` and
+    //     it is gated on `users` being empty, so there is exactly one
+    //     organisation, and `unique (org_id, username)` over one
+    //     organisation already *is* `unique (username)`. The usual rule —
+    //     an upgrade that stops with a hint nobody is there to read is a
+    //     failed upgrade — does not apply, because there is no other
+    //     branch: carrying on would leave a control plane whose
+    //     `ON CONFLICT (username)` names no index, and two people sharing a
+    //     sign-in. Nothing is applied when it raises;
+    //   * `20261210120200`, `20261210120300` and `20261210120400` can give
+    //     up after about 90 seconds, which is the `lock_timeout` rather
+    //     than a wait with no end — `20261205130210`'s shape, for its
+    //     reason. Each takes its attempt back with it, and the retry is the
+    //     next start of the control plane;
+    //   * `20261210120030` cannot refuse. Its pass is total by
+    //     construction — `user_sessions.user_id` is
+    //     `not null references users(id)` and `users.org_id` is `not null`
+    //     — so there is no gate after it and the `DELETE` beside it is
+    //     expected to match nothing;
+    //   * `20261210120400` also refuses if `users` has no unique constraint
+    //     on `(org_id, username)`, because a `DROP CONSTRAINT IF EXISTS` on
+    //     a guessed name would leave it in place and report success.
+    //
+    // **What do they lock?**
+    //
+    //   * `20261210120000` — `ACCESS EXCLUSIVE` on `user_sessions`, `SHARE
+    //     ROW EXCLUSIVE` on `organizations` for the foreign key. A nullable
+    //     column with no default is a catalogue write, and the foreign key
+    //     does not scan, because every existing row is null;
+    //     `pg_constraint.convalidated` is true immediately afterwards.
+    //     **It blocks reads**, which matters more than its few milliseconds
+    //     suggest: `session_user` reads `user_sessions` on every
+    //     authenticated request, so the exposure is the whole API;
+    //   * `20261210120030` — `ROW EXCLUSIVE` on `user_sessions` and
+    //     `ACCESS SHARE` on `users`. No table-level lock conflicts with a
+    //     reader, so no `SELECT` anywhere waits — measured at 0.51 ms worst
+    //     at every size. It is an `UPDATE` of every row, so it holds a
+    //     *row* lock on each until it commits, and `session_user` writes
+    //     those same rows on every authenticated request: **76 ms / 12.6 ms
+    //     at a thousand sessions, 12.52 s / 12.33 s at a million**, the
+    //     second figure being how long such a request waited. A million
+    //     sessions is a million browsers open at once; the table holds one
+    //     row per signed-in browser and `sweep_sessions` removes expired
+    //     ones, so the realistic ceiling is people times devices. The file
+    //     says what would change that judgement;
+    //   * `20261210120100` — `ACCESS SHARE` on `users`. Two aggregates,
+    //     blocking nothing;
+    //   * `20261210120200` and `20261210120300` — `SHARE` on `users` for
+    //     the length of each build. Readers are never blocked; writers wait,
+    //     and the wait is the row count;
+    //   * `20261210120400` — `ACCESS EXCLUSIVE` on `users`, three catalogue
+    //     writes, no scan and no dependence on the row count.
+    //
+    // Measured on PostgreSQL 17.11 with an ordinary reader and an ordinary
+    // writer on `users` and on `user_sessions` throughout, at a thousand
+    // rows and at a million. Each file's own comment carries its numbers;
+    // the five that touch `users` total **0.33 s** at a thousand users and
+    // **3.35 s** at a million, and the backfill adds 76 ms / 12.52 s on the
+    // size of `user_sessions`.
+    //
+    // **The longest any caller waited is 12.33 s** — a `session_user`
+    // write, during the backfill, at a *million* live sessions, which is a
+    // million browsers open at once. At a thousand it is 12.6 ms. The
+    // longest wait that does not depend on an implausible row count is
+    // 817 ms: writers to `users`, during the email index build at a million
+    // users.
+    //
+    // **No read waited more than 10 ms anywhere** — and that one is on
+    // `user_sessions`, during the `ALTER TABLE` in the first file. Reads of
+    // `users` peaked at 3 ms. So nothing in this release makes the product
+    // slow to look at; what it makes wait is writing.
+    //
+    // **Why no `CREATE INDEX CONCURRENTLY`, which is the obvious shape for
+    // the two index files.** It was written that way and it deadlocks.
+    // sqlx takes a session-level advisory lock before applying anything, so
+    // a second process arriving mid-upgrade sits inside
+    // `SELECT pg_advisory_lock($1)` — a running statement, so a live
+    // virtual transaction. `CREATE INDEX CONCURRENTLY` waits for every live
+    // virtual transaction in the database, including that one, which is
+    // waiting for the advisory lock the builder holds. PostgreSQL resolves
+    // the cycle by killing one of them. That turns the case the advisory
+    // lock exists to make safe into a failed upgrade, which is worse than
+    // the bounded write window it was avoiding, and no migration can work
+    // around it. `20261210120200` carries the `pg_locks` output.
+    //
+    // **May they share a transaction?** No. Each index build holds `SHARE`
+    // on `users` to its commit, so folding the two together would make one
+    // window twice as long instead of two with a gap; `20261210120000`
+    // holds `ACCESS EXCLUSIVE` on `user_sessions` and must not hold it
+    // through `20261210120030`'s pass over the same table; and
+    // `20261210120400` has to run last, because everything it drops must
+    // stay enforced until its replacement is built.
+    //
+    // **`20261210120030` is the one that could have been left out and must
+    // not be.** It fills in every session that already exists, from
+    // `users.org_id`. Without it, M3 — which resolves the request's
+    // organisation from that column, and refuses a query whose organisation
+    // it cannot work out — signs out every browser that was open at the
+    // moment of the upgrade. It has to be here rather than in M3 because M3
+    // drops the column it reads from.
+    // `an_upgrade_leaves_every_session_in_the_organisation_it_was_already_in`
+    // seeds the sessions *before* the migrations, which is the only shape
+    // of that test that can fail.
+    20261210120000, // user_sessions_current_org     the column a switch moves
+    20261210120030, // sessions_remember_where_they_were  nobody is signed out
+    20261210120100, // identity_is_already_a_persons the read-only gate
+    20261210120200, // users_by_username             a name is a person's
+    20261210120300, // users_by_email_global         an address is a person's
+    20261210120400, // a_username_is_a_persons       the old claims go
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -455,6 +579,14 @@ const AN_INSTALLATION_IN_USE: &[&str] = &[
      VALUES ('git', 'github', $1 || '_p', 1, '\\x00'::bytea, '\\x01'::bytea)",
     "INSERT INTO secret_access (scope, name, owner, action, reason, at, digest) \
      VALUES ('git', 'github', $1 || '_p', 'Write', 'connected', now(), '\\x02'::bytea)",
+    // **A browser this person left signed in**, which every used
+    // installation has and which no seed here had until M2 needed one.
+    // `user_sessions` gains `current_org_id` in
+    // `20261210120000_user_sessions_current_org.sql`, and the row is what
+    // makes `20261210120030`'s backfill a thing that can be tested rather
+    // than read: a pass that fills in nothing passes against an empty table.
+    "INSERT INTO user_sessions (token_hash, user_id, expires_at) \
+     VALUES ($1 || '_t', $1 || '_p', now() + interval '30 days')",
 ];
 
 /// Plant one organisation's history.
@@ -921,6 +1053,96 @@ async fn the_programme_is_the_migrations_it_claims() {
     );
 }
 
+/// **An upgrade does not sign anybody out.**
+///
+/// The acceptance criterion for this whole programme, in the owner's words,
+/// is that somebody who upgrades "does not have any issue or see any major
+/// difference — it should just work". This is the largest available
+/// violation of it, and it is created in M2 and would detonate in M3.
+///
+/// `20261210120000` adds `user_sessions.current_org_id`, so every browser
+/// signed in at the moment of the upgrade gets a null. That costs nothing
+/// in M2, because nothing resolves a query from the column yet. **In M3 it
+/// is everybody signed out at once**: M3 resolves the request's
+/// organisation from that column, and slice D made an organisation the
+/// guard cannot work out *refuse* the query rather than run it unguarded —
+/// so a null session is one that can read nothing at all.
+///
+/// `20261210120030` is the backfill that prevents it, and it has to be in
+/// this release rather than the next one because **M3 drops `users.org_id`,
+/// which is the only thing there is to backfill from.**
+///
+/// **The shape of this test is the point.** It seeds sessions *before* the
+/// migrations and asserts about them afterwards. A test that opened a
+/// session after the migration would be testing `open_session`, which
+/// records an organisation on purpose, and could not fail however the
+/// backfill was written — which is the failure this programme keeps
+/// producing. The control below is that the sessions really were null when
+/// the backfill arrived.
+#[tokio::test]
+async fn an_upgrade_leaves_every_session_in_the_organisation_it_was_already_in() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_in_use(&pool, "org_two", "ana").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // Two browsers, one per organisation, from the seed.
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM user_sessions").await,
+        2,
+        "two people were signed in before the upgrade"
+    );
+
+    // The control: up to and including the column, every one of them has no
+    // organisation. Without this the assertion below would pass against a
+    // backfill that ran before anything needed it.
+    some_of_the_set(|v| v <= 20261210120000)
+        .run(&pool)
+        .await
+        .expect("everything up to and including the column");
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM user_sessions WHERE current_org_id IS NULL"
+        )
+        .await,
+        2,
+        "the column arrives empty, which is what the backfill is for"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM user_sessions WHERE current_org_id IS NULL"
+        )
+        .await,
+        0,
+        "every session that existed before the upgrade has an organisation \
+         after it. A null here is a browser that reads nothing from M3 on"
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM user_sessions").await,
+        2,
+        "and none of them was deleted to achieve it"
+    );
+
+    // Each one in its *own* organisation, not whichever the pass reached
+    // first. A backfill that set every row to one organisation would pass
+    // both assertions above.
+    let crossed = count(
+        &pool,
+        "SELECT count(*) FROM user_sessions s JOIN users u ON u.id = s.user_id
+          WHERE s.current_org_id IS DISTINCT FROM u.org_id",
+    )
+    .await;
+    assert_eq!(
+        crossed, 0,
+        "a session was filed in an organisation that is not its own user's"
+    );
+}
+
 /// **A `-- no-transaction` migration holds exactly one statement**, and
 /// anything that must run outside a transaction is in one.
 ///
@@ -1300,6 +1522,12 @@ fn a_published_migration_is_never_edited() {
         20261208120200, // memberships_backfill
         20261209120000, // mail_settings
         20261209120100, // mail_proven
+        20261210120000, // user_sessions_current_org
+        20261210120030, // sessions_remember_where_they_were
+        20261210120100, // identity_is_already_a_persons
+        20261210120200, // users_by_username
+        20261210120300, // users_by_email_global
+        20261210120400, // a_username_is_a_persons
     ];
 
     let mut accounted: Vec<i64> = PUBLISHED

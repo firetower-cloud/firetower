@@ -80,12 +80,17 @@ pub struct Principal {
     /// Which organisation this request is acting in.
     ///
     /// Resolved from the `installation` row today, so every request on a
-    /// given deployment carries the same one. That changes when the
-    /// organisation comes from the URL and is checked against membership —
-    /// and the point of putting it here now is that everything downstream
-    /// reads it from the request rather than going and asking the
-    /// installation itself, so that later change touches this file and not
-    /// the ~580 places that filter by it.
+    /// given deployment carries the same one. **M3 is where that changes**:
+    /// the organisation comes off `user_sessions.current_org_id` — the
+    /// column M2 added and `POST /auth/org/switch` moves — and is checked
+    /// against `memberships` on every request. The point of putting it here
+    /// now is that everything downstream reads it from the request rather
+    /// than going and asking the installation itself, so that later change
+    /// touches this file and not the ~580 places that filter by it.
+    ///
+    /// It is deliberately **not** read from the session yet. Doing it here
+    /// would move organisation resolution for all 55 call sites at once,
+    /// which is M3's whole job and where M3's risk lives.
     ///
     /// Absent only where there is genuinely no organisation to act in: first
     /// boot, between the migrations running and the first administrator being
@@ -522,10 +527,16 @@ async fn admit(
     };
 
     // The token answers identity only, and deliberately so. It is globally
-    // unique, so there is no collision to filter away here — and when a
-    // person can belong to several organisations, the organisation will come
-    // from the URL and be checked against membership. Binding one onto the
-    // token instead would have to be undone at that point.
+    // unique, so there is no collision to filter away here. Which
+    // organisation the person is *looking at* is on the session row —
+    // `user_sessions.current_org_id`, which M2 added — rather than inside
+    // the token, so that the client never names one and switching is a
+    // server-side `UPDATE`. A claim bound into the token would be one its
+    // holder could edit.
+    //
+    // M3 is what reads that column here. Until then the organisation on the
+    // principal is still the installation's, which on every installation
+    // that exists is the same answer.
     Ok(gate
         .accounts
         .session_user(&token)
@@ -739,7 +750,11 @@ mod tests {
             .create_first_admin("kevin", "a long enough password")
             .await
             .unwrap();
-        let token = gate.accounts.open_session(&admin.id).await.unwrap();
+        let token = gate
+            .accounts
+            .open_session_for_test(&admin.id)
+            .await
+            .unwrap();
 
         let bearer = format!("Bearer {token}");
         let who = admit(
@@ -779,7 +794,11 @@ mod tests {
             .create_first_admin("kevin", "a long enough password")
             .await
             .unwrap();
-        let token = gate.accounts.open_session(&admin.id).await.unwrap();
+        let token = gate
+            .accounts
+            .open_session_for_test(&admin.id)
+            .await
+            .unwrap();
         let query = format!("cols=80&t={token}");
 
         assert!(
@@ -819,7 +838,11 @@ mod tests {
             .create_first_admin("kevin", "a long enough password")
             .await
             .unwrap();
-        let token = gate.accounts.open_session(&admin.id).await.unwrap();
+        let token = gate
+            .accounts
+            .open_session_for_test(&admin.id)
+            .await
+            .unwrap();
         let query = format!("t={token}");
 
         assert!(
@@ -995,7 +1018,11 @@ mod tests {
         // about the deployment, not about this one request, and a deployment
         // whose proxy appends cannot be trusted to have set the header on any
         // request at all.
-        let token = gate.accounts.open_session(&admin.id).await.unwrap();
+        let token = gate
+            .accounts
+            .open_session_for_test(&admin.id)
+            .await
+            .unwrap();
         let bearer = format!("Bearer {token}");
         let signed_in_too = headers(&[
             ("x-forwarded-email", "kevin"),
@@ -1113,7 +1140,11 @@ mod tests {
         // And the account still signs in the ordinary way, so this refuses a
         // shape of claim rather than locking an existing account out of
         // Firetower altogether.
-        let token = gate.accounts.open_session(&admin.id).await.unwrap();
+        let token = gate
+            .accounts
+            .open_session_for_test(&admin.id)
+            .await
+            .unwrap();
         let bearer = format!("Bearer {token}");
         let who = admit(
             &gate,
@@ -1348,7 +1379,11 @@ mod tests {
             .create_first_admin("kevin", "a long enough password")
             .await
             .unwrap();
-        let token = gate.accounts.open_session(&admin.id).await.unwrap();
+        let token = gate
+            .accounts
+            .open_session_for_test(&admin.id)
+            .await
+            .unwrap();
 
         let bearer = format!("Bearer {token}");
         let who = admit(

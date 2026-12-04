@@ -8,6 +8,11 @@
 
 /**
  * The catalogue is the type, so there is no separate list to keep in sync.
+ *
+ * `PartialEq` so a test can hold two refusals to the same code. That is
+ * load-bearing for exactly one claim —
+ * `a_refused_switch_cannot_tell_you_whether_the_organisation_exists`, where
+ * two failures being the *same* failure is the property.
  */
 export type ErrorCode = typeof ErrorCode[keyof typeof ErrorCode];
 

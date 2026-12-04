@@ -41,6 +41,22 @@
 //! A is then refused. The macro turns each into a test and registers it in
 //! the fixture and in the audit. There is nowhere else to go.
 //!
+//! **The rule all of that is an instance of, for anybody writing a fixture
+//! here.**
+//!
+//! > A fixture for a test about mechanism X must not reach for a path that
+//! > switches X off. If the only convenient setup does, the test needs a
+//! > control proving the mechanism was live when the assertion ran.
+//!
+//! This programme has broken it three times and every one was the fixture
+//! rather than the test — `World`'s own `Db::as_org` tenants, the
+//! row-level-security test built on them, and M2's
+//! `accounts_across_organisations()` handing an already-`unguarded` handle
+//! to a test about the guard. It keeps happening because the bypassing path
+//! is genuinely the easiest way to stand up two organisations, which is what
+//! it is for. `docs/org-scoping.md` has all three and the two shapes of
+//! control that satisfy the rule; [`World::audit`] is one of them.
+//!
 //! **What it cannot prove.** The second organisation goes in with raw
 //! `INSERT INTO organizations`, because there is no supported way to create
 //! one: `create_first_admin` refuses once any user exists, and giving an
@@ -94,12 +110,30 @@ use ft_core::{OrgId, SessionId, UserId, WorkspaceId};
 /// free text and `Org` is a proven id rather than a parsed one.
 pub(crate) const NEXT_DOOR: &str = "org_next_door";
 
-/// The username both organisations use, so that every slug, every personal
-/// path and every `(org_id, username)` lookup collides.
+/// The **slug** both organisations' administrators file under, so that every
+/// personal path and every `filed_where` clause built from a name collides.
+///
+/// **It used to be the username, and M2 separated the two.** `users` carried
+/// `unique (org_id, username)`, so both organisations could have an `admin`
+/// and the colliding slug came along for free, derived from it.
+/// `users_by_username` is now unique across the installation: a username
+/// names a person, so two organisations cannot both have an `admin` and a
+/// fixture that planted one was modelling something the product cannot be.
+///
+/// **The collision this suite needs is the slug's, and that one is still
+/// real.** `principals_by_slug` is `(org_id, slug)` — unchanged by M2, and
+/// nothing proposes to change it — so two organisations filing somebody at
+/// `u.admin` is a collision the schema permits and `access::filed_where`
+/// still has to defend against. The username was only ever how the fixture
+/// reached it. So the people `surfaces::users` plants next door take names
+/// of their own and are **re-filed** under this slug by `surfaces::refile`,
+/// which is the same kind of act as [`World::next_door`]'s raw
+/// `INSERT INTO organizations`: something no request can do, done
+/// deliberately, to set up a shape production can reach by another route.
 pub(crate) const ADMIN: &str = "admin";
 
-/// A second account in each organisation, who is **not** its only
-/// administrator.
+/// The slug of a second account in each organisation, who is **not** its
+/// only administrator.
 ///
 /// This exists because of a specific way these tests pass for the wrong
 /// reason. `set_role`, `set_disabled` and `delete_user` all refuse to touch
@@ -109,6 +143,14 @@ pub(crate) const ADMIN: &str = "admin";
 /// aimed at this person instead, who is a member and whose organisation has
 /// an administrator besides them.
 pub(crate) const DEPUTY: &str = "deputy";
+
+/// What organisation B's people are *called*, now that a username is a
+/// person's rather than an organisation's.
+///
+/// Distinct from [`ADMIN`] and [`DEPUTY`], which are what they are filed
+/// under. Only the second of those is a collision the schema still permits.
+pub(crate) const ADMIN_NEXT_DOOR: &str = "admin.next-door";
+pub(crate) const DEPUTY_NEXT_DOOR: &str = "deputy.next-door";
 
 /// The machine name both organisations use. `hosts` is unique on
 /// `(org_id, name)`, so this is a collision the schema permits and
