@@ -96,14 +96,35 @@ services:
       # as valuable as the database. Setting it keeps the key off disk.
       FIRETOWER_ROOT_KEY: ${FIRETOWER_ROOT_KEY:-}
 
-      # The address you actually open, for the URL the log prints on the first
-      # start and for the deep link in a notification. This process listens on
-      # 4400 in here and has no way to know what is in front of it.
+      # The address you actually open: for the URL the log prints on the first
+      # start, for the deep link in a notification, and for every link in
+      # every message Firetower sends. This process listens on 4400 in here
+      # and has no way to know what is in front of it.
+      #
+      # A link in an email is never built from the address a request arrived
+      # on. A link built from a header the caller chose is a link delivered to
+      # a server the caller chose.
       #
       # The port belongs in here. Over a tunnel the browser is at
       # `localhost:8080`, and a URL that says `localhost` sends somebody to
       # port 80 on their own machine.
       FIRETOWER_PUBLIC_URL: ${FIRETOWER_PUBLIC_URL:-http://localhost:8080}
+
+      # How this Firetower sends email. Both optional, and an administrator
+      # can set the same values through `PUT /api/v1/mail/settings` instead.
+      # Set here, that endpoint reports the field as locked and names the
+      # variable.
+      #
+      # Any provider will do: Resend, Postmark, SES and SendGrid all speak
+      # SMTP, as does a mail server you run yourself.
+      #
+      #   smtps://user:password@host:465   encrypted from the first byte
+      #   smtp://user:password@host:587    upgraded with STARTTLS, required
+      #
+      # With neither set, this Firetower cannot send email, which is a
+      # supported way to run it. Nothing in the product needs mail yet.
+      FIRETOWER_SMTP_URL: ${FIRETOWER_SMTP_URL:-}
+      FIRETOWER_MAIL_FROM: ${FIRETOWER_MAIL_FROM:-}
 
       # The updater beside this container — see the `updater` service. With
       # these two set, the Updates screen can recreate the control plane

@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.73.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.72.0...firetower-v0.73.0) (2026-12-04)
+
+
+### Features
+
+* **server:** a mail layer, where no mail configured is a state ([#626](https://github.com/firetower-cloud/firetower/issues/626)) ([00c6395](https://github.com/firetower-cloud/firetower/commit/00c639569a5385af9c272e63e81fe441a58e1582))
+
+## [0.72.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.71.0...firetower-v0.72.0) (2026-12-04)
+
+
+### Features
+
+* **limits:** one setting, and a boundary enforced on every path ([58013f2](https://github.com/firetower-cloud/firetower/commit/58013f2315d991fe0d10f0d05ca5413b6cd2b506))
+
+
+### Bug Fixes
+
+* **ci:** a squashed pull request must still say what it changes ([4fdd63e](https://github.com/firetower-cloud/firetower/commit/4fdd63e5a5006731426e96602548e7cad72d33e2))
+* **ci:** a squashed pull request must still say what it changes ([ea6ce11](https://github.com/firetower-cloud/firetower/commit/ea6ce11270ec1eef6f00274b566a39f2bb555b6b))
+
 ## [0.71.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.70.0...firetower-v0.71.0) (2026-12-03)
 
 

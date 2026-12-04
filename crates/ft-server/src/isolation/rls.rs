@@ -819,6 +819,27 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          just died",
     ),
     (
+        "mail.rs",
+        3,
+        "read, write and mark_proven — the three statements against \
+         `mail_settings`, which is a singleton row holding how this \
+         *deployment* hands a message to a mail server. One relay sends for \
+         every organisation on it, so the table carries no `org_id` and there \
+         is no policy for these to be outside of. Each is deployment-wide for \
+         its own reason rather than for a shared one: `read` answers \"can \
+         this Firetower send email\" and is asked with no principal at all \
+         and before an installation has claimed itself, so a guard that \
+         refuses what it cannot resolve would turn the ordinary state of \
+         almost every self-hoster into an error; `write` is the save, which \
+         has no organisation to be checked against and must work on an \
+         installation still being set up; `mark_proven` runs after a message \
+         has demonstrably been delivered, and a refusal there would record a \
+         relay that works as unproven and keep the methods that need mail out \
+         of the door. The relay's *password* is not in this table and is not \
+         on this list — it is in `secrets`, which does carry an organisation, \
+         is under a policy, and is read on the ordinary guarded path",
+    ),
+    (
         "org.rs",
         2,
         "of_installation, which reads the row that says which organisation this \
@@ -870,6 +891,20 @@ const FIXTURES: &[&str] = &[
 /// than quietly having its whole contents counted as product code.
 const TESTS_START_AT: &str = "\nmod tests {";
 
+/// The same convention, for a file whose test block is a **sibling file**.
+///
+/// `mail.rs` declares `mod tests;` and the block lives in `mail/tests.rs`.
+/// There is then no line in the file where product code stops, so the whole
+/// of it is counted — which is the *stricter* reading rather than a loophole:
+/// a `.unguarded()` anywhere in such a file counts against its number, and
+/// the sibling is scanned on its own and has to be either listed or clean.
+///
+/// Accepted only by the gate below, which is checking that a listed file
+/// still follows *a* convention this test understands. The scan itself needs
+/// no arm for it: `find(TESTS_START_AT)` answers `None`, and `None` already
+/// means "count all of it".
+const TESTS_LIVE_BESIDE: &str = "\nmod tests;";
+
 /// The opt-out has not grown, and it has not spread.
 ///
 /// Two halves, because either alone is weak: a count that is not tied to
@@ -916,10 +951,11 @@ fn the_guard_is_only_turned_off_where_it_is_meant_to_be() {
     for (file, expected, why) in DELIBERATELY_UNGUARDED {
         let body = std::fs::read_to_string(src.join(file)).expect("a listed file");
         assert!(
-            body.contains(TESTS_START_AT),
-            "{file} no longer has a `mod tests` block, so this test cannot tell \
-             its product code from its fixtures and would count both. Either put \
-             the convention back or teach this test the new one"
+            body.contains(TESTS_START_AT) || body.contains(TESTS_LIVE_BESIDE),
+            "{file} has neither a `mod tests` block nor a `mod tests;` beside \
+             it, so this test cannot tell its product code from its fixtures \
+             and would count both. Either put the convention back or teach this \
+             test the new one"
         );
         let got = found.remove(*file).unwrap_or(0);
         assert_eq!(

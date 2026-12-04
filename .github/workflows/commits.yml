@@ -1,12 +1,19 @@
-# Every commit in a pull request is a conventional commit.
+# Every commit in a pull request is a conventional commit, and so is its title.
 #
-# Pull requests here are merged with a merge commit, so each commit you write
-# lands on `main` and release-please reads it there — it decides the next
+# Merged with a merge commit, each commit you write lands on `main` and
+# release-please reads it there — it decides the next
 # version from these subjects and writes the changelogs out of them. The pull
 # request's *title* is read by nothing. A branch whose subjects are prose
 # therefore merges green, ships no release, and the work is invisible until
 # somebody restates it by hand: #265, #267 and #268 did exactly that, and took
 # an authorization fix, an API, a migration and a screen with them.
+#
+# Squashed, none of them land: the single commit takes the pull request's
+# *title* as its subject, and a title written as prose is read as nothing at
+# all. #618 did exactly that — 27 conventional commits merged green, under
+# `Smart limit switcher: one setting, and a boundary that holds`, and shipped
+# no release for the server, the desktop or the phone. So the title is checked
+# here too, and the branch survives either merge strategy.
 #
 # This is the cheapest place to catch it — before the merge, while the branch
 # can still be reworded. Afterwards the only honest repair is a new commit
@@ -35,6 +42,32 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
+
+      # A squash takes this as the subject of the only commit that lands, so a
+      # title written as prose ships no release however good the branch is.
+      # Skipped on workflow_dispatch, where there is no pull request to read.
+      - name: the title says what it changes
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+
+          types='feat|fix|perf|docs|test|refactor|chore|ci|style|build|revert|copy'
+          pattern="^($types)(\([a-z0-9][a-z0-9._/-]*\))?!?: .+"
+
+          if printf '%s' "$TITLE" | grep -qE "$pattern"; then
+            echo "  ok    $TITLE"
+            exit 0
+          fi
+
+          echo "::error::the pull request title is not a conventional commit: $TITLE"
+          echo
+          echo "Squashing this pull request would land that line on the default"
+          echo "branch as the only subject release-please sees, and it would be"
+          echo "read as nothing at all — no version, no changelog, in any package."
+          echo "Reword the title: type(scope): subject, where type is one of $types."
+          exit 1
 
       - name: every commit says what it changes
         env:

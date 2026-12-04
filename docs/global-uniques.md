@@ -166,7 +166,7 @@ they are here so that the next reader does not file them as gaps. Ticket M2
 replaced `unique (org_id, username)` on `users` and
 `users_by_email (org_id, lower(email))` with `users_by_username (username)`
 and `users_by_email (lower(email))`, in
-`migrations/server/20261209120400_a_username_is_a_persons.sql`.
+`migrations/server/20261210120400_a_username_is_a_persons.sql`.
 
 | Table | Claim | Why it is global |
 | --- | --- | --- |
@@ -179,7 +179,7 @@ crate that writes `organizations` and it is gated on `users` being empty, so
 every installation holds exactly one organisation — and
 `unique (org_id, username)` over one organisation already *is*
 `unique (username)`.
-`migrations/server/20261209120100_identity_is_already_a_persons.sql` checks
+`migrations/server/20261210120100_identity_is_already_a_persons.sql` checks
 that on every installation before anything is built, and refuses with the
 accounts named rather than letting the index build fail two files later.
 

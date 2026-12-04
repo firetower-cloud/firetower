@@ -1,0 +1,29 @@
+-- When a test send last got through.
+--
+-- **Nothing reads this column yet, and that is the point of recording why it
+-- is here.** It is what `mail::available` requires on top of
+-- `mail::configured`, and the first caller of `available` will be whichever
+-- ticket adds a way in that needs mail — an emailed code, an invitation. This
+-- file is frozen the moment it ships, so the argument is written in the tense
+-- it is actually in rather than as a description of behaviour that does not
+-- exist.
+--
+-- **The method that needs mail will not be offered until one has.** A relay with
+-- one wrong character in its host or its password is configured and broken, and
+-- on a deployment whose sign-in sequence requires an emailed code that is not a
+-- degraded state — it is every account locked out at once, silently, with no
+-- way back in to fix it. Requiring one successful send before such a method
+-- becomes offerable turns a total lockout into a button the administrator
+-- presses while they are already sitting in front of the settings.
+--
+-- **Enablement, not health.** A send that got through a minute ago is no
+-- promise about the next one: a relay can start refusing, a quota can run out,
+-- a credential can be rotated. This records that delivery was once possible
+-- with these settings and claims nothing more — there is deliberately no
+-- monitoring, no revalidation and no retry built on it.
+--
+-- **Cleared by any change to the settings**, in `mail::write`. A test that
+-- passed against the old host says nothing about the new one, and a stale yes
+-- is worse than no answer: it is the lockout above with a reassuring column
+-- behind it.
+alter table mail_settings add column proven_at timestamptz;

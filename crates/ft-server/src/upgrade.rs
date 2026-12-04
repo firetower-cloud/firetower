@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 33] = [
+const THE_PROGRAMME: [i64; 35] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -229,6 +229,65 @@ const THE_PROGRAMME: [i64; 33] = [
     20261208120000, // memberships                 the table
     20261208120100, // memberships_mirrored        the trigger that keeps it true
     20261208120200, // memberships_backfill        everybody already here
+    // ── the mail layer ──────────────────────────────────────────────────
+    //
+    // Two files, extracted from #565 and renumbered — they were
+    // `20261129100000` and `20261129140000` there, which now sorts *before*
+    // migrations that have already shipped. Audited for the same three
+    // questions, measured on PostgreSQL 17 against a migrated schema.
+    //
+    // **Can they refuse?** No, and there is very little in them that could.
+    // The first is one `create table` with no `references` anywhere, so it
+    // reads no existing row, validates nothing against one, and depends on no
+    // other table existing. The second is `add column proven_at timestamptz`
+    // — nullable, no default, so a catalogue write with no scan. There is no
+    // gate, no count, no `set not null` and no constraint validated against
+    // data.
+    //
+    // **They land *after* `row_level_security` (20261206120000), and that is
+    // correct rather than an oversight.** The note on the limit switcher's
+    // five says ordering before it is what makes a table inherit
+    // `org_isolation`, so the opposite choice has to be argued. It is argued
+    // by the table carrying no `org_id`: that migration's loop is driven by
+    // the catalogue's `org_id` column, so `mail_settings` would have been
+    // outside the perimeter whichever side of it the file sat on. One relay
+    // sends for every organisation on a deployment, so there is no
+    // organisation to hold a row of this to — `isolation::inventory` records
+    // it in `UNREACHED` with that reason, and
+    // `inventory::every_table_is_assessed` fails if it is ever dropped.
+    //
+    // What the table *does* inherit is the **grant**, through that
+    // migration's `alter default privileges`, and this is where that was
+    // first measured: `has_table_privilege('firetower_tenant',
+    // 'mail_settings', 'SELECT')` is true on a freshly migrated schema, with
+    // `relrowsecurity = false` and zero policies. So the tenant role can read
+    // and write this table unfiltered, and the only thing between a tenant
+    // and it is that nothing reaches it on a guarded handle. Harmless here —
+    // it is the deployment's and holds no tenant's data, and the password is
+    // not in it — but it is the general shape of the gap, and
+    // `isolation::inventory`'s module note and `docs/org-scoping.md` now say
+    // so for all 28 of the tables with no `org_id`.
+    //
+    // **What do they lock?** `AccessExclusive` on `mail_settings` and its
+    // primary-key index, plus a `Share` on the table while the index is
+    // built — read out of `pg_locks` inside each transaction rather than
+    // assumed. Nothing else, in either file: there is no foreign-key target
+    // to take `ShareRowExclusive` on, and no existing table is named. The
+    // first file's locks are on a relation no other session can see yet,
+    // because the same transaction created it. 8.7 ms and 1.7 ms.
+    // `events` and `agent_lines` are untouched, as is everything else.
+    //
+    // **May they share a transaction?** Each with itself. The second must
+    // follow the first, since it alters the table the first creates, and
+    // nothing in either wants to be split — neither can refuse, so there is
+    // no failure to isolate and no lock to avoid holding. They are **two
+    // files rather than one** for provenance: each was a separate decision in
+    // #565 and carries its own argument, and the second's is the reasoning
+    // behind `mail::available` being stricter than `mail::configured`, which
+    // would be buried if it were folded into a column list. Merging them
+    // would also have been defensible; neither has shipped.
+    20261209120000, // mail_settings  how this deployment hands over a message
+    20261209120100, // mail_proven    when a test send last got through
     // ── M2: you sign in as a person, and then pick an organisation ──────
     //
     // Six files. One adds a column and one fills it in, one is a read-only
@@ -241,7 +300,7 @@ const THE_PROGRAMME: [i64; 33] = [
     // **Can they refuse?** Four of them can, and each refusal is a decision
     // rather than a hazard.
     //
-    //   * `20261209120100` refuses if two accounts share a username or an
+    //   * `20261210120100` refuses if two accounts share a username or an
     //     email address, naming them. On an installation that reached here
     //     through the product that is unreachable: `create_first_admin` is
     //     the only statement in the crate that writes `organizations` and
@@ -253,23 +312,23 @@ const THE_PROGRAMME: [i64; 33] = [
     //     branch: carrying on would leave a control plane whose
     //     `ON CONFLICT (username)` names no index, and two people sharing a
     //     sign-in. Nothing is applied when it raises;
-    //   * `20261209120200`, `20261209120300` and `20261209120400` can give
+    //   * `20261210120200`, `20261210120300` and `20261210120400` can give
     //     up after about 90 seconds, which is the `lock_timeout` rather
     //     than a wait with no end — `20261205130210`'s shape, for its
     //     reason. Each takes its attempt back with it, and the retry is the
     //     next start of the control plane;
-    //   * `20261209120030` cannot refuse. Its pass is total by
+    //   * `20261210120030` cannot refuse. Its pass is total by
     //     construction — `user_sessions.user_id` is
     //     `not null references users(id)` and `users.org_id` is `not null`
     //     — so there is no gate after it and the `DELETE` beside it is
     //     expected to match nothing;
-    //   * `20261209120400` also refuses if `users` has no unique constraint
+    //   * `20261210120400` also refuses if `users` has no unique constraint
     //     on `(org_id, username)`, because a `DROP CONSTRAINT IF EXISTS` on
     //     a guessed name would leave it in place and report success.
     //
     // **What do they lock?**
     //
-    //   * `20261209120000` — `ACCESS EXCLUSIVE` on `user_sessions`, `SHARE
+    //   * `20261210120000` — `ACCESS EXCLUSIVE` on `user_sessions`, `SHARE
     //     ROW EXCLUSIVE` on `organizations` for the foreign key. A nullable
     //     column with no default is a catalogue write, and the foreign key
     //     does not scan, because every existing row is null;
@@ -277,7 +336,7 @@ const THE_PROGRAMME: [i64; 33] = [
     //     **It blocks reads**, which matters more than its few milliseconds
     //     suggest: `session_user` reads `user_sessions` on every
     //     authenticated request, so the exposure is the whole API;
-    //   * `20261209120030` — `ROW EXCLUSIVE` on `user_sessions` and
+    //   * `20261210120030` — `ROW EXCLUSIVE` on `user_sessions` and
     //     `ACCESS SHARE` on `users`. No table-level lock conflicts with a
     //     reader, so no `SELECT` anywhere waits — measured at 0.51 ms worst
     //     at every size. It is an `UPDATE` of every row, so it holds a
@@ -289,12 +348,12 @@ const THE_PROGRAMME: [i64; 33] = [
     //     row per signed-in browser and `sweep_sessions` removes expired
     //     ones, so the realistic ceiling is people times devices. The file
     //     says what would change that judgement;
-    //   * `20261209120100` — `ACCESS SHARE` on `users`. Two aggregates,
+    //   * `20261210120100` — `ACCESS SHARE` on `users`. Two aggregates,
     //     blocking nothing;
-    //   * `20261209120200` and `20261209120300` — `SHARE` on `users` for
+    //   * `20261210120200` and `20261210120300` — `SHARE` on `users` for
     //     the length of each build. Readers are never blocked; writers wait,
     //     and the wait is the row count;
-    //   * `20261209120400` — `ACCESS EXCLUSIVE` on `users`, three catalogue
+    //   * `20261210120400` — `ACCESS EXCLUSIVE` on `users`, three catalogue
     //     writes, no scan and no dependence on the row count.
     //
     // Measured on PostgreSQL 17.11 with an ordinary reader and an ordinary
@@ -327,17 +386,17 @@ const THE_PROGRAMME: [i64; 33] = [
     // the cycle by killing one of them. That turns the case the advisory
     // lock exists to make safe into a failed upgrade, which is worse than
     // the bounded write window it was avoiding, and no migration can work
-    // around it. `20261209120200` carries the `pg_locks` output.
+    // around it. `20261210120200` carries the `pg_locks` output.
     //
     // **May they share a transaction?** No. Each index build holds `SHARE`
     // on `users` to its commit, so folding the two together would make one
-    // window twice as long instead of two with a gap; `20261209120000`
+    // window twice as long instead of two with a gap; `20261210120000`
     // holds `ACCESS EXCLUSIVE` on `user_sessions` and must not hold it
-    // through `20261209120030`'s pass over the same table; and
-    // `20261209120400` has to run last, because everything it drops must
+    // through `20261210120030`'s pass over the same table; and
+    // `20261210120400` has to run last, because everything it drops must
     // stay enforced until its replacement is built.
     //
-    // **`20261209120030` is the one that could have been left out and must
+    // **`20261210120030` is the one that could have been left out and must
     // not be.** It fills in every session that already exists, from
     // `users.org_id`. Without it, M3 — which resolves the request's
     // organisation from that column, and refuses a query whose organisation
@@ -347,12 +406,12 @@ const THE_PROGRAMME: [i64; 33] = [
     // `an_upgrade_leaves_every_session_in_the_organisation_it_was_already_in`
     // seeds the sessions *before* the migrations, which is the only shape
     // of that test that can fail.
-    20261209120000, // user_sessions_current_org     the column a switch moves
-    20261209120030, // sessions_remember_where_they_were  nobody is signed out
-    20261209120100, // identity_is_already_a_persons the read-only gate
-    20261209120200, // users_by_username             a name is a person's
-    20261209120300, // users_by_email_global         an address is a person's
-    20261209120400, // a_username_is_a_persons       the old claims go
+    20261210120000, // user_sessions_current_org     the column a switch moves
+    20261210120030, // sessions_remember_where_they_were  nobody is signed out
+    20261210120100, // identity_is_already_a_persons the read-only gate
+    20261210120200, // users_by_username             a name is a person's
+    20261210120300, // users_by_email_global         an address is a person's
+    20261210120400, // a_username_is_a_persons       the old claims go
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -523,8 +582,8 @@ const AN_INSTALLATION_IN_USE: &[&str] = &[
     // **A browser this person left signed in**, which every used
     // installation has and which no seed here had until M2 needed one.
     // `user_sessions` gains `current_org_id` in
-    // `20261209120000_user_sessions_current_org.sql`, and the row is what
-    // makes `20261209120030`'s backfill a thing that can be tested rather
+    // `20261210120000_user_sessions_current_org.sql`, and the row is what
+    // makes `20261210120030`'s backfill a thing that can be tested rather
     // than read: a pass that fills in nothing passes against an empty table.
     "INSERT INTO user_sessions (token_hash, user_id, expires_at) \
      VALUES ($1 || '_t', $1 || '_p', now() + interval '30 days')",
@@ -1001,7 +1060,7 @@ async fn the_programme_is_the_migrations_it_claims() {
 /// difference — it should just work". This is the largest available
 /// violation of it, and it is created in M2 and would detonate in M3.
 ///
-/// `20261209120000` adds `user_sessions.current_org_id`, so every browser
+/// `20261210120000` adds `user_sessions.current_org_id`, so every browser
 /// signed in at the moment of the upgrade gets a null. That costs nothing
 /// in M2, because nothing resolves a query from the column yet. **In M3 it
 /// is everybody signed out at once**: M3 resolves the request's
@@ -1009,7 +1068,7 @@ async fn the_programme_is_the_migrations_it_claims() {
 /// guard cannot work out *refuse* the query rather than run it unguarded —
 /// so a null session is one that can read nothing at all.
 ///
-/// `20261209120030` is the backfill that prevents it, and it has to be in
+/// `20261210120030` is the backfill that prevents it, and it has to be in
 /// this release rather than the next one because **M3 drops `users.org_id`,
 /// which is the only thing there is to backfill from.**
 ///
@@ -1037,7 +1096,7 @@ async fn an_upgrade_leaves_every_session_in_the_organisation_it_was_already_in()
     // The control: up to and including the column, every one of them has no
     // organisation. Without this the assertion below would pass against a
     // backfill that ran before anything needed it.
-    some_of_the_set(|v| v <= 20261209120000)
+    some_of_the_set(|v| v <= 20261210120000)
         .run(&pool)
         .await
         .expect("everything up to and including the column");
@@ -1461,12 +1520,14 @@ fn a_published_migration_is_never_edited() {
         20261208120000, // memberships
         20261208120100, // memberships_mirrored
         20261208120200, // memberships_backfill
-        20261209120000, // user_sessions_current_org
-        20261209120030, // sessions_remember_where_they_were
-        20261209120100, // identity_is_already_a_persons
-        20261209120200, // users_by_username
-        20261209120300, // users_by_email_global
-        20261209120400, // a_username_is_a_persons
+        20261209120000, // mail_settings
+        20261209120100, // mail_proven
+        20261210120000, // user_sessions_current_org
+        20261210120030, // sessions_remember_where_they_were
+        20261210120100, // identity_is_already_a_persons
+        20261210120200, // users_by_username
+        20261210120300, // users_by_email_global
+        20261210120400, // a_username_is_a_persons
     ];
 
     let mut accounted: Vec<i64> = PUBLISHED

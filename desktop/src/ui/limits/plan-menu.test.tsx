@@ -149,7 +149,10 @@ describe("the on-limit half, behind one row", () => {
     expect(html).toContain('data-testid="limit-summary"');
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain("On limit");
+    /* `Smart`, not `Smart switch` — the summary reports the mode through
+       `modeSaid()`, where the control names the thing being turned on. */
     expect(html).toContain("Smart");
+    expect(html).not.toContain("Smart switch");
     // The order control and the chain are not rendered at all.
     expect(html).not.toContain('data-testid="limit-order"');
     expect(html).not.toContain('data-testid="limit-order-list"');
@@ -166,9 +169,21 @@ describe("the on-limit half, behind one row", () => {
     const html = onLimit();
     expect(html).toContain('data-testid="limit-order"');
     expect(html).toContain('data-testid="limit-order-smart"');
-    expect(html).toContain('data-testid="limit-order-manual"');
     expect(html).toContain('data-testid="limit-order-ask"');
     expect(html).toContain('data-testid="limit-order-list"');
+  });
+
+  /* Manual is off the control for now, and only off the control: the mode
+     still exists, `PlanRow` still draws its arrows, and a workspace already
+     on it still behaves as it did. This pins the offer, not the mode — the
+     `Manual` block below still drives it by prop and still passes. */
+  it("offers Smart switch and Ask me, and no longer offers Manual", () => {
+    const html = onLimit();
+    expect(html).toContain("Smart switch");
+    expect(html).toContain("Ask me");
+    expect(html).not.toContain('data-testid="limit-order-manual"');
+    expect(html).not.toContain(">Manual<");
+    expect(html).not.toContain("Tried in the order you set.");
   });
 
   /* No ranking rule is written on screen. The list in Smart's order *is* the
@@ -502,6 +517,6 @@ describe("with one plan and nowhere to switch", () => {
   it("still offers the order control, unchanged", () => {
     const html = alone();
     expect(html).toContain('data-testid="limit-order"');
-    expect(html).toContain("Smart");
+    expect(html).toContain("Smart switch");
   });
 });

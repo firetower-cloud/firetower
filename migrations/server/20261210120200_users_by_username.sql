@@ -3,7 +3,7 @@
 -- Sign-in no longer names an organisation. You sign in, and then you are in
 -- one and can switch, so `admin` has to mean one account on this
 -- installation rather than one per organisation. This is the index that
--- makes that true. `20261209120400` takes `unique (org_id, username)` away
+-- makes that true. `20261210120400` takes `unique (org_id, username)` away
 -- once this is in place, so there is no instant at which a username is
 -- unconstrained.
 --
@@ -97,7 +97,7 @@
 --
 -- ── the one thing it does not do ────────────────────────────────────────
 --
--- It does not check for duplicate usernames. `20261209120100` did, before
+-- It does not check for duplicate usernames. `20261210120100` did, before
 -- anything was built and with the accounts named. If one somehow arrives
 -- between the two, `create unique index` raises `unique_violation` with the
 -- key in the message and nothing is applied: the same outcome, one message

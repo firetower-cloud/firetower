@@ -1,6 +1,6 @@
 -- Everybody already signed in keeps the organisation they are already in.
 --
--- `20261209120000` added the column, nullable, and left every existing row
+-- `20261210120000` added the column, nullable, and left every existing row
 -- null. **That is a sign-out for everybody, one release late.** Nothing in
 -- M2 resolves a query from this column, so a null costs nothing here — but
 -- M3 resolves the request's organisation from it, and slice D made an

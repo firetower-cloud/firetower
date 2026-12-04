@@ -1823,6 +1823,7 @@ mod tests {
             renewals: Default::default(),
             forwards: Default::default(),
             previews: Default::default(),
+            mail: Default::default(),
             public_url: "http://localhost".into(),
             api_url: "http://localhost".into(),
         }

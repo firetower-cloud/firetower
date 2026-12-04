@@ -151,7 +151,7 @@ pub(super) async fn login(
     // lookup by it, which made a username a property of an organisation.
     //
     // What replaces the filter is that `users.username` is unique across the
-    // installation (`20261209120200_users_by_username.sql`), so the lookup
+    // installation (`20261210120200_users_by_username.sql`), so the lookup
     // matches at most one row. The filter was never the control against two
     // organisations' `admin` accounts answering each other's sign-in; the
     // index is, and it is a stronger one.

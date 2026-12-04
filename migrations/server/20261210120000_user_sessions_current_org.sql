@@ -32,7 +32,7 @@
 -- Three states need it and none of them is a defect:
 --
 --   * every session that already exists at the instant this file commits.
---     `20261209120030` fills those in from `users.org_id` — the organisation
+--     `20261210120030` fills those in from `users.org_id` — the organisation
 --     each of them has been acting in all along — and says at length why
 --     that backfill has to be in this release rather than in M3, which is
 --     that M3 drops the column it reads from. This file leaves them null
@@ -43,7 +43,7 @@
 --   * an organisation that is deleted out from under a live session — see
 --     `on delete set null` below.
 --
--- M3 is what makes this column load-bearing. `20261209120030` sets out what
+-- M3 is what makes this column load-bearing. `20261210120030` sets out what
 -- null means for it and why the column is not `not null`: in one line, it
 -- is the same state as a session naming an organisation the person is no
 -- longer a member of, which M3 needs a branch for anyway.

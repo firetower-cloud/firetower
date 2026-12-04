@@ -26,6 +26,9 @@ pub mod forward;
 pub mod install;
 pub mod library;
 pub mod limits;
+/// Sending email: one SMTP transport, three layers of configuration, and the
+/// one address every link is built from.
+pub mod mail;
 pub mod marketplace;
 pub mod notify;
 pub mod oauth;
@@ -120,6 +123,22 @@ pub struct AppState {
     /// this only reports it, and a client that has to guess how to sign in
     /// guesses wrong on exactly the deployments that are hardest to debug.
     pub policy: auth::Policy,
+    /// What this deployment's environment says about sending email.
+    ///
+    /// Beside `policy` because it is the same kind of thing: configuration
+    /// read once at start-up, so a variable cannot change meaning between two
+    /// requests. Carried rather than read at the point of use so that a test
+    /// can hand over an environment without setting one — see [`mail::Env`].
+    ///
+    /// It is only the environment's half. The rest is the `mail_settings` row
+    /// and the vault, which are read per send, so saving in the pane takes
+    /// effect at once and without a restart.
+    ///
+    /// **Nothing depends on this yet**, which is what makes the mail layer
+    /// shippable on its own: a deployment that never sets any of the three
+    /// variables carries an empty `Env` and behaves exactly as it did before
+    /// it existed.
+    pub mail: mail::Env,
     /// Signs and checks the hostnames a preview is reached at.
     ///
     /// Derived from the vault's root key, so a name survives a restart and an
@@ -335,6 +354,7 @@ pub async fn run(config: Config) -> Result<()> {
         forwards: Default::default(),
         previews: Default::default(),
         names,
+        mail: mail::Env::from_process(),
         public_url: public_url(&config).into(),
         api_url: api_url(&config).into(),
         updates: updates::Updates::new(db_pool),

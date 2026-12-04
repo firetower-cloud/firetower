@@ -1,12 +1,12 @@
 -- An email address reaches one person on this installation.
 --
--- The same change `20261209120200` made to the username, for the same
+-- The same change `20261210120200` made to the username, for the same
 -- reason: `users_by_email` has been `(org_id, lower(email))` since
 -- `20260929120000_people_teams_and_paths.sql`, which says one address per
 -- organisation. With sign-in no longer naming an organisation, an address
 -- that reaches two accounts cannot say which person it is for.
 --
--- **Built under a second name, and `20261209120400` renames it back.** The
+-- **Built under a second name, and `20261210120400` renames it back.** The
 -- shipped name has to be `users_by_email` on the far side of this release,
 -- and not for tidiness: `accounts::is_duplicate_email` reads the constraint
 -- name out of the database error to turn a duplicate address into a
@@ -21,7 +21,7 @@
 -- distinct from every other null in a unique index, so accounts with no
 -- address need no `WHERE` clause to coexist.
 --
--- Not `concurrently`, and `20261209120200` has the whole of why —
+-- Not `concurrently`, and `20261210120200` has the whole of why —
 -- `CREATE INDEX CONCURRENTLY` waits on the virtual transaction of a second
 -- process blocked on sqlx's migration advisory lock, which waits on the
 -- first process, which PostgreSQL resolves by killing one of them. Same

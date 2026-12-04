@@ -975,7 +975,7 @@ impl Accounts {
     /// **What makes the missing filter safe is that the column is now
     /// unique.** `users_by_username` is `unique (username)` across the
     /// installation
-    /// (`20261209120200_users_by_username.sql`), so this matches at most one
+    /// (`20261210120200_users_by_username.sql`), so this matches at most one
     /// row — where the organisation-scoped form existed precisely because it
     /// could match several and "whichever the planner returned first" is
     /// cross-tenant authentication. The filter was never the control; the
@@ -1151,7 +1151,7 @@ impl Accounts {
     /// that table takes.
     ///
     /// It is a column rather than a claim on the token, for the reasons
-    /// `20261209120000_user_sessions_current_org.sql` sets out: it survives
+    /// `20261210120000_user_sessions_current_org.sql` sets out: it survives
     /// a reload, two browsers can sit in different organisations at once,
     /// and the client never gets to name one.
     ///
@@ -1220,7 +1220,7 @@ impl Accounts {
     /// `None` for a token that has expired or been signed out, and for a
     /// session with no recorded organisation. Sessions that predate this
     /// release are **not** in that second group:
-    /// `20261209120030_sessions_remember_where_they_were.sql` fills every
+    /// `20261210120030_sessions_remember_where_they_were.sql` fills every
     /// one of them in from `users.org_id`, because a session that reaches
     /// M3 with no organisation is one that can read nothing. What is left
     /// is a person with no membership at all, and an organisation deleted
@@ -2823,7 +2823,7 @@ mod tests {
     /// **A session with no recorded organisation says so**, rather than
     /// guessing one, and is still a perfectly good session.
     ///
-    /// Not the upgrade case — `20261209120030` fills every pre-existing
+    /// Not the upgrade case — `20261210120030` fills every pre-existing
     /// session in, and
     /// `upgrade::an_upgrade_leaves_every_session_in_the_organisation_it_was_already_in`
     /// is where that is proved against a seeded installation. This is the

@@ -84,7 +84,7 @@ end
 $$;
 ```
 
-`migrations/server/20261209120200_users_by_username.sql` is the worked
+`migrations/server/20261210120200_users_by_username.sql` is the worked
 example, and `20261208120000_memberships.sql` is where the retry loop came
 from.
 

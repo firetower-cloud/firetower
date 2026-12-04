@@ -112,7 +112,7 @@ organisation.
 
 **The organisation a session is looking at is a column on the row**, not a
 claim inside the token: `user_sessions.current_org_id`, added by M2 in
-`20261209120000_user_sessions_current_org.sql`. Three things decided that. It
+`20261210120000_user_sessions_current_org.sql`. Three things decided that. It
 survives a reload without the client storing anything. Two browsers signed in
 as the same person can sit in different organisations at once, which a fact
 about the *account* could not express. And the client never names an
@@ -135,7 +135,7 @@ that is where the risk is.
 `users.username` and `lower(users.email)` are unique across the installation
 (`users_by_username` and `users_by_email`), not within an organisation.
 `unique (org_id, username)` and `users_by_email (org_id, lower(email))` are
-gone, in `20261209120400_a_username_is_a_persons.sql`.
+gone, in `20261210120400_a_username_is_a_persons.sql`.
 
 It is the stronger claim, and the one the product needs: sign-in cannot name
 an organisation, so a username has to name a person. `accounts::authenticate_person`
@@ -148,7 +148,7 @@ returned first" is cross-tenant authentication.
 statement in the crate that writes `organizations` and it is gated on `users`
 being empty, so every installation holds exactly one organisation and both
 columns were already globally unique.
-`20261209120100_identity_is_already_a_persons.sql` checks that rather than
+`20261210120100_identity_is_already_a_persons.sql` checks that rather than
 assuming it, before anything is built.
 
 **What it cost is a test, and it is worth naming.** `user_by_name` is
@@ -524,11 +524,21 @@ would have read as defence in depth in every review from then on.
 
 So **forgetting is safe, and looking at the whole deployment is the thing you
 have to write down.** `grep -n 'unguarded()'` is the complete list. There are
-fifteen in the product and each carries its reason at the call site; a
-sixteenth is a failing test
+eighteen in the product and each carries its reason at the call site; a
+nineteenth is a failing test
 (`isolation::rls::the_guard_is_only_turned_off_where_it_is_meant_to_be`),
 because the way a default dies is that its opt-out becomes the cheapest way to
 make a test pass, one reasonable call site at a time.
+
+The number is allowed to move, and the test exists so that moving it costs a
+pull request saying which query and why rather than a line in a diff. It went
+from fifteen to eighteen when the mail layer landed: `mail_settings` is a
+singleton row holding how the *deployment* hands a message to a mail server,
+so `read`, `write` and `mark_proven` are three more statements with no
+organisation to be held to. They are listed per statement rather than as one
+table, because "it is deployment-wide" is weaker than saying what each
+statement is for — and `read` in particular is answerable before an
+installation has been claimed, which is the state the guard refuses.
 
 Three shapes qualify and nothing else should:
 
@@ -592,10 +602,53 @@ not the owner, and subject to the policy either way.
 `isolation::rls::forcing_row_level_security_would_break_the_deployment_wide_reads`
 is that reason executed rather than written down.
 
+### What the layer does *not* cover, stated accurately
+
+**The tenant role can read and write every table that has no policy, and the
+database contributes nothing to holding those to an organisation.** This is a
+sharper statement than the inventory originally carried, and it was measured
+rather than inferred — found while adding `mail_settings`, which is a table
+created several releases *after* the row-level-security migration ran.
+
+The migration's grants are deliberately broad, and the half that is easy to
+miss is `alter default privileges`: every table created in that schema
+afterwards gets `select, insert, update, delete` to `firetower_tenant` with
+nobody having to remember. That is what makes the layer need no operator
+action — a migration that adds a table cannot forget the grant. The
+consequence is the thing to write down:
+
+> A table with no `org_id` gets no `ENABLE ROW LEVEL SECURITY` and no policy,
+> because the policy loop is driven by the catalogue's `org_id` column. It
+> *does* get the grant. So for every such table the tenant role has
+> unfiltered `SELECT`, `INSERT`, `UPDATE` and `DELETE`, and the only thing
+> standing between one organisation and another's rows is that every query
+> against it happens to join a filtered parent or be keyed by something
+> unguessable.
+
+Asked of the catalogue on a freshly migrated schema, that is **28 tables**,
+every one of them `relrowsecurity = false` with zero policies and both
+`has_table_privilege(…, 'SELECT')` and `has_table_privilege(…, 'UPDATE')`
+true: the nineteen in `INHERITED` and the nine in `UNREACHED`.
+
+So the gap P1 recorded is **not** "those tables are unreachable from the
+tenant role". It is "those tables are fully reachable by it, and their
+protection is entirely the query discipline above". For the nine in
+`UNREACHED` that is correct and there is nothing to protect — `blobs` is
+shared on purpose, `settings` and `mail_settings` are the operator's,
+`_sqlx_migrations` is sqlx's. For the nineteen in `INHERITED` it is the real
+statement of the risk, and `user_sessions`, `grants`, `team_members`,
+`skill_files` and `git_identities` are the ones to look at first.
+
+**Nothing is being fixed here**, deliberately: adding policies to inherited
+tables is a decision to take with the list in front of you, which is what
+`inventory` exists to produce. What is being fixed is the *description*, so
+the next person reading "row-level security is on" does not read it as
+covering more than it does.
+
 ### What it costs
 
 Four round trips where there was one — which is to say, on every query that
-is not one of the fifteen: `BEGIN`, the one statement that sets the role and
+is not one of the eighteen: `BEGIN`, the one statement that sets the role and
 the organisation, the query, `COMMIT`.
 `db::tx_overhead` prices it — ticket D0 measured it before any of this was
 written, and the arms are still there.
@@ -721,9 +774,9 @@ raising it takes a pull request that says which table and why.
 
 ### The tables that carry no organisation
 
-Twenty-seven of them, and until now nothing had looked at them at all.
-`inventory` holds them with the same catalogue-derived check, in both
-directions:
+Twenty-eight of them, and until the inventory landed nothing had looked at
+them at all. `inventory` holds them with the same catalogue-derived check, in
+both directions:
 
 - **nineteen inherit one through a foreign key.** Each is assessed on the
   question that decides what the parent's filter is actually worth: *does
@@ -732,12 +785,28 @@ directions:
   directly by its parent's id is held only by the id being unguessable. One
   read with no key at all is held by nothing — `connectors` was that one,
   which is the defect the ticket beside this fixed.
-- **eight reach none**, each with a reason: `blobs` is content-addressed and
+- **nine reach none**, each with a reason: `blobs` is content-addressed and
   shared between organisations on purpose; `settings` is the operator's and is
   the deliberate twin of `org_settings`; `git_connections`,
-  `telemetry_digests`, `update_checks` and `org_backfill_progress` are the
-  deployment's; `organizations` is keyed by `id`; `_sqlx_migrations` is
-  sqlx's.
+  `telemetry_digests`, `update_checks`, `mail_settings` and
+  `org_backfill_progress` are the deployment's; `organizations` is keyed by
+  `id`; `_sqlx_migrations` is sqlx's.
+
+  `mail_settings` is the newest of them and the one worth reading as a worked
+  example, because it has both halves of this question in one place. The row
+  is the deployment's — one relay sends for every organisation, so an `org_id`
+  on it would be a column that is always the same value — and the *password*
+  is not on the row at all. That lives in `secrets`, which does carry an
+  organisation and is under a policy, filed under the **installation's**
+  organisation rather than the caller's. Keying it to whoever happened to be
+  signed in would give two administrators two different rows behind one shared
+  settings row, and the symptom is mail that works for whoever configured it
+  last and silently stops for everybody else.
+  `mail::where_the_secret_is_filed` carries that argument, and says plainly
+  that the installation's organisation is a *stand-in* for the deployment —
+  the vault seals an organisation into every secret's associated data and
+  `secrets.org_id` is `not null`, so there is no slot for a secret that
+  belongs to no tenant.
 - and the inherited list records two shapes this document already flagged:
   `grants` references `directories(id)` and `principals(id)` separately, and
   `team_members` references `teams(id)` and `users(id)` separately, with
