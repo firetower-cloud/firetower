@@ -422,8 +422,25 @@ the comment that previously sat on the old context meter. It was taken
 knowingly: amber is not a new hue, and it exists to say *still working, but not
 for much longer*, which is exactly what this is.
 
-**It has never been machine-checked.** `assert:design` is the ember-budget and
-contrast gate, and it cannot see these states — the mock server has no
-`/limit-policy` route and the states were never added to the fixture. The
-widening was reviewed by a person and by nothing else. If that gate is ever
-repaired, these are the first states to put through it.
+**It has never been machine-checked**, and the reason is deeper than a missing
+route. `assert:design` is the ember-budget and contrast gate; five separate
+things in `desktop/scripts/mock-server.mjs` keep these states unreachable, so
+they are undrawn rather than merely unchecked:
+
+- Accounts carry `state: "ready"`. The server emits `"connected"`, which is what
+  `usable()` tests, so the pool is empty and the plan control draws its no-plan
+  face in every scene.
+- No account carries `switchable` or `canReportLimits`, and none is a Kimi
+  account, so `plan-no-signal` has nothing that could raise it.
+- Every `observedAt` is a frozen past timestamp, so a reading is permanently
+  stale and the *fresh* half of `plan-observed` has never rendered.
+- The session-account route returns no `chain`, nothing answers `/limit-policy`
+  at all, and the `limit-hit` scene sends `status: "exhausted"`, which is not a
+  value the server emits.
+- Every mock `TurnCompleted` carries `usage: null`, and the context strip reads
+  `conversation.usage.contextWindow` — so the strip itself has never rendered in
+  any state, which is why the amber on it is unreachable rather than untested.
+
+`assert-design.mjs` takes `ONLY=` to filter to named states, so these can be
+proven without first repairing the gate's unrelated pre-existing failures. These
+are the first states to put through it.
