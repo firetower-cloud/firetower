@@ -50,6 +50,17 @@ the whole feature.
   `if matches!(kind, KimiCode | CursorAgent)` launched a new harness with no
   bridge process at all — no handshake, no journal, no turn boundary. Neither
   is one of the three method names.
+- **Then check the answers that are legal and wrong**, which is a second class
+  and the one the sweep above cannot find. A method returning `Option`, `Vec`
+  or `bool` has a default that compiles, passes a wildcard hunt, and is still
+  untrue: pi answered `None` to `plugins_home` and `skills_home` while reading
+  both, so a session's skills were written where nothing looked for them and
+  nothing said so. **`None` is a claim that the agent has no such thing**, not
+  a note that nobody has checked. Go through `api_key_var`, `credential_file`,
+  `first_run`, `home_var`, `skills_home`, `plugins_home`, `token_setup`,
+  `hooks_file` and `auth_status_command` and say, for each, whether the answer
+  is *true* or merely *allowed* — and write the reason in the arm, because an
+  arm that says why is the only version of this somebody can check later.
 - The agents list the clients read is built from `Agent::all()` in
   `ft-server/src/api/agents.rs`. If a new agent does not appear in a client,
   check which build the *control plane* is running before looking anywhere
