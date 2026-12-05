@@ -212,6 +212,59 @@ pub fn others_without_an_address(count: i64) -> String {
     )
 }
 
+/// An allowlist with nothing in it this build can finish.
+///
+/// **Read by an operator at start-up, and it refuses to come up.** That is a
+/// harder line than [`crate::auth::policy::SignIn::locked_out`] takes one
+/// layer down, where a deployment whose relay has stopped answering is
+/// warned about rather than shut — because that one can come right without a
+/// new binary and this one cannot. A way with no code behind it will not
+/// start working while the container is up, so the operator reading this is
+/// the only person who can fix it and they are reading it now.
+///
+/// Says what would happen rather than what is wrong with the value: *nobody
+/// could sign in* is the fact that makes somebody act.
+pub fn nothing_this_build_can_finish(named: &[Way]) -> String {
+    format!(
+        "{} permits only {}, which this build cannot finish, so nobody could sign in. \
+         Permit {} instead.",
+        super::policy::METHODS_ENV,
+        and_then(named),
+        any_of(&Way::every_implemented()),
+    )
+}
+
+/// One way in an allowlist that has other, working ways beside it.
+///
+/// A warning rather than a refusal: there is a door somebody can walk
+/// through, and refusing to start over a line in a list that changes nothing
+/// would be the container-that-will-not-come-up this codebase argues against
+/// elsewhere. The last sentence is what stops an operator reading this as
+/// the deployment being broken.
+pub fn not_wired_here(way: Way) -> String {
+    format!(
+        "{} permits {}, which this build cannot finish. It is not offered to anybody \
+         signing in. The rest of the list still is.",
+        super::policy::METHODS_ENV,
+        way.name(),
+    )
+}
+
+/// The same list as [`and_then`], where the reader is being offered a choice
+/// rather than told a fact: *a*, *a or b*, *a, b or c*.
+///
+/// Two of these because the conjunction is the difference between a list of
+/// what is true and a list of what to pick. *Permit password and
+/// password+code instead* reads as an instruction to permit both.
+pub fn any_of(ways: &[Way]) -> String {
+    let said: Vec<&str> = ways.iter().map(|w| w.name()).collect();
+    match said.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
 pub fn not_a_domain(value: &str) -> String {
     format!("{value} is not a domain")
 }
@@ -259,6 +312,24 @@ mod tests {
 
     /// Singular and plural, because the refusal is read in both and a
     /// `{n} way(s)` would be the only place in the product that did that.
+    /// The conjunction is the difference between a fact and a choice, so the
+    /// two list helpers are held apart rather than left to read alike.
+    #[test]
+    fn a_choice_reads_as_a_choice() {
+        assert_eq!(any_of(&[]), "");
+        assert_eq!(any_of(&[Way::Password]), "password");
+        assert_eq!(
+            any_of(&[Way::Password, Way::PasswordCode]),
+            "password or password+code"
+        );
+        assert_eq!(
+            any_of(&[Way::Password, Way::PasswordCode, Way::Google]),
+            "password, password+code or google"
+        );
+        assert!(nothing_this_build_can_finish(&[Way::Google])
+            .ends_with("Permit password or password+code instead."));
+    }
+
     #[test]
     fn the_proven_address_refusal_agrees_with_itself() {
         assert!(would_not_prove(&[Way::Password]).contains("password doesn't"));
