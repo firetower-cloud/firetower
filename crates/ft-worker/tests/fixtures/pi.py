@@ -3,10 +3,16 @@
 Answers the commands `ft_worker::pi` sends and emits the session events a real
 run emits, in the shapes recorded from the v1.8.0 release binary.
 """
-import json, sys
+import json, os, sys
 
 scenario = sys.argv[1]
 state = {"file": "/sessions/fixture.jsonl", "id": "fixture-session"}
+
+# What the bridge told the approval gate to put in its dialog titles. The gate
+# itself is never loaded here — this fixture plays the part of pi carrying its
+# messages, and the title is the only thing the bridge routes on.
+token = os.environ.get("FIRETOWER_PI_APPROVAL", "")
+held = []
 
 
 def emit(record):
@@ -31,6 +37,30 @@ def usage(cost=0.5, provider=False):
         "cost": {"input": 0.4, "output": 0.1, "cacheRead": 0, "cacheWrite": 0,
                  "total": cost, "totalFromProvider": provider},
     }
+
+
+def gate(call, tool="bash", args=None, title=None):
+    """A tool call held at the approval gate, as the extension opens it."""
+    emit({"type": "tool_execution_start", "toolCallId": call, "toolName": tool,
+          "args": args if args is not None else {"command": "rm /tmp/scratch"}})
+    emit({"type": "extension_ui_request", "id": call, "method": "confirm",
+          "title": title if title is not None else "firetower:approve:" + token,
+          "message": json.dumps({"tool": tool, "input": args if args is not None
+                                 else {"command": "rm /tmp/scratch"}})})
+
+
+def ran(call, allowed, tool="bash"):
+    """How the tool ended, which is what the transcript shows."""
+    emit({"type": "tool_execution_end", "toolCallId": call, "toolName": tool,
+          "isError": not allowed,
+          "result": {"content": [{"type": "text", "text":
+                                  "done" if allowed else
+                                  "The person watching this session denied this."}]}})
+
+
+def settle():
+    emit({"type": "agent_end", "willRetry": False, "messages": []})
+    emit({"type": "agent_settled", "aborted": False})
 
 
 def run(text):
@@ -94,6 +124,28 @@ for line in sys.stdin:
             "thinkingLevel": "off", "isStreaming": False,
             "sessionFile": state["file"], "sessionId": state["id"], "messageCount": 0,
         })
+    elif kind == "get_commands":
+        # What a loaded gate looks like to `get_commands`: registered by an
+        # extension, describing the connection it was launched for. The
+        # `gate-missing` scenario is one that loaded and registered nothing,
+        # which is indistinguishable from the command line and is the failure
+        # this whole check exists for.
+        commands = [{"name": "llama", "description": "", "source": "extension"}]
+        if scenario != "gate-missing":
+            commands.append({
+                "name": "firetower-approve", "description": token,
+                "source": "extension",
+                "sourceInfo": {"source": "cli", "scope": "temporary"},
+            })
+        if scenario == "gate-impostor":
+            # The right name from the wrong place, and the right name for a
+            # connection that has gone.
+            commands = [
+                {"name": "firetower-approve", "description": token, "source": "prompt"},
+                {"name": "firetower-approve", "description": "an-older-epoch",
+                 "source": "extension"},
+            ]
+        answer(m, {"commands": commands})
     elif kind == "get_session_stats":
         answer(m, {
             "sessionFile": state["file"], "sessionId": state["id"],
@@ -110,6 +162,30 @@ for line in sys.stdin:
             answer(m, {"disposition": "handled"})
         elif scenario == "refused":
             answer(m, success=False, error="No model selected")
+        elif scenario in ("approve", "stuck", "twice"):
+            answer(m, {"disposition": "started"})
+            emit({"type": "agent_start"})
+            emit({"type": "turn_start"})
+            held.append("call-1")
+            gate("call-1")
+        elif scenario == "ui-noise":
+            answer(m, {"disposition": "started"})
+            emit({"type": "agent_start"})
+            # Every one of these arrives with an `id` and none of them wants an
+            # answer. The last is a real dialog belonging to somebody else's
+            # extension, which is not ours to answer either.
+            emit({"type": "extension_ui_request", "id": "n-1", "method": "notify",
+                  "message": "something happened", "notifyType": "info"})
+            emit({"type": "extension_ui_request", "id": "n-2", "method": "setStatus",
+                  "statusKey": "other", "statusText": "working"})
+            emit({"type": "extension_ui_request", "id": "n-3", "method": "setTitle",
+                  "title": "firetower:approve:" + token})
+            emit({"type": "extension_ui_request", "id": "n-4", "method": "confirm",
+                  "title": "some other extension", "message": "proceed?"})
+            # And one that is ours but names a connection that has gone.
+            emit({"type": "extension_ui_request", "id": "n-5", "method": "confirm",
+                  "title": "firetower:approve:an-older-epoch", "message": "{}"})
+            settle()
         else:
             answer(m, {"disposition": "started"})
             if scenario == "abortable":
@@ -121,7 +197,27 @@ for line in sys.stdin:
                       "assistantMessageEvent": {"type": "text_start", "contentIndex": 0}})
             else:
                 run(m.get("message", ""))
+    elif kind == "extension_ui_response":
+        call = m.get("id")
+        if call in held:
+            held.remove(call)
+            allowed = m.get("confirmed") is True
+            ran(call, allowed)
+            # A second call to the same tool. Somebody who answered "always"
+            # should never see this one.
+            if scenario == "twice" and call == "call-1":
+                held.append("call-2")
+                gate("call-2")
+            elif scenario != "stuck":
+                emit({"type": "message_end", "message": {
+                    "role": "assistant", "model": "fixture-1",
+                    "content": [{"type": "text", "text": "done"}],
+                    "usage": usage(0.5), "stopReason": "stop"}})
+                settle()
     elif kind == "abort":
+        for call in list(held):
+            held.remove(call)
+            ran(call, False)
         emit({"type": "message_end", "message": {
             "role": "assistant", "model": "fixture-1",
             "content": [{"type": "text", "text": "half"}],

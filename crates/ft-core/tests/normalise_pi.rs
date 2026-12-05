@@ -381,3 +381,181 @@ fn ids_from_two_connections_do_not_collide() {
         "two connections reused a turn id: {turns:?}"
     );
 }
+
+// ── approvals ────────────────────────────────────────────────────────────
+
+/// One tool call held at Firetower's gate, in the shape pi carries it.
+fn a_dialog(id: &str, title: &str) -> Record {
+    Record::Received {
+        message: json!({
+            "type": "extension_ui_request", "id": id, "method": "confirm", "title": title,
+            "message": serde_json::to_string(&json!({
+                "tool": "bash", "input": {"command": "rm /tmp/scratch"}
+            })).unwrap(),
+        }),
+    }
+}
+
+fn opened(events: &[TurnEvent]) -> Vec<(String, String, serde_json::Value)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::RequestOpened {
+                req, detail, args, ..
+            } => Some((req.to_string(), detail.clone(), args.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A tool call the gate is holding becomes a question, named by the tool and
+/// carrying what it was called with — which is where whatever draws the card
+/// and whatever writes the notification both look.
+#[test]
+fn a_held_tool_call_opens_a_question() {
+    let mut reader = PiNormaliser::default();
+    push(&mut reader, Record::Started { epoch: "e".into() });
+    push(
+        &mut reader,
+        Record::Sent {
+            message: json!({"id":"ft-1","type":"prompt","message":"delete it"}),
+        },
+    );
+    let events = push(&mut reader, a_dialog("abc", "firetower:approve:e"));
+    let asked = opened(&events);
+    assert_eq!(asked.len(), 1, "{events:?}");
+    assert_eq!(asked[0].0, "e:\"abc\"");
+    assert_eq!(asked[0].1, "bash");
+    assert_eq!(asked[0].2["command"], "rm /tmp/scratch");
+}
+
+/// **A UI request arriving is not an approval being asked.**
+///
+/// `notify`, `setStatus`, `setWidget`, `setTitle` and `set_editor_text` are
+/// fire-and-forget and still carry an `id`; another extension's dialog carries
+/// one too, and so does one of ours written for a connection that has gone.
+/// None of them is a question anybody has to answer, and each is kept where
+/// somebody debugging a session can see it.
+#[test]
+fn nothing_else_on_the_channel_becomes_a_question() {
+    let mut reader = PiNormaliser::default();
+    push(&mut reader, Record::Started { epoch: "e".into() });
+    push(
+        &mut reader,
+        Record::Sent {
+            message: json!({"id":"ft-1","type":"prompt","message":"go"}),
+        },
+    );
+    let mut events = Vec::new();
+    // The right title on a method that wants no answer.
+    events.extend(push(
+        &mut reader,
+        Record::Received {
+            message: json!({"type":"extension_ui_request","id":"n1","method":"setTitle",
+                            "title":"firetower:approve:e"}),
+        },
+    ));
+    events.extend(push(
+        &mut reader,
+        Record::Received {
+            message: json!({"type":"extension_ui_request","id":"n2","method":"notify",
+                            "message":"hello","notifyType":"info"}),
+        },
+    ));
+    // The right method under somebody else's title.
+    events.extend(push(&mut reader, a_dialog("n3", "some other extension")));
+    // And ours, from the connection before this one.
+    events.extend(push(&mut reader, a_dialog("n4", "firetower:approve:older")));
+
+    assert!(opened(&events).is_empty(), "{events:?}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, TurnEvent::Raw { .. }))
+            .count(),
+        4,
+        "records were dropped rather than kept: {events:?}"
+    );
+}
+
+/// What was decided is read off the record that says so, not off the wire.
+///
+/// pi's `confirm` carries one bit back, so *allow* and *allow always* are the
+/// same three bytes on the stream — and the difference between them is the
+/// difference between a session where somebody approved one command and one
+/// where they stopped being asked.
+#[test]
+fn a_decision_resolves_the_question_and_says_which_it_was() {
+    for decision in [
+        ft_core::turn::Decision::Allow,
+        ft_core::turn::Decision::AllowAlways,
+        ft_core::turn::Decision::Deny {
+            reason: Some("not that one".into()),
+        },
+    ] {
+        let mut reader = PiNormaliser::default();
+        push(&mut reader, Record::Started { epoch: "e".into() });
+        push(
+            &mut reader,
+            Record::Sent {
+                message: json!({"id":"ft-1","type":"prompt","message":"go"}),
+            },
+        );
+        push(&mut reader, a_dialog("abc", "firetower:approve:e"));
+        let events = push(
+            &mut reader,
+            Record::Decided {
+                req: "e:\"abc\"".into(),
+                decision: decision.clone(),
+            },
+        );
+        let resolved: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                TurnEvent::RequestResolved { req, decision } => {
+                    Some((req.to_string(), decision.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(resolved, vec![("e:\"abc\"".to_string(), Some(decision))]);
+        // And a second answer to the same question resolves nothing, so a
+        // reconnect cannot make the card come back and go again.
+        let again = push(
+            &mut reader,
+            Record::Decided {
+                req: "e:\"abc\"".into(),
+                decision: ft_core::turn::Decision::Allow,
+            },
+        );
+        assert!(again.is_empty(), "{again:?}");
+    }
+}
+
+/// A turn that ends leaves nothing waiting on it. Without this the card sits
+/// on the screen for ever, over a tool call nothing is going to run.
+#[test]
+fn a_turn_that_ends_resolves_what_was_still_being_asked() {
+    let mut reader = PiNormaliser::default();
+    push(&mut reader, Record::Started { epoch: "e".into() });
+    push(
+        &mut reader,
+        Record::Sent {
+            message: json!({"id":"ft-1","type":"prompt","message":"go"}),
+        },
+    );
+    push(&mut reader, a_dialog("abc", "firetower:approve:e"));
+    let events = push(
+        &mut reader,
+        Record::Received {
+            message: json!({"type":"agent_settled","aborted":false}),
+        },
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            TurnEvent::RequestResolved { req, decision: None } if req.to_string() == "e:\"abc\""
+        )),
+        "{events:?}"
+    );
+}
