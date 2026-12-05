@@ -17,9 +17,19 @@ import { ArrowRight, CircleSlash2, Loader2, Lock, Server, UserRound, X } from "l
 import { Icon, IconButton } from "~/components/ui";
 import { markOf } from "~/fleet";
 import { Mark } from "~/ui/Mark";
-import { candidates, firetowerId, MIN_SERVER, packaged, reach, signIn, type Bootstrap } from "~/probe";
+import { candidates, firetowerId, MIN_SERVER, packaged, reach, type Bootstrap } from "~/probe";
 import { remember, servers } from "~/servers";
 import { holdTemporary } from "~/ui/NewPassword";
+import { SecondStep } from "~/ui/SignInCode";
+import {
+  again,
+  answer,
+  AT_THE_PASSWORD,
+  knock,
+  onward,
+  pastThePassword,
+  type Door,
+} from "~/signin";
 
 type Stage =
   | { at: "where" }
@@ -408,13 +418,19 @@ function Refused({
  * `authModes` comes from `/bootstrap`, so the client never guesses: a password
  * form shown to an SSO deployment is a dead end, and asking a one-person laptop
  * install for a browser round trip is rude.
+ *
+ * **Exported for one reason**, and it is the reason this ticket exists: the
+ * question worth asking of a sign-in screen is what it *draws*, and the only
+ * way to ask it here is to mount this card. `from` is what lets a test mount
+ * it at a door the real sequencer returned. See `sign-in-code.test.tsx`.
  */
-function Who({
+export function Who({
   url,
   boot,
   onIn,
   onLocked,
   onBack,
+  from,
 }: {
   url: string;
   boot: Bootstrap;
@@ -424,11 +440,22 @@ function Who({
   onLocked: (password: string) => void;
   /** Absent where the address is fixed: there is no different one to use. */
   onBack?: () => void;
+  /**
+   * Where the door starts.
+   *
+   * The app never passes it: a door opens at the password. It is here so a
+   * test can mount the real card at a state the real sequencer produced and
+   * read what gets drawn, which is the only question this ticket is about.
+   * `useState`'s own `initialState` parameter, and nothing more.
+   */
+  from?: Door;
 }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [wrong, setWrong] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [door, setDoor] = useState<Door>(from ?? AT_THE_PASSWORD);
 
   const open = boot.authModes.includes("open");
   const proxyOnly = !boot.authModes.includes("password") && boot.authModes.includes("proxy");
@@ -438,20 +465,63 @@ function Who({
     if (open) onIn("", "everyone");
   }, [open, onIn]);
 
-  const go = async () => {
-    setBusy(true);
-    setWrong(null);
-    const out = await signIn(url, username.trim(), password);
-    setBusy(false);
-    if (!out.ok) {
-      setWrong(out.why);
+  /**
+   * What an answer does to the screen, and to the window above it.
+   *
+   * The one place a door is acted on, so there is one thing to read and one
+   * thing to get wrong. A session leaves this card; everything else stays on
+   * it, including the three refusals that go back to the password.
+   */
+  const apply = (next: Door) => {
+    if (next.at !== "in") {
+      setDoor(next);
       return;
     }
-    // Not `setWrong`: the password was right. Saying so under the field they
-    // just filled in would send them to look for a typo that is not there.
-    // In they go, and `Gate` asks for one of their own first.
-    if (out.mustChangePassword) onLocked(password);
-    onIn(out.token, out.user);
+    // The password was right, and may be a temporary one: `Gate` asks for one
+    // of their own, handed what was just typed so it is not asked for twice.
+    if (next.mustChangePassword) onLocked(password);
+    onIn(next.token, next.user);
+  };
+
+  const go = async () => {
+    setBusy(true);
+    const next = await knock(url, boot, username.trim(), password);
+    setBusy(false);
+    apply(next);
+  };
+
+  /** The code, answered. A wrong one clears the field for the next eight. */
+  const send = async () => {
+    if (door.at !== "code") return;
+    setBusy(true);
+    const next = await answer(url, door, code);
+    setBusy(false);
+    if (next.at === "code") setCode("");
+    apply(next);
+  };
+
+  /** Another code, or another attempt at the send that failed. */
+  const resend = async () => {
+    setSending(true);
+    const next =
+      door.at === "code"
+        ? await again(url, door, username.trim(), password)
+        : await knock(url, boot, username.trim(), password);
+    setSending(false);
+    apply(next);
+  };
+
+  /** The password alone, which is what `no-address` promises. */
+  const anyway = async () => {
+    setBusy(true);
+    const next = await onward(url, username.trim(), password);
+    setBusy(false);
+    apply(next);
+  };
+
+  const toThePassword = () => {
+    setCode("");
+    setDoor(AT_THE_PASSWORD);
   };
 
   return (
@@ -481,9 +551,25 @@ function Who({
         {onBack && <IconButton of={X} onClick={onBack} label="Use a different address" />}
       </div>
 
-      <h1 className="mt-6">Who are you here?</h1>
+      {/* **The heading belongs to the step, not to the card.** Past the
+          password the question has been answered, and leaving *Who are you
+          here?* over a code form is the screen describing the step before the
+          one somebody is on. */}
+      {!pastThePassword(door) && <h1 className="mt-6">Who are you here?</h1>}
 
-      {proxyOnly ? (
+      {pastThePassword(door) ? (
+        <SecondStep
+          door={door}
+          code={code}
+          onCode={setCode}
+          onAnswer={send}
+          onAgain={resend}
+          onOnward={anyway}
+          onPassword={toThePassword}
+          busy={busy}
+          sending={sending}
+        />
+      ) : proxyOnly ? (
         <div className="rounded-xl border border-line bg-panel px-4 py-4 text-center">
           <p className="text-read text-dim">
             This server signs people in through something in front of it. That needs a browser,
@@ -518,7 +604,12 @@ function Who({
             />
           </label>
 
-          {wrong && <p className="mt-2.5 text-center text-meta text-brick">{wrong}</p>}
+          {/* Everything the server said about the password, including the
+              three refusals that sent the door back here from the code
+              form. The sentences are the server's; see `ui/signin-copy.ts`. */}
+          {door.at === "password" && door.said && (
+            <p className="mt-2.5 text-center text-meta text-brick">{door.said}</p>
+          )}
 
           <button
             disabled={busy || !username.trim() || !password}
@@ -536,8 +627,12 @@ function Who({
 
       {/* The way out of this server is the × on the panel above; what belongs
           here is the answer to the question somebody stuck on this screen is
-          actually asking. */}
-      <p className="alt">Forgotten it? Ask an administrator to reset it.</p>
+          actually asking. Only while the password is the question: the code
+          step offers its own way back, and a forgotten password is not what
+          anybody is stuck on there. */}
+      {!pastThePassword(door) && (
+        <p className="alt">Forgotten it? Ask an administrator to reset it.</p>
+      )}
     </>
   );
 }
