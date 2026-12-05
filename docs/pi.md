@@ -163,10 +163,11 @@ So a tool call reaches a person through a pi *extension*: `ft-approve.ts`,
 which registers pi's blocking `tool_call` hook and opens a `confirm`.
 
 **It is a cooperative gate, not a sandbox.** It runs inside the process it is
-gating, as the same operating-system user. An agent that set out to get past
-it could, and keeping one out needs a boundary the operating system draws —
-which Firetower does not have here. What the gate buys is that a tool call
-stops and asks somebody before it runs.
+gating, as the same operating-system user, and an agent running as that user
+can defeat any same-user mechanism. Keeping one out needs a boundary the
+operating system draws, which Firetower does not have here. The narrower thing
+it does buy is the reason it is worth having: **Firetower never prompts a model
+while its own enforcement point might be absent.**
 
 The extension is installed **beside the binary**, inside the directory named
 for the version, the way Codex's code-mode host is: `agents/pi/<version>/bin/
@@ -180,21 +181,49 @@ The dialog arrives as `extension_ui_request`, and the answer goes back as
 the same pipe prompts do, as `ToWorker::SendTurn`, rather than out of band the
 way Claude Code's does.
 
-### The gate is proved, not assumed
+### The gate is watched, not asked
 
-**An extension that loads but registers nothing leaves execution permitted.** A
-missing `-e` path and a factory that throws both abort pi's startup, so both
-fail closed. A handler that throws blocks the call. But *no handler* means the
-tool simply runs, and nothing anywhere reports it — and the default export is
-invoked again on a session switch, so every switch is a fresh window in which
-the hook may not be registered.
+**An extension that loads but registers no `tool_call` hook leaves execution
+permitted.** A missing `-e` path and a factory that throws both abort pi's
+startup, so both fail closed. A handler that throws blocks the call. But *no
+handler* means the tool simply runs, and nothing anywhere reports it.
 
-So `ft-approve.ts` registers the hook **first** and, last, a command named
-`firetower-approve` whose description is the connection's own epoch. The bridge
-asks `get_commands` after the handshake and after `switch_session`, and will not
-send a prompt unless that command is there, registered by an extension,
-describing this connection. Silence is not permission: a check that times out
-is a session that does not start.
+Asking pi whether the extension registered a *command* does not cover this. It
+proves a command was registered, which is a different fact — and an exception,
+a reordering, or a `return` added later breaks the inference between the two
+silently. That was reproduced twice against the real binary as unapproved
+execution, the second time as **a hook registered in the first window only**:
+after a session switch the command was still there, the hook was not, the check
+said live, and an `rm` ran with `isError=false`.
+
+So the gate is made to **show itself**. The bridge asks pi to run
+`firetower-gate-probe`; the gate's `user_bash` hook opens a dialog; the bridge
+watches it arrive. A hook firing is a fact about pi's registry rather than a
+claim an extension makes about itself. Registering that hook is data-dependent
+on `pi.on("tool_call", …)` having returned in the same invocation, so it cannot
+be registered without the enforcement hook beside it — and a reordering of the
+two is a temporal-dead-zone error that stops pi starting.
+
+Done before the session reports ready, and **again after every
+`switch_session`**, because a switch re-invokes every extension's default
+export and that window is exactly where the reproduced failure lands. Silence
+is not permission: a probe that does not arrive is a session that does not
+start.
+
+Two limits worth stating rather than glossing:
+
+- **It is not a tool call.** v1.8.0 gives neither an extension context nor the
+  RPC command set any way to invoke a tool — only a model can, and a model turn
+  to open a session is not a trade worth making. `user_bash` is the one
+  blocking hook a client can trigger for nothing.
+- It does not stop an extension that *deliberately* registers the probe hook
+  and no `tool_call` hook. That is a different act from partial registration,
+  by the same person who could edit the gate, and it is the cooperative-gate
+  boundary above rather than a hole in this check.
+
+One asymmetry that will mislead the next reader: **a factory that throws at
+startup kills pi, and one that throws on a switch does not.** It simply
+vanishes. Nothing here may lean on the startup behaviour generalising.
 
 ### Four things that have to agree
 
@@ -337,6 +366,12 @@ cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
     a_turn_streams_back_is_metered_can_be_stopped_and_is_remembered
 cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
     a_tool_call_is_denied_then_approved_and_the_file_proves_which
+cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
+    a_hook_that_does_not_survive_a_session_switch_stops_the_session
+
+# Needs a pi binary and no key: neither gets as far as a model.
+cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
+    a_command_without_a_hook_runs_nothing
 ```
 
 `FIRETOWER_PI_BIN` points at a pi that is not on `PATH`;

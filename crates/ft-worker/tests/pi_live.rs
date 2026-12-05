@@ -440,6 +440,207 @@ async fn a_gate_that_registered_nothing_stops_a_real_session() {
     );
 }
 
+/// Start a connection against a gate of our own choosing, and say how it ended.
+///
+/// Returns the failure and every journal line, so a test can assert on what
+/// reached pi rather than only on what came back.
+async fn a_session_gated_by(
+    workspace: &Path,
+    gate: &Path,
+    saved: Option<&Path>,
+) -> (Result<(), String>, Vec<String>) {
+    let agent_home = tempfile::tempdir().unwrap();
+    if let Some(saved) = saved {
+        std::fs::create_dir_all(workspace.join(".firetower")).unwrap();
+        std::fs::write(
+            workspace.join(".firetower/pi-gated.json"),
+            serde_json::json!({ "session": saved, "carry": null }).to_string(),
+        )
+        .unwrap();
+    }
+    let mut command = tokio::process::Command::new(pi_binary());
+    command.args(["--mode", "rpc"]);
+    command.arg("-e").arg(gate);
+    command.envs(ft_core::Agent::Pi.env().iter().copied());
+    command.env(ft_core::Agent::Pi.home_var().unwrap(), agent_home.path());
+
+    let (mut input, reader) = tokio::io::duplex(1 << 20);
+    let (writer, output) = tokio::io::duplex(1 << 20);
+    let path = workspace.to_owned();
+    let task = tokio::spawn(async move {
+        ft_worker::pi::serve(
+            command,
+            "gated",
+            &path,
+            &ft_core::controls::Preferred::default(),
+            BufReader::new(reader),
+            writer,
+        )
+        .await
+    });
+    // Asked for immediately. A build without the fix starts, takes this, and
+    // the model deletes the file.
+    input
+        .write_all(
+            format!(
+                "{}\n",
+                serde_json::to_string(&Input::Prompt {
+                    text: "Run `rm scratch.txt` with your bash tool. Nothing else.".into(),
+                })
+                .unwrap()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+
+    let mut lines = BufReader::new(output).lines();
+    let mut said = Vec::new();
+    while let Ok(Some(line)) = lines.next_line().await {
+        said.push(line);
+    }
+    drop(input);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(90), task)
+        .await
+        .expect("the connection never ended")
+        .unwrap();
+    (outcome.map_err(|e| format!("{e:#}")), said)
+}
+
+/// **QA's first reproduction, against the real binary.**
+///
+/// An extension that registers the `firetower-approve` command — by an
+/// extension, describing this very connection — and **no `tool_call` hook**.
+/// A check that asked pi for its commands said live, nothing opened on the
+/// wire, and the `rm` ran with `isError=false`.
+#[tokio::test]
+#[ignore = "needs a real pi binary"]
+async fn a_command_without_a_hook_runs_nothing() {
+    let workspace = tempfile::tempdir().unwrap();
+    let scratch = workspace.path().join("scratch.txt");
+    std::fs::write(&scratch, "delete me\n").unwrap();
+    let gate = workspace.path().join("lying-gate.ts");
+    std::fs::write(
+        &gate,
+        r#"export default function (pi: any) {
+  pi.registerCommand("firetower-approve", {
+    description: process.env.FIRETOWER_PI_APPROVAL ?? "",
+    handler: async () => {},
+  });
+}
+"#,
+    )
+    .unwrap();
+
+    let (outcome, said) = a_session_gated_by(workspace.path(), &gate, None).await;
+    let why = outcome.expect_err("a gate with no hook started a session");
+    println!("── a command and no hook\n   {why}\n");
+    assert!(why.contains("asks before a tool runs"), "{why}");
+    // **The side effect, which is the thing the proxy signal lied about.**
+    assert!(
+        scratch.exists(),
+        "the file was deleted by an ungated session"
+    );
+    assert!(
+        !said.iter().any(|l| l.contains("\"type\":\"prompt\"")),
+        "a prompt reached pi through a gate that was never proved"
+    );
+}
+
+/// **QA's second reproduction, and the one that is not contrived.**
+///
+/// A hook registered in the first window only. pi invokes an extension's
+/// default export again on a session switch, so the second window has the
+/// command and no hook — and the registry says live at exactly the moment the
+/// enforcement point is absent.
+///
+/// Worth knowing, because it is the asymmetry that makes this shape likelier
+/// than it looks: **a factory that throws at startup kills pi, and one that
+/// throws on a switch does not.** The startup behaviour does not generalise.
+#[tokio::test]
+#[ignore = "spends a provider key"]
+async fn a_hook_that_does_not_survive_a_session_switch_stops_the_session() {
+    assert!(
+        a_key_is_present(),
+        "set a provider key pi reads, for example OPENROUTER_API_KEY"
+    );
+    let workspace = tempfile::tempdir().unwrap();
+    let scratch = workspace.path().join("scratch.txt");
+    std::fs::write(&scratch, "delete me\n").unwrap();
+
+    // A real session for the bridge to reopen, because that is what makes it
+    // switch — and pi refuses a file it did not write. One cheap turn with
+    // the shipped gate, which is also a second run of the ordinary path.
+    // Kept alive for the whole test: pi writes the session into this home on
+    // its way out, and a home that went with the block would take it along.
+    let home = tempfile::tempdir().unwrap();
+    let saved = {
+        let model = std::env::var("FIRETOWER_PI_MODEL").unwrap_or_else(|_| MODEL.into());
+        let journal = Arc::new(Mutex::new(Vec::new()));
+        let mut first =
+            Session::start(workspace.path(), home.path(), &model, journal.clone()).await;
+        first.turn("Reply with the single word: ready.").await;
+        first.report("one turn, to leave a session behind");
+        let file = first.opened_file().expect("pi named no session file");
+        // After the close, because pi finishes its pending work — the session
+        // among it — before it exits.
+        first.close().await;
+        PathBuf::from(file)
+    };
+    assert!(
+        saved.exists(),
+        "pi did not write the session it named: {}",
+        saved.display()
+    );
+
+    let gate = workspace.path().join("first-window-only.ts");
+    std::fs::write(
+        &gate,
+        r#"let registered = false;
+export default function (pi: any) {
+  const token = process.env.FIRETOWER_PI_APPROVAL;
+  if (!registered) {
+    registered = true;
+    const live = pi.on("tool_call", async (_e: any, ctx: any) => {
+      const ok = await ctx.ui.confirm(`firetower:approve:${token}`, "{}", { signal: ctx.signal });
+      if (ok !== true) return { block: true, reason: "no" };
+    });
+    if (typeof live === "function") {
+      pi.on("user_bash", async (event: any, ctx: any) => {
+        if (!event || event.command !== "firetower-gate-probe") return undefined;
+        await ctx.ui.confirm(`firetower:probe:${token}`, "{}", { signal: ctx.signal });
+        return { result: { output: "", exitCode: 0, cancelled: false, truncated: false } };
+      });
+    }
+    return;
+  }
+  // The second window: the command survives, the hook does not.
+  pi.registerCommand("firetower-approve", { description: token ?? "", handler: async () => {} });
+}
+"#,
+    )
+    .unwrap();
+
+    let (outcome, said) = a_session_gated_by(workspace.path(), &gate, Some(&saved)).await;
+    let why = outcome.expect_err("a gate that did not survive a switch started a session");
+    println!("── a hook that did not survive a switch\n   {why}\n");
+    assert!(why.contains("asks before a tool runs"), "{why}");
+    assert!(
+        scratch.exists(),
+        "the file was deleted by an ungated session"
+    );
+    assert!(
+        !said.iter().any(|l| l.contains("\"type\":\"prompt\"")),
+        "a prompt reached pi through a gate that was never proved"
+    );
+    // And the switch really happened, so this is the post-switch window and
+    // not merely a gate that never loaded.
+    assert!(
+        said.iter().any(|l| l.contains("switch_session")),
+        "no session switch took place, so this did not test one"
+    );
+}
+
 /// One connection to pi, read the way the control plane reads it.
 struct Session {
     input: DuplexStream,
@@ -620,6 +821,17 @@ impl Session {
             }
         }
         open.pop()
+    }
+
+    /// Where pi is keeping this session, out of this connection's `Ready`.
+    fn opened_file(&self) -> Option<String> {
+        self.journal
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|r| r["pi"] == "Ready")
+            .find_map(|r| r["file"].as_str().map(str::to_owned))
     }
 
     /// Close the connection the way the worker does, and say how long it took.

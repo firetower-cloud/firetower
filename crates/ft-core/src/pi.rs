@@ -85,18 +85,38 @@ pub enum Record {
 /// [`approval_asked`].
 pub const APPROVAL_TITLE: &str = "firetower:approve";
 
-/// The command the gate registers **after** its hook, as proof the hook
-/// registered.
+/// The title the gate's proof-of-life dialog carries.
 ///
-/// **An extension that loads but registers nothing leaves execution
-/// permitted.** A `tool_call` handler that throws blocks the call, but no
-/// handler at all means the tool simply runs, and nothing anywhere reports
-/// it — so passing `-e` on the command line and assuming is not a gate. The
-/// bridge asks pi what commands it has and refuses to send a prompt until
-/// this one is among them. Verified against v1.8.0: an extension that loads
-/// and registers nothing is absent from `get_commands`, and one that
-/// registers the hook first is present.
-pub const APPROVAL_READY_COMMAND: &str = "firetower-approve";
+/// **An extension that loads but registers no `tool_call` hook leaves
+/// execution permitted.** A handler that throws blocks the call; no handler
+/// at all means the tool simply runs, and nothing anywhere reports it. So
+/// passing `-e` and assuming is not a gate — and neither is asking whether
+/// the extension registered a *command*, which proves that a command was
+/// registered and nothing about a hook. An exception, a reorder, or a
+/// `return` added later breaks that inference silently, which is the class of
+/// failure this gate exists to prevent.
+///
+/// So the gate is made to **show itself**: a second hook, `user_bash`, which
+/// the bridge triggers with [`PROBE_COMMAND`] and watches arrive. Registering
+/// it is data-dependent on `pi.on("tool_call", …)` having returned, so it
+/// cannot exist without the enforcement hook existing first.
+///
+/// It proves a hook firing rather than a fact an extension asserts about
+/// itself. It is not a defence against a hostile extension — an agent running
+/// as the same user can defeat any same-user mechanism — and it is not meant
+/// to be. What it buys is that **Firetower never prompts a model while its own
+/// enforcement point might be absent.**
+pub const PROBE_TITLE: &str = "firetower:probe";
+
+/// What the bridge asks pi to run to make the gate show itself.
+///
+/// pi's RPC `bash` command fires the `user_bash` event — verified against
+/// v1.8.0 — which is the only hook a client can trigger without a model.
+/// Nothing executes it: the gate answers with a result, and pi records a
+/// finished command without running one. With no gate loaded it falls through
+/// to a shell, where it is an unknown command that does nothing, and the
+/// session does not start anyway.
+pub const PROBE_COMMAND: &str = "firetower-gate-probe";
 
 /// How the gate is told which connection it is gating for.
 ///
@@ -119,26 +139,46 @@ pub struct Asked {
     pub input: Value,
 }
 
-/// Whether pi is running **this connection's** approval gate, out of what
-/// `get_commands` answered.
-///
-/// Three things, and the third is what makes it this connection's: the name,
-/// that an extension registered it rather than a prompt file or a skill, and
-/// a description carrying the epoch — which is minted per bridge process and
-/// reaches pi only through its own environment. A gate left over from a
-/// session switch that did not rebind describes a connection that is gone,
-/// and does not count.
-///
-/// Asked again after `switch_session`, which re-invokes every extension's
-/// default export and is the only switch this bridge performs.
-pub fn gate_is_live(commands: &Value, epoch: &str) -> bool {
-    commands.as_array().is_some_and(|all| {
-        all.iter().any(|command| {
-            command["name"] == APPROVAL_READY_COMMAND
-                && command["source"] == "extension"
-                && command["description"] == epoch
-        })
+/// The command that makes this connection's gate show itself.
+pub fn probe(id: &str) -> Value {
+    json!({
+        "id": id,
+        "type": "bash",
+        "command": PROBE_COMMAND,
+        // It is bookkeeping, not conversation. Without this the probe would
+        // be handed to the model on the next prompt as a command somebody ran.
+        "excludeFromContext": true,
     })
+}
+
+/// A dialog on the extension UI channel, if it is one of this connection's.
+///
+/// Returns the title's own prefix — [`APPROVAL_TITLE`] or [`PROBE_TITLE`] —
+/// so the two are told apart by the same matcher rather than by two that can
+/// drift. The method has to be `confirm`, because the channel also carries
+/// five fire-and-forget methods wanting no answer; the title has to be one of
+/// ours, because another extension's dialog is not ours to answer; and the
+/// epoch has to be this bridge process's, so an answer written for the
+/// process before this cannot reach a request id this one reused.
+fn ours<'a>(message: &Value, epoch: &str, titles: &[&'a str]) -> Option<&'a str> {
+    if message["type"] != "extension_ui_request" || message["method"] != "confirm" {
+        return None;
+    }
+    let title = message["title"].as_str()?;
+    titles
+        .iter()
+        .copied()
+        .find(|prefix| title == format!("{prefix}:{epoch}"))
+}
+
+/// Whether this record is this connection's gate proving it is there.
+///
+/// The dialog's own id, which has to be answered like any other — it is a
+/// blocking `confirm`, and the gate is inside it. Nobody is asked: the answer
+/// is Firetower's own, and the only thing that matters is that it arrived.
+pub fn probe_answered(message: &Value, epoch: &str) -> Option<Value> {
+    ours(message, epoch, &[PROBE_TITLE])?;
+    message.get("id").filter(|id| !id.is_null()).cloned()
 }
 
 /// Whether this record is **this connection's** gate asking about a tool call.
@@ -154,12 +194,7 @@ pub fn gate_is_live(commands: &Value, epoch: &str) -> bool {
 /// answered: the tool is blocked until it is. It is reported with what could
 /// be read, never dropped.
 pub fn approval_asked(message: &Value, epoch: &str) -> Option<Asked> {
-    if message["type"] != "extension_ui_request" || message["method"] != "confirm" {
-        return None;
-    }
-    if message["title"].as_str()? != format!("{APPROVAL_TITLE}:{epoch}") {
-        return None;
-    }
+    ours(message, epoch, &[APPROVAL_TITLE])?;
     let id = message.get("id").filter(|id| !id.is_null())?.clone();
     let body: Value = message["message"]
         .as_str()

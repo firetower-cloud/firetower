@@ -31,20 +31,24 @@
 //!
 //! **It is a cooperative gate, not a sandbox.** It runs inside the process it
 //! gates, as the same operating-system user, and pi ships without a sandbox by
-//! its own SECURITY.md. An agent that set out to get past it could; keeping
-//! one out needs a boundary the operating system draws, and Firetower does not
-//! have one here. What this buys is that a tool call stops and asks somebody
-//! before it runs.
+//! its own SECURITY.md. An agent running as that user can defeat any same-user
+//! mechanism; keeping one out needs a boundary the operating system draws, and
+//! Firetower does not have one here. The narrower thing this does buy, and the
+//! reason it is worth having: **Firetower never prompts a model while its own
+//! enforcement point might be absent.**
 //!
 //! Four things about that are easy to get wrong and quiet when they are:
 //!
-//! * **A gate loaded is not a gate registered.** An extension that loads
-//!   cleanly and registers no `tool_call` hook leaves execution *permitted* —
-//!   a handler that throws blocks the call, none at all lets it run, and
-//!   nothing reports either. So the gate announces itself by registering a
-//!   command, and this bridge will not send a prompt until it has seen it.
-//!   Re-checked after `switch_session`, which re-invokes every extension's
-//!   default export. See [`ft_core::pi::gate_is_live`].
+//! * **A gate loaded is not a gate registered, and a gate that says it is
+//!   there is not one either.** An extension that loads cleanly and registers
+//!   no `tool_call` hook leaves execution *permitted* — a handler that throws
+//!   blocks the call, none at all lets it run, and nothing reports either.
+//!   Asking pi whether the extension registered a *command* proves a command
+//!   was registered and nothing about a hook; that was reproduced against the
+//!   real binary as unapproved execution, including across a session switch
+//!   where the command survived and the hook did not. So the bridge triggers
+//!   the gate's own hook and watches it fire, before `Ready` and again after
+//!   every switch. See [`ft_core::pi::PROBE_TITLE`].
 //! * **A UI request arriving is not an approval being asked.** Five
 //!   fire-and-forget methods use the same channel and carry an `id` too. The
 //!   method, the gate's own title and this connection's epoch all have to
@@ -320,6 +324,13 @@ struct Held {
     pending: HashMap<String, (Value, String)>,
     /// Tools nobody is asked about any more. See [`Saved::allowed`].
     allowed: BTreeSet<String>,
+    /// Whether this connection has watched the gate's own hook fire.
+    ///
+    /// Set only by seeing the probe dialog arrive, never by anything pi or an
+    /// extension says about itself. Cleared before every `switch_session`,
+    /// because a switch re-invokes every extension's default export and the
+    /// window it opens is exactly where a partial re-registration lands.
+    proved: bool,
 }
 
 impl Held {
@@ -335,6 +346,14 @@ impl Held {
         out: &mut W,
         message: &Value,
     ) -> Result<()> {
+        // The gate showing itself. Answered here and written down nowhere:
+        // nobody was asked, and the only thing that matters is that it
+        // arrived — a hook fired, which is a fact about pi's registry rather
+        // than a claim an extension made about itself.
+        if let Some(id) = ft_core::pi::probe_answered(message, &self.epoch) {
+            self.proved = true;
+            return write(stdin, &ft_core::pi::cancel(&id)).await;
+        }
         let Some(asked) = ft_core::pi::approval_asked(message, &self.epoch) else {
             return journal(out, message).await;
         };
@@ -566,6 +585,7 @@ where
             .as_ref()
             .map(|s| s.allowed.clone())
             .unwrap_or_default(),
+        proved: false,
     };
 
     let mut next_id = 1u64;
@@ -612,6 +632,12 @@ where
         // the case the carried history exists for, and failing on it would
         // strand a workspace over something nobody did.
         if tokio::fs::metadata(&saved).await.is_ok() {
+            // **A switch re-invokes every extension's default export**, and
+            // whatever was proved belonged to the instance it is replacing.
+            // A gate registered in the first window and not the second is a
+            // real, reproduced shape — the proof has to be made again, not
+            // carried over.
+            held.proved = false;
             let id = command_id();
             let answer = ask(
                 stdin,
@@ -695,25 +721,49 @@ where
         .to_string();
     let session_file = state["data"]["sessionFile"].as_str().map(str::to_owned);
 
-    // **The gate is proved, not assumed.** Passing `-e` means the file was
-    // loaded; it does not mean the `tool_call` hook was registered, and an
-    // extension that loads and registers nothing leaves execution *permitted*
-    // with nothing reporting it. So the last thing the gate does is register a
-    // command describing this connection, and this is where that is checked —
-    // after `switch_session`, which re-invokes every extension's default
-    // export and is the only switch this bridge performs.
+    // **The gate is watched, not asked.**
+    //
+    // Passing `-e` means a file was loaded. It does not mean the `tool_call`
+    // hook was registered — and an extension that loads and registers no hook
+    // leaves execution *permitted*, because a handler that throws blocks a
+    // call while no handler at all lets it run. Nothing reports the
+    // difference.
+    //
+    // Asking pi whether the extension registered a *command* does not cover
+    // it either. That proves a command was registered, which is a different
+    // fact, and an exception, a reordering or a `return` added later breaks
+    // the inference between them silently. It was reproduced against the real
+    // v1.8.0 binary twice, once as a hook registered in the first window only
+    // — the command present after a session switch, the hook gone, the check
+    // saying live, and an `rm` running unapproved.
+    //
+    // So the gate is made to show itself: the bridge asks pi to run
+    // `PROBE_COMMAND`, the gate's `user_bash` hook opens a dialog, and this
+    // connection watches it arrive. A hook firing is a fact about pi's
+    // registry. Registering that hook is data-dependent on
+    // `pi.on("tool_call", …)` having returned in the same invocation, so it
+    // cannot be registered without the enforcement hook beside it.
+    //
+    // **It is not a tool call, because v1.8.0 has no way to make one.**
+    // Neither an extension context nor the RPC command set can invoke a tool;
+    // only a model can, and a model turn to open a session is not a trade
+    // worth making. `user_bash` is the one blocking hook a client can trigger
+    // for nothing. What this therefore does not catch is an extension that
+    // deliberately registers the probe hook and no `tool_call` hook — which
+    // is a different act from partial registration, and is the same person
+    // who could edit the gate.
     //
     // Before `Ready`, so no prompt can be sent by a session that failed it.
-    // **Silence is not permission**: a `get_commands` that times out is a
-    // connection that does not start.
+    // **Silence is not permission:** the probe not arriving, or the command
+    // not answering, is a connection that does not start.
     let id = command_id();
-    let commands = ask(
+    ask(
         stdin,
         stdout,
         out,
         &mut held,
         &id,
-        json!({"id": id, "type": "get_commands"}),
+        ft_core::pi::probe(&id),
         COMMAND_TIMEOUT,
     )
     .await
@@ -721,8 +771,7 @@ where
         "The session did not start: pi is not running the extension that asks before a tool runs.",
     )?;
     anyhow::ensure!(
-        commands["success"] == true
-            && ft_core::pi::gate_is_live(&commands["data"]["commands"], epoch),
+        held.proved,
         "The session did not start: pi is not running the extension that asks before a tool runs."
     );
 
