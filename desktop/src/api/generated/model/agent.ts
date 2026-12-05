@@ -20,5 +20,6 @@ export const Agent = {
   Codex: 'Codex',
   KimiCode: 'KimiCode',
   CursorAgent: 'CursorAgent',
+  Pi: 'Pi',
   Shell: 'Shell',
 } as const;

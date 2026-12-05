@@ -72,22 +72,43 @@ async fn supervise(session: &str, workspace: PathBuf, agent: &str) -> Result<()>
         false => ft_core::Start::Fresh,
     };
 
+    // Which agents are driven through a bridge of our own rather than spawned
+    // raw under agentd.
+    //
+    // **A match, not an `if`.** This was `if matches!(kind, KimiCode |
+    // CursorAgent)`, which meant a new agent fell silently through to
+    // `launch_headless` and was spawned with nothing holding its connection —
+    // no handshake, no journal of what was sent, no turn boundary. Nothing
+    // warns you. Written out so adding a harness is a decision here rather
+    // than an omission.
+    let bridge = match kind {
+        ft_core::Agent::KimiCode | ft_core::Agent::CursorAgent => Some("acp-run"),
+        ft_core::Agent::Pi => Some("pi-run"),
+        ft_core::Agent::ClaudeCode | ft_core::Agent::Codex | ft_core::Agent::Shell => None,
+    };
+
     let launch = |start| {
-        if matches!(kind, ft_core::Agent::KimiCode | ft_core::Agent::CursorAgent) {
+        if let Some(bridge) = bridge {
+            let mut argv = vec![
+                std::env::current_exe()?.to_string_lossy().into_owned(),
+                bridge.into(),
+                "--session".into(),
+                session.into(),
+                "--workspace".into(),
+                workspace.to_string_lossy().into_owned(),
+            ];
+            // Which of them it is, for the bridge that drives more than one.
+            // pi's drives only pi, and being told again would be a flag with
+            // one legal value.
+            if bridge == "acp-run" {
+                argv.push("--agent".into());
+                argv.push(format!("{kind:?}"));
+            }
             return Ok(crate::agentd::Launch {
                 session_id: session.to_string(),
                 workspace: workspace.clone(),
                 env: vec![],
-                argv: vec![
-                    std::env::current_exe()?.to_string_lossy().into_owned(),
-                    "acp-run".into(),
-                    "--session".into(),
-                    session.into(),
-                    "--workspace".into(),
-                    workspace.to_string_lossy().into_owned(),
-                    "--agent".into(),
-                    format!("{kind:?}"),
-                ],
+                argv,
             });
         }
         // What this person last chose, off the session's own environment —

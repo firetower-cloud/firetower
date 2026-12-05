@@ -220,7 +220,7 @@ pub fn classify_request(tool_name: &str) -> RequestKind {
 }
 
 /// What to call a card before anything has arrived in it.
-fn title_for(kind: ItemKind, tool_name: &str) -> Option<String> {
+pub(crate) fn title_for(kind: ItemKind, tool_name: &str) -> Option<String> {
     match kind {
         ItemKind::AssistantMessage | ItemKind::UserMessage => None,
         ItemKind::Reasoning => Some("Thinking".into()),
@@ -247,6 +247,7 @@ pub enum Reader {
     Claude(Box<ClaudeNormaliser>),
     Codex(Box<crate::codex::CodexNormaliser>),
     Acp(Box<crate::acp::AcpNormaliser>),
+    Pi(Box<crate::pi::PiNormaliser>),
 }
 
 impl Reader {
@@ -262,7 +263,17 @@ impl Reader {
                 Reader::Codex(Box::new(reader))
             }
             crate::Agent::KimiCode | crate::Agent::CursorAgent => Reader::Acp(Box::default()),
-            _ => Reader::Claude(Box::new(ClaudeNormaliser::new())),
+            crate::Agent::Pi => Reader::Pi(Box::default()),
+            // **Exhaustive on purpose.** This was a wildcard onto the Claude
+            // reader, which meant a new agent silently got Claude Code's
+            // stream-json parser — every transcript item, every turn boundary
+            // and every usage figure read by a parser for a protocol it was
+            // not speaking, and nothing failing loudly. A harness with no
+            // reader should be a compiler error here, which is the one place
+            // it is cheap to answer.
+            crate::Agent::ClaudeCode | crate::Agent::Shell => {
+                Reader::Claude(Box::new(ClaudeNormaliser::new()))
+            }
         }
     }
 
@@ -272,13 +283,14 @@ impl Reader {
             Reader::Claude(reader) => reader.push(line),
             Reader::Codex(reader) => reader.push(line),
             Reader::Acp(reader) => reader.push(line),
+            Reader::Pi(reader) => reader.push(line),
         }
     }
 
     /// The Codex thread this conversation is in, when there is one.
     pub fn thread(&self) -> Option<&str> {
         match self {
-            Reader::Claude(_) | Reader::Acp(_) => None,
+            Reader::Claude(_) | Reader::Acp(_) | Reader::Pi(_) => None,
             Reader::Codex(reader) => reader.thread(),
         }
     }
@@ -286,7 +298,7 @@ impl Reader {
     /// The turn now running, for the agents that need one named to stop it.
     pub fn active_turn(&self) -> Option<&str> {
         match self {
-            Reader::Claude(_) | Reader::Acp(_) => None,
+            Reader::Claude(_) | Reader::Acp(_) | Reader::Pi(_) => None,
             Reader::Codex(reader) => reader.active_turn(),
         }
     }
@@ -303,6 +315,7 @@ impl Reader {
             Reader::Claude(reader) => reader.working(),
             Reader::Codex(reader) => reader.active_turn().is_some(),
             Reader::Acp(reader) => reader.working(),
+            Reader::Pi(reader) => reader.working(),
         }
     }
 }
@@ -1277,6 +1290,9 @@ fn usage(v: &Value, last: Option<&Request>) -> Option<Usage> {
         context_used,
         context_window,
         cost_usd: v.get("total_cost_usd").and_then(Value::as_f64),
+        // Claude Code estimates; it has no way of knowing what was billed, and
+        // says nothing about it rather than claiming either answer.
+        cost_from_provider: None,
         models: models(v),
         duration_ms: v.get("duration_ms").and_then(Value::as_u64),
         first_token_ms: v.get("ttft_ms").and_then(Value::as_u64),

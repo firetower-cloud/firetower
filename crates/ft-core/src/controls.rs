@@ -546,7 +546,16 @@ pub fn for_agent(agent: crate::Agent, models: Vec<Choice>, efforts: Vec<Choice>)
             controls
         }
         // Nothing to change about a shell.
-        crate::Agent::KimiCode | crate::Agent::CursorAgent | crate::Agent::Shell => Vec::new(),
+        //
+        // Nothing *here* for the agents that list their own: Kimi, Cursor and
+        // pi all answer with their own options over their own protocol, and
+        // `Progress::controls` reads those off the session's reader instead of
+        // coming through this function at all. A list written down here would
+        // be a second, staler statement of the same thing.
+        crate::Agent::KimiCode
+        | crate::Agent::CursorAgent
+        | crate::Agent::Pi
+        | crate::Agent::Shell => Vec::new(),
     }
 }
 
@@ -587,9 +596,12 @@ pub fn put(agent: crate::Agent, kind: ControlKind, value: &str) -> Option<serde_
             // It has no such thing.
             ControlKind::Sandbox => None,
         },
+        // Codex takes these as parameters on its next turn. The ACP pair and
+        // pi are told over their own protocols, by their own bridges.
         crate::Agent::Codex
         | crate::Agent::KimiCode
         | crate::Agent::CursorAgent
+        | crate::Agent::Pi
         | crate::Agent::Shell => None,
     }
 }
