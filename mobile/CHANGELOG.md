@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.30.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.29.0...mobile-v0.30.0) (2026-12-05)
+
+
+### Features
+
+* **clients:** the sign-in code is eight boxes, and a paste fills them ([94e9f81](https://github.com/firetower-cloud/firetower/commit/94e9f818b59b280435daab676fa0e6063f4884f5))
+* the sign-in code is eight boxes, and a pasted code is the code ([bb6a102](https://github.com/firetower-cloud/firetower/commit/bb6a102c2d3de9ec7ea3c5a3bbf23043dc824d89))
+
 ## [0.29.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.28.0...mobile-v0.29.0) (2026-12-05)
 
 

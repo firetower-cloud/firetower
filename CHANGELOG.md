@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.78.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.77.0...firetower-v0.78.0) (2026-12-05)
+
+
+### Features
+
+* **server:** a role is a membership, and users carries no organisation ([e892c24](https://github.com/firetower-cloud/firetower/commit/e892c24c0fcdfeb706f876f6748234d01c940832))
+* **server:** a role is a membership, and users carries no organisation ([18c5f14](https://github.com/firetower-cloud/firetower/commit/18c5f1483537aab0ca3cf61692c2c3012748817e))
+* the sign-in code is eight boxes, and a pasted code is the code ([bb6a102](https://github.com/firetower-cloud/firetower/commit/bb6a102c2d3de9ec7ea3c5a3bbf23043dc824d89))
+
+
+### Bug Fixes
+
+* **server:** a sign-in code is the string the message handed you ([811fb9c](https://github.com/firetower-cloud/firetower/commit/811fb9cacc960f4730ac31c9012f4f9d01817ccd))
+* **server:** the unpublished markers move with the release that passed them ([5d1419f](https://github.com/firetower-cloud/firetower/commit/5d1419f7807526946bc1b59e5bbd56227d97bc24))
+
 ## [0.77.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.76.0...firetower-v0.77.0) (2026-12-05)
 
 
