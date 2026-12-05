@@ -1762,13 +1762,28 @@ impl Agent {
     ///   ≈ 1.9 s; and **22.4 s on a cold page cache**, of which 0.5 s was
     ///   user and system time — the rest is 103 MB being read off disk.
     ///
-    /// Ninety seconds is about 2.4× the worst of those. The cold start is the
-    /// figure that matters: it is paid by the *first* probe on any host, which
-    /// is exactly when readiness is being asked, and it does not shrink on a
-    /// quiet machine.
+    /// **It cannot simply be sized past the worst case, and that is the point
+    /// worth carrying.** The control plane bounds both of these probes at
+    /// `fleet::PROBE_TIMEOUT`, thirty seconds, and that constant's comment
+    /// states the invariant as a requirement on this side: *"anything the
+    /// worker bounds per-request … has to be bounded below this, or its reason
+    /// is swallowed by the timeout here and the person is told the host went
+    /// quiet when it was busy telling us exactly what went wrong."* A
+    /// ninety-second answer here would be read on the screen as the whole
+    /// machine having gone silent, which is a worse lie than the one it
+    /// replaced.
+    ///
+    /// Twenty seconds is therefore what fits: inside the invariant, with room
+    /// for the round trip and for the other four agents, and enough for the
+    /// 22.4 s cold start to *usually* land. It is **not** enough for the 38 s
+    /// a loaded worker produced, and no number here could be. That case is
+    /// closed instead by not needing the answer — `agents::probe` and
+    /// `readiness::check` fall back to the version recorded when Firetower
+    /// installed the agent, which cannot time out. A timeout here stopped
+    /// being a verdict and became a slow path.
     pub fn probe_patience(&self) -> std::time::Duration {
         let seconds = match self {
-            Agent::Pi => 90,
+            Agent::Pi => 20,
             Agent::ClaudeCode
             | Agent::Codex
             | Agent::KimiCode

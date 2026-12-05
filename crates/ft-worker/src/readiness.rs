@@ -180,8 +180,29 @@ async fn check_with_path(root: &Path, agent: Option<Agent>, path: &OsStr) -> Rea
         ),
     });
     if let Some(agent) = agent {
-        checks.push(tool_with_env(agent.label(), agent.command(), &["--version"], true,
-            "Install this agent on the machine, or let Firetower fetch it: the readiness panel offers Install, and `firetower-worker agents add` does the same by hand.", path, agent.env(), agent.probe_patience()).await);
+        let mut asked = tool_with_env(agent.label(), agent.command(), &["--version"], true,
+            "Install this agent on the machine, or let Firetower fetch it: the readiness panel offers Install, and `firetower-worker agents add` does the same by hand.", path, agent.env(), agent.probe_patience()).await;
+        // **What Firetower put there, when asking did not answer in time.**
+        //
+        // The same fallback `agents::probe` makes, and here it decides whether
+        // a session may start at all: a readiness check that timed out refused
+        // the relaunch, so a cold pi — 103 MB paging in — made a session
+        // unstartable on a host that was running it a minute earlier. One
+        // worker measured seven attempts before one got through.
+        //
+        // Only reached on a timeout. A binary that is genuinely absent fails
+        // to spawn, which is not a timeout, and still blocks the launch.
+        if !asked.available {
+            if let Some(one) = crate::runtime::installed(root)
+                .await
+                .into_iter()
+                .find(|one| one.kind == agent)
+            {
+                asked.available = true;
+                asked.detail = one.version;
+            }
+        }
+        checks.push(asked);
         // Answering `--version` is the whole of what the check above proves,
         // and for Codex that is not enough to run a session.
         if agent == Agent::Codex {

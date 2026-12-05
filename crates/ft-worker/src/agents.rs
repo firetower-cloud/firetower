@@ -14,13 +14,57 @@ use tokio::process::Command;
 /// under it — and one of those answering is as good as one the machine came
 /// with. Which of them answered is the version reported.
 pub async fn probe(state: &Path) -> Vec<AgentPresence> {
-    probe_on(&crate::runtime::path_with_agents(state).await).await
+    let path = crate::runtime::path_with_agents(state).await;
+    probe_on(&path, &crate::runtime::installed(state).await).await
 }
 
-async fn probe_on(path: &std::ffi::OsStr) -> Vec<AgentPresence> {
-    let mut out = Vec::new();
-    for kind in Agent::all() {
-        let version = version_of(kind.command(), path, kind.env(), kind.probe_patience()).await;
+/// What each agent says, asked all at once.
+///
+/// **Concurrently, which it was not.** The probes ran one after another, so a
+/// cycle cost the sum of five agents rather than the slowest of them — and the
+/// control plane bounds the whole cycle at thirty seconds. One agent that takes
+/// twenty of those seconds leaves the other four sharing ten, which is a budget
+/// that gets tighter with every harness added. Asking in parallel makes a cycle
+/// cost its slowest member instead, and these are five independent questions
+/// about five different binaries.
+async fn probe_on(
+    path: &std::ffi::OsStr,
+    on_disk: &[crate::runtime::Installed],
+) -> Vec<AgentPresence> {
+    futures::future::join_all(Agent::all().into_iter().map(|kind| async move {
+        let said = version_of(kind.command(), path, kind.env(), kind.probe_patience()).await;
+        // **What Firetower put there, when asking does not answer in time.**
+        //
+        // A probe that times out used to report the agent absent, which is a
+        // statement we know to be false: the install unpacked it, read its
+        // version out of the binary itself, and named the directory after what
+        // it said. pi is why this matters — a 103 MB binary paging in from a
+        // cold cache can take longer than any limit that fits the control
+        // plane's own — and the answer it replaces is a host being told it
+        // does not have an agent it is running.
+        //
+        // **Only ever reached on a timeout, and that is why the probe is not
+        // weakened by it.** The instinct is that a fallback makes this question
+        // answerable without asking. It does not: an agent that is genuinely
+        // missing, or whose file is not executable, fails to *spawn* — an
+        // error, not a timeout — and still reports absent. So does one that
+        // runs and exits non-zero. The property the exec exists for therefore
+        // survives: Cursor Agent landing in a directory called `unknown`, and
+        // then reading as not installed, was a launcher that **answered** and
+        // said the wrong thing, not one that was slow.
+        //
+        // What this does give up is narrow and worth knowing: an agent
+        // Firetower installed whose binary is present but *hung* now reports
+        // its recorded version rather than absent. A hung binary and a cold
+        // one cannot be told apart from out here, today's answer for both is
+        // false, and a launch still fails loudly if the agent cannot run.
+        let recorded = || {
+            on_disk
+                .iter()
+                .find(|one| one.kind == kind)
+                .map(|one| one.version.clone())
+        };
+        let version = said.or_else(recorded);
         let installed = version.is_some();
 
         // Only worth asking if it's there at all.
@@ -30,15 +74,15 @@ async fn probe_on(path: &std::ffi::OsStr) -> Vec<AgentPresence> {
             (None, None)
         };
 
-        out.push(AgentPresence {
+        AgentPresence {
             kind,
             installed,
             version,
             logged_in,
             account,
-        });
-    }
-    out
+        }
+    }))
+    .await
 }
 
 /// Whether one agent is on this machine at all.
@@ -249,6 +293,91 @@ mod tests {
         (bin, path)
     }
 
+    /// Several agents on one PATH, each with its own version.
+    fn several_fake_agents(kinds: &[(Agent, &str)]) -> (tempfile::TempDir, std::ffi::OsString) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        for (kind, version) in kinds {
+            let exe = bin.path().join(kind.command());
+            std::fs::write(&exe, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = bin.path().as_os_str().to_os_string();
+        (bin, path)
+    }
+
+    /// **Every agent gets exactly one answer, and it is its own.**
+    ///
+    /// The probes used to run one after another; they run at once now, because
+    /// a cycle that cost the sum of five agents was measured against the
+    /// control plane's thirty-second ceiling. That is a change to the probe
+    /// path for every harness, and the failure it could introduce would be
+    /// invisible: a crossed result reports which harness a host has
+    /// *incorrectly*, and nothing downstream could tell.
+    ///
+    /// So this asserts the shape rather than the timing — one answer each, no
+    /// duplicates, no omissions, and each version belonging to the agent it is
+    /// reported for. Distinct versions per agent are what make a crossed
+    /// result visible at all.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn each_agent_gets_its_own_answer_when_they_are_asked_at_once() {
+        let versions = [
+            (Agent::ClaudeCode, "1.1.1"),
+            (Agent::Codex, "2.2.2"),
+            (Agent::KimiCode, "3.3.3"),
+            // Cursor Agent and pi are deliberately absent from the PATH: one
+            // slow or missing probe must not suppress or corrupt another's.
+        ];
+        let (_bin, path) = several_fake_agents(&versions);
+        let found = probe_on(&path, &[]).await;
+
+        assert_eq!(
+            found.len(),
+            Agent::all().len(),
+            "one answer per agent, however they were asked"
+        );
+        for kind in Agent::all() {
+            let answers: Vec<_> = found.iter().filter(|a| a.kind == kind).collect();
+            assert_eq!(answers.len(), 1, "{kind:?} got {} answers", answers.len());
+            let mine = versions.iter().find(|(k, _)| *k == kind).map(|(_, v)| *v);
+            assert_eq!(
+                answers[0].version.as_deref(),
+                mine,
+                "{kind:?} was reported with somebody else's version"
+            );
+            assert_eq!(answers[0].installed, mine.is_some(), "{kind:?}");
+        }
+    }
+
+    /// The recorded version answers for an agent whose probe could not.
+    ///
+    /// Not a timeout here — nothing in a test should wait twenty seconds — but
+    /// the same branch: a probe that produced no answer takes what the install
+    /// wrote down, and only then. An agent with neither is still absent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_firetower_installed_is_not_reported_missing_for_want_of_an_answer() {
+        let (_bin, path) = several_fake_agents(&[]);
+        let recorded = vec![crate::runtime::Installed {
+            kind: Agent::Pi,
+            version: "1.8.0".into(),
+            bin: std::path::PathBuf::from("/agents/pi/1.8.0/bin"),
+        }];
+        let found = probe_on(&path, &recorded).await;
+
+        let pi = found.iter().find(|a| a.kind == Agent::Pi).unwrap();
+        assert!(pi.installed, "Firetower installed it, so it is not missing");
+        assert_eq!(pi.version.as_deref(), Some("1.8.0"));
+
+        // And nothing is invented for the ones it did not install.
+        for kind in Agent::all().into_iter().filter(|k| *k != Agent::Pi) {
+            let other = found.iter().find(|a| a.kind == kind).unwrap();
+            assert!(!other.installed, "{kind:?} was neither found nor recorded");
+            assert_eq!(other.version, None);
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn present_agrees_with_what_probing_found() {
@@ -256,7 +385,10 @@ mod tests {
         // saying a host has an agent while the other refuses to start it is
         // the confusing failure this check exists to remove.
         let (_bin, path) = one_fake_agent(Agent::ClaudeCode);
-        let found = probe_on(&path).await;
+        // Nothing recorded on disk, so every answer here comes from asking —
+        // which is what makes this a check on the probe and not on the
+        // fallback beside it.
+        let found = probe_on(&path, &[]).await;
 
         for kind in Agent::all() {
             let probed = found.iter().find(|a| a.kind == kind).unwrap().installed;
