@@ -19,11 +19,60 @@
 //! * **Shutdown is closing stdin, or a signal, and then waiting.** Once it has
 //!   started, a further EOF or a single signal does not interrupt it; a second
 //!   signal exits at once. So pi is given time to go before it is killed.
+//!
+//! ## Approvals
+//!
+//! pi has no host-approval protocol. A tool call reaches a person through an
+//! extension — `assets/ft-approve.ts`, launched with `-e` — which registers
+//! pi's blocking `tool_call` hook and opens a `confirm`. That arrives here as
+//! an `extension_ui_request` and is answered with an `extension_ui_response`
+//! on pi's stdin, which is why the answer travels down the same pipe a prompt
+//! does rather than out of band.
+//!
+//! **It is a cooperative gate, not a sandbox.** It runs inside the process it
+//! gates, as the same operating-system user, and pi ships without a sandbox by
+//! its own SECURITY.md. An agent that set out to get past it could; keeping
+//! one out needs a boundary the operating system draws, and Firetower does not
+//! have one here. What this buys is that a tool call stops and asks somebody
+//! before it runs.
+//!
+//! Four things about that are easy to get wrong and quiet when they are:
+//!
+//! * **A gate loaded is not a gate registered.** An extension that loads
+//!   cleanly and registers no `tool_call` hook leaves execution *permitted* —
+//!   a handler that throws blocks the call, none at all lets it run, and
+//!   nothing reports either. So the gate announces itself by registering a
+//!   command, and this bridge will not send a prompt until it has seen it.
+//!   Re-checked after `switch_session`, which re-invokes every extension's
+//!   default export. See [`ft_core::pi::gate_is_live`].
+//! * **A UI request arriving is not an approval being asked.** Five
+//!   fire-and-forget methods use the same channel and carry an `id` too. The
+//!   method, the gate's own title and this connection's epoch all have to
+//!   agree — see [`ft_core::pi::approval_asked`].
+//! * **Three separate things keep a dialog from waiting for ever**, and all
+//!   three are load-bearing. The gate sets no `timeout`, because one is
+//!   resolved agent-side and would have denied a person who took four minutes
+//!   on pi's authority rather than Firetower's. It passes the turn's own
+//!   signal into `confirm`, without which a held call survives an `abort`
+//!   entirely — measured against v1.8.0, no turn end and no tool result for
+//!   as long as it was watched. And Firetower cancels explicitly when the
+//!   approver has gone, which is [`Held::release`].
+//! * **Everything that is not an explicit allow blocks.** A cancellation
+//!   reaches the extension as `false`, exactly as a denial does. **So an
+//!   approver who never answers denies, and denies silently** — the tool
+//!   reports that it was refused and nothing says the difference between a
+//!   refusal and a session nobody was watching.
 use anyhow::{Context, Result};
 use ft_core::pi::{Input, Record};
+use ft_core::turn::Decision;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::VecDeque, path::Path, process::Stdio, time::Duration};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
@@ -51,12 +100,32 @@ struct Saved {
     session: Option<String>,
     /// What was said before, for a session that could not be resumed.
     carry: Option<String>,
+    /// Tools somebody has stopped being asked about, by name.
+    ///
+    /// **This is where "always" lives for pi, and it lives here because there
+    /// is nowhere else.** Claude Code keeps it twice — in the approver's
+    /// memory for the running session, and in `.claude/settings.local.json`
+    /// so a restart still honours it — because an agent reads its settings
+    /// once at start. pi has no permission settings file to write, and its
+    /// extension's default export is invoked again on a session switch so it
+    /// may hold nothing of its own. The bridge is the one thing that outlives
+    /// both: in memory while it runs, and in this file, which is already
+    /// per-session and already what a restart reads.
+    ///
+    /// By tool name, which is the granularity `approver.rs` settles on.
+    #[serde(default)]
+    allowed: BTreeSet<String>,
 }
 
 pub async fn run(session: &str, workspace: &Path) -> Result<()> {
     let agent = ft_core::Agent::Pi;
     let mut command = Command::new(agent.command());
     command.args(["--mode", "rpc"]);
+    // **On every launch, and fatal if it cannot be arranged.** Without it pi
+    // runs every tool it decides to run and asks nobody — and nothing about
+    // the session would look wrong. The same reasoning as `arrange_asking`,
+    // which is written before Claude Code starts for the same reason.
+    command.arg("-e").arg(gate(session, workspace).await?);
     command.envs(agent.env().iter().copied());
     // What this person last chose for pi, off the session's own environment —
     // see `ft_core::PREFERRED_ENV`. Read here rather than inside the
@@ -74,6 +143,39 @@ pub async fn run(session: &str, workspace: &Path) -> Result<()> {
     .await
 }
 
+/// Where this connection's approval gate is, on this machine.
+///
+/// Beside whichever `pi` the `PATH` answers with, which is where `install`
+/// puts it and which is the copy written for that version of pi — the same
+/// arrangement, and the same lookup, as Codex's code-mode host.
+///
+/// A pi installed before the gate existed has none beside it, and so does one
+/// somebody put on the `PATH` themselves. Rather than start a pi that asks
+/// nobody anything, the copy built into this worker is written into the
+/// session's own directory and used instead. It is the same text either way:
+/// `runtime::APPROVAL_GATE` is what install writes too.
+///
+/// Public so a live test can launch pi the way a session launches it. A pi
+/// started without this is a pi that runs tools and asks nobody.
+pub async fn gate(session: &str, workspace: &Path) -> Result<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let beside = std::env::split_paths(&path)
+        .find(|dir| dir.join(ft_core::Agent::Pi.command()).is_file())
+        .map(|dir| dir.join(crate::runtime::APPROVAL_EXTENSION))
+        .filter(|gate| gate.is_file());
+    if let Some(gate) = beside {
+        return Ok(gate);
+    }
+
+    let dir = crate::agentd::dir_for(workspace);
+    tokio::fs::create_dir_all(&dir).await?;
+    let gate = dir.join(format!("pi-approve-{session}.ts"));
+    tokio::fs::write(&gate, crate::runtime::APPROVAL_GATE)
+        .await
+        .with_context(|| format!("writing pi's approval gate to {}", gate.display()))?;
+    Ok(gate)
+}
+
 /// The process/stdio seam, so an integration test can drive a fixture
 /// subprocess without installing pi or borrowing anybody's provider key.
 pub async fn serve<R, W>(
@@ -89,7 +191,18 @@ where
     W: AsyncWrite + Unpin,
 {
     let epoch = ft_core::SessionId::new().to_string();
-    record(&mut output, Record::Started { epoch }).await?;
+    record(
+        &mut output,
+        Record::Started {
+            epoch: epoch.clone(),
+        },
+    )
+    .await?;
+    // What the gate puts in the title of every dialog it opens, so an answer
+    // written for the process before this one cannot authorise a request id
+    // this one has reused. Set here rather than in `run` because this is where
+    // the epoch is minted, and the two must be the same string.
+    command.env(ft_core::pi::APPROVAL_ENV, &epoch);
     let result = async {
         let mut child = command
             .current_dir(workspace)
@@ -106,9 +219,12 @@ where
         let mut stdin = child.stdin.take().context("pi stdin")?;
         let mut stdout = BufReader::new(child.stdout.take().context("pi stdout")?).lines();
         let result = connection(
-            session,
-            workspace,
-            preferred,
+            Opening {
+                session,
+                workspace,
+                preferred,
+                epoch: &epoch,
+            },
             &mut stdin,
             &mut stdout,
             input,
@@ -184,6 +300,118 @@ async fn next(stdout: &mut Lines<BufReader<ChildStdout>>) -> Result<Value> {
     serde_json::from_str(&line).context("pi sent something Firetower could not read")
 }
 
+/// Every tool call the approval gate is holding, and the rules that settle
+/// one without asking.
+///
+/// One place rather than two loose maps because the three operations on it —
+/// taking a question, answering one, letting them all go — each have to do
+/// the journalling and the wire write together, and doing half of either is
+/// what leaves a session waiting on something nobody can see.
+struct Held {
+    /// This bridge process, which is in the gate's dialog titles and in every
+    /// correlation key. A stale answer names a different epoch and matches
+    /// nothing, which is the point.
+    epoch: String,
+    /// Tool calls waiting on somebody, by `ft_core::acp::request_key`.
+    ///
+    /// The value is pi's own id for the dialog — which its answer has to
+    /// carry back unchanged — and the tool's name, which is what an "always"
+    /// is remembered by.
+    pending: HashMap<String, (Value, String)>,
+    /// Tools nobody is asked about any more. See [`Saved::allowed`].
+    allowed: BTreeSet<String>,
+}
+
+impl Held {
+    /// Take one record off pi's stdout.
+    ///
+    /// Everything that is not this connection's gate asking about a tool call
+    /// is journalled and left alone — including another extension's dialogs,
+    /// which are not ours to answer, and the five fire-and-forget methods,
+    /// which want no answer at all.
+    async fn take<W: AsyncWrite + Unpin>(
+        &mut self,
+        stdin: &mut ChildStdin,
+        out: &mut W,
+        message: &Value,
+    ) -> Result<()> {
+        let Some(asked) = ft_core::pi::approval_asked(message, &self.epoch) else {
+            return journal(out, message).await;
+        };
+        // Already settled, so nobody is asked twice — which is what makes
+        // "always" mean *now* rather than from the next session onwards.
+        //
+        // Nothing is written down for it, deliberately. Nobody was asked, and
+        // a question journalled here would open a card and resolve it a
+        // millisecond later — a flicker on the screen, a session that flapped
+        // through `NeedsYou`, and a telephone that rang. The decision that
+        // made the rule is in this journal, which is the thing worth keeping.
+        if self.allowed.contains(&asked.tool) {
+            tracing::debug!(tool = %asked.tool, "allowed without asking");
+            return write(stdin, &ft_core::pi::answer(&asked.id, &Decision::Allow)).await;
+        }
+        let key = ft_core::acp::request_key(&self.epoch, &asked.id);
+        anyhow::ensure!(
+            !self.pending.contains_key(&key),
+            "pi's approval gate reused an outstanding request ID"
+        );
+        self.pending.insert(key, (asked.id, asked.tool));
+        journal(out, message).await
+    }
+
+    /// Answer one, and say whether it changed what is allowed from now on.
+    ///
+    /// An answer to a question this connection is not holding is dropped
+    /// rather than written: the key carries the epoch, so one addressed to the
+    /// process before this cannot authorise a request id this one reused.
+    async fn decide<W: AsyncWrite + Unpin>(
+        &mut self,
+        stdin: &mut ChildStdin,
+        out: &mut W,
+        req: String,
+        decision: Decision,
+    ) -> Result<bool> {
+        let Some((id, tool)) = self.pending.remove(&req) else {
+            return Ok(false);
+        };
+        let standing = matches!(decision, Decision::AllowAlways) && self.allowed.insert(tool);
+        send(stdin, out, ft_core::pi::answer(&id, &decision)).await?;
+        record(out, Record::Decided { req, decision }).await?;
+        Ok(standing)
+    }
+
+    /// Let go of everything still waiting, denying each one.
+    ///
+    /// The other half of setting no `timeout` on the gate's dialogs: pi will
+    /// wait for ever, so Firetower has to say when nobody is coming — and only
+    /// Firetower knows. A cancellation reaches the extension as `false`, so
+    /// the tool is blocked and says so, which is what fail-closed means here.
+    ///
+    /// Called when a turn is stopped, when a turn ends, and on the way out of
+    /// the connection — the last of which is what stops a session hanging
+    /// when the person who was going to answer has gone.
+    async fn release<W: AsyncWrite + Unpin>(
+        &mut self,
+        stdin: &mut ChildStdin,
+        out: &mut W,
+    ) -> Result<()> {
+        for (req, (id, _)) in std::mem::take(&mut self.pending) {
+            send(stdin, out, ft_core::pi::cancel(&id)).await?;
+            record(
+                out,
+                Record::Decided {
+                    req,
+                    decision: Decision::Deny {
+                        reason: Some(crate::agentd::STOPPED_BEFORE_ANSWERED.into()),
+                    },
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
+
 /// Send one command and read until its answer, journalling everything on the
 /// way past.
 ///
@@ -194,6 +422,7 @@ async fn ask<W: AsyncWrite + Unpin>(
     stdin: &mut ChildStdin,
     stdout: &mut Lines<BufReader<ChildStdout>>,
     out: &mut W,
+    held: &mut Held,
     id: &str,
     command: Value,
     patience: Duration,
@@ -207,7 +436,12 @@ async fn ask<W: AsyncWrite + Unpin>(
         loop {
             let message = next(stdout).await?;
             let mine = message["type"] == "response" && message["id"] == *name;
-            journal(out, &message).await?;
+            // **Parked, not passed over.** A tool call held at the gate while
+            // one of our own commands is outstanding would otherwise be
+            // journalled here and never put to anybody — pi waits for ever, so
+            // the session would simply stop. Taking it now means it is
+            // answerable the moment this returns.
+            held.take(stdin, out, &message).await?;
             if mine {
                 return Ok(message);
             }
@@ -260,12 +494,14 @@ async fn stats<W: AsyncWrite + Unpin>(
     stdin: &mut ChildStdin,
     stdout: &mut Lines<BufReader<ChildStdout>>,
     out: &mut W,
+    held: &mut Held,
     id: &str,
 ) -> Option<Record> {
     let answer = ask(
         stdin,
         stdout,
         out,
+        held,
         id,
         json!({"id": id, "type": "get_session_stats"}),
         Duration::from_secs(5),
@@ -281,10 +517,21 @@ async fn stats<W: AsyncWrite + Unpin>(
     })
 }
 
+/// What a connection is being opened for, as against what it is talking to.
+struct Opening<'a> {
+    /// The Firetower session, which names its state file and its journal.
+    session: &'a str,
+    workspace: &'a Path,
+    /// What this person last chose for pi.
+    preferred: &'a ft_core::controls::Preferred,
+    /// This bridge process. In the approval gate's dialog titles and in every
+    /// correlation key, so nothing from the connection before this one can
+    /// reach the one running now.
+    epoch: &'a str,
+}
+
 async fn connection<R, W>(
-    session: &str,
-    workspace: &Path,
-    preferred: &ft_core::controls::Preferred,
+    opening: Opening<'_>,
     stdin: &mut ChildStdin,
     stdout: &mut Lines<BufReader<ChildStdout>>,
     input: R,
@@ -294,6 +541,12 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    let Opening {
+        session,
+        workspace,
+        preferred,
+        epoch,
+    } = opening;
     let dir = crate::agentd::dir_for(workspace);
     tokio::fs::create_dir_all(&dir).await?;
     let state_path = dir.join(format!("pi-{session}.json"));
@@ -301,6 +554,18 @@ where
         Ok(bytes) => Some(serde_json::from_slice(&bytes).context("reading the saved pi session")?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
+    };
+
+    let mut held = Held {
+        epoch: epoch.to_string(),
+        pending: HashMap::new(),
+        // What somebody had already stopped being asked about when this
+        // session last ran. A bridge restart is not a new conversation and
+        // should not re-ask what has been settled.
+        allowed: previous
+            .as_ref()
+            .map(|s| s.allowed.clone())
+            .unwrap_or_default(),
     };
 
     let mut next_id = 1u64;
@@ -319,6 +584,7 @@ where
         stdin,
         stdout,
         out,
+        &mut held,
         &id,
         json!({"id": id, "type": "set_auto_retry", "enabled": false}),
         COMMAND_TIMEOUT,
@@ -351,6 +617,7 @@ where
                 stdin,
                 stdout,
                 out,
+                &mut held,
                 &id,
                 json!({"id": id, "type": "switch_session", "sessionPath": saved}),
                 COMMAND_TIMEOUT,
@@ -370,6 +637,7 @@ where
                 stdin,
                 stdout,
                 out,
+                &mut held,
                 &id,
                 json!({"id": id, "type": "get_state"}),
                 COMMAND_TIMEOUT,
@@ -394,7 +662,7 @@ where
 
     // Applied over RPC because that is where pi takes its settings: the
     // process is already running, so there is no command line to put them on.
-    apply(stdin, stdout, out, preferred, &mut command_id).await;
+    apply(stdin, stdout, out, &mut held, preferred, &mut command_id).await;
 
     // Asked once, after the settings are in force so the answer describes what
     // is actually running — and reused from the resume check when there was
@@ -407,6 +675,7 @@ where
                 stdin,
                 stdout,
                 out,
+                &mut held,
                 &id,
                 json!({"id": id, "type": "get_state"}),
                 COMMAND_TIMEOUT,
@@ -420,6 +689,37 @@ where
         .to_string();
     let session_file = state["data"]["sessionFile"].as_str().map(str::to_owned);
 
+    // **The gate is proved, not assumed.** Passing `-e` means the file was
+    // loaded; it does not mean the `tool_call` hook was registered, and an
+    // extension that loads and registers nothing leaves execution *permitted*
+    // with nothing reporting it. So the last thing the gate does is register a
+    // command describing this connection, and this is where that is checked —
+    // after `switch_session`, which re-invokes every extension's default
+    // export and is the only switch this bridge performs.
+    //
+    // Before `Ready`, so no prompt can be sent by a session that failed it.
+    // **Silence is not permission**: a `get_commands` that times out is a
+    // connection that does not start.
+    let id = command_id();
+    let commands = ask(
+        stdin,
+        stdout,
+        out,
+        &mut held,
+        &id,
+        json!({"id": id, "type": "get_commands"}),
+        COMMAND_TIMEOUT,
+    )
+    .await
+    .context(
+        "The session did not start: pi is not running the extension that asks before a tool runs.",
+    )?;
+    anyhow::ensure!(
+        commands["success"] == true
+            && ft_core::pi::gate_is_live(&commands["data"]["commands"], epoch),
+        "The session did not start: pi is not running the extension that asks before a tool runs."
+    );
+
     let mut saved = Saved {
         session: session_file.clone(),
         carry: match resumed {
@@ -428,6 +728,7 @@ where
             // was said before this process has to be handed over as context.
             false => crate::history::carry(workspace, session, ft_core::Agent::Pi).await?,
         },
+        allowed: held.allowed.clone(),
     };
     save(&state_path, &saved).await?;
     record(
@@ -446,90 +747,122 @@ where
     // sent one at a time, which is also what makes one Firetower turn one run.
     let mut running = false;
     let mut aborting = None;
-    loop {
-        if !running {
-            if let Some(text) = queued.pop_front() {
-                let text = match saved.carry.take() {
-                    Some(history) => {
-                        save(&state_path, &saved).await?;
-                        format!(
-                            "Previous conversation, for context only. Do not repeat completed \
-                             actions:\n{history}\n\nNew user request:\n{text}"
-                        )
-                    }
-                    None => text,
-                };
-                let id = command_id();
-                send(
-                    stdin,
-                    out,
-                    json!({"id": id, "type": "prompt", "message": text}),
-                )
-                .await?;
-                running = true;
+    // However this ends, nothing is left blocked on an answer that is no
+    // longer coming. **This is what stops a session hanging when whoever was
+    // going to approve has gone**: the gate sets no timeout, so a dialog it
+    // opened waits for ever unless something here resolves it, and pi cannot
+    // finish its own shutdown while an extension is still inside a `confirm`.
+    let outcome = async {
+        loop {
+            if !running {
+                if let Some(text) = queued.pop_front() {
+                    let text = match saved.carry.take() {
+                        Some(history) => {
+                            save(&state_path, &saved).await?;
+                            format!(
+                                "Previous conversation, for context only. Do not repeat completed \
+                                 actions:\n{history}\n\nNew user request:\n{text}"
+                            )
+                        }
+                        None => text,
+                    };
+                    let id = command_id();
+                    send(
+                        stdin,
+                        out,
+                        json!({"id": id, "type": "prompt", "message": text}),
+                    )
+                    .await?;
+                    running = true;
+                }
             }
-        }
-        tokio::select! {
-            line = input.next_line() => {
-                let Some(line) = line? else { return Ok(()) };
-                let command: Input = serde_json::from_str(&line)
-                    .context("invalid Firetower pi command")?;
-                match command {
-                    Input::Prompt { text } => {
-                        if text.trim().is_empty() { continue; }
-                        anyhow::ensure!(
-                            queued.len() < 64,
-                            "Too many messages are waiting for pi. The ones still \
-                             waiting were not sent."
-                        );
-                        queued.push_back(text);
-                    }
-                    Input::Cancel => {
-                        if running && aborting.is_none() {
-                            let id = command_id();
-                            send(stdin, out, json!({"id": id, "type": "abort"})).await?;
-                            aborting = Some(tokio::time::Instant::now() + ABORT_TIMEOUT);
+            tokio::select! {
+                line = input.next_line() => {
+                    let Some(line) = line? else { return Ok(()) };
+                    let command: Input = serde_json::from_str(&line)
+                        .context("invalid Firetower pi command")?;
+                    match command {
+                        Input::Prompt { text } => {
+                            if text.trim().is_empty() { continue; }
+                            anyhow::ensure!(
+                                queued.len() < 64,
+                                "Too many messages are waiting for pi. The ones still \
+                                 waiting were not sent."
+                            );
+                            queued.push_back(text);
+                        }
+                        Input::Cancel => {
+                            if running && aborting.is_none() {
+                                // **Before the abort, not after.** `abort`
+                                // waits for the session to go idle before it
+                                // answers, and a session sitting inside a
+                                // dialog nobody has answered never goes idle —
+                                // so asking first would be waiting on the one
+                                // thing this is the release for.
+                                held.release(stdin, out).await?;
+                                let id = command_id();
+                                send(stdin, out, json!({"id": id, "type": "abort"})).await?;
+                                aborting = Some(tokio::time::Instant::now() + ABORT_TIMEOUT);
+                            }
+                        }
+                        Input::Decide { req, decision } => {
+                            if held.decide(stdin, out, req, decision).await? {
+                                saved.allowed = held.allowed.clone();
+                                save(&state_path, &saved).await?;
+                            }
                         }
                     }
                 }
-            }
-            message = next(stdout) => {
-                let message = message?;
-                // **The hang.** A prompt that was *handled* started no run, so
-                // no `agent_settled` is ever coming for it. Waiting on one here
-                // would stop this session taking another prompt for ever.
-                if message["type"] == "response" && message["command"] == "prompt" {
-                    let handled = message["data"]["disposition"] == "handled";
-                    if handled || message["success"] != true {
+                message = next(stdout) => {
+                    let message = message?;
+                    // **The hang.** A prompt that was *handled* started no run, so
+                    // no `agent_settled` is ever coming for it. Waiting on one here
+                    // would stop this session taking another prompt for ever.
+                    if message["type"] == "response" && message["command"] == "prompt" {
+                        let handled = message["data"]["disposition"] == "handled";
+                        if handled || message["success"] != true {
+                            running = false;
+                            aborting = None;
+                        }
+                    }
+                    // The turn is over here and nowhere else. `agent_end` closes
+                    // one low-level run, and a retry, an overflow recovery, a
+                    // compaction, a steer or a follow-up all continue past it.
+                    if message["type"] == "agent_settled" {
+                        // Nothing may outlive the turn it belongs to. A tool
+                        // call still at the gate when the run has settled is
+                        // one nothing is going to execute whatever the answer.
+                        held.release(stdin, out).await?;
+                        let id = command_id();
+                        if let Some(spent) = stats(stdin, stdout, out, &mut held, &id).await {
+                            record(out, spent).await?;
+                        }
                         running = false;
                         aborting = None;
                     }
+                    held.take(stdin, out, &message).await?;
                 }
-                // The turn is over here and nowhere else. `agent_end` closes
-                // one low-level run, and a retry, an overflow recovery, a
-                // compaction, a steer or a follow-up all continue past it.
-                if message["type"] == "agent_settled" {
-                    let id = command_id();
-                    if let Some(spent) = stats(stdin, stdout, out, &id).await {
-                        record(out, spent).await?;
+                _ = async {
+                    match aborting {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending::<()>().await,
                     }
-                    running = false;
-                    aborting = None;
+                } => {
+                    anyhow::bail!(
+                        "pi did not stop when it was asked to, so its connection was closed."
+                    );
                 }
-                journal(out, &message).await?;
-            }
-            _ = async {
-                match aborting {
-                    Some(deadline) => tokio::time::sleep_until(deadline).await,
-                    None => std::future::pending::<()>().await,
-                }
-            } => {
-                anyhow::bail!(
-                    "pi did not stop when it was asked to, so its connection was closed."
-                );
             }
         }
     }
+    .await;
+    // Best effort, and on the way out of whatever happened — including a
+    // failure. Reporting a broken pipe here instead of the reason the
+    // connection ended would hide the thing worth reading.
+    if let Err(e) = held.release(stdin, out).await {
+        tracing::warn!("could not release what pi was waiting on: {e:#}");
+    }
+    outcome
 }
 
 /// Put this person's remembered choices into force.
@@ -542,6 +875,7 @@ async fn apply<W: AsyncWrite + Unpin>(
     stdin: &mut ChildStdin,
     stdout: &mut Lines<BufReader<ChildStdout>>,
     out: &mut W,
+    held: &mut Held,
     preferred: &ft_core::controls::Preferred,
     command_id: &mut impl FnMut() -> String,
 ) {
@@ -557,7 +891,7 @@ async fn apply<W: AsyncWrite + Unpin>(
         if let (Some(command), Some(chosen)) = (command.as_object_mut(), chosen.as_object()) {
             command.extend(chosen.clone());
         }
-        let _ = ask(stdin, stdout, out, &id, command, COMMAND_TIMEOUT).await;
+        let _ = ask(stdin, stdout, out, held, &id, command, COMMAND_TIMEOUT).await;
     }
     if let Some(effort) = preferred.effort.as_deref() {
         let id = command_id();
@@ -565,6 +899,7 @@ async fn apply<W: AsyncWrite + Unpin>(
             stdin,
             stdout,
             out,
+            held,
             &id,
             json!({"id": id, "type": "set_thinking_level", "level": effort}),
             COMMAND_TIMEOUT,

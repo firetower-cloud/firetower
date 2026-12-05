@@ -92,6 +92,16 @@ async fn installs_into_an_empty_worker_root() {
         );
     }
 
+    // And the approval gate, which is the only thing standing between pi and
+    // running a tool without asking anybody. Beside the binary, inside the
+    // directory named for the version, the way Codex's code-mode host is.
+    let gate = installed.bin.join(ft_worker::runtime::APPROVAL_EXTENSION);
+    assert!(gate.is_file(), "pi was installed with no approval gate");
+    assert_eq!(
+        std::fs::read_to_string(&gate).unwrap(),
+        ft_worker::runtime::APPROVAL_GATE
+    );
+
     // And the copy on the session's PATH is this one. Appended rather than
     // prepended, so a machine with its own pi keeps using it — which is why
     // this asserts the directory is *on* the PATH rather than first on it.
@@ -247,6 +257,189 @@ async fn a_turn_streams_back_is_metered_can_be_stopped_and_is_remembered() {
     session.finish().await;
 }
 
+/// **#651's "Done when", against the real binary and a real provider.**
+///
+/// Ask pi to delete a scratch file. Deny — the file is still there and the
+/// transcript says it was refused. Ask again and approve — the file is gone.
+/// Then walk away with an approval still open, and see that the session does
+/// not hang.
+///
+/// The gate is loaded the way a session loads it: `-e`, on the command line,
+/// from the copy this worker ships. Nothing here is a stub — pi really runs
+/// the extension, the extension really blocks, and the file on disk is the
+/// evidence either way.
+#[tokio::test]
+#[ignore = "spends a provider key"]
+async fn a_tool_call_is_denied_then_approved_and_the_file_proves_which() {
+    assert!(
+        a_key_is_present(),
+        "set a provider key pi reads, for example OPENROUTER_API_KEY"
+    );
+    let workspace = tempfile::tempdir().unwrap();
+    let agent_home = tempfile::tempdir().unwrap();
+    let model = std::env::var("FIRETOWER_PI_MODEL").unwrap_or_else(|_| MODEL.into());
+    println!("\n── model: {model}\n");
+
+    let scratch = workspace.path().join("scratch.txt");
+    let ask = format!(
+        "Run `rm {}` with your bash tool. Do not read the file, do not list the \
+         directory, do not do anything else.",
+        scratch.display()
+    );
+    let refusal = ft_core::turn::permission_result(&ft_core::turn::Decision::Deny { reason: None });
+    let refusal = refusal["message"].as_str().unwrap().to_string();
+
+    // ── denied ───────────────────────────────────────────────────────────
+    std::fs::write(&scratch, "delete me\n").unwrap();
+    let journal = Arc::new(Mutex::new(Vec::new()));
+    let mut session =
+        Session::start(workspace.path(), agent_home.path(), &model, journal.clone()).await;
+    let asked = session
+        .turn_answering(
+            &ask,
+            ft_core::turn::Decision::Deny {
+                reason: Some("not this one".into()),
+            },
+        )
+        .await;
+    session.report("a tool call denied");
+    assert!(!asked.is_empty(), "pi ran its tools without asking anybody");
+    assert!(
+        scratch.exists(),
+        "a denied tool call deleted the file anyway"
+    );
+    // And the transcript says it was refused, rather than showing a tool that
+    // mysteriously did nothing.
+    assert!(
+        journal.lock().unwrap().iter().any(|l| l.contains(&refusal)),
+        "nothing in the transcript says it was refused"
+    );
+
+    // ── approved ─────────────────────────────────────────────────────────
+    let asked = session
+        .turn_answering(&ask, ft_core::turn::Decision::Allow)
+        .await;
+    session.report("the same tool call approved");
+    assert!(!asked.is_empty(), "pi ran its tools without asking anybody");
+    assert!(
+        !scratch.exists(),
+        "an approved tool call did not delete the file"
+    );
+
+    // ── stopped while the gate is holding a call ─────────────────────────
+    //
+    // **`abort` alone does not settle a `confirm`.** Verified against v1.8.0:
+    // with the turn's signal left out, a held call survived an abort with no
+    // `agent_settled` and no `tool_execution_end` for twenty seconds. With it
+    // the turn settles and the tool reports `Operation aborted` without
+    // running. All three layers are load-bearing — no pi timeout, the signal
+    // passed in, and this explicit cancellation from the host.
+    std::fs::write(&scratch, "delete me\n").unwrap();
+    session.ask_until_it_stops_to_ask(&ask).await;
+    session.send(Input::Cancel).await;
+    assert!(
+        session.wait_for("\"type\":\"agent_settled\"", 30).await,
+        "stopping a turn with a tool call held at the gate never settled"
+    );
+    let stopped = session.report("stopped with a call held at the gate");
+    assert_eq!(stopped.status, Some(TurnStatus::Interrupted));
+    assert!(scratch.exists(), "a stopped tool call ran anyway");
+
+    // ── the approver goes away half way through ──────────────────────────
+    //
+    // The gate sets no `timeout`, so pi waits for ever and cannot finish its
+    // own shutdown with an extension still inside a `confirm`. Something has
+    // to let go, and only Firetower knows whether anybody is still there.
+    std::fs::write(&scratch, "delete me\n").unwrap();
+    let open = session.ask_until_it_stops_to_ask(&ask).await;
+    println!("── nobody answers {open}");
+    let took = session.close().await;
+    println!("   the connection closed in {took:?} with a question still open\n");
+    assert!(
+        took < std::time::Duration::from_secs(20),
+        "the session hung with an approval outstanding: {took:?}"
+    );
+    // Fail closed: nobody answered, so the tool did not run.
+    assert!(scratch.exists(), "a tool call nobody approved ran anyway");
+    assert!(
+        journal
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains(ft_worker::agentd::STOPPED_BEFORE_ANSWERED)),
+        "the abandoned question was not written down as a refusal"
+    );
+}
+
+/// **The replacement-time failure, against the real binary.**
+///
+/// An extension that loads cleanly and registers nothing leaves execution
+/// permitted: a `tool_call` handler that throws blocks the call, but no
+/// handler at all means the tool runs and nothing reports it. Verified
+/// against v1.8.0 — such an extension is simply absent from `get_commands`,
+/// which is why that is what the session rests on rather than `-e` having
+/// been passed.
+///
+/// No model and no key: the session never gets as far as needing one.
+#[tokio::test]
+#[ignore = "needs a real pi binary"]
+async fn a_gate_that_registered_nothing_stops_a_real_session() {
+    let workspace = tempfile::tempdir().unwrap();
+    let agent_home = tempfile::tempdir().unwrap();
+    let hollow = workspace.path().join("hollow.ts");
+    std::fs::write(
+        &hollow,
+        "export default function (pi: any) {\n  const _unused = pi;\n}\n",
+    )
+    .unwrap();
+
+    let mut command = tokio::process::Command::new(pi_binary());
+    command.args(["--mode", "rpc"]);
+    command.arg("-e").arg(&hollow);
+    command.envs(ft_core::Agent::Pi.env().iter().copied());
+    command.env(ft_core::Agent::Pi.home_var().unwrap(), agent_home.path());
+
+    let (input, reader) = tokio::io::duplex(1 << 20);
+    let (writer, output) = tokio::io::duplex(1 << 20);
+    let path = workspace.path().to_owned();
+    let task = tokio::spawn(async move {
+        ft_worker::pi::serve(
+            command,
+            "hollow",
+            &path,
+            &ft_core::controls::Preferred::default(),
+            BufReader::new(reader),
+            writer,
+        )
+        .await
+    });
+
+    let mut lines = BufReader::new(output).lines();
+    let mut said = Vec::new();
+    while let Ok(Some(line)) = lines.next_line().await {
+        said.push(line);
+    }
+    drop(input);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), task)
+        .await
+        .expect("the connection never ended")
+        .unwrap();
+    let why = format!(
+        "{:#}",
+        outcome.expect_err("a hollow gate started a session")
+    );
+    println!("── a gate that registered nothing\n   {why}\n");
+    assert!(
+        why.contains("asks before a tool runs"),
+        "it failed for some other reason: {why}"
+    );
+    // And it never got as far as being ready, so nothing could be prompted.
+    assert!(
+        !said.iter().any(|l| l.contains("\"pi\":\"Ready\"")),
+        "the session reported ready without a gate"
+    );
+}
+
 /// One connection to pi, read the way the control plane reads it.
 struct Session {
     input: DuplexStream,
@@ -280,6 +473,14 @@ impl Session {
     ) -> Self {
         let mut command = tokio::process::Command::new(pi_binary());
         command.args(["--mode", "rpc"]);
+        // The approval gate, exactly as `ft_worker::pi::run` loads it. Without
+        // it pi runs every tool it decides to run and asks nobody — so a live
+        // test without it is not testing a session anybody will ever have.
+        command.arg("-e").arg(
+            ft_worker::pi::gate("live", workspace)
+                .await
+                .expect("arranging the approval gate"),
+        );
         command.envs(ft_core::Agent::Pi.env().iter().copied());
         // The session's own directory, as `prepare_agent_home` gives it.
         command.env(ft_core::Agent::Pi.home_var().unwrap(), agent_home);
@@ -349,12 +550,119 @@ impl Session {
         }
     }
 
+    /// Send a prompt and wait until pi stops at the gate, then say what the
+    /// question is called.
+    ///
+    /// The key is read out of the journal by pi's own normaliser, which is
+    /// exactly how the control plane learns it — so what this answers with is
+    /// the string a browser would send back.
+    async fn ask_until_it_stops_to_ask(&mut self, text: &str) -> String {
+        self.send(Input::Prompt { text: text.into() }).await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        loop {
+            if let Some(req) = self.question() {
+                return req;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pi never stopped to ask about the tool call"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
+    /// A turn, answering every tool call it stops to ask about the same way.
+    ///
+    /// Answers the questions as they come rather than picking one out: pi has
+    /// no permission modes, so **every** tool call stops here, and a test that
+    /// answered only the interesting one would be waiting on the rest.
+    async fn turn_answering(
+        &mut self,
+        text: &str,
+        decision: ft_core::turn::Decision,
+    ) -> Vec<String> {
+        self.send(Input::Prompt { text: text.into() }).await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        let mut answered: Vec<String> = Vec::new();
+        loop {
+            if self.wait_for("\"type\":\"agent_settled\"", 0).await {
+                return answered;
+            }
+            if let Some(req) = self.question().filter(|req| !answered.contains(req)) {
+                println!("   {decision:?} {req}");
+                answered.push(req.clone());
+                self.send(Input::Decide {
+                    req,
+                    decision: decision.clone(),
+                })
+                .await;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the turn never settled"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Whatever this session is blocked on, as the normaliser reports it.
+    fn question(&self) -> Option<String> {
+        let lines = self.journal.lock().unwrap().clone();
+        let mut reader = Reader::for_agent(ft_core::Agent::Pi);
+        let mut open: Vec<String> = Vec::new();
+        for event in lines.iter().flat_map(|line| reader.push(line)) {
+            match event {
+                TurnEvent::RequestOpened { req, .. } => open.push(req.to_string()),
+                TurnEvent::RequestResolved { req, .. } => {
+                    open.retain(|held| *held != req.to_string())
+                }
+                _ => {}
+            }
+        }
+        open.pop()
+    }
+
+    /// Close the connection the way the worker does, and say how long it took.
+    async fn close(mut self) -> std::time::Duration {
+        let at = std::time::Instant::now();
+        self.input.shutdown().await.unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), &mut self.task).await;
+        let took = at.elapsed();
+        // Let the pump drain what the bridge wrote on its way out.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        self.pump.abort();
+        took
+    }
+
+    /// A turn, allowing every tool call it stops to ask about.
+    ///
+    /// Every tool call stops at the gate now — pi has no permission modes, so
+    /// there is no setting that waves anything through. The test that answers
+    /// them by hand, and proves a denial really stops the work, is
+    /// `a_tool_call_is_denied_then_approved_and_the_file_proves_which`.
     async fn turn(&mut self, text: &str) {
         self.send(Input::Prompt { text: text.into() }).await;
-        assert!(
-            self.wait_for("\"type\":\"agent_settled\"", 180).await,
-            "the turn never settled"
-        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        let mut answered: Vec<String> = Vec::new();
+        loop {
+            if self.wait_for("\"type\":\"agent_settled\"", 0).await {
+                return;
+            }
+            if let Some(req) = self.question().filter(|req| !answered.contains(req)) {
+                println!("   allowing {req}");
+                answered.push(req.clone());
+                self.send(Input::Decide {
+                    req,
+                    decision: ft_core::turn::Decision::Allow,
+                })
+                .await;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the turn never settled"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
     }
 
     /// Start a turn and stop it once it has started speaking.

@@ -4052,14 +4052,15 @@ impl Fleet {
 
         // Which shape an answer takes is the agent's, and which agent this is
         // is the reader's to know. Claude Code is answering a tool it started
-        // itself, over a socket of its own; Codex is answering a request that
-        // came down the same pipe everything else does.
+        // itself, over a socket of its own; Codex and pi are answering a
+        // request that came down the same pipe everything else does.
         self.ensure_reader(session_id).await;
-        let codex = {
+        let (codex, pi) = {
             let readers = self.progress.read().await;
-            matches!(
-                readers.get(session_id.as_str()).map(|p| &p.reader),
-                Some(ft_core::normalise::Reader::Codex(_))
+            let reader = readers.get(session_id.as_str()).map(|p| &p.reader);
+            (
+                matches!(reader, Some(ft_core::normalise::Reader::Codex(_))),
+                matches!(reader, Some(ft_core::normalise::Reader::Pi(_))),
             )
         };
 
@@ -4077,6 +4078,19 @@ impl Fleet {
             ToWorker::SendTurn {
                 session_id: session_id.clone(),
                 message,
+            }
+        } else if pi {
+            // Not `Answer`, which is where a new harness lands by default and
+            // which is the Claude Code leg — an answer handed to a tool the
+            // agent started for itself, over a socket. pi's answer is a wire
+            // record for its own stdin, so it goes down the pipe its prompts
+            // go down. The bridge turns it into an `extension_ui_response`.
+            ToWorker::SendTurn {
+                session_id: session_id.clone(),
+                message: serde_json::json!(ft_core::pi::Input::Decide {
+                    req,
+                    decision: decision.clone()
+                }),
             }
         } else {
             ToWorker::Answer {

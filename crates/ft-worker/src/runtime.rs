@@ -490,8 +490,37 @@ async fn fetch_pi(bin: &Path, platform: &Platform, version: Option<&str>) -> Res
         tokio::fs::metadata(&agent).await.is_ok_and(|m| m.is_file()),
         "the pi download has no pi binary in it"
     );
+
+    // Beside the binary, and so inside the directory named for the version —
+    // which is what pins the gate to the pi it was written against. The hook
+    // it registers and the dialog it opens are pi's API, not ours, and a
+    // worker that installs a second pi version installs a second gate with it
+    // rather than sharing one.
+    tokio::fs::write(bin.join(APPROVAL_EXTENSION), APPROVAL_GATE)
+        .await
+        .context("writing pi's approval gate beside it")?;
+
     executable(&agent).await
 }
+
+/// The extension every pi is launched with, and the only thing that stops pi
+/// running a tool without asking.
+///
+/// pi has no host-approval protocol: nothing in its RPC layer asks a client
+/// whether a tool may run, and its own SECURITY.md says it has no sandbox on
+/// purpose. The gate is an extension registering pi's blocking `tool_call`
+/// hook — see `ft_worker::pi` for the half that answers it.
+///
+/// Installed beside the binary the way Codex's code-mode host is, and for the
+/// same reason: it is the copy that belongs to *this* version of the agent.
+pub const APPROVAL_EXTENSION: &str = "ft-approve.ts";
+
+/// The gate itself, built into this worker.
+///
+/// Shipped rather than fetched. It is Firetower's half of the arrangement, it
+/// has to match the code in `ft_worker::pi` that answers it, and the two go
+/// out of date together or not at all.
+pub const APPROVAL_GATE: &str = include_str!("../assets/ft-approve.ts");
 
 /// One file's digest out of a `SHA256SUMS`.
 ///
