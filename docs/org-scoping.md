@@ -280,15 +280,25 @@ So there is a fourth shape, and it is **a question about a person**:
 
 | shape | why | where |
 |---|---|---|
-| a question about a *person* | the answer is the organisations that are **not** the one the connection is set to, and the filter is the user id their session proved rather than anything a caller typed | `accounts::memberships_of`, `org::of_membership` |
+| a question about a *person* | the answer is the organisations that are **not** the one the connection is set to, and the filter is something the request *proved* rather than anything a caller typed | `accounts::memberships_of`, `org::of_membership`, `org::at_home`, `invitations::complete_for` |
 
-Both are `unguarded()` and both carry `WHERE user_id = $1`. The filter is not
-weaker than a policy here, it is a different axis: the policy holds a
-statement to one organisation, and this statement is about one *person*
-across several. Nothing it returns was reached by naming an organisation —
-`of_membership` takes the id a caller sent and gives back an `Org` only if a
-membership row pairs it with that person, which is the second resolution
-source the table above has been promising since slice C.
+All four are `unguarded()`. The filter is not weaker than a policy here, it
+is a different axis: the policy holds a statement to one organisation, and
+these are about one *person* across several. Nothing any of them returns was
+reached by naming an organisation — `of_membership` takes the id a caller
+sent and gives back an `Org` only if a membership row pairs it with that
+person, which is the second resolution source the table above has been
+promising since slice C.
+
+**Three filter on a user id and the fourth does not, which is the part to
+read.** `complete_for` is filtered by an **address**, and specifically by one
+the request has just demonstrated control of: the code went to it and came
+back, in the same transaction that stamps `users.email_proven_at`. That is a
+stronger thing than a user id, not a weaker one — an id is proved by holding
+a session, and an address is proved by holding the mailbox — and it is why
+"the filter is a user id" has been widened above rather than left as the
+rule with one exception beside it. What the shape actually requires is that
+**the request proved the thing it is filtered by**.
 
 **Asking one organisation at a time was the alternative and it is
 circular.** Keying a handle to an organisation needs an `Org`, and the list
@@ -297,10 +307,19 @@ first to find the candidates would be a genuine question about the
 *deployment* asked in order to answer one about a person — the broader read,
 not the narrower one.
 
-The two of them are the whole of the fourth shape and there should not be a
-third. If what you are writing is a question about a person, it is filtered
-by a user id the request proved; if it is filtered by anything else, it is
-one of the other three shapes or it belongs on the default path.
+Those four are the whole of the fourth shape. If what you are writing is a
+question about a person, it is filtered by something *that request* proved —
+the id their session carries, or an address a code reached. If it is filtered
+by anything else, it is one of the other three shapes or it belongs on the
+default path.
+
+**This paragraph used to say "the two of them" and name a user id as the
+rule.** Both halves were already wrong when they were written: `org::at_home`
+had joined the set in M3 without the sentence moving, and M4's
+`complete_for` filters by an address. A count in prose goes stale the way
+`docs/org-scoping.md` records elsewhere — the list is `DELIBERATELY_UNGUARDED`
+in `isolation/rls.rs`, which a failing test holds, and that is the one to
+read.
 
 ## Where the organisation comes from on a request
 
@@ -866,7 +885,7 @@ Three shapes qualify and nothing else should:
 | a sweep that is the clock's | narrowing it stops the other organisations' work running | `schedules_due`, `forget_purged_workspaces`, `claim_teardown`, the start-up sweep over `agent_account_switches` |
 | a question *about* the deployment | the answer is only meaningful across organisations, or is asked before there is one | `deployment_claimed`, `create_first_admin`, `accounts::organization`, `deployment_setting`, `Db::ping`, `org::of_installation`, `backfill`'s `WHERE org_id IS NULL` |
 | a deliberate look at another organisation | the filter is the inverse of the policy | `Db::machine_held_elsewhere`, whose `WHERE h.org_id <> $1` and the policy together match nothing |
-| a question about a **person** | the answer is the organisations that are *not* the one the connection is set to, and the filter is the user id their session proved | `accounts::memberships_of`, `org::of_membership` — added by M2, argued in full above |
+| a question about a **person** | the answer is the organisations that are *not* the one the connection is set to, and the filter is something the request proved — the user id on their session, or an address a code has just reached | `accounts::memberships_of`, `org::of_membership`, `org::at_home`, `invitations::complete_for` — added by M2 and M4, argued in full above |
 
 `installation` carries no policy for the mirror-image reason: it is the row
 that *answers* which organisation this is, so one needing the organisation
