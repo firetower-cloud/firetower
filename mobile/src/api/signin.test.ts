@@ -15,10 +15,26 @@
  * the password-only path has to be untouched. That is weaker than pressing a
  * button and it is named as weaker; it is not nothing, and it is the
  * invariant that would have caught the screen that was never built.
+ *
+ * **The code field is the one part of this that is not weaker here.** What a
+ * paste turns into is `digits` in the sequencer, which both clients share and
+ * this suite can call directly — so the rule the phone's field runs on is
+ * asserted on the phone, against the real function, and not inferred from the
+ * desk's rendering of it.
  */
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { again, answer, AT_THE_PASSWORD, knock, onward, type CodeDoor, type Door } from "./signin";
+import {
+  again,
+  answer,
+  AT_THE_PASSWORD,
+  DIGITS,
+  digits,
+  knock,
+  onward,
+  type CodeDoor,
+  type Door,
+} from "./signin";
 import {
   ANOTHER_CODE_SENT,
   CHALLENGE_UNKNOWN,
@@ -273,10 +289,50 @@ describe("the connect screen", () => {
 
   it("reaches every endpoint through the sequencer and none by hand", () => {
     expect(source).toContain("await knock(url, boot, username.trim(), password)");
-    expect(source).toContain("await answer(url, door, code)");
+    expect(source).toContain("await answer(url, door, typed)");
     expect(source).toContain("await again(url, door, username.trim(), password)");
     expect(source).toContain("await onward(url, username.trim(), password)");
     expect(source).not.toContain("/api/v1/auth/");
+  });
+
+  /**
+   * **The one link between a field that sends itself and the request.**
+   *
+   * The code answered is the one the field handed over, not the one in
+   * state: `setCode` has been called and `code` is still the seven that were
+   * there when the eighth digit lands. A screen that read the state here
+   * would answer seven digits, every time, and look exactly like a wrong
+   * code. The desk's suite asserts the same pair.
+   */
+  it("answers with the code the field handed it, not the one in state", () => {
+    expect(source).toContain("const send = async (typed: string = code) => {");
+    expect(source).not.toContain("await answer(url, door, code)");
+    expect(source).toContain("onFull={onAnswer}");
+    expect(source).toContain("onAnswer={send}");
+  });
+
+  /**
+   * **What the phone's field asks the platform for.**
+   *
+   * The three things a one-time code field on a phone has to say, and the
+   * reason there is one input under eight boxes rather than eight inputs:
+   * `oneTimeCode` is a content type that fills **one** field, there is no
+   * split-field support to reach for the way a browser has one, and eight
+   * `TextInput`s juggling focus across two platforms is the part that would
+   * break. The desk's suite renders its own field and asserts the markup;
+   * there is no renderer here, so this is the source.
+   */
+  it("asks the phone for a number pad and for the code out of the message", () => {
+    const field = source.slice(source.indexOf("function CodeBoxes({"));
+    expect(field, "CodeBoxes is not in this file any more").toBeTruthy();
+    expect(field).toContain('keyboardType="number-pad"');
+    expect(field).toContain('textContentType="oneTimeCode"');
+    expect(field).toContain('autoComplete="one-time-code"');
+    expect(field).toContain("accessibilityLabel={CODE_FIELD}");
+    expect([...field.matchAll(/<TextInput\n/g)]).toHaveLength(1);
+    // One box per digit, and the number is the sequencer's rather than
+    // this screen's — `signin-copy-port.test.ts` holds that to the server's.
+    expect(field).toContain("Array.from({ length: DIGITS }");
   });
 
   it("moves the door in one place, and back to the password in one other", () => {
@@ -289,13 +345,14 @@ describe("the connect screen", () => {
   it("opens at the password, on every deployment", () => {
     expect(source).toContain("useState<Door>(AT_THE_PASSWORD)");
     expect(AT_THE_PASSWORD).toEqual({ at: "password" });
-    // And the code field is inside `SecondStep`, so it cannot be drawn
-    // before a code has been sent.
+    // And the code field is drawn by `SecondStep` and by nothing else, so it
+    // cannot be on screen before a code has been sent. The field itself is
+    // `CodeBoxes`, below `SecondStep` in the file and used in one place.
     const second = source.slice(source.indexOf("function SecondStep({"));
+    expect([...source.matchAll(/<CodeBoxes\n/g)]).toHaveLength(1);
+    expect(second).toContain("<CodeBoxes\n");
+    expect(source.slice(0, source.indexOf("function SecondStep({"))).not.toContain("<CodeBoxes");
     expect(second).toContain('testID="code"');
-    expect(source.slice(0, source.indexOf("function SecondStep({"))).not.toContain(
-      'testID="code"',
-    );
   });
 });
 
@@ -341,5 +398,35 @@ describe("the door's states", () => {
     expect(new Set(declared)).toEqual(
       new Set(["password", "code", "no-address", "cannot-send", "in"]),
     );
+  });
+});
+
+/**
+ * What a paste turns into, which is the whole of this field's behaviour.
+ *
+ * The phone draws its boxes over a single `TextInput` and hands whatever
+ * lands in it to this, so these are the cases of the bug as it was reported:
+ * a code copied out of the message, with whatever came with it.
+ */
+describe("the digits in a paste", () => {
+  it.each([
+    ["the code itself", "12345678", "12345678"],
+    ["grouped, as older messages wrote it", "1234 5678", "12345678"],
+    ["with the line ending it sat on", "12345678\n", "12345678"],
+    ["with the words in front of it", "Your sign-in code: 12345678", "12345678"],
+    ["with everything around it", "  12345678  \r\n", "12345678"],
+    ["longer than a code", "1234567890", "12345678"],
+    ["shorter than a code", "1234", "1234"],
+    ["nothing worth having", "https://ft.westlabs.test", ""],
+  ])("takes %s", (_what, pasted, want) => {
+    expect(digits(pasted)).toBe(want);
+  });
+
+  /* The control: a field that took the first eight *characters* rather than
+     the first eight digits passes every case above where the digits come
+     first, and fails here. */
+  it("takes the digits and not the first eight characters", () => {
+    expect(digits("code: 12345678")).toBe("12345678");
+    expect(digits("12345678").length).toBe(DIGITS);
   });
 });

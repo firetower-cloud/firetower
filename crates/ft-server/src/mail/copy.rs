@@ -117,8 +117,19 @@ pub fn test_message(organization: Option<&str>, origin: &Origin) -> TestMessage 
 /// What a sign-in code says.
 ///
 /// **Written to be read in a notification preview**, which is where most of
-/// these are read: the code is in the subject line, grouped, so somebody can
+/// these are read: the code is at the end of the subject line, so somebody can
 /// often finish without opening the message.
+///
+/// **The code is written whole, and that is a fix rather than a default.**
+/// It used to go out as `1234 5678`, on the argument that eight digits is
+/// past what somebody holds in their head in one go and the gap is where they
+/// look back. That is true of somebody retyping it and irrelevant to somebody
+/// copying it, which is what most people do — and the space made the copy
+/// fail, because the field it was pasted into compared it with the digits the
+/// server was holding. The product handed over a string and then said it was
+/// wrong. `challenge::answer` now takes the spaces out of whatever arrives,
+/// so an older message still works; this is the other half, and it is the one
+/// that stops the sharp edge being made in the first place.
 ///
 /// Three facts and nothing else. It expires, it works once, and **receiving
 /// it means somebody got the password right** — a code is only ever sent
@@ -131,12 +142,6 @@ pub struct SignInCode {
 }
 
 pub fn sign_in_code(organization: Option<&str>, code: &str, minutes: u64) -> SignInCode {
-    // `1234 5678` rather than `12345678`. Eight digits is past what somebody
-    // holds in their head in one go, and the gap is where they look back.
-    let grouped = match code.len() {
-        8 => format!("{} {}", &code[..4], &code[4..]),
-        _ => code.to_string(),
-    };
     let whose = match organization {
         Some(name) => format!("{name} on Firetower"),
         // Before the setup wizard has been finished there is no name to use,
@@ -145,10 +150,10 @@ pub fn sign_in_code(organization: Option<&str>, code: &str, minutes: u64) -> Sig
         None => "Firetower".to_string(),
     };
     SignInCode {
-        subject: format!("Sign-in code for {whose}: {grouped}"),
+        subject: format!("Sign-in code for {whose}: {code}"),
         body: format!(
             "Your sign-in code for {whose}:\n\n\
-             {grouped}\n\n\
+             {code}\n\n\
              It expires in {minutes} minutes and works once.\n\n\
              If you did not just sign in, somebody else has your password. \
              Change it.\n",

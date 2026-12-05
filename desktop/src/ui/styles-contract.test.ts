@@ -176,7 +176,29 @@ const ALSO = [
   { file: "./RailPanel.tsx", token: "rollup", rules: [".pgroup .rollup", ".pgroup .rollup ~ .n"] },
 ];
 
-const SCREENS = [DISCOVER, TAKE, ...ALSO];
+/**
+ * The sign-in code field: eight boxes, and the ring that says which one has
+ * the cursor.
+ *
+ * Here for the reason at the top of this file and not as housekeeping. The
+ * card has no other rule of its own for a row of inputs — `.in` is the
+ * single-field shape — so losing these leaves eight browser-default text
+ * boxes across a sign-in screen, full width, with the caret in whichever one
+ * the operating system felt like showing. Nothing else in the app would go
+ * red.
+ */
+const CODE = {
+  file: "./SignInCode.tsx",
+  /* **The attribute, not the word.** Every other entry here names a class by
+     its bare token, which works because `offer` and `rollup` appear in that
+     file for one reason. `code` appears in `SignInCode.tsx` about forty
+     times and none of them would go away if the class did, so the token that
+     means *this screen still asks for this rule* is the whole attribute. */
+  token: 'className="code"',
+  rules: [".first .code", ".first .code .box", ".first .code .box:focus"],
+};
+
+const SCREENS = [DISCOVER, TAKE, ...ALSO, CODE];
 
 describe("the rules the plugin screens are drawn with", () => {
   it.each(SCREENS.flatMap((s) => s.rules.map((r) => [r] as const)))("defines %s", (rule) => {
@@ -218,6 +240,21 @@ describe("what those rules actually have to say", () => {
   /** Why the descriptions had a line through them when the rules were gone. */
   it("strips the browser's decoration off the row's two sub-lines", () => {
     expect(declarations(".offer .tx s")).toContain("text-decoration: none");
+  });
+
+  /**
+   * The two that carry the sign-in field's whole shape.
+   *
+   * Eight boxes that do not share the width are eight boxes that overflow
+   * the card, and a box with no ring is a field with no cursor in it — the
+   * boxes are the cursor, because the caret inside them is deliberately
+   * transparent.
+   */
+  it("spreads the code field's boxes across the card and rings the one in use", () => {
+    expect(declarations(".first .code")).toContain("display: flex");
+    expect(declarations(".first .code .box")).toContain("flex: 1");
+    expect(declarations(".first .code .box")).toContain("text-align: center");
+    expect(declarations(".first .code .box:focus")).toContain("box-shadow: inset 0 0 0 1.5px");
   });
 
   /** Opacity rather than display, so a row does not reflow under the pointer. */

@@ -29,12 +29,14 @@ import { LEDE_GUTTER, useEdges } from "~/ui/edges";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { router } from "expo-router";
 import * as Linking from "expo-linking";
-import { ArrowRight, CircleSlash2, KeyRound, Lock, MailCheck, ShieldOff } from "lucide-react-native";
+import { ArrowRight, CircleSlash2, Lock, MailCheck, ShieldOff } from "lucide-react-native";
 import { cleartext, firetowerId, reach, type Bootstrap } from "~/api/probe";
 import {
   again,
   answer,
   AT_THE_PASSWORD,
+  DIGITS,
+  digits,
   knock,
   minutes,
   onward,
@@ -46,7 +48,7 @@ import {
   ANOTHER_CODE_SENT,
   BACK_TO_PASSWORD,
   CHECK_YOUR_EMAIL,
-  CODE_PLACEHOLDER,
+  CODE_FIELD,
   NO_ADDRESS_HERE,
   NOTHING_SENT,
   SENDING,
@@ -57,7 +59,7 @@ import { remember, servers } from "~/native/servers";
 import { Mark } from "~/ui/Mark";
 import { ReplacePassword } from "~/ui/ReplacePassword";
 import { READING } from "~/ui/measure";
-import { size } from "~/design/tokens.generated";
+import { radius, size } from "~/design/tokens.generated";
 import { useTheme } from "~/design/theme";
 
 /** Where somebody with no Firetower yet goes to get one. */
@@ -491,11 +493,19 @@ function Who({
     apply(next);
   };
 
-  /** The code, answered. A wrong one clears the field for the next eight. */
-  const send = async () => {
+  /**
+   * The code, answered. A wrong one clears the field for the next eight.
+   *
+   * **The code is a parameter with the state as its default.** The eighth
+   * digit sends the request itself, and at the moment it does, `setCode` has
+   * been called and `code` is still the seven that were there before — so a
+   * field that filled itself would answer with seven digits. The button below
+   * calls this with nothing and gets what the field is holding.
+   */
+  const send = async (typed: string = code) => {
     if (door.at !== "code") return;
     setBusy(true);
-    const next = await answer(url, door, code);
+    const next = await answer(url, door, typed);
     setBusy(false);
     if (next.at === "code") setCode("");
     apply(next);
@@ -653,6 +663,11 @@ function Who({
  * and nothing else — no state, no requests — the same shape as the desk's
  * `ui/SignInCode.tsx`, which is the one it is a port of.
  *
+ * **The code field is the one part that is not a port**, and [`CodeBoxes`] at
+ * the bottom of this file says why: the desk moves focus between eight real
+ * inputs, and a phone cannot usefully do that. The screen is the same and the
+ * mechanism underneath it is not.
+ *
  * **The words are mostly not this file's.** Every refusal here is the
  * server's, shown as it arrived; see `ui/signin-copy.ts` for why.
  */
@@ -670,7 +685,16 @@ function SecondStep({
   door: Door;
   code: string;
   onCode: (v: string) => void;
-  onAnswer: () => void;
+  /**
+   * Answer the code.
+   *
+   * **Takes the code rather than reading it off `code` above**, because the
+   * eighth digit sends the request itself and the state holding it has not
+   * been written yet at the moment that happens. `Who` defaults the argument
+   * to what it is holding, so the button below can still call it with
+   * nothing.
+   */
+  onAnswer: (code?: string) => void;
   onAgain: () => void;
   /** Sign in on the password alone, which is what `no-address` promises. */
   onOnward: () => void;
@@ -679,8 +703,6 @@ function SecondStep({
   busy: boolean;
   sending: boolean;
 }) {
-  const { color } = useTheme();
-
   if (door.at === "no-address") {
     return (
       <View>
@@ -717,24 +739,19 @@ function SecondStep({
         {sentTo(door.sentTo, minutes(door.expiresInSeconds))}
       </Text>
 
-      <View className="flex-row items-center gap-2">
-        <KeyRound color={color.mute} size={16} />
-        <Field
-          testID="code"
-          autoFocus
-          value={code}
-          onChangeText={onCode}
-          onSubmitEditing={() => code.trim() && onAnswer()}
-          placeholder={CODE_PLACEHOLDER}
-          keyboardType="number-pad"
-          /* So the keyboard offers the code out of the message rather than
-             making somebody leave the app to read it. */
-          textContentType="oneTimeCode"
-          autoComplete="one-time-code"
-          returnKeyType="go"
-          style={{ flex: 1, textAlign: "center", fontFamily: "JetBrainsMono_400Regular" }}
-        />
-      </View>
+      {/* **Remounted when the attempt moves on, which is what puts the
+          keyboard back at the first box.** `autoFocus` is honoured once, at
+          mount, so a field that stayed mounted through a wrong code would
+          clear itself and leave the caret at the end. The key changes when
+          the challenge is replaced or a guess is spent — both of which empty
+          the field. */}
+      <CodeBoxes
+        key={`${door.challenge}:${door.left ?? ""}`}
+        code={code}
+        onCode={onCode}
+        onFull={onAnswer}
+        busy={busy}
+      />
 
       {door.said || door.left !== undefined ? (
         <Text
@@ -747,7 +764,16 @@ function SecondStep({
         </Text>
       ) : null}
 
-      <Primary label="Sign in" onPress={onAnswer} disabled={!code.trim()} busy={busy} />
+      {/* **Still here, with the code sending itself.** A form with no visible
+          way to submit it is a screen you have to have been told about, and
+          the eighth digit landing while the last request was in flight has to
+          leave somebody something to press. */}
+      <Primary
+        label="Sign in"
+        onPress={() => onAnswer()}
+        disabled={digits(code).length !== DIGITS}
+        busy={busy}
+      />
 
       <Pressable
         onPress={onAgain}
@@ -762,6 +788,115 @@ function SecondStep({
       <Pressable onPress={onPassword} className="min-h-[44px] items-center justify-center">
         <Text className="font-sans text-meta text-mute">{BACK_TO_PASSWORD}</Text>
       </Pressable>
+    </View>
+  );
+}
+
+/**
+ * Eight boxes, one per digit, holding one value between them.
+ *
+ * ## One field under eight boxes, which is not how the desk draws it
+ *
+ * `desktop/src/ui/SignInCode.tsx` uses eight real inputs and moves focus
+ * between them, because a browser lets it find them from the event that
+ * arrived, because that is what gives *backspace steps back a box* and *the
+ * arrows move*, and because WebKit fills a **run** of `one-time-code` fields
+ * a character each. None of those is true here. A phone has no arrow keys and
+ * no pointer, the number pad has one key that deletes, and `oneTimeCode` is a
+ * `UITextContentType` that fills **one** field — there is no split-field
+ * support to reach for, and eight `TextInput`s juggling focus across two
+ * platforms is the part of this that would actually break. So the phone draws
+ * the boxes and puts a single field over them: the keyboard, the paste and
+ * the autofill are the platform's, and what is drawn is the same eight boxes.
+ *
+ * The boxes take no touches; the field above them does, so a tap anywhere on
+ * the row opens the keyboard.
+ *
+ * **The full field sends it.** Eight digits is the whole of the answer and
+ * there is nothing left to decide. It fires on the change that completes the
+ * code and on no other.
+ */
+function CodeBoxes({
+  code,
+  onCode,
+  onFull,
+  busy,
+}: {
+  code: string;
+  onCode: (v: string) => void;
+  /** The eighth digit has landed, and here is the whole of it. */
+  onFull: (code: string) => void;
+  busy: boolean;
+}) {
+  const { color } = useTheme();
+  const [on, setOn] = useState(false);
+  const held = digits(code);
+  /* Which box the next digit goes in, which is the one drawn as the cursor
+     while the keyboard is up. */
+  const at = Math.min(held.length, DIGITS - 1);
+
+  return (
+    <View>
+      <View className="flex-row gap-1.5" pointerEvents="none">
+        {Array.from({ length: DIGITS }, (_, i) => (
+          <View
+            key={i}
+            style={{
+              flex: 1,
+              height: 54,
+              alignItems: "center",
+              justifyContent: "center",
+              borderWidth: 1,
+              borderRadius: radius.lg,
+              borderColor: on && i === at ? color.bone : color.line,
+              backgroundColor: color.panel,
+            }}
+          >
+            <Text
+              style={{
+                fontFamily: "JetBrainsMono_400Regular",
+                fontSize: size.display,
+                color: color.bone,
+              }}
+            >
+              {held[i] ?? ""}
+            </Text>
+          </View>
+        ))}
+      </View>
+
+      {/* Invisible rather than absent: it is the thing the keyboard is
+          attached to, the thing a paste lands in, and the thing iOS offers
+          the code out of the message to. */}
+      <TextInput
+        testID="code"
+        autoFocus
+        value={held}
+        onChangeText={(raw) => {
+          const next = digits(raw);
+          onCode(next);
+          if (next.length === DIGITS) onFull(next);
+        }}
+        onFocus={() => setOn(true)}
+        onBlur={() => setOn(false)}
+        editable={!busy}
+        keyboardType="number-pad"
+        /* So the keyboard offers the code out of the message rather than
+           making somebody leave the app to read it. */
+        textContentType="oneTimeCode"
+        autoComplete="one-time-code"
+        accessibilityLabel={CODE_FIELD}
+        caretHidden
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          opacity: 0,
+          fontSize: size.display,
+        }}
+      />
     </View>
   );
 }

@@ -120,11 +120,27 @@ export const NO_ADDRESS_HERE = "No address on this account";
  */
 export const NOTHING_SENT = "The code could not be sent";
 
-/** The field, for a screen reader. */
+/** The field, for a screen reader. It is eight boxes and one value. */
 export const CODE_FIELD = "Sign-in code";
 
-/** The field, for everybody else. The shape of the thing is the instruction. */
-export const CODE_PLACEHOLDER = "8-digit code";
+/**
+ * One box, for a screen reader.
+ *
+ * The group is called [`CODE_FIELD`] and these are its parts, so each one
+ * says which part it is. Without it a screen reader meets eight controls all
+ * called *edit* and there is no way to hear where you are in the code.
+ *
+ * **There is no placeholder any more and nothing replaced it.** The field was
+ * one box saying *8-digit code*; it is eight boxes, which says the same thing
+ * and says it in the shape of the field rather than in words somebody has to
+ * read and then delete.
+ *
+ * **The desk's, and declared on both.** The phone draws its boxes over a
+ * single field and names that one [`CODE_FIELD`], so there are no parts there
+ * to name — the two clients hold one set of words, and a set with a hole in
+ * it is a set the port test cannot check.
+ */
+export const codeBox = (n: number, of: number) => `Digit ${n} of ${of}`;
 
 /**
  * How many guesses are left, after one has gone.

@@ -67,17 +67,58 @@ the second of each pair is the one worth having:
 * **4** strands somebody on a dead code form; **3** strands them the other
   way, back at the password with a live code in their inbox. A test that
   only asserted "the refusal is shown" would catch neither.
-* **30** is the control on **29**. Refusing an allowlist with `google` in it
+* **51** is the control on **29**. Refusing an allowlist with `google` in it
   is easy; refusing only when *nothing* in the list works is the rule, and
-  **30** is the mutation that passes the first and fails the second.
+  **51** is the mutation that passes the first and fails the second. (It was
+  **30** before this ticket inserted twenty-one arms above it. A number in
+  prose is a reference that nothing checks, and it had gone wrong within one
+  edit — which is the subject of this whole file, one layer up.)
 * **7** and **8** are the two halves of asking for another code: a fresh
   allowance of guesses, and a thrown-away challenge. Both leave a code form
   on screen, so only a fixture that looks at what gets *sent next* can tell
   them apart.
 
-## Two things this run has already found
+## The field, which is the second half of this table
 
-Both were checks that could not fail, which is what the harness is for.
+Arms **30-50** are the input and the code in the message. The pairing rule
+above applies there too, and four groups are worth naming:
+
+* **33** and **34** are the two ways a field that sends itself goes wrong, and
+  a test that only watched for a request would catch neither: 33 never sends,
+  34 sends at seven digits. Both leave eight boxes on screen.
+* **49** is the defect as it was reported — `trim` takes the ends off a code
+  and not the middle — and **50** is its control. Stripping whitespace must
+  not become a way to get a seven-digit code accepted by padding it out.
+* **47** and **48** are the message, which the client half cannot see all of.
+  48 edits the template and is caught in both languages; 47 shadows the code
+  with a grouped copy, leaves the template alone, and is caught only in Rust.
+  That is written down rather than papered over: `sign-in-code.test.tsx`
+  reads the template, so what it holds is that nothing shares the code's line.
+* **41**, **42** and **43** are what eight real inputs owe for being eight:
+  one tab stop rather than eight, the autofill hint on every box rather than
+  on one, and a chord that empties the lot. Each is a thing a single field
+  would have had for nothing, so each is a thing that can silently not be
+  there.
+
+**30 is the one that needed thinking about.** *The characters land in one box*
+is the failure the ticket names, and it cannot be produced by breaking the
+spreading — the boxes are drawn from one string, so a field that reported
+`12345678` wrong would still draw eight boxes. The mutation that does produce
+it is a box that renders the whole value, and the assertion that catches it is
+on the markup, box by box, rather than on what the handler was called with.
+
+## Three things this run has already found
+
+All were checks that could not fail, which is what the harness is for.
+
+* **An invariant that could never match, hiding behind the selftest.** One
+  anchor added for the code field was typed with four spaces of indentation
+  where the source has two. `--selftest` reports an arm as *seen* when any
+  invariant's count differs from its expected one, so a permanently broken
+  invariant made all fifty-one arms look covered — a coverage number that
+  could not go down. `--audit` said so on the first run after the commit.
+  The anchors for this ticket are now pulled out of the files rather than
+  retyped.
 
 * **An arm that named both clients and edited one file.** The two clients
   have no shared package, so mutating `desktop/src/signin.ts` did nothing to
@@ -291,11 +332,159 @@ INVARIANTS: list[tuple[str, str, int, str]] = [
         1,
         "the refusal the clients quote",
     ),
+    (
+        "crates/ft-server/src/auth/challenge.rs",
+        "    if same(&live.code, &as_typed(code)) {",
+        1,
+        "a code is compared with every space taken out of it, not trimmed",
+    ),
+    (
+        "crates/ft-server/src/mail/copy.rs",
+        '        subject: format!("Sign-in code for {whose}: {code}"),',
+        1,
+        "the message writes the code whole",
+    ),
+    (
+        "desktop/src/signin.ts",
+        "export const DIGITS = 8;",
+        1,
+        "the field draws one box per digit of the server's code",
+    ),
+    (
+        "desktop/src/signin.ts",
+        'export const digits = (text: string): string => text.replace(/\\D+/g, "").slice(0, DIGITS);',
+        1,
+        "a paste is the digits in it and no more than a code's worth",
+    ),
+    (
+        "desktop/src/ui/SignInCode.tsx",
+        "          value={held.trim()}",
+        1,
+        "a box holds one digit",
+    ),
+    (
+        "desktop/src/ui/SignInCode.tsx",
+        "    if (digits(next).length === DIGITS) onFull(digits(next));",
+        1,
+        "a complete code sends itself",
+    ),
+    (
+        "desktop/src/ui/SignInCode.tsx",
+        "          aria-label={codeBox(at + 1, DIGITS)}",
+        1,
+        "each box says which digit it is",
+    ),
+    (
+        "desktop/src/ui/Connect.tsx",
+        "    const next = await answer(url, door, typed);",
+        1,
+        "the code answered is the one the field handed over",
+    ),
+    (
+        "mobile/app/connect.tsx",
+        "    const next = await answer(url, door, typed);",
+        1,
+        "the phone answers with the code the field handed over",
+    ),
+    (
+        "mobile/app/connect.tsx",
+        '        textContentType="oneTimeCode"',
+        1,
+        "the phone takes the code out of the message",
+    ),
+    (
+        "desktop/src/ui/SignInCode.tsx",
+        '            const typed = digits(e.clipboardData.getData("text"));',
+        1,
+        "a paste is read for its digits",
+    ),
+    (
+        "desktop/src/ui/SignInCode.tsx",
+        '    <div className="code" role="group" aria-label={CODE_FIELD} data-testid="code">',
+        1,
+        "the eight boxes are one group with a name",
+    ),
+    (
+        "desktop/src/ui/SignInCode.tsx",
+        '  const cursor = Math.max(0, slots.findIndex((c) => c === " "));',
+        1,
+        "the cursor opens in the first empty box",
+    ),
+    (
+        "desktop/src/ui/SignInCode.tsx",
+        "              const from = held.trim() ? at : at - 1;",
+        1,
+        "backspace at an empty box steps back",
+    ),
+    (
+        "desktop/src/ui/SignInCode.tsx",
+        "        onFull={onAnswer}",
+        1,
+        "the field is handed the handler that answers",
+    ),
+    (
+        "mobile/app/connect.tsx",
+        "        onFull={onAnswer}",
+        1,
+        "the phone's field is handed the handler that answers",
+    ),
+    (
+        "desktop/src/styles.css",
+        "  .first .code .box {\n    flex: 1;",
+        1,
+        "the boxes share the card's width",
+    ),
+    (
+        "crates/ft-server/src/auth/challenge.rs",
+        "fn same(a: &str, b: &str) -> bool {\n    if a.len() != b.len() {",
+        1,
+        "a code of the wrong length is never the right one",
+    ),
+    (
+        'desktop/src/ui/SignInCode.tsx',
+        '          autoFocus={at === cursor}',
+        1,
+        'the cursor opens in the box the field hands focus to',
+    ),
+    (
+        'desktop/src/ui/SignInCode.tsx',
+        '          tabIndex={at === cursor ? 0 : -1}',
+        1,
+        'the field is one tab stop and not eight',
+    ),
+    (
+        'desktop/src/ui/SignInCode.tsx',
+        '          autoComplete="one-time-code"',
+        1,
+        'every box asks for the code out of the message',
+    ),
+    (
+        'desktop/src/ui/SignInCode.tsx',
+        '            if (e.key === "Backspace" && (e.metaKey || e.ctrlKey)) {',
+        1,
+        'the whole field can be cleared at once',
+    ),
+    (
+        'crates/ft-server/src/mail/copy.rs',
+        '             {code}\\n\\n\\\n',
+        1,
+        'the code has its own line in the message, with nothing beside it',
+    ),
+    # **Counted at zero**, which is the one shape of invariant that says a
+    # thing is *gone*. The grouping is what made a copied code fail, and an
+    # audit that only listed what must be present could not see it come back.
+    (
+        "crates/ft-server/src/mail/copy.rs",
+        'format!("{} {}", &code[..4], &code[4..])',
+        0,
+        "the message never groups the code again",
+    ),
 ]
 
 # Which suite runs an arm, and where its tests live.
 DESK = ("desktop", "src/ui/sign-in-code.test.tsx")
 DESK_PORT = ("desktop", "src/ui/signin-copy-port.test.ts")
+DESK_SHEET = ("desktop", "src/ui/styles-contract.test.ts")
 PHONE = ("mobile", "src/api/signin.test.ts")
 PHONE_PORT = ("mobile", "src/ui/signin-copy-port.test.ts")
 RUST = ("cargo", "")
@@ -617,6 +806,229 @@ MUTATIONS = [
                 RUST,
                 "auth::policy::tests::an_allowlist_of_ways_this_build_cannot_finish_is_refused",
             )
+        ],
+    ),
+    # ── The field, and the paste the ticket was opened for ───────────────
+    (
+        "the eight digits land in one box",
+        ["desktop/src/ui/SignInCode.tsx"],
+        "the field this ticket replaced, wearing eight borders",
+        "          value={held.trim()}",
+        "          value={code}",
+        [
+            (DESK, "draws one box per digit, each holding one of them"),
+            (DESK, "spreads a pasted code one digit to a box"),
+        ],
+    ),
+    (
+        "a paste keeps whatever came with the code",
+        ["desktop/src/ui/SignInCode.tsx"],
+        "pasting `1234 5678` out of an older message fails, which is the bug",
+        '            const typed = digits(e.clipboardData.getData("text"));',
+        '            const typed = e.clipboardData.getData("text");',
+        [
+            (DESK, "takes the digits out of a paste grouped, as older messages wrote it"),
+            (DESK, "takes the digits out of a paste with the line ending it sat on"),
+            (DESK, "signs you in"),
+        ],
+    ),
+    (
+        "a paste keeps the first eight characters rather than the first eight digits",
+        ["desktop/src/signin.ts", "mobile/src/api/signin.ts"],
+        "a code copied with the sentence in front of it fills the boxes with the sentence",
+        'export const digits = (text: string): string => text.replace(/\\D+/g, "").slice(0, DIGITS);',
+        "export const digits = (text: string): string => text.slice(0, DIGITS);",
+        [
+            (DESK, "takes the digits out of a paste with the words in front of it"),
+            (PHONE, "takes the digits and not the first eight characters"),
+        ],
+    ),
+    (
+        "the code never sends itself",
+        ["desktop/src/ui/SignInCode.tsx"],
+        "the button hunt the owner asked to be rid of, with no button pressed for them",
+        "    if (digits(next).length === DIGITS) onFull(digits(next));",
+        "    if (false) onFull(digits(next));",
+        [
+            (DESK, "sends itself on the eighth digit and on no other"),
+            (DESK, "signs you in"),
+        ],
+    ),
+    (
+        "the code sends itself a digit early",
+        ["desktop/src/ui/SignInCode.tsx"],
+        "seven digits answered, refused as wrong, and a guess spent on nothing",
+        "    if (digits(next).length === DIGITS) onFull(digits(next));",
+        "    if (digits(next).length >= DIGITS - 1) onFull(digits(next));",
+        [(DESK, "sends itself on the eighth digit and on no other")],
+    ),
+    (
+        "the code answered is the one in state",
+        ["desktop/src/ui/Connect.tsx", "mobile/app/connect.tsx"],
+        "a field that fills itself answers seven digits, every time",
+        "    const next = await answer(url, door, typed);",
+        "    const next = await answer(url, door, code);",
+        [
+            (DESK, "answers with the code the field handed it, not the one in state"),
+            (PHONE, "answers with the code the field handed it, not the one in state"),
+        ],
+    ),
+    (
+        "the field is handed nothing to send to",
+        ["desktop/src/ui/SignInCode.tsx", "mobile/app/connect.tsx"],
+        "a complete code calls a handler that does nothing, on both clients",
+        "        onFull={onAnswer}",
+        "        onFull={() => {}}",
+        [
+            (DESK, "answers with the code the field handed it, not the one in state"),
+            (PHONE, "answers with the code the field handed it, not the one in state"),
+        ],
+    ),
+    (
+        "the boxes are eight unlabelled controls",
+        ["desktop/src/ui/SignInCode.tsx"],
+        "a screen reader meets eight fields called *edit* and no way to hear where it is",
+        "          aria-label={codeBox(at + 1, DIGITS)}",
+        '          aria-label=""',
+        [(DESK, "is one labelled group rather than eight unlabelled boxes")],
+    ),
+    (
+        "the field is not a group with a name",
+        ["desktop/src/ui/SignInCode.tsx"],
+        "eight controls that are one value, and nothing saying so",
+        '    <div className="code" role="group" aria-label={CODE_FIELD} data-testid="code">',
+        '    <div className="code" data-testid="code">',
+        [(DESK, "is one labelled group rather than eight unlabelled boxes")],
+    ),
+    (
+        "the cursor opens in the last box",
+        ["desktop/src/ui/SignInCode.tsx"],
+        "the screen opens with the caret in the eighth box of an empty field",
+        "          autoFocus={at === cursor}",
+        "          autoFocus={at === DIGITS - 1}",
+        [(DESK, "opens with the cursor in the first empty box, and in one box only")],
+    ),
+    (
+        "backspace at an empty box goes nowhere",
+        ["desktop/src/ui/SignInCode.tsx"],
+        "no way back out of a field filled by typing forwards",
+        "              const from = held.trim() ? at : at - 1;",
+        "              const from = at;",
+        [(DESK, "steps back out of an empty box and clears the one before it")],
+    ),
+    (
+        "the field is eight tab stops rather than one",
+        ["desktop/src/ui/SignInCode.tsx"],
+        "tabbing eight times through one value, on the surface that is primary",
+        "          tabIndex={at === cursor ? 0 : -1}",
+        "          tabIndex={0}",
+        [(DESK, "is one tab stop, at the box the cursor is in")],
+    ),
+    (
+        "the code out of the message is offered on one box",
+        ["desktop/src/ui/SignInCode.tsx"],
+        "WebKit fills a *run* of these a character each, and a run of one is not one",
+        '          autoComplete="one-time-code"',
+        '          autoComplete={at === 0 ? "one-time-code" : "off"}',
+        [(DESK, "asks the system for digits, and for the code out of the message")],
+    ),
+    (
+        "the whole field cannot be cleared at once",
+        ["desktop/src/ui/SignInCode.tsx"],
+        "eight boxes and no way to empty them, because ⌘A only ever selects one",
+        '            if (e.key === "Backspace" && (e.metaKey || e.ctrlKey)) {',
+        "            if (false) {",
+        [(DESK, "clears the whole field on the chord that clears a line")],
+    ),
+    (
+        "the field draws fewer boxes than the code has digits",
+        ["desktop/src/signin.ts", "mobile/src/api/signin.ts"],
+        "two boxes nobody can fill and a code that never completes itself",
+        "export const DIGITS = 8;",
+        "export const DIGITS = 6;",
+        [
+            (DESK_PORT, "are as many as the server's code has digits"),
+            (PHONE_PORT, "are as many as the server's code has digits"),
+        ],
+    ),
+    (
+        "the boxes do not share the card's width",
+        ["desktop/src/styles.css"],
+        "eight full-width boxes down a sign-in screen, and nothing else goes red",
+        "  .first .code .box {\n    flex: 1;",
+        "  .first .code .box {",
+        [(DESK_SHEET, "spreads the code field's boxes across the card and rings the one in use")],
+    ),
+    (
+        "the phone's field takes no autofill",
+        ["mobile/app/connect.tsx"],
+        "somebody leaves the app to read a code the system could have offered",
+        '        textContentType="oneTimeCode"',
+        '        textContentType="none"',
+        [(PHONE, "asks the phone for a number pad and for the code out of the message")],
+    ),
+    # ── The code in the message, and the code coming back ────────────────
+    (
+        "the message writes the code grouped again",
+        ["crates/ft-server/src/mail/copy.rs"],
+        "the bug exactly as it was reported: copy the code, paste it, be told it is wrong",
+        "pub fn sign_in_code(organization: Option<&str>, code: &str, minutes: u64) -> SignInCode {\n    let whose",
+        'pub fn sign_in_code(organization: Option<&str>, code: &str, minutes: u64) -> SignInCode {\n    let code = &format!("{} {}", &code[..4], &code[4..]);\n    let whose',
+        [
+            (RUST, "auth::challenge::tests::the_code_out_of_the_email_is_the_code_that_works"),
+            (
+                RUST,
+                "api::auth::tests::the_code_that_arrives_opens_a_session_and_proves_the_address",
+            ),
+        ],
+    ),
+    (
+        "the message puts something beside the code on its line",
+        ["crates/ft-server/src/mail/copy.rs"],
+        "a selection that takes the line takes a word with it",
+        '             {code}\\n\\n\\\n',
+        '             Code: {code}\\n\\n\\\n',
+        [
+            (DESK, "puts the code on a line of its own, with nothing beside it"),
+            (RUST, "auth::challenge::tests::the_code_out_of_the_email_is_the_code_that_works"),
+            (
+                RUST,
+                "api::auth::tests::the_code_that_arrives_opens_a_session_and_proves_the_address",
+            ),
+        ],
+    ),
+    (
+        "a code with a space in it is refused",
+        ["crates/ft-server/src/auth/challenge.rs"],
+        "`trim` strips the ends and not the middle, which is the whole of the defect",
+        "    if same(&live.code, &as_typed(code)) {",
+        "    if same(&live.code, code.trim()) {",
+        [
+            (
+                RUST,
+                "auth::challenge::tests::a_code_with_a_space_in_the_middle_is_still_the_code",
+            ),
+            (
+                RUST,
+                "auth::challenge::tests::whitespace_anywhere_in_a_pasted_code_is_not_part_of_it",
+            ),
+        ],
+    ),
+    (
+        "taking the spaces out lets a short code in",
+        ["crates/ft-server/src/auth/challenge.rs"],
+        "**the control on the one above**: `1234 567` is seven digits and must not open anything",
+        "fn same(a: &str, b: &str) -> bool {\n    if a.len() != b.len() {",
+        "fn same(a: &str, b: &str) -> bool {\n    if false {",
+        [
+            (
+                RUST,
+                "auth::challenge::tests::taking_the_spaces_out_does_not_make_a_wrong_code_right",
+            ),
+            (
+                RUST,
+                "auth::challenge::tests::comparing_codes_is_about_the_value_and_not_the_timing",
+            ),
         ],
     ),
     (

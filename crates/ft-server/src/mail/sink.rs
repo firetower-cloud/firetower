@@ -38,6 +38,23 @@ impl Delivered {
         self.data.contains(what)
     }
 
+    /// The message as the person reading it sees it: everything after the
+    /// blank line that ends the headers.
+    ///
+    /// The other half of [`header`], and worth having separately: `carries`
+    /// searches the headers too, so a check that a string is in the *body*
+    /// can be satisfied by a subject line that happens to contain it.
+    ///
+    /// [`header`]: Delivered::header
+    pub fn body(&self) -> String {
+        self.data
+            .lines()
+            .skip_while(|l| !l.trim().is_empty())
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// One header's value, unfolded enough for a subject line.
     pub fn header(&self, name: &str) -> Option<String> {
         let prefix = format!("{name}: ");
