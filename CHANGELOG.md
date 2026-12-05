@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.77.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.76.0...firetower-v0.77.0) (2026-12-05)
+
+
+### Features
+
+* **clients:** the sign-in code step, in the browser and on the phone ([04adaca](https://github.com/firetower-cloud/firetower/commit/04adaca2bbfec671157b504378f9b1445a8a4262))
+* **clients:** the sign-in code step, in the browser and on the phone ([d029069](https://github.com/firetower-cloud/firetower/commit/d0290692c258f2a63292bb675c2ee66d4f868a34)), closes [#640](https://github.com/firetower-cloud/firetower/issues/640)
+* **server:** a way nothing in this build can finish is not a way in ([febc21b](https://github.com/firetower-cloud/firetower/commit/febc21bb61629036626ef7f10a7b2638df65e92a)), closes [#640](https://github.com/firetower-cloud/firetower/issues/640)
+
 ## [0.76.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.75.0...firetower-v0.76.0) (2026-12-05)
 
 

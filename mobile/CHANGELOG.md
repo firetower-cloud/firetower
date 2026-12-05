@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.29.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.28.0...mobile-v0.29.0) (2026-12-05)
+
+
+### Features
+
+* **clients:** the sign-in code step, in the browser and on the phone ([04adaca](https://github.com/firetower-cloud/firetower/commit/04adaca2bbfec671157b504378f9b1445a8a4262))
+* **clients:** the sign-in code step, in the browser and on the phone ([d029069](https://github.com/firetower-cloud/firetower/commit/d0290692c258f2a63292bb675c2ee66d4f868a34)), closes [#640](https://github.com/firetower-cloud/firetower/issues/640)
+
+
+### Bug Fixes
+
+* **clients:** the port test reads a file the same way on every platform ([6ff5741](https://github.com/firetower-cloud/firetower/commit/6ff5741e6cd25fa45abb965920d9ee4fb7f468c7))
+
 ## [0.28.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.27.0...mobile-v0.28.0) (2026-12-04)
 
 
