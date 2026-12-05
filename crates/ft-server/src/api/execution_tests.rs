@@ -16835,9 +16835,11 @@ async fn a_body_over_the_receivers_cap_is_refused() {
     assert_eq!(status, axum::http::StatusCode::PAYLOAD_TOO_LARGE);
     assert!(arrivals(&state, &it.trigger).await.is_empty());
 
-    // And the app-wide ceiling this is tighter than, so the test fails if the
-    // route-local layer is ever dropped and the outer one inherited instead.
-    assert!(crate::api::hooks::BIGGEST_DELIVERY < 128 * 1024 * 1024);
+    // That the receiver's cap is *tighter* than the application's is asserted
+    // where both constants are in scope and at compile time rather than here
+    // — see the `const _` beside `BIGGEST_BODY` in `lib.rs`. A runtime
+    // assertion over two constants is a check that cannot fail later than the
+    // build, which is the earlier and better place for it.
 }
 
 /// A `Content-Encoding` the receiver never asked for is refused, not

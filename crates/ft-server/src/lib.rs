@@ -987,6 +987,19 @@ fn build_router(
 /// a readable message live in `attachments::BIGGEST` and in the composer.
 const BIGGEST_BODY: usize = 128 * 1024 * 1024;
 
+/// **The receiver's own cap stays tighter than this one.**
+///
+/// A compile-time assertion rather than a test, because it is a relationship
+/// between two constants and there is nothing to run: if somebody raises
+/// `api::hooks::BIGGEST_DELIVERY` past this, or lowers this below it, the
+/// build stops. What it protects is the reason the receiver carries its own
+/// layer at all — 128 MiB is five times GitHub's own ceiling and is here for
+/// base64 attachments, and the one route anybody on the internet can post to
+/// must not inherit it. Which layer *wins* is a different question, and
+/// `tests::a_route_local_body_limit_beats_the_application_wide_one` is that
+/// one.
+const _: () = assert!(api::hooks::BIGGEST_DELIVERY < BIGGEST_BODY);
+
 /// Which origins may call the API from a browser engine.
 ///
 /// The web interface never needs this: the control plane serves it from its
