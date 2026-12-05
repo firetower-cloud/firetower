@@ -216,22 +216,6 @@ pub(super) const EXCUSED: &[Excused] = &[
                  is reached by a version id. Nothing asserts it.",
     },
     Excused {
-        table: "orphaned_hooks",
-        why: Why::Unproven,
-        reason: "**A hook on github.com that Firetower can no longer remove**, \
-                 written outside the cascade that made it unremovable — the \
-                 owner's deletion takes their secrets and their triggers in \
-                 one transaction, and after it there is no credential and no \
-                 registration record left. It carries `org_id` because it has \
-                 to be readable after the schedule it came from is gone, so \
-                 there is no parent to inherit one from, and \
-                 `20261214120000_the_claim_becomes_two_claims.sql` plants the \
-                 policy itself for `connectors_org`'s reason. **Nothing reads \
-                 or writes it yet**: the registration that fills it and the \
-                 reconciliation sweep that drains it are later tickets in the \
-                 same pass, and this entry is what they are measured against.",
-    },
-    Excused {
         table: "owed_teardowns",
         why: Why::Unproven,
         reason: "A workspace a machine still owes a teardown for, written \
@@ -290,16 +274,18 @@ pub(super) const EXCUSED: &[Excused] = &[
 /// decisions. Lower it when one closes; a build that needs it raised is
 /// adding a gap, which is the thing this file exists to make visible.
 ///
-/// **Raised to ten by `orphaned_hooks`**, and said here rather than only in a
-/// pull request body. The table is the offboarding tombstone for a GitHub
-/// hook: it carries `org_id` and the policy that goes with one, and it is
-/// `Unproven` for the plainest possible reason — nothing in the crate reads
-/// or writes it yet, because the registration that fills it and the
-/// reconciliation sweep that drains it are later tickets in the same pass.
-/// It closes when the sweep lands with a surface, and leaving the ceiling at
-/// nine would have meant either a false assessment on the entry or a surface
-/// test with no statements to drive.
-const GAPS: usize = 10;
+/// **Raised to ten by `orphaned_hooks` and back to nine by the ticket that
+/// writes it.** Said here rather than only in a pull request body, because
+/// the round trip is the argument for the ceiling: the table arrived with
+/// nothing reading or writing it, which is as honest an `Unproven` as this
+/// list holds, and it stopped being one the moment there was a statement to
+/// drive. The registration ticket writes the tombstone and
+/// `Db::orphaned_hooks_in` reads it, so `isolation::surfaces::orphaned_hooks`
+/// plants one in each organisation and asserts neither can see the other's.
+///
+/// The reconciliation sweep that *acts* on that list is still a later
+/// ticket, and it reads it through the statement this now asserts about.
+const GAPS: usize = 9;
 
 // ── the tables that reach an organisation through a parent ────────────
 

@@ -2114,6 +2114,86 @@ limit_defaults {
     }
 }
 
+// ── triggers ──────────────────────────────────────────────────────────
+
+/// `orphaned_hooks` — a hook on github.com that Firetower can no longer
+/// remove, written outside the cascade that made it unremovable.
+///
+/// **The reason this table carries an `org_id` at all is the reason it needs
+/// a surface.** It has to be readable after the schedule it came from is
+/// gone, so there is no parent to inherit an organisation from and no join
+/// that would narrow it — which leaves the `WHERE org_id = $1` in
+/// `Db::orphaned_hooks_in` as the whole of what holds one organisation's
+/// outstanding work apart from another's. `inventory.rs` carried it as
+/// `Why::Unproven` while nothing read or wrote it; this is the ticket that
+/// writes it.
+///
+/// What leaking would be: an administrator shown a hook id and a repository
+/// name belonging to another tenant, which is an inventory of somebody
+/// else's github.com. The reconciliation sweep that will *act* on this list
+/// is a later ticket, and it will read it through this statement.
+orphaned_hooks {
+    plants(w) {
+        // One here and one only next door. The one here is what stops the
+        // assertion below being vacuous against an empty table; the one next
+        // door is what makes it fail every time rather than when the planner
+        // feels like it.
+        w.a.db
+            .orphan_hook(
+                "oh_ours",
+                &crate::db::Orphan {
+                    org_id: w.a.org.as_str().to_string(),
+                    owned_by: ADMIN.to_string(),
+                    hook_id: 44_321,
+                    repo_id: 1_296_269,
+                    repo_name: "firetower-cloud/firetower".into(),
+                    reason: crate::schedules::hooks::orphaned::DELETE_FAILED.into(),
+                },
+            )
+            .await
+            .expect("a hook this organisation could not remove");
+
+        w.b.db
+            .orphan_hook(
+                "oh_theirs",
+                &crate::db::Orphan {
+                    org_id: w.b.org.as_str().to_string(),
+                    owned_by: ADMIN_NEXT_DOOR.to_string(),
+                    hook_id: 99_002,
+                    repo_id: 55_501,
+                    repo_name: NEXT_DOOR_ORPHAN.into(),
+                    reason: crate::schedules::hooks::orphaned::OWNER_OFFBOARDED.into(),
+                },
+            )
+            .await
+            .expect("a hook the organisation next door could not remove");
+    }
+
+    rows { "orphaned_hooks" => 1 }
+
+    refuses(w) {
+        w.none_of_theirs(
+            "db::orphaned_hooks_in — a hook outstanding on the organisation next door's GitHub",
+            w.a.db
+                .orphaned_hooks_in(&w.a.org)
+                .await
+                .map(|rows| rows.into_iter().map(|o| o.repo_name).collect::<Vec<_>>()),
+            &[NEXT_DOOR_ORPHAN],
+        );
+        // And by the hook id, which is the half somebody would act on: a
+        // repository name is a thing to read, and a hook id on somebody
+        // else's repository is a thing to delete.
+        w.none_of_theirs(
+            "db::orphaned_hooks_in — the hook id next door, which is what a sweep would delete",
+            w.a.db
+                .orphaned_hooks_in(&w.a.org)
+                .await
+                .map(|rows| rows.into_iter().map(|o| o.hook_id.to_string()).collect::<Vec<_>>()),
+            &["99002"],
+        );
+    }
+}
+
 /// The preview, artifact and poster signing keys.
 ///
 /// No query here either: a preview is reached at
@@ -2191,6 +2271,8 @@ pub(super) const NEXT_DOOR_SELECTION: &str = "sel_next_door";
 pub(super) const NEXT_DOOR_ARTIFACT: &str = "ar_next_door";
 /// A key belonging to the deployment rather than to anybody in it.
 pub(super) const DEPLOYMENT_KEY: &str = "telemetry-enabled";
+/// A repository only the organisation next door has a hook outstanding on.
+pub(super) const NEXT_DOOR_ORPHAN: &str = "next-door/their-api";
 /// Long enough to pass `check_password`, so that what refuses the write is
 /// the organisation and not the length.
 pub(super) const INTRUDERS_PASSWORD: &str = "a-password-from-the-wrong-organisation";

@@ -17663,3 +17663,767 @@ async fn an_overlapping_cron_occurrence_is_still_skipped_rather_than_refused() {
         "the overlap is `skipped`, which is the word the product uses"
     );
 }
+
+// ── registration, against a faked GitHub ───────────────────────────────
+//
+// **Hook creation against real github.com is not provable here, and that is
+// a fact about GitHub rather than about this suite.** GitHub refuses
+// `localhost` and `127.0.0.1` as payload URLs outright, so this workspace can
+// never receive a real delivery — the same fact the reachability dead end
+// exists to tell users, applied to the people building it. So the host below
+// is a real socket answering GitHub's two hook calls, and the first real hook
+// is created when this is deployed somewhere GitHub can reach.
+//
+// A socket rather than a mocked client, for `updates::channel`'s reason: what
+// separates a 404 from a 422 from a connection nobody answered is the
+// network, and the three have to stay apart all the way out to the API.
+
+/// One request the faked GitHub was given.
+#[derive(Debug, Clone)]
+struct Asked {
+    method: String,
+    path: String,
+    body: String,
+}
+
+/// What the faked GitHub answers.
+struct Fake {
+    /// What `GET /repositories/{id}` says the repository is called.
+    repo_name: String,
+    /// And what status it answers with. 404 is "gone, or invisible to this
+    /// token", which is the one GitHub cannot tell apart.
+    repository_status: u16,
+    /// `POST /repos/{slug}/hooks`.
+    create_status: u16,
+    create_body: String,
+    /// `DELETE /repos/{slug}/hooks/{id}`.
+    delete_status: u16,
+    asked: std::sync::Mutex<Vec<Asked>>,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            repo_name: "firetower-cloud/firetower".into(),
+            repository_status: 200,
+            create_status: 201,
+            create_body: r#"{"id": 44321}"#.into(),
+            delete_status: 204,
+            asked: Default::default(),
+        }
+    }
+}
+
+impl Fake {
+    fn seen(&self) -> Vec<Asked> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    /// Every request of one method, for an assertion about what reached the
+    /// host rather than about what this process intended.
+    fn calls(&self, method: &str) -> Vec<Asked> {
+        self.seen()
+            .into_iter()
+            .filter(|a| a.method == method)
+            .collect()
+    }
+}
+
+/// A GitHub on a loopback port, and a connection in this Firetower pointing
+/// at it with a token in the vault.
+///
+/// The connection is a second `github` host rather than the built-in one,
+/// which is also the arrangement `credential` has to resolve: one Firetower
+/// can hold github.com and an Enterprise Server, and a trigger's config says
+/// which repository but not which host, so what decides is the one this
+/// person holds an authorization for.
+async fn faked_github(
+    state: &AppState,
+    owner: &str,
+    fake: Arc<Fake>,
+) -> (
+    std::sync::Arc<crate::providers::Connection>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::extract::State as AxState;
+
+    async fn took(
+        AxState(fake): AxState<Arc<Fake>>,
+        method: axum::http::Method,
+        uri: axum::http::Uri,
+        body: axum::body::Bytes,
+    ) -> axum::response::Response {
+        fake.asked.lock().unwrap().push(Asked {
+            method: method.to_string(),
+            path: uri.path().to_string(),
+            body: String::from_utf8_lossy(&body).to_string(),
+        });
+        let (status, body) = match (method.as_str(), uri.path()) {
+            ("GET", p) if p.starts_with("/repositories/") => (
+                fake.repository_status,
+                format!(r#"{{"full_name": "{}"}}"#, fake.repo_name),
+            ),
+            ("POST", _) => (fake.create_status, fake.create_body.clone()),
+            ("DELETE", _) => (fake.delete_status, String::new()),
+            _ => (404, String::new()),
+        };
+        (
+            axum::http::StatusCode::from_u16(status).unwrap(),
+            [("content-type", "application/json")],
+            body,
+        )
+            .into_response()
+    }
+
+    // One handler for every shape, so a path this build asks for that the
+    // fake does not know is a 404 it has to explain rather than a route that
+    // silently matched.
+    let app = axum::Router::new().fallback(took).with_state(fake.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let serving = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base = format!("http://127.0.0.1:{port}");
+    let conn = state
+        .connections
+        .create(crate::providers::NewConnection {
+            kind: crate::providers::kind("github").unwrap(),
+            label: "A GitHub on a port".into(),
+            base_url: base.clone(),
+            api_base: base.clone(),
+            git_host: format!("127.0.0.1:{port}"),
+            auth: crate::providers::AuthMode::Token,
+            client_id: None,
+            version: None,
+        })
+        .await
+        .unwrap();
+
+    state
+        .vault
+        .put(
+            crate::vault::Key::of(&org_of(state).await, crate::vault::GIT, &conn.id, owner),
+            "ghp_a_token_for_the_fake",
+            "test",
+        )
+        .await
+        .unwrap();
+
+    (conn, serving)
+}
+
+/// A state whose address GitHub could post to.
+///
+/// The fixture's own `api_url` is `http://localhost`, which GitHub refuses
+/// outright — so every registration test has to say explicitly that this
+/// Firetower is reachable, and the one that does not is the test for the
+/// refusal.
+fn reachable(state: &AppState) -> AppState {
+    AppState {
+        api_url: "https://ft.acme.test".into(),
+        ..state.clone()
+    }
+}
+
+/// A schedule with one GitHub trigger on it, created and **never turned on**.
+///
+/// Which is the resting state the registration seam starts from: no hook, not
+/// listening, and no tag.
+async fn proposed(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    name: &str,
+) -> (ft_core::schedule::Schedule, ft_core::TriggerId) {
+    let made = create(state, principal, a_schedule(name, weekdays_at("08:30")))
+        .await
+        .unwrap();
+    let watching = crate::schedules::github::Watching {
+        repo: crate::schedules::github::Repository {
+            id: WATCHED,
+            name: "firetower-cloud/firetower".into(),
+        },
+        event: crate::schedules::github::Event::PullRequestMerged,
+        base: Some("main".into()),
+    };
+    state.db.replace_triggers(&made.id).await.unwrap();
+    let trigger = ft_core::TriggerId::new();
+    state
+        .db
+        .insert_trigger(&trigger, &made.id, "github", &watching.config(), None)
+        .await
+        .unwrap();
+    (made, trigger)
+}
+
+/// Turn one on through the route that does it.
+async fn turn_it_on(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    id: &ft_core::ScheduleId,
+) -> ApiResult<()> {
+    super::schedules::approve_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(id.as_str().to_string()),
+        Query(Default::default()),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// **The demo line's first half: turning a trigger on registers the hook.**
+///
+/// Through `approve_schedule`, which is the one registration seam — not on
+/// create, because an agent may propose and only a person activates, and
+/// registering at create time would spend somebody else's token before any
+/// person had approved it.
+#[tokio::test]
+async fn turning_a_trigger_on_registers_a_hook_with_a_secret_of_its_own() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+    let (made, trigger) = proposed(&state, &principal, "On merge").await;
+
+    // The resting state: created, never turned on, no hook.
+    assert!(
+        state
+            .db
+            .hooks_of_schedule(&made.id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a trigger nobody has turned on must have no hook"
+    );
+
+    turn_it_on(&state, &principal, &made.id).await.unwrap();
+
+    let registered = state.db.hooks_of_schedule(&made.id).await.unwrap();
+    assert_eq!(registered.len(), 1, "one hook, for the one trigger");
+    assert_eq!(registered[0].trigger_id, trigger);
+    assert_eq!(
+        registered[0].host_hook_id, 44_321,
+        "the host's own id for the registration, which is what a delete is \
+         addressed with"
+    );
+
+    // **The secret is sealed where the receiver looks for it**, under this
+    // registration row's own id and this person's name.
+    let secret = state
+        .vault
+        .get(
+            crate::vault::Key::of(
+                &org_of(&state).await,
+                crate::vault::HOOK,
+                &registered[0].hook,
+                &owner,
+            ),
+            "test",
+        )
+        .await
+        .unwrap()
+        .expect("a secret for this hook");
+
+    // And it is the secret GitHub was given, which is the only thing that
+    // makes a delivery verifiable at all.
+    let created = fake.calls("POST");
+    assert_eq!(created.len(), 1, "one request to create one hook");
+    let sent: serde_json::Value = serde_json::from_str(&created[0].body).unwrap();
+    assert_eq!(
+        sent["config"]["secret"].as_str(),
+        Some(&*secret as &str),
+        "GitHub was given a different secret from the one the vault holds, so \
+         nothing it signs would ever verify"
+    );
+    assert_eq!(
+        sent["config"]["url"].as_str(),
+        Some(format!("https://ft.acme.test/hooks/github/{}", registered[0].hook).as_str()),
+        "the payload URL is this registration's own address on the route the \
+         receiver is mounted on"
+    );
+    assert_eq!(
+        sent["events"],
+        serde_json::json!(["pull_request"]),
+        "Firetower's word is pull_request_merged and GitHub has no such \
+         event; the narrowing is the receiver's"
+    );
+    assert_eq!(
+        sent["config"]["insecure_ssl"].as_str(),
+        Some("0"),
+        "a hook that would accept an unverified certificate is a weaker hook"
+    );
+
+    // **The repository is addressed by the name GitHub answered for the
+    // configured id**, which is what survives a rename.
+    assert_eq!(
+        created[0].path, "/repos/firetower-cloud/firetower/hooks",
+        "the hook is created on the repository the id names now"
+    );
+    assert!(
+        fake.calls("GET")
+            .iter()
+            .any(|a| a.path == format!("/repositories/{WATCHED}")),
+        "the repository is read by its numeric id first: {:?}",
+        fake.seen()
+    );
+
+    // **And it is not listening yet.** The hook exists and GitHub has not
+    // spoken through it, which is a different state from listening and
+    // waiting — the whole of what `listening_at` is for.
+    let binding = state
+        .db
+        .hook_binding(&registered[0].hook)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        binding.listening_at.is_none(),
+        "a hook GitHub has not pinged is not listening"
+    );
+
+    serving.abort();
+}
+
+/// A `ping` is what makes it listening, and only the receiver can ever see
+/// one.
+///
+/// The second half of the row the demo line describes: registration says
+/// `Setting up on GitHub.`, and this is the moment it becomes `Listening.`
+#[tokio::test]
+async fn a_registered_hook_is_listening_only_once_github_has_spoken() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+    let (made, _) = proposed(&state, &principal, "On merge").await;
+    turn_it_on(&state, &principal, &made.id).await.unwrap();
+
+    let registered = state.db.hooks_of_schedule(&made.id).await.unwrap();
+    let hook = registered[0].hook.clone();
+    let secret = state
+        .vault
+        .get(
+            crate::vault::Key::of(&org_of(&state).await, crate::vault::HOOK, &hook, &owner),
+            "test",
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .to_string();
+
+    let (status, _) = post(
+        &receiver(&state),
+        delivery(
+            &hook,
+            &secret,
+            "ping",
+            "d_ping",
+            &serde_json::json!({ "zen": "Non-blocking is better.", "hook": { "id": 44321 } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+    let binding = state.db.hook_binding(&hook).await.unwrap().unwrap();
+    assert!(
+        binding.listening_at.is_some(),
+        "GitHub spoke through this hook and the row still does not say so"
+    );
+
+    serving.abort();
+}
+
+/// **Each way GitHub can refuse creates no trigger that is listening, and
+/// says which refusal it was.**
+///
+/// Prototype section 10 is explicit that "GitHub refused to create the hook"
+/// and "GitHub created it and never used it" are different states and that
+/// the first never produces a trigger at all. The strings are the copy
+/// sheet's, verbatim, and the test holds them to it.
+#[tokio::test]
+async fn every_way_github_refuses_a_hook_is_its_own_refusal() {
+    for (fake, said) in [
+        (
+            Fake {
+                create_status: 401,
+                ..Default::default()
+            },
+            "GitHub no longer accepts your sign-in.",
+        ),
+        (
+            Fake {
+                create_status: 404,
+                ..Default::default()
+            },
+            "GitHub needs admin on firetower-cloud/firetower to create a hook, and you do not \
+             have it.",
+        ),
+        (
+            Fake {
+                create_status: 422,
+                create_body: r#"{"message":"Validation Failed","errors":[
+                    {"resource":"Hook","code":"custom",
+                     "message":"Only 20 hooks are allowed for this event type"}]}"#
+                    .into(),
+                ..Default::default()
+            },
+            "firetower-cloud/firetower is at GitHub's limit of 20 hooks for this event. Delete \
+             one on GitHub, or choose another repository.",
+        ),
+        (
+            Fake {
+                create_status: 500,
+                ..Default::default()
+            },
+            "GitHub did not answer. Nothing was created.",
+        ),
+        (
+            // The repository read is what tells "gone" apart from "no
+            // admin": GitHub answers 404 to both and this is the only way to
+            // choose between the two sentences.
+            Fake {
+                repository_status: 404,
+                ..Default::default()
+            },
+            "firetower-cloud/firetower no longer exists on GitHub.",
+        ),
+    ] {
+        let (state, principal, _, _, owner) = fixture().await;
+        let fake = Arc::new(fake);
+        let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+        let state = reachable(&state);
+        let (made, _) = proposed(&state, &principal, "On merge").await;
+
+        let refused = turn_it_on(&state, &principal, &made.id)
+            .await
+            .expect_err("GitHub would not create the hook");
+        assert_eq!(refused.message, said);
+
+        // **Nothing is listening and nothing is on.** A hook row would be a
+        // trigger the receiver recognises, and an active schedule would be
+        // one the screen draws as working.
+        assert!(
+            state
+                .db
+                .hooks_of_schedule(&made.id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{said}: a refused registration left a hook row behind"
+        );
+        assert!(
+            !state.db.schedule(&made.id).await.unwrap().unwrap().active,
+            "{said}: a refused registration turned the schedule on anyway"
+        );
+        // And no secret is left in somebody's own drawer for a hook that
+        // does not exist.
+        let held = state
+            .vault
+            .names_in(&org_of(&state).await)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|h| h.scope == crate::vault::HOOK)
+            .count();
+        assert_eq!(
+            held, 0,
+            "{said}: a secret was left for a hook GitHub refused"
+        );
+
+        serving.abort();
+    }
+}
+
+/// **A Firetower GitHub cannot reach refuses before it writes anything.**
+///
+/// The fixture's own address is `http://localhost`, which is what a laptop
+/// install has and what GitHub refuses outright. The dead end that tells
+/// somebody this is met before anything is configured; reaching it here is
+/// the API saying the same thing.
+#[tokio::test]
+async fn a_firetower_github_cannot_reach_registers_nothing() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let (made, _) = proposed(&state, &principal, "On merge").await;
+
+    let refused = turn_it_on(&state, &principal, &made.id)
+        .await
+        .expect_err("GitHub cannot post to localhost");
+    assert_eq!(refused.message, "GitHub cannot reach this Firetower.");
+    assert!(
+        fake.seen().is_empty(),
+        "nothing should have been asked of GitHub: {:?}",
+        fake.seen()
+    );
+    assert!(state
+        .db
+        .hooks_of_schedule(&made.id)
+        .await
+        .unwrap()
+        .is_empty());
+
+    serving.abort();
+}
+
+/// **A person turning a trigger off removes its hook**, and the local row and
+/// the secret go with it.
+#[tokio::test]
+async fn turning_a_trigger_off_removes_the_hook() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+    let (made, _) = proposed(&state, &principal, "On merge").await;
+    turn_it_on(&state, &principal, &made.id).await.unwrap();
+    let hook = state.db.hooks_of_schedule(&made.id).await.unwrap()[0]
+        .hook
+        .clone();
+
+    let _ = super::schedules::pause_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+    )
+    .await
+    .unwrap();
+
+    let deleted = fake.calls("DELETE");
+    assert_eq!(deleted.len(), 1, "one hook removed: {:?}", fake.seen());
+    assert_eq!(
+        deleted[0].path, "/repos/firetower-cloud/firetower/hooks/44321",
+        "addressed by the host's own id for the registration"
+    );
+    assert!(
+        state
+            .db
+            .hooks_of_schedule(&made.id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a registration kept here is a hook id the receiver still recognises"
+    );
+    assert!(
+        state
+            .vault
+            .get(
+                crate::vault::Key::of(&org_of(&state).await, crate::vault::HOOK, &hook, &owner),
+                "test"
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "the secret verifies deliveries to a hook that is gone"
+    );
+    assert!(
+        state
+            .db
+            .orphaned_hooks_in(&org_of(&state).await)
+            .await
+            .unwrap()
+            .is_empty(),
+        "GitHub took the removal, so nothing is outstanding"
+    );
+
+    serving.abort();
+}
+
+/// Deleting a trigger removes the hook, **ahead of the delete that cascades
+/// the registration away**.
+#[tokio::test]
+async fn deleting_a_trigger_removes_the_hook_first() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+    let (made, _) = proposed(&state, &principal, "On merge").await;
+    turn_it_on(&state, &principal, &made.id).await.unwrap();
+
+    super::schedules::delete_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        fake.calls("DELETE").len(),
+        1,
+        "the hook is removed while there is still a row naming it: {:?}",
+        fake.seen()
+    );
+    assert!(state.db.schedule(&made.id).await.unwrap().is_none());
+    assert!(
+        state
+            .db
+            .orphaned_hooks_in(&org_of(&state).await)
+            .await
+            .unwrap()
+            .is_empty(),
+        "GitHub took the removal"
+    );
+
+    serving.abort();
+}
+
+/// **When the removal fails, an `orphaned_hooks` row names what a person must
+/// remove by hand.**
+///
+/// Best effort is what D9 asks for and what `offboarding.md` forces — a call
+/// to a third party cannot be inside one transaction. The tombstone is what
+/// makes it accountable rather than merely untidy, and the receiver refusing
+/// hook ids it does not recognise is what keeps the orphan harmless
+/// meanwhile.
+#[tokio::test]
+async fn a_removal_github_refuses_leaves_a_tombstone() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake {
+        delete_status: 500,
+        ..Default::default()
+    });
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+    let (made, _) = proposed(&state, &principal, "On merge").await;
+    turn_it_on(&state, &principal, &made.id).await.unwrap();
+
+    super::schedules::delete_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+    )
+    .await
+    .unwrap();
+
+    let outstanding = state
+        .db
+        .orphaned_hooks_in(&org_of(&state).await)
+        .await
+        .unwrap();
+    assert_eq!(outstanding.len(), 1, "one hook is outstanding on GitHub");
+    assert_eq!(outstanding[0].hook_id, 44_321);
+    assert_eq!(outstanding[0].repo_id, WATCHED);
+    assert_eq!(outstanding[0].repo_name, "firetower-cloud/firetower");
+    assert_eq!(outstanding[0].owned_by, "admin");
+    assert_eq!(
+        outstanding[0].reason,
+        crate::schedules::hooks::orphaned::DELETE_FAILED
+    );
+    // **And the registration is gone anyway**, which is what makes the orphan
+    // harmless: the receiver answers a hook id it does not recognise with the
+    // same generic refusal as any other, forever.
+    assert!(state
+        .db
+        .hook_binding(&outstanding[0].hook_id.to_string())
+        .await
+        .unwrap()
+        .is_none());
+
+    serving.abort();
+}
+
+/// **Offboarding removes the hook before the transaction, and tombstones what
+/// it could not.**
+///
+/// The worst ordering problem in the feature: `delete_user_in` deletes the
+/// owner's secrets inside the transaction `offboard_user` commits, and the
+/// same cascade takes their schedules and their triggers. After it, removing
+/// the hook needs a credential *and* a registration record and neither
+/// exists — so a reconciliation sweep cannot repair it by existing. The
+/// tombstone has no foreign key to `users` or `schedules` precisely so the
+/// cascade cannot take it.
+#[tokio::test]
+async fn offboarding_removes_a_hook_before_the_cascade_and_tombstones_what_it_cannot() {
+    for (delete_status, outstanding) in [(204u16, 0usize), (500, 1)] {
+        let (state, principal, _, _, _) = fixture().await;
+        let fake = Arc::new(Fake {
+            delete_status,
+            ..Default::default()
+        });
+        let org = org_of(&state).await;
+
+        // Somebody else, because nobody may offboard themselves.
+        let (leaver, _) = state
+            .accounts
+            .create_user(&org, "ana", "ana@here.test", "member")
+            .await
+            .unwrap();
+        let (_conn, serving) = faked_github(&state, leaver.id.as_str(), fake.clone()).await;
+        let state = reachable(&state);
+        let theirs = crate::auth::Principal {
+            subject: "ana".into(),
+            via: crate::auth::Via::Session,
+            user: Some(leaver.clone()),
+            org: Some(state.accounts.org().await.unwrap()),
+        };
+        let (made, _) = proposed(&state, &theirs, "Their release trigger").await;
+        turn_it_on(&state, &theirs, &made.id).await.unwrap();
+        assert_eq!(state.db.hooks_of_schedule(&made.id).await.unwrap().len(), 1);
+
+        super::users::offboard_user(
+            Acting(state.clone()),
+            Extension(principal.clone()),
+            Path(leaver.id.as_str().to_string()),
+            Json(super::users::Offboarding {
+                then: "remove".into(),
+                destroy: everything_of(&state, leaver.id.as_str()).await,
+                successors: Vec::new(),
+            }),
+        )
+        .await
+        .expect("an administrator may offboard somebody");
+
+        // The hook was removed while the token was still alive.
+        assert_eq!(
+            fake.calls("DELETE").len(),
+            1,
+            "the removal has to happen before the transaction, because \
+             afterwards there is no token and no registration row: {:?}",
+            fake.seen()
+        );
+        // And the trigger went with them. D23 — no successor is offered, and
+        // a team's release trigger dies when one person leaves.
+        assert!(state.db.schedule(&made.id).await.unwrap().is_none());
+
+        let left = state.db.orphaned_hooks_in(&org).await.unwrap();
+        assert_eq!(
+            left.len(),
+            outstanding,
+            "GitHub answered {delete_status} to the removal"
+        );
+        if let Some(one) = left.first() {
+            assert_eq!(
+                one.reason,
+                crate::schedules::hooks::orphaned::OWNER_OFFBOARDED,
+                "the unrecoverable one: the credential went with the commit"
+            );
+            assert_eq!(one.owned_by, "ana", "whose hook this was, by name");
+            assert_eq!(one.hook_id, 44_321);
+        }
+
+        serving.abort();
+    }
+}
+
+/// Everything somebody owns, as the offboarding screen would list it.
+///
+/// `offboard_user` refuses unless the list agreed to is the list that is
+/// theirs, which is the point of that check — so a test has to read it the
+/// same way the screen does rather than send an empty one.
+async fn everything_of(state: &AppState, person: &str) -> Vec<super::access::FiledRef> {
+    state
+        .access
+        .reach(person)
+        .await
+        .unwrap()
+        .owns
+        .into_iter()
+        .map(|o| super::access::FiledRef {
+            kind: o.kind,
+            id: o.id,
+        })
+        .collect()
+}

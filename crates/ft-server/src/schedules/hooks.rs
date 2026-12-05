@@ -1,0 +1,668 @@
+//! A hook's life: registered when a trigger is turned on, removed when it is
+//! turned off, deleted or offboarded.
+//!
+//! The **hook** is what Firetower owns on github.com. The **trigger** is the
+//! row here. Either can outlive the other wrongly, and everything in this
+//! file is about the order in which that is prevented.
+//!
+//! ## Registration happens on activation, and that is the only seam
+//!
+//! Not on create. D15 says an agent may propose a trigger and only a person
+//! activates it; D8 says the hook is created with the owner's token.
+//! Registering at create time breaks both at once — an agent's proposal
+//! would cause a write of access to github.com, on somebody else's token,
+//! before any person had approved it. So the seam is
+//! [`crate::api::schedules::approve_schedule`] and the resume beside it, and
+//! a person's `Create and turn on` is create-then-activate through that one
+//! seam: one registration path, two acts behind one button.
+//!
+//! A trigger that exists and has never been turned on therefore has no hook
+//! and is not listening. **That is a correct resting state and carries no
+//! tag**, which is the distinction the `listening_at` column exists to keep.
+//!
+//! ## What "turned off" means here, and what it deliberately does not
+//!
+//! A *person* turning a trigger off removes the hook: `pause_schedule`, and
+//! the edit in `update_schedule`, which clears the approval and replaces the
+//! triggers. Two other things also stop a schedule and neither touches the
+//! host:
+//!
+//! * **A schedule that pauses itself** — the three-failure streak, an
+//!   overrun, an owner who has been disabled — goes through
+//!   `Db::pause_schedule` from a background sweep. There is nobody there to
+//!   be told a third-party call failed, and a sweep that removed a hook
+//!   because one run overran would be spending somebody's token on a
+//!   decision they did not make.
+//! * **An agent pausing one** through the `pause_schedule` tool in
+//!   `delegate.rs`. An agent may stop runs; destroying a registration a
+//!   person then has to re-create is a further thing, and D15's rule is that
+//!   the acts which reach github.com on somebody's token are a person's.
+//!
+//! In both of those the hook stays, GitHub keeps delivering, and the
+//! receiver writes `Nothing started. This trigger was paused.` against each
+//! delivery — which is the one state the facts rail describes in advance.
+//!
+//! ## The secret and the hook id must never meet in a log
+//!
+//! `github::Registration` is where the payload URL and
+//! the generated secret are assembled into one request, and the redaction is
+//! on that type rather than on the discipline of this file. What is left
+//! here is the other half of the same rule: nothing below logs the payload
+//! URL, the secret, or Firetower's own id for the registration — which is
+//! the path segment GitHub posts to, and therefore the address half.
+//!
+//! ## Deletion is best effort, and outside any transaction
+//!
+//! D9. `offboarding.md` insists its own deletion is one transaction, and a
+//! call to a third party cannot be inside one. What makes that safe rather
+//! than untidy is the receiver refusing hook ids it does not recognise: an
+//! orphan posts forever and is answered with a generic refusal forever.
+//!
+//! What is *not* tolerable is a hook nobody can account for, and
+//! offboarding is where that happens. `accounts::delete_user_in` deletes the
+//! owner's secrets inside the transaction `api::users::offboard_user`
+//! commits, and the same cascade takes their schedules and their triggers,
+//! because `schedules.owner_id` is `on delete cascade`. After it commits,
+//! removing the hook needs a credential **and** a registration record and
+//! neither exists — so a reconciliation sweep cannot repair it by existing,
+//! because there is no inventory left to sweep and no token to sweep with.
+//!
+//! So: [`remove_for_owner`] runs **ahead** of that transaction while the
+//! token is still alive, and anything it could not remove leaves an
+//! `orphaned_hooks` row, which T1 built with no foreign key to `users` and
+//! none to `schedules` precisely so the cascade cannot take it.
+
+use std::sync::Arc;
+
+use crate::api::{ApiError, ErrorCode};
+use crate::org::Org;
+use crate::providers::Connection;
+use crate::schedules::github::{self, Rejection, Watching};
+use crate::AppState;
+use ft_core::ScheduleId;
+
+/// An address GitHub could post to, as far as this process can tell.
+///
+/// **A refusal that can be made locally, and the only one.** GitHub refuses
+/// `localhost` and `127.0.0.1` as payload URLs outright, so an address on
+/// either can never receive a delivery and a hook created against one is a
+/// row that never fires. Everything else GitHub cares about — whether the
+/// name resolves from the internet, whether the certificate is signed by an
+/// authority it trusts — cannot be answered from here, and GitHub is the
+/// authority on all of it. That is the same fact the reachability dead end
+/// exists to tell people, and it applies to the people building this too.
+///
+/// Read from [`AppState::api_url`], which is "where **this process**
+/// answers" — configured by `FIRETOWER_PUBLIC_URL`, and the port this
+/// process listens on when there is no configuration. Read once at start-up
+/// into the state rather than out of the environment here, for
+/// `mail::Env`'s reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reachable(String);
+
+impl Reachable {
+    /// The address, if GitHub could post to it.
+    pub fn of(address: &str) -> Option<Self> {
+        let address = address.trim().trim_end_matches('/');
+        if !address.starts_with("http://") && !address.starts_with("https://") {
+            return None;
+        }
+        // The house parser rather than a second one beside it. It answers
+        // `host` or `host:port`, lowercased, and refuses a bare label with no
+        // dot in it — which is also not a name GitHub could resolve.
+        let authority = crate::providers::host_of(address)?;
+        let host = authority.split(':').next().unwrap_or_default();
+        let loopback = host == "localhost"
+            || host.ends_with(".localhost")
+            || host == "::1"
+            || host == "[::1]"
+            || host == "0.0.0.0"
+            || host.starts_with("127.");
+        match loopback {
+            true => None,
+            false => Some(Self(address.to_string())),
+        }
+    }
+
+    /// Where GitHub posts for one registration.
+    ///
+    /// Built from [`crate::api::hooks::PATH`] rather than from a second copy
+    /// of the same path, so a route that moves takes this with it —
+    /// `a_payload_url_is_the_route_the_receiver_is_mounted_on` is what says
+    /// so on the day it does not.
+    fn payload_url(&self, hook: &str) -> String {
+        format!(
+            "{}{}",
+            self.0,
+            crate::api::hooks::PATH.replace("{hook}", hook)
+        )
+    }
+}
+
+/// Every sentence a person reads when a hook is registered or removed.
+///
+/// **All of them are from `docs/triggers/pass-one-copy.tsv`, verbatim**, with
+/// that sheet's own id beside each. One module rather than one per call site,
+/// so the set can be reviewed and replaced together.
+///
+/// **The sheet gives two of each and these are the trigger page's**, which
+/// are the ones true of this route. The create sheet's variants carry a
+/// further sentence — `Nothing was created.` — and the server cannot say it:
+/// `Create and turn on` is create-then-activate, so by the time this refuses,
+/// a draft schedule exists. Making that sentence true means discarding the
+/// draft, which only the client that made it can do, so `trg-err-signin`,
+/// `trg-err-admin` and `trg-err-hooklimit` belong to T6 and are not here.
+///
+/// Nothing here is composed from anything GitHub said. See
+/// [`github::Rejection`] for why a host's own words, which are the useful
+/// answer when a pull request is refused, are the wrong thing to build a
+/// sentence out of here.
+pub mod words {
+    /// `trg-err-signin-page`.
+    pub const SIGNED_OUT: &str = "GitHub no longer accepts your sign-in.";
+
+    /// `trg-dead-head`. The headline of the reachability dead end, which is
+    /// met before anything is configured — so reaching it here is somebody
+    /// turning a trigger on through the API on a Firetower GitHub cannot
+    /// post to, and the dead end's longer lines are the screen's.
+    pub const UNREACHABLE: &str = "GitHub cannot reach this Firetower.";
+
+    /// `trg-err-nogithub`. The sheet writes no trigger-page variant of this
+    /// one, so it is the sheet's string and the last sentence is true of the
+    /// turn-on either way: nothing was created on GitHub.
+    pub const NO_ANSWER: &str = "GitHub did not answer. Nothing was created.";
+
+    /// `sch-err-write`. GitHub took the hook and Firetower could not record
+    /// it, which is why the hook is removed again before this is answered.
+    pub const CANNOT_WRITE: &str = "Firetower could not write that down.";
+
+    /// `trg-err-admin-page`. Unguessable from outside: pushing to a
+    /// repository does not let you hook it.
+    pub fn not_an_admin(repo: &str) -> String {
+        format!("GitHub needs admin on {repo} to create a hook, and you do not have it.")
+    }
+
+    /// `trg-err-hooklimit-page`. The one sentence in the feature that sends
+    /// somebody to github.com, because Firetower cannot delete a hook it
+    /// does not own.
+    pub fn at_the_ceiling(repo: &str) -> String {
+        format!(
+            "{repo} is at GitHub's limit of 20 hooks for this event. Delete one on GitHub, or \
+             choose another repository."
+        )
+    }
+
+    /// `trg-err-norepo`. GitHub answers 404 for a repository that is gone and
+    /// for one this token may not see, which is why the repository is read
+    /// before this is chosen over `trg-err-admin-page`.
+    pub fn no_repository(repo: &str) -> String {
+        format!("{repo} no longer exists on GitHub.")
+    }
+}
+
+/// Why an `orphaned_hooks` row exists.
+///
+/// Not what it holds. No check constraint on the column, for
+/// `schedule_runs.source`'s reason: the reconciliation sweep is a later
+/// ticket and may find a third way a hook is orphaned.
+pub mod orphaned {
+    /// A best-effort removal GitHub would not take, with the trigger's owner
+    /// still here. The recoverable one: the token still exists, so a sweep
+    /// can try again.
+    pub const DELETE_FAILED: &str = "delete_failed";
+    /// The removal failed on the way out of an offboarding, so the
+    /// credential went with the transaction. **Removable only by another
+    /// repository administrator, by hand, on github.com.**
+    pub const OWNER_OFFBOARDED: &str = "owner_offboarded";
+}
+
+/// Register a hook for every GitHub trigger on this schedule that has none.
+///
+/// **Before the schedule is marked active**, which is what makes a refusal
+/// leave things as they were: a hook GitHub would not create produces no
+/// listening trigger, and prototype section 10 is explicit that "GitHub
+/// refused to create the hook" and "GitHub created it and never used it" are
+/// different states.
+///
+/// A trigger that already has a registration is stepped over rather than
+/// re-registered: two live hooks on one trigger is two deliveries for one
+/// merge. `schedule_trigger_hooks.trigger_id` is `unique` for the same
+/// reason, so this is the cheap half of a rule the schema also holds.
+pub async fn register_for(
+    state: &AppState,
+    org: &Org,
+    schedule: &crate::db::ScheduleRow,
+) -> Result<(), ApiError> {
+    let triggers = state.db.triggers_of(&schedule.id).await?;
+    let already: Vec<String> = state
+        .db
+        .hooks_of_schedule(&schedule.id)
+        .await?
+        .into_iter()
+        .map(|r| r.trigger_id.as_str().to_string())
+        .collect();
+
+    for trigger in triggers {
+        // A kind this build does not have is stepped over with a log line
+        // rather than refused, for `providers.rs`'s reason. A cron is stepped
+        // over because it has nothing on a host.
+        if crate::schedules::kind_of(&trigger.kind) != Some(ft_core::schedule::TriggerKind::Github)
+        {
+            continue;
+        }
+        if already.contains(&trigger.id.as_str().to_string()) {
+            continue;
+        }
+        let Some(watching) = Watching::of(&trigger.config) else {
+            tracing::warn!(
+                trigger = %trigger.id,
+                "a GitHub trigger this build cannot read its config for was not registered"
+            );
+            continue;
+        };
+        register_one(state, org, schedule, &trigger.id, &watching).await?;
+    }
+    Ok(())
+}
+
+/// One hook, in the order the steps have to happen in.
+async fn register_one(
+    state: &AppState,
+    org: &Org,
+    schedule: &crate::db::ScheduleRow,
+    trigger: &ft_core::TriggerId,
+    watching: &Watching,
+) -> Result<(), ApiError> {
+    let Some(at) = Reachable::of(&state.api_url) else {
+        return Err(ApiError::new(ErrorCode::InvalidRequest, words::UNREACHABLE));
+    };
+
+    let Some((conn, token)) = credential(state, org, &schedule.owner_id).await else {
+        return Err(ApiError::new(
+            ErrorCode::ProviderNotConnected,
+            words::SIGNED_OUT,
+        ));
+    };
+
+    // **The repository, by the id the config carries**, which is what tells a
+    // repository that is gone apart from one this token may not administer.
+    // The name it answers is the one every request and every sentence below
+    // uses; the stored name is for a screen and is not an identity.
+    let slug = match github::repository_named(&conn, &token, watching.repo.id).await {
+        Ok(slug) => slug,
+        Err(rejection) => return Err(refusal(rejection, &watching.repo.name)),
+    };
+
+    // Firetower's own id for the registration, minted here because it is the
+    // payload URL's path segment and so has to exist before the request that
+    // carries it. Unguessable, and never logged.
+    let hook = format!("hk_{}", ulid::Ulid::new().to_string().to_lowercase());
+    let secret = mint_secret();
+
+    // **Sealed before the hook exists, and that ordering is the whole of
+    // it.** GitHub sends a `ping` the moment a hook is created, and the
+    // receiver needs this secret to verify it — so sealing afterwards would
+    // race GitHub's own doorbell and lose, leaving a hook that is listening
+    // and a trigger that will never be able to say so.
+    let key = crate::vault::Key::of(org, crate::vault::HOOK, &hook, &schedule.owner_id);
+    if state
+        .vault
+        .put(key, &secret, "registering a hook on GitHub")
+        .await
+        .is_err()
+    {
+        return Err(ApiError::new(ErrorCode::Internal, words::CANNOT_WRITE));
+    }
+
+    let host_hook_id = match github::create_hook(
+        &conn,
+        &token,
+        &slug,
+        watching.event,
+        &at.payload_url(&hook),
+        &secret,
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(rejection) => {
+            // The secret opens nothing now, and keeping it would leave a
+            // row in somebody's own drawer for a hook that does not
+            // exist.
+            forget_secret(state, org, &hook, &schedule.owner_id).await;
+            return Err(refusal(rejection, &slug));
+        }
+    };
+    drop(secret);
+
+    // **The row last, and the window it leaves is named rather than
+    // hidden.** GitHub has already been told to create the hook, so its
+    // `ping` is on its way while this statement runs: a delivery that
+    // arrives before the row does finds no binding and is refused, and the
+    // trigger reads `Not listening.` until somebody presses `Check again`.
+    // One local insert against a fresh connection from the internet is not a
+    // race this loses in practice, and it is not one that can be closed —
+    // the registration cannot be in a transaction with a call to a third
+    // party, which is D9 in the small.
+    if state
+        .db
+        .register_hook(&hook, trigger, host_hook_id)
+        .await
+        .is_err()
+    {
+        // GitHub took it and Firetower cannot record it, so the hook is
+        // removed again rather than left as one nothing here knows about.
+        // The same best-effort rules apply, including the tombstone.
+        let orphan = crate::db::Orphan {
+            org_id: org.as_str().to_string(),
+            owned_by: whose(state, &schedule.owner_id).await,
+            hook_id: host_hook_id,
+            repo_id: watching.repo.id,
+            repo_name: slug.clone(),
+            reason: orphaned::DELETE_FAILED.to_string(),
+        };
+        if github::delete_hook(&conn, &token, &slug, host_hook_id)
+            .await
+            .is_err()
+        {
+            tombstone(state, orphan).await;
+        }
+        forget_secret(state, org, &hook, &schedule.owner_id).await;
+        return Err(ApiError::new(ErrorCode::Internal, words::CANNOT_WRITE));
+    }
+
+    Ok(())
+}
+
+/// Which sentence a rejection is.
+///
+/// The repository's name is interpolated and nothing else is. It is
+/// `owner/name` — validated by [`github::repository_path`], on write for the
+/// config and on read for GitHub's own answer — so it cannot carry prose, a
+/// newline or a second path segment.
+fn refusal(rejection: Rejection, repo: &str) -> ApiError {
+    match rejection {
+        Rejection::SignedOut => ApiError::new(ErrorCode::ProviderNotConnected, words::SIGNED_OUT),
+        Rejection::RepositoryGone => ApiError::new(ErrorCode::NotFound, words::no_repository(repo)),
+        Rejection::NotAnAdmin => {
+            ApiError::new(ErrorCode::RepoAccessDenied, words::not_an_admin(repo))
+        }
+        Rejection::AtTheCeiling => {
+            ApiError::new(ErrorCode::InvalidRequest, words::at_the_ceiling(repo))
+        }
+        Rejection::NoAnswer => ApiError::new(ErrorCode::ActionFailed, words::NO_ANSWER),
+    }
+}
+
+/// Remove every hook on one schedule. **Best effort, outside any
+/// transaction**, with a tombstone for anything the host would not take.
+///
+/// Called before the thing that makes the registration unreachable — the
+/// delete that cascades the row away, or the edit that replaces the triggers
+/// — because afterwards there is nothing left to address the hook with.
+pub async fn remove_for_schedule(state: &AppState, org: &Org, schedule: &ScheduleId) {
+    let registered = match state.db.hooks_of_schedule(schedule).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::error!("could not read the hooks on a schedule: {e:#}");
+            return;
+        }
+    };
+    for row in registered {
+        remove_one(state, org, &row, orphaned::DELETE_FAILED).await;
+    }
+}
+
+/// Remove every hook one person owns, **ahead of the transaction that
+/// destroys the credential and the record together**.
+///
+/// The one place the tombstone is not merely tidy: after that transaction
+/// commits there is no token and no registration row, so a hook left here is
+/// removable only by another repository administrator, by hand, on
+/// github.com. See the module header.
+pub async fn remove_for_owner(state: &AppState, org: &Org, owner: &str) {
+    let registered = match state.db.hooks_of_owner(owner).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::error!("could not read somebody's hooks before offboarding them: {e:#}");
+            return;
+        }
+    };
+    for row in registered {
+        remove_one(state, org, &row, orphaned::OWNER_OFFBOARDED).await;
+    }
+}
+
+/// One hook, off the host and out of the vault.
+///
+/// **The row and the secret go whether or not GitHub took the removal**, and
+/// that is deliberate. A registration kept here is a hook id the receiver
+/// still recognises, and recognising one is what makes it act on a delivery;
+/// what keeps an orphan harmless is being answered with the same generic
+/// refusal as any other unknown hook. The tombstone is what makes it
+/// accountable.
+async fn remove_one(state: &AppState, org: &Org, row: &crate::db::Registered, reason: &str) {
+    let watching = Watching::of(&row.config);
+    let credential = credential(state, org, &row.owner_id).await;
+
+    // The repository's current name, for the same reason registration reads
+    // it: GitHub's hook API is addressed by `owner/name` and the config's id
+    // is what survives a rename. The stored name is the fallback here rather
+    // than a refusal — a removal that could be attempted with a name that is
+    // probably right is worth attempting.
+    let removed = match (&credential, &watching) {
+        (Some((conn, token)), Some(watching)) => {
+            let slug = github::repository_named(conn, token, watching.repo.id)
+                .await
+                .unwrap_or_else(|_| watching.repo.name.clone());
+            github::delete_hook(conn, token, &slug, row.host_hook_id).await
+        }
+        // No token, or a config this build cannot read. Either way there is
+        // nothing to make the call with, which is the same outcome as a call
+        // the host refused.
+        _ => Err(anyhow::anyhow!(
+            "no GitHub authorization or no readable configuration"
+        )),
+    };
+
+    if let Err(e) = removed {
+        // No hook id and no repository in the line. What this says is that
+        // one is outstanding and where to read about it.
+        tracing::warn!(
+            trigger = %row.trigger_id,
+            "a hook could not be removed from GitHub; writing a tombstone: {e:#}"
+        );
+        if let Some(watching) = &watching {
+            tombstone(
+                state,
+                crate::db::Orphan {
+                    org_id: row.org_id.clone(),
+                    owned_by: whose(state, &row.owner_id).await,
+                    hook_id: row.host_hook_id,
+                    repo_id: watching.repo.id,
+                    repo_name: watching.repo.name.clone(),
+                    reason: reason.to_string(),
+                },
+            )
+            .await;
+        }
+    }
+
+    forget_secret(state, org, &row.hook, &row.owner_id).await;
+    if let Err(e) = state.db.forget_hook(&row.hook).await {
+        tracing::error!(trigger = %row.trigger_id, "could not forget a registration: {e:#}");
+    }
+}
+
+/// Write the tombstone, or say loudly that even that failed.
+async fn tombstone(state: &AppState, orphan: crate::db::Orphan) {
+    let id = format!("oh_{}", ulid::Ulid::new().to_string().to_lowercase());
+    if let Err(e) = state.db.orphan_hook(&id, &orphan).await {
+        // The last thing that could have accounted for it. Loud, because
+        // after this there is no record anywhere that a hook is outstanding.
+        tracing::error!(
+            repo = %orphan.repo_name,
+            "a hook is outstanding on GitHub and the tombstone could not be written: {e:#}"
+        );
+    }
+}
+
+/// Forget a hook's secret. Best effort, and a failure is not worth stopping
+/// a removal for: the secret verifies deliveries to a hook that is gone.
+async fn forget_secret(state: &AppState, org: &Org, hook: &str, owner: &str) {
+    let key = crate::vault::Key::of(org, crate::vault::HOOK, hook, owner);
+    if let Err(e) = state.vault.forget(key, "removing a hook from GitHub").await {
+        tracing::warn!("could not forget a hook's secret: {e:#}");
+    }
+}
+
+/// The GitHub this person's token opens, and the token.
+///
+/// **One Firetower can hold two GitHubs** — github.com and an Enterprise
+/// Server — and a trigger's config says which repository but not which host,
+/// so the answer is the first `github` connection the owner holds an
+/// authorization for. The same heuristic `api::connection_for_remote` uses
+/// when a remote matches more than one connection, and for the same reason: a
+/// connection nobody has authorized is a credential that opens nothing.
+async fn credential(
+    state: &AppState,
+    org: &Org,
+    owner: &str,
+) -> Option<(Arc<Connection>, zeroize::Zeroizing<String>)> {
+    for conn in state.connections.all().await.iter() {
+        if conn.kind.id != "github" {
+            continue;
+        }
+        if let Some(token) =
+            crate::api::git_token(state, org, conn, owner, "registering a hook on GitHub").await
+        {
+            return Some((conn.clone(), token));
+        }
+    }
+    None
+}
+
+/// A secret of this hook's own.
+///
+/// **Independent of every other, so losing one costs one hook.** 32 bytes
+/// from the CSPRNG the vault seals with, as hex: GitHub signs the body with
+/// it as an HMAC key, so what matters is the entropy and not the alphabet.
+fn mint_secret() -> zeroize::Zeroizing<String> {
+    use chacha20poly1305::aead::rand_core::RngCore;
+
+    let mut raw = [0u8; 32];
+    chacha20poly1305::aead::OsRng.fill_bytes(&mut raw);
+    zeroize::Zeroizing::new(raw.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The owner in words, for a tombstone a person reads.
+///
+/// Their username rather than their id, because after an offboarding the id
+/// is a key into a row that no longer exists.
+async fn whose(state: &AppState, owner: &str) -> String {
+    state
+        .accounts
+        .user_by_id(&ft_core::UserId::from_stored(owner.to_string()))
+        .await
+        .ok()
+        .flatten()
+        .map(|u| u.username)
+        .unwrap_or_else(|| owner.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **GitHub refuses `localhost` and `127.0.0.1` outright**, so a hook
+    /// created against either is a row that never fires. This is the one
+    /// refusal that can be made without asking GitHub, and the test is here
+    /// because the default in a laptop install is exactly the address that
+    /// has to be refused.
+    #[test]
+    fn github_cannot_post_to_a_loopback_address() {
+        for address in [
+            "http://localhost:4400",
+            "https://localhost",
+            "http://127.0.0.1:4400",
+            "http://127.1.2.3",
+            "https://firetower.localhost",
+            "http://0.0.0.0:4400",
+        ] {
+            assert!(
+                Reachable::of(address).is_none(),
+                "{address} is an address GitHub will not post to"
+            );
+        }
+    }
+
+    /// And an address it could, including the shapes a real deployment has.
+    #[test]
+    fn a_public_address_is_reachable() {
+        assert_eq!(
+            Reachable::of("https://ft.acme.com/").map(|r| r.0),
+            Some("https://ft.acme.com".to_string()),
+            "a trailing slash is not part of the address"
+        );
+        assert!(Reachable::of("https://ft-e1.tail9c2b.ts.net").is_some());
+        assert!(Reachable::of("http://ft.acme.com:8099").is_some());
+        // Not an address at all, and a bare label with no dot in it is not a
+        // name GitHub could resolve either.
+        assert!(Reachable::of("").is_none());
+        assert!(Reachable::of("ft.acme.com").is_none(), "no scheme");
+        assert!(Reachable::of("https://firetower").is_none());
+    }
+
+    /// **The payload URL is the route the receiver is mounted on.**
+    ///
+    /// Two copies of one path is how a hook ends up pointing at a route that
+    /// has moved, and the failure is silent: GitHub posts forever to an
+    /// address that answers 404, and the trigger reads `Not listening.` with
+    /// nothing anywhere saying why.
+    #[test]
+    fn a_payload_url_is_the_route_the_receiver_is_mounted_on() {
+        let at = Reachable::of("https://ft.acme.com").unwrap();
+        assert_eq!(
+            at.payload_url("hk_01jx"),
+            "https://ft.acme.com/hooks/github/hk_01jx"
+        );
+        assert!(
+            !at.payload_url("hk_01jx").contains('{'),
+            "the placeholder in `api::hooks::PATH` was not substituted, so the \
+             address GitHub is given is a literal `{{hook}}`"
+        );
+    }
+
+    /// A secret is this hook's and no other's.
+    #[test]
+    fn a_secret_is_generated_per_hook() {
+        let one = mint_secret();
+        let two = mint_secret();
+        assert_ne!(*one, *two);
+        assert_eq!(one.len(), 64, "32 bytes as hex");
+    }
+
+    /// **Every string a person reads here is in the copy sheet**, asserted
+    /// against the file rather than reviewed against it. `grep -F` is what
+    /// the other tickets in this pass did by hand; this is the same check
+    /// that cannot be forgotten.
+    #[test]
+    fn every_sentence_is_in_the_copy_sheet() {
+        let sheet = include_str!("../../../../docs/triggers/pass-one-copy.tsv");
+        let repo = "firetower-cloud/firetower";
+        for said in [
+            words::SIGNED_OUT.to_string(),
+            words::UNREACHABLE.to_string(),
+            words::NO_ANSWER.to_string(),
+            words::CANNOT_WRITE.to_string(),
+            words::not_an_admin(repo),
+            words::at_the_ceiling(repo),
+            words::no_repository("firetower-cloud/ft-worker"),
+        ] {
+            assert!(
+                sheet.contains(&said),
+                "{said:?} is not in docs/triggers/pass-one-copy.tsv, so it is invented copy"
+            );
+        }
+    }
+}

@@ -44,6 +44,7 @@ use std::time::Duration;
 
 pub mod cadence;
 pub mod github;
+pub mod hooks;
 pub mod launch;
 pub mod pause;
 pub mod settle;

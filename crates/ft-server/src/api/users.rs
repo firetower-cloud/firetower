@@ -377,6 +377,25 @@ pub(super) async fn offboard_user(
             .await?;
     }
 
+    // **Ahead of the transaction, while the token is still alive, and this
+    // is the worst ordering problem in the triggers feature.**
+    //
+    // `delete_user_in` below deletes this person's secrets, and the same
+    // cascade takes their schedules and their triggers because
+    // `schedules.owner_id` is `on delete cascade`. After the commit, removing
+    // their hooks from github.com needs a credential **and** a registration
+    // record, and neither exists — so a reconciliation sweep cannot repair it
+    // by existing: there is no inventory left to sweep and no token to sweep
+    // with. Anything that cannot be removed here leaves an `orphaned_hooks`
+    // row, which is the only thing that survives the cascade.
+    //
+    // Only on the path that removes the account. Disabling it leaves the
+    // schedules, the triggers and the credential in place, and the launch
+    // gate is what refuses a run for somebody disabled.
+    if remove {
+        crate::schedules::hooks::remove_for_owner(&state, org, id.as_str()).await;
+    }
+
     let mut tx = state.db.pool().begin().await?;
     if remove {
         state.accounts.delete_user_in(tx.tx(), org, &id).await?;

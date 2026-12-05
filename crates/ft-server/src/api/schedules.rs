@@ -19,7 +19,7 @@ use utoipa::ToSchema;
 
 use super::{Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
-use crate::schedules::{cadence, launch, pause, settle};
+use crate::schedules::{cadence, hooks, launch, pause, settle};
 use crate::AppState;
 use ft_core::schedule::{Cadence, Provenance, Schedule, ScheduleRun, TriggerKind};
 use ft_core::{RepoId, ScheduleId, ScheduleRunId, TriggerId, UserId};
@@ -781,6 +781,12 @@ pub(super) async fn update_schedule(
 ) -> ApiResult<Json<Schedule>> {
     let row = mine(&state, &principal, &id).await?;
     let person = owner(&principal)?.to_string();
+    // **Before `write_one`, because `replace_triggers` cascades the
+    // registration away.** An edit clears the approval and turns the schedule
+    // off, so it is a turn-off for the hook too — and after the triggers have
+    // gone there is no row left to address the hook on github.com with, which
+    // is the shape of the offboarding problem in miniature.
+    hooks::remove_for_schedule(&state, super::access::acting_in(&principal)?, &row.id).await;
     write_one(&state, &row.owner_id, &person, &row.id, req, false).await?;
     // Off until somebody approves it again, and its clock stopped with it.
     state.db.set_schedule_active(&row.id, false, None).await?;
@@ -847,7 +853,7 @@ pub(super) async fn approve_schedule(
              and approve what it says now.",
         ));
     }
-    turn_on(&state, &row).await?;
+    turn_on(&state, super::access::acting_in(&principal)?, &row).await?;
     reread(&state, &principal, &row.id).await
 }
 
@@ -959,6 +965,15 @@ pub(super) async fn pause_schedule(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Schedule>> {
     let row = mine(&state, &principal, &id).await?;
+    // **The hook goes, and this is the only pause that takes it.** A person
+    // turning a trigger off is the other half of the registration seam; a
+    // schedule that pauses *itself* on the streak, and an agent pausing one
+    // through the MCP tool, both leave the hook alone. `hooks`'s own header
+    // carries the argument for each.
+    //
+    // Before the switch moves, so the removal happens while the trigger is
+    // still the thing it was.
+    hooks::remove_for_schedule(&state, super::access::acting_in(&principal)?, &row.id).await;
     // **`paused_reason` stays null**, which is how "you paused this" is told
     // apart from "this gave up". The two have to read differently.
     state.db.set_schedule_active(&row.id, false, None).await?;
@@ -1005,12 +1020,23 @@ pub(super) async fn resume_schedule(
              back on. Open it, choose one, and approve it again.",
         ));
     }
-    turn_on(&state, &row).await?;
+    turn_on(&state, super::access::acting_in(&principal)?, &row).await?;
     reread(&state, &principal, &row.id).await
 }
 
 /// Mark it on and give its triggers a clock.
-async fn turn_on(state: &AppState, row: &crate::db::ScheduleRow) -> ApiResult<()> {
+///
+/// **The hook is registered first, and a refusal leaves everything as it
+/// was.** A GitHub trigger has no hook until somebody turns it on, and
+/// registering before the switch moves is what makes "GitHub refused to
+/// create the hook" and "GitHub created it and never used it" two different
+/// states rather than one grey row — see [`hooks::register_for`].
+async fn turn_on(
+    state: &AppState,
+    org: &crate::org::Org,
+    row: &crate::db::ScheduleRow,
+) -> ApiResult<()> {
+    hooks::register_for(state, org, row).await?;
     state.db.set_schedule_active(&row.id, true, None).await?;
     let now = chrono::Utc::now();
     for trigger in state.db.triggers_of(&row.id).await? {
@@ -1080,6 +1106,13 @@ pub(super) async fn delete_schedule(
     Path(id): Path<String>,
 ) -> ApiResult<axum::http::StatusCode> {
     let row = mine(&state, &principal, &id).await?;
+    // **Ahead of the delete, because the delete cascades the registration
+    // away.** Best effort and outside any transaction (D9): a call to a third
+    // party cannot be inside one, and what makes that safe rather than untidy
+    // is the receiver refusing hook ids it does not recognise. Anything
+    // GitHub would not take leaves an `orphaned_hooks` row naming what a
+    // person must remove by hand.
+    hooks::remove_for_schedule(&state, super::access::acting_in(&principal)?, &row.id).await;
     state.db.delete_schedule(&row.id).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

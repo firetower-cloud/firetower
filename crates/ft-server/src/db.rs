@@ -4476,6 +4476,130 @@ impl Db {
         Ok(())
     }
 
+    /// Every registration on one schedule, with what it takes to remove one.
+    ///
+    /// **Rows and not a handle**, like [`Self::hook_binding`] — but guarded,
+    /// unlike it: this is reached from a request that already knows whose
+    /// organisation it is acting in, so there is no bootstrap to do and no
+    /// reason to turn a policy off.
+    pub async fn hooks_of_schedule(&self, schedule: &ScheduleId) -> Result<Vec<Registered>> {
+        Ok(sqlx::query(
+            "SELECT h.id AS hook, h.hook_id, t.id AS trigger_id, t.kind, t.config,
+                    s.id AS schedule_id, s.owner_id, s.org_id
+               FROM schedule_trigger_hooks h
+               JOIN schedule_triggers t ON t.id = h.trigger_id
+               JOIN schedules s ON s.id = t.schedule_id
+              WHERE s.id = $1
+              ORDER BY h.created_at",
+        )
+        .bind(schedule.as_str())
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(registered_from_row)
+        .collect())
+    }
+
+    /// Every registration one person owns, wherever it hangs.
+    ///
+    /// **What offboarding reads, and it has to be read before the
+    /// transaction.** `schedules.owner_id` is `on delete cascade`, so the
+    /// moment that transaction commits there is no row here to find and no
+    /// credential left to remove the hook with — see `orphaned_hooks` in
+    /// `20261214120000_the_claim_becomes_two_claims.sql` for why a sweep
+    /// cannot repair that afterwards.
+    pub async fn hooks_of_owner(&self, owner: &str) -> Result<Vec<Registered>> {
+        Ok(sqlx::query(
+            "SELECT h.id AS hook, h.hook_id, t.id AS trigger_id, t.kind, t.config,
+                    s.id AS schedule_id, s.owner_id, s.org_id
+               FROM schedule_trigger_hooks h
+               JOIN schedule_triggers t ON t.id = h.trigger_id
+               JOIN schedules s ON s.id = t.schedule_id
+              WHERE s.owner_id = $1
+              ORDER BY h.created_at",
+        )
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(registered_from_row)
+        .collect())
+    }
+
+    /// Forget a registration, because the host no longer has it.
+    ///
+    /// Deleted rather than marked, for [`Self::release_delivery`]'s reason: a
+    /// row kept here is a hook id the receiver still recognises, and
+    /// recognising one is what makes it act on a delivery. A trigger that has
+    /// been turned off has no hook, which is the same resting state as one
+    /// that has never been turned on.
+    pub async fn forget_hook(&self, hook: &str) -> Result<()> {
+        sqlx::query("DELETE FROM schedule_trigger_hooks WHERE id = $1")
+            .bind(hook)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Write down a hook Firetower could not remove.
+    ///
+    /// **The tombstone, and the only thing that survives an offboarding.**
+    /// `orphaned_hooks` has no foreign key to `users` and none to
+    /// `schedules`, precisely so the cascade that made the hook unremovable
+    /// cannot take the record of it too. No secret goes in it: the reader is
+    /// a person removing a hook by hand on github.com, and keeping a webhook
+    /// secret alive past the deletion of the person who owned it is what
+    /// offboarding exists to prevent.
+    pub async fn orphan_hook(&self, id: &str, orphan: &Orphan) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO orphaned_hooks
+               (id, org_id, owned_by, hook_id, repo_id, repo_name, reason)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(id)
+        .bind(&orphan.org_id)
+        .bind(&orphan.owned_by)
+        .bind(orphan.hook_id)
+        .bind(orphan.repo_id)
+        .bind(&orphan.repo_name)
+        .bind(&orphan.reason)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// What is outstanding on the host for one organisation, newest first.
+    ///
+    /// **The filter is in the statement.** It is what
+    /// `isolation::surfaces::orphaned_hooks` asserts about, and that suite
+    /// runs with the policies off on purpose — a `WHERE` clause this read did
+    /// not carry would be answered by slice D underneath and nothing would
+    /// say so.
+    ///
+    /// The reconciliation sweep that drains this is a later ticket; what it
+    /// will read is this.
+    pub async fn orphaned_hooks_in(&self, org: &crate::org::Org) -> Result<Vec<Orphan>> {
+        Ok(sqlx::query(
+            "SELECT org_id, owned_by, hook_id, repo_id, repo_name, reason
+               FROM orphaned_hooks
+              WHERE org_id = $1
+              ORDER BY orphaned_at DESC, id DESC",
+        )
+        .bind(org.as_str())
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(|r| Orphan {
+            org_id: r.get("org_id"),
+            owned_by: r.get("owned_by"),
+            hook_id: r.get("hook_id"),
+            repo_id: r.get("repo_id"),
+            repo_name: r.get("repo_name"),
+            reason: r.get("reason"),
+        })
+        .collect())
+    }
+
     /// Write down one delivery GitHub made.
     ///
     /// **This is the record of what arrived, and it carries no payload.** Not
@@ -5946,6 +6070,64 @@ pub struct HookBinding {
     pub org_id: String,
     /// Whether the schedule is on and approved.
     pub live: bool,
+}
+
+/// A registration, as the thing that has to remove it reads one.
+///
+/// **Narrower than [`HookBinding`] on purpose.** That one is the receiver's
+/// and carries the approval state a delivery is judged against; this one is
+/// the lifecycle's and carries only what it takes to address a hook on the
+/// host and to write a tombstone if the host will not take the removal.
+#[derive(Debug, Clone)]
+pub struct Registered {
+    /// Firetower's own id for the registration — the payload URL's path
+    /// segment and the vault name the secret is filed under.
+    pub hook: String,
+    /// The host's own id, which is what a delete is addressed with.
+    pub host_hook_id: i64,
+    pub trigger_id: TriggerId,
+    /// `schedule_triggers.kind` as stored, so a kind this build does not have
+    /// is stepped over rather than guessed at.
+    pub kind: String,
+    pub config: serde_json::Value,
+    pub schedule_id: ScheduleId,
+    pub owner_id: String,
+    pub org_id: String,
+}
+
+fn registered_from_row(r: &sqlx::postgres::PgRow) -> Registered {
+    Registered {
+        hook: r.get("hook"),
+        host_hook_id: r.get("hook_id"),
+        trigger_id: TriggerId::from_stored(r.get::<String, _>("trigger_id")),
+        kind: r.get("kind"),
+        config: r.get("config"),
+        schedule_id: ScheduleId::from_stored(r.get::<String, _>("schedule_id")),
+        owner_id: r.get("owner_id"),
+        org_id: r.get("org_id"),
+    }
+}
+
+/// A hook on the host that Firetower could not remove.
+///
+/// **No secret in it**, which is the sharpest line in the table it is written
+/// to: the reader is a person removing a hook by hand on github.com, not
+/// Firetower verifying a delivery — and the receiver refuses hook ids it does
+/// not recognise, which is what keeps an orphan harmless in the meantime.
+///
+/// The person's **username** rather than their id, because an id is a key
+/// into a row that in the offboarding case no longer exists, and the reader
+/// is somebody deciding whose hook this was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Orphan {
+    pub org_id: String,
+    pub owned_by: String,
+    pub hook_id: i64,
+    pub repo_id: i64,
+    pub repo_name: String,
+    /// Why this row exists rather than what it holds. See
+    /// [`crate::schedules::hooks::orphaned`].
+    pub reason: String,
 }
 
 /// One delivery GitHub made, as the screen reads it.
