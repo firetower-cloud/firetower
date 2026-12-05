@@ -275,6 +275,13 @@ impl Progress {
         if let ft_core::normalise::Reader::Acp(reader) = &self.reader {
             return reader.controls();
         }
+        // pi lists its own models too, and nothing has read them yet: the
+        // picker arrives with connections, because which models a key may run
+        // is a property of the connection rather than of the harness. Until
+        // then it has no controls rather than a catalogue somebody wrote down.
+        if let ft_core::normalise::Reader::Pi(_) = &self.reader {
+            return Vec::new();
+        }
         let (models, efforts, reported) = match &self.reader {
             ft_core::normalise::Reader::Codex(reader) => {
                 let mut reported = reader.reported().clone();
@@ -344,7 +351,11 @@ impl Progress {
                     ..Default::default()
                 },
             ),
-            ft_core::normalise::Reader::Acp(_) => {
+            // Both of these answered above and return before they reach here
+            // — ACP from its own `configOptions`, pi with nothing yet. Kept as
+            // an arm rather than a wildcard so the next harness has to decide
+            // where its pickers come from instead of inheriting an empty set.
+            ft_core::normalise::Reader::Acp(_) | ft_core::normalise::Reader::Pi(_) => {
                 (Vec::new(), Vec::new(), ft_core::codex::Settings::default())
             }
         };
@@ -670,6 +681,11 @@ impl Progress {
             // Codex, so `settings` is empty on these and asking it would be
             // asking a question with one possible answer.
             ft_core::normalise::Reader::Acp(reader) => reader.model().map(str::to_string),
+            // pi names the model on every assistant message, and that is the
+            // one it actually ran — which is not always the one it was asked
+            // for, when a router chose. So there is no fallback worth having
+            // here: the reader's answer is the better answer.
+            ft_core::normalise::Reader::Pi(reader) => reader.model().map(str::to_string),
         }
     }
 
@@ -679,6 +695,16 @@ impl Progress {
             ft_core::normalise::Reader::Acp(reader) => {
                 if reader.working() {
                     Stop::Ask(serde_json::json!(ft_core::acp::Input::Cancel))
+                } else {
+                    Stop::Nothing
+                }
+            }
+            // The same shape, down the same pipe: the bridge turns this into
+            // pi's `abort`, which waits for the session to go idle before it
+            // answers. Nothing to name — pi has one run at a time.
+            ft_core::normalise::Reader::Pi(reader) => {
+                if reader.working() {
+                    Stop::Ask(serde_json::json!(ft_core::pi::Input::Cancel))
                 } else {
                     Stop::Nothing
                 }
@@ -721,6 +747,14 @@ impl Progress {
                     "This ACP integration currently accepts text only"
                 );
                 Ok(ft_core::acp::prompt(text))
+            }
+            // pi takes images on a prompt, as base64 with a media type. Not
+            // carried yet, and refused rather than dropped: a prompt that
+            // silently loses the screenshot it was about is worse than one
+            // that says it cannot take it.
+            ft_core::normalise::Reader::Pi(_) => {
+                anyhow::ensure!(images.is_empty(), "pi sessions accept text only.");
+                Ok(ft_core::pi::prompt(text))
             }
             ft_core::normalise::Reader::Claude(_) => {
                 Ok(ft_core::turn::user_message_with(text, images))

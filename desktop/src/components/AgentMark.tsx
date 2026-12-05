@@ -110,6 +110,7 @@ export const AGENT_LABEL: Record<Agent, string> = {
   Codex: "Codex",
   KimiCode: "Kimi Code",
   CursorAgent: "Cursor Agent",
+  Pi: "pi",
   Shell: "Shell",
 };
 
@@ -119,5 +120,6 @@ export const AGENT_SHORT: Record<Agent, string> = {
   Codex: "codex",
   KimiCode: "kimi",
   CursorAgent: "cursor",
+  Pi: "pi",
   Shell: "shell",
 };

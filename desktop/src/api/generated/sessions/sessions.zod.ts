@@ -34,7 +34,7 @@ export const listSessionsResponseUsageTwoOomKillsMin = 0;
 
 
 export const ListSessionsResponseItem = zod.object({
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "base": zod.string().nullish(),
   "branch": zod.string().nullish().describe('The first checkout\'s branch, or `None` for a bare agent.\n\nEvery checkout in a session is cut with the same requested name, so this\nis the right thing to show once — but git may have numbered them\ndifferently, so anything acting on a branch reads it from the checkout.'),
   "checkouts": zod.array(zod.object({
@@ -95,7 +95,7 @@ export const ListSessionsResponse = zod.array(ListSessionsResponseItem)
 
 export const CreateSessionBody = zod.object({
   "accountId": zod.string().nullish().describe('Named connection to use. Omit for the default for this agent.'),
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).optional().describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).optional().describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "base": zod.string().nullish().describe('The branch to start from. Omit for the repository\'s default.'),
   "branch": zod.string().nullish().describe('The branch the agent works on. Omit to derive one from the prompt.\n\nNamed by whoever starts the session, because this is what ends up on a\npull request and a machine-written slug is a poor thing to live with.'),
   "directoryId": zod.union([zod.null(),zod.string().describe('Which directory to file the workspace in, and therefore who will be able\nto see it.\n\nOmit for your own space, which is what a workspace has always been.\nNaming one hands it to that directory at the one moment when nobody has\nto be told it changed hands.')]).optional(),
@@ -136,7 +136,7 @@ export const createSessionResponseUsageTwoOomKillsMin = 0;
 
 
 export const CreateSessionResponse = zod.object({
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "base": zod.string().nullish(),
   "branch": zod.string().nullish().describe('The first checkout\'s branch, or `None` for a bare agent.\n\nEvery checkout in a session is cut with the same requested name, so this\nis the right thing to show once — but git may have numbered them\ndifferently, so anything acting on a branch reads it from the checkout.'),
   "checkouts": zod.array(zod.object({
@@ -244,7 +244,7 @@ export const getSessionResponseUsageTwoOomKillsMin = 0;
 
 
 export const GetSessionResponse = zod.object({
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "base": zod.string().nullish(),
   "branch": zod.string().nullish().describe('The first checkout\'s branch, or `None` for a bare agent.\n\nEvery checkout in a session is cut with the same requested name, so this\nis the right thing to show once — but git may have numbered them\ndifferently, so anything acting on a branch reads it from the checkout.'),
   "checkouts": zod.array(zod.object({
@@ -338,7 +338,7 @@ export const renameSessionResponseUsageTwoOomKillsMin = 0;
 
 
 export const RenameSessionResponse = zod.object({
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "base": zod.string().nullish(),
   "branch": zod.string().nullish().describe('The first checkout\'s branch, or `None` for a bare agent.\n\nEvery checkout in a session is cut with the same requested name, so this\nis the right thing to show once — but git may have numbered them\ndifferently, so anything acting on a branch reads it from the checkout.'),
   "checkouts": zod.array(zod.object({
@@ -700,7 +700,8 @@ export const GetConversationResponse = zod.object({
   "cacheWriteTokens": zod.int().min(getConversationResponseEventsItemOneThreeUsageTwoCacheWriteTokensMin).nullish().describe('What was written into the cache on this turn, and billed as such.\n\nReported apart from what was read because they cost different amounts\nand mean different things: reading is the session being cheap, writing\nis it having said something new and large.'),
   "contextUsed": zod.int().min(getConversationResponseEventsItemOneThreeUsageTwoContextUsedMin).nullish().describe('Everything the model had in front of it on the last request.\n\nInput plus both kinds of cache plus what it wrote. This is the number\nthat matters to somebody deciding whether a session has room left —\ninput alone reads as almost nothing once caching is working, which is\nexactly when it is least true.'),
   "contextWindow": zod.int().min(getConversationResponseEventsItemOneThreeUsageTwoContextWindowMin).nullish().describe('How much room the model has at all.'),
-  "costUsd": zod.number().nullish().describe('The agent\'s own estimate, in dollars. Its arithmetic, not ours.'),
+  "costFromProvider": zod.boolean().nullish().describe('Whether [`cost_usd`](Usage::cost_usd) is what the provider billed\nrather than what the agent worked out.\n\nA separate field rather than a second meaning for the number, for the\nreason `tokens_known` is one: `SUM` skips `NULL` and so does\n`COALESCE(…, 0)`, so anything folded into the amount is lost in exactly\nthe queries that read it. `None` means there is no amount to qualify.\n\nOnly pi answers this. Everything else estimates, and says so by leaving\nit `None` — an unanswered question is not a `false`.'),
+  "costUsd": zod.number().nullish().describe('What the turn cost, in dollars, where the agent says.\n\nUsually the agent\'s own arithmetic rather than ours — a token count put\nthrough a price table it carries. pi is the first one that can report a\nfigure the **provider** billed instead, which is a different kind of\nnumber, so the two are no longer interchangeable: see\n[`cost_from_provider`](Usage::cost_from_provider), which says which of\nthem this is.\n\n`None` is *not reported*, never zero. An endpoint nobody has priced\nreports a cost of zero, which would read in every total on the page as\na turn that was free; it arrives here as nothing, with its tokens\nintact.'),
   "denied": zod.array(zod.string()).optional().describe('Tools the person refused during the turn.'),
   "durationMs": zod.int().min(getConversationResponseEventsItemOneThreeUsageTwoDurationMsMin).nullish().describe('How long the turn took, wall clock.'),
   "firstTokenMs": zod.int().min(getConversationResponseEventsItemOneThreeUsageTwoFirstTokenMsMin).nullish().describe('How long before it said anything.'),
@@ -802,7 +803,7 @@ export const GetConversationResponse = zod.object({
   "type": zod.enum(['TaskCompleted'])
 }),zod.object({
   "payload": zod.unknown(),
-  "source": zod.enum(['ClaudeStreamJson', 'CodexAppServer', 'Acp']).describe('Which agent\'s output a raw frame came from.\n\nCarried so that a frame kept for later is still interpretable later: the\nbytes alone do not say whose they are.'),
+  "source": zod.enum(['ClaudeStreamJson', 'CodexAppServer', 'Acp', 'PiRpc']).describe('Which agent\'s output a raw frame came from.\n\nCarried so that a frame kept for later is still interpretable later: the\nbytes alone do not say whose they are.'),
   "type": zod.enum(['Raw'])
 }).describe('A line we kept but could not name.\n\nOnly for what nothing else matched — the complete raw log is already\nwhat Firetower stores, so repeating every mapped line here would double\nthe volume to say nothing new. This is the marker for "an agent said\nsomething in a shape we have never seen", which is how a version that\ngrew a new message type shows up as a gap to fill rather than as\nsilence.')]).describe('Something an agent said or did.\n\nThe vocabulary the interface draws, and the only thing that crosses out of\nthe normaliser.').and(zod.object({
   "lineNo": zod.int().min(getConversationResponseEventsItemTwoLineNoMin)
@@ -1091,7 +1092,7 @@ export const setProjectResponseUsageTwoOomKillsMin = 0;
 
 
 export const SetProjectResponse = zod.object({
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "base": zod.string().nullish(),
   "branch": zod.string().nullish().describe('The first checkout\'s branch, or `None` for a bare agent.\n\nEvery checkout in a session is cut with the same requested name, so this\nis the right thing to show once — but git may have numbered them\ndifferently, so anything acting on a branch reads it from the checkout.'),
   "checkouts": zod.array(zod.object({
@@ -1282,7 +1283,7 @@ export const setShareResponseUsageTwoOomKillsMin = 0;
 
 
 export const SetShareResponse = zod.object({
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "base": zod.string().nullish(),
   "branch": zod.string().nullish().describe('The first checkout\'s branch, or `None` for a bare agent.\n\nEvery checkout in a session is cut with the same requested name, so this\nis the right thing to show once — but git may have numbered them\ndifferently, so anything acting on a branch reads it from the checkout.'),
   "checkouts": zod.array(zod.object({

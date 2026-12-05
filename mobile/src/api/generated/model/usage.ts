@@ -65,7 +65,33 @@ export interface Usage {
      */
   contextWindow?: number | null;
   /**
-     * The agent's own estimate, in dollars. Its arithmetic, not ours.
+     * Whether [`cost_usd`](Usage::cost_usd) is what the provider billed
+     * rather than what the agent worked out.
+     *
+     * A separate field rather than a second meaning for the number, for the
+     * reason `tokens_known` is one: `SUM` skips `NULL` and so does
+     * `COALESCE(…, 0)`, so anything folded into the amount is lost in exactly
+     * the queries that read it. `None` means there is no amount to qualify.
+     *
+     * Only pi answers this. Everything else estimates, and says so by leaving
+     * it `None` — an unanswered question is not a `false`.
+     * @nullable
+     */
+  costFromProvider?: boolean | null;
+  /**
+     * What the turn cost, in dollars, where the agent says.
+     *
+     * Usually the agent's own arithmetic rather than ours — a token count put
+     * through a price table it carries. pi is the first one that can report a
+     * figure the **provider** billed instead, which is a different kind of
+     * number, so the two are no longer interchangeable: see
+     * [`cost_from_provider`](Usage::cost_from_provider), which says which of
+     * them this is.
+     *
+     * `None` is *not reported*, never zero. An endpoint nobody has priced
+     * reports a cost of zero, which would read in every total on the page as
+     * a turn that was free; it arrives here as nothing, with its tokens
+     * intact.
      * @nullable
      */
   costUsd?: number | null;
