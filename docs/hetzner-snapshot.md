@@ -196,6 +196,39 @@ After every rebuild, run `verify-snapshot.sh` and read four things:
 Then retire the previous snapshot — `--retire-old` does it as part of a build
 — so there is one current image and the storage bill stays one image's worth.
 
+## Does disk or memory bind first on Linux?
+
+The per-session figures — 202 MB steady, 258 MB peak, ~1.45 GB per worktree,
+9.4 GB at the largest seen — were measured on macOS. This image did not
+re-measure them: that needs a signed-in model subscription and a real session,
+which is a different job. What it does give is the Linux overhead to subtract,
+measured on restored machines:
+
+* the image itself is **2.6 GB** of disk, of which **744 MB** is the two agent
+  binaries (claude-code 409 MB, codex 335 MB);
+* the first-boot swapfile takes another **RAM-sized** slice.
+
+Put together, on the shapes we sell:
+
+| Shape | usable RAM | sessions at 202 MB | usable disk | worktrees at 1.45 GB | at 9.4 GB |
+| --- | --- | --- | --- | --- | --- |
+| `cpx32` 4/8/160 | 7.7 GB | 38 | ~149 GB | 103 | 15 |
+| `cpx42` 8/16/320 | 15.2 GB | 77 | ~301 GB | 207 | 32 |
+| `cpx62` 16/32/640 | 30.5 GB | 157 | ~605 GB | 417 | 64 |
+
+So **it depends on the repository, and the answer is not the one the macOS
+measurement suggests.** These shapes carry roughly 20 GB of disk per GB of
+RAM, while an average session wants about 7 GB of disk per GB of RAM and a
+big one about 36. Average repositories make **memory** the binding
+constraint; a repository at the large end of what has been seen makes **disk**
+bind, and hard — 32 of them fills a `cpx42`. The crossover sits inside the
+observed range, which is the real finding: neither can be ignored, and the
+`target/` and `node_modules/` pruning an agent with sudo can do is what keeps
+the disk side from binding.
+
+The first paying machine settles this properly. Until then, treat both as
+live.
+
 ## The token
 
 `HCLOUD_TOKEN`, from the environment, and nowhere else. In production the
