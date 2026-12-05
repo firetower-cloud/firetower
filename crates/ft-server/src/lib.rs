@@ -1251,7 +1251,9 @@ mod tests {
     /// silently, and this is what would fail.
     ///
     /// Both directions, because a test of only the first would pass against a
-    /// build where neither layer did anything.
+    /// build where neither layer did anything — and the second direction is
+    /// what established that the inner layer wins *unconditionally* rather
+    /// than when it happens to be the tighter one.
     #[tokio::test]
     async fn a_route_local_body_limit_beats_the_application_wide_one() {
         use axum::http::StatusCode;
@@ -1268,13 +1270,19 @@ mod tests {
             nested_body_of(BIGGEST_BODY, small, 64 * 1024).await,
             StatusCode::OK
         );
-        // The control: with the outer limit the tighter of the two, it is the
-        // one that answers — so the assertion above is about which layer
-        // wins and not about either number.
-        assert_eq!(
-            nested_body_of(1024, small, 2048).await,
-            StatusCode::PAYLOAD_TOO_LARGE
-        );
+        // **The control, and it is the sharp one.** With the *outer* limit the
+        // tighter of the two, the inner one still answers: a 2 KiB body gets
+        // through an outer cap of 1 KiB because the route-local layer
+        // replaced it. So the rule is "the route-local layer wins", not "the
+        // tighter of the two wins" — which was this test's own first guess
+        // and is wrong.
+        //
+        // That is what makes `const _: () = assert!(BIGGEST_DELIVERY <
+        // BIGGEST_BODY)` above load-bearing rather than tidy. A route-local
+        // limit set *higher* than the application's is not clamped by it:
+        // the route would quietly accept more than the application allows,
+        // with no layer left to stop it.
+        assert_eq!(nested_body_of(1024, small, 2048).await, StatusCode::OK);
     }
 
     /// A router of one route under the production CORS layer, asked a
