@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.49.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.48.0...desktop-v0.49.0) (2026-12-05)
+
+
+### Features
+
+* **clients:** the sign-in code is eight boxes, and a paste fills them ([94e9f81](https://github.com/firetower-cloud/firetower/commit/94e9f818b59b280435daab676fa0e6063f4884f5))
+* the sign-in code is eight boxes, and a pasted code is the code ([bb6a102](https://github.com/firetower-cloud/firetower/commit/bb6a102c2d3de9ec7ea3c5a3bbf23043dc824d89))
+
 ## [0.48.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.47.0...desktop-v0.48.0) (2026-12-05)
 
 
