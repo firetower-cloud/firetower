@@ -7,38 +7,44 @@
  * over the `extension_ui_request` / `extension_ui_response` subprotocol by
  * `ft_worker::pi`.
  *
- * **This is a cooperative gate, not a sandbox.** pi ships without one, by its
- * own SECURITY.md, and this runs inside the process it is gating as the same
- * operating-system user. An agent that set out to get past it could: nothing
- * here survives a hostile same-UID process, and keeping it out needs a
- * boundary the operating system draws, which Firetower does not have here.
- * What this does buy is that a tool call reaches a person before it runs.
+ * **This is a cooperative gate, not a sandbox.** It runs inside the process it
+ * is gating, as the same operating-system user, and an agent running as that
+ * user can defeat any same-user mechanism. Keeping one out needs a boundary
+ * the operating system draws, which Firetower does not have here. What the
+ * gate is for is narrower and worth stating exactly: **Firetower never prompts
+ * a model while its own enforcement point might be absent.**
  *
- * Five rules, and four of them are the difference between a gate and a
- * decoration.
+ * That last sentence is the whole reason for the shape below.
  *
- * 1. **The hook is registered before anything else, and the proof of it
- *    after.** An extension that loads but never registers `tool_call` leaves
- *    execution *permitted* — a hook that throws blocks the call, but no hook
- *    at all means the tool simply runs, and nothing reports it. So the last
- *    thing this does is register a command naming the connection it is gating
- *    for, which the bridge asks pi about and refuses to send a prompt without.
- *    An early return, a logic bug or an exception between the two leaves the
- *    command unregistered, and the session does not start.
- * 2. **No `timeout`.** A dialog carrying one is auto-resolved *agent-side*,
+ * 1. **The `tool_call` hook is registered first, and the host is given
+ *    something it can watch fire.** An extension that loads but registers no
+ *    `tool_call` hook leaves execution *permitted* — a handler that throws
+ *    blocks the call, but no handler at all means the tool simply runs, and
+ *    nothing reports it. A command registered afterwards would only prove that
+ *    *a command was registered*, which is a different fact and is exactly the
+ *    one an exception, a reorder, or a `return` added later can break without
+ *    saying so. So the proof is a second hook, `user_bash`, which the bridge
+ *    triggers over RPC and watches arrive before it will send a prompt.
+ * 2. **That second registration is data-dependent on the first.** `pi.on`
+ *    returns an unsubscribe function, and `live` cannot hold one until
+ *    `pi.on("tool_call", …)` has returned. Reordering these two statements is
+ *    a temporal-dead-zone error that stops pi starting; an exception inside
+ *    `pi.on` never reaches the second; a `return` between them leaves the
+ *    probe unregistered. Every one of those is a session that does not start.
+ * 3. **No `timeout`.** A dialog carrying one is auto-resolved *agent-side*,
  *    and `confirm` auto-resolves to `false` — so a person who takes four
  *    minutes would be silently denied by pi rather than by Firetower. The
  *    deadline is the host's: it answers `cancelled: true` when it decides
  *    nobody is coming, which also delivers `false`.
- * 3. **The turn's signal is passed in.** Without it a `confirm` outstanding
+ * 4. **The turn's signal is passed in.** Without it a `confirm` outstanding
  *    when the turn is aborted **stays blocked** — verified against v1.8.0 —
  *    so a stopped session would wait on a dialog for ever. With it the
  *    cancellation settles and the tool still does not run.
- * 4. **No state outside the handler.** pi invokes this default export *again*
+ * 5. **No state outside the handlers.** pi invokes this default export *again*
  *    on a session switch, so anything remembered between calls would be
  *    remembered twice or not at all. The standing "allow always" rules live
  *    on the Firetower side, which is the only side that outlives a switch.
- * 5. **Only boolean `true` is an approval.** A truthy object, a string,
+ * 6. **Only boolean `true` is an approval.** A truthy object, a string,
  *    `undefined`, or anything thrown and caught all block. **This is why a
  *    slow approver denies: the person who never answers and the person who
  *    pressed Deny reach the tool as the same `false`.**
@@ -46,31 +52,33 @@
  * The title is the routing key. `notify`, `setStatus`, `setWidget`,
  * `setTitle` and `set_editor_text` are fire-and-forget and still arrive as
  * `extension_ui_request` carrying an `id` — so *a UI request arrived* does not
- * mean *an approval was asked*. The host matches on the method, on this title,
- * and on the connection token below; anything else it leaves alone.
+ * mean *an approval was asked*. The host matches on the method, on these
+ * titles, and on the connection token below; anything else it leaves alone.
  */
 
 /**
  * The connection this is gating for, set by the bridge that launched pi.
  *
- * In the dialog title so an answer written for one bridge process cannot
+ * In every dialog title, so an answer written for one bridge process cannot
  * authorise a tool call in the next one, which may well have reused the
  * request id. Absent means nothing is listening, and a gate nobody is behind
  * is worse than no gate at all — so every call blocks.
  */
 const TOKEN_VAR = "FIRETOWER_PI_APPROVAL";
 
-/** What the host matches on. Kept verbatim in `ft_core::pi::APPROVAL_TITLE`. */
+/** Kept verbatim in `ft_core::pi::APPROVAL_TITLE`. */
 const TITLE = "firetower:approve";
 
+/** Kept verbatim in `ft_core::pi::PROBE_TITLE`. */
+const PROBE_TITLE = "firetower:probe";
+
 /**
- * The command whose existence is the proof that the hook above is registered.
+ * The command the bridge sends to make the gate show itself.
  *
- * Registered last and never run. `ft_worker::pi` asks pi for its commands and
- * will not send a prompt unless this one is there, registered by an extension,
- * describing *this* connection — see `ft_core::pi::gate_is_live`.
+ * Never executed: the handler answers with a result, which pi records without
+ * running anything. Kept verbatim in `ft_core::pi::PROBE_COMMAND`.
  */
-const READY = "firetower-approve";
+const PROBE_COMMAND = "firetower-gate-probe";
 
 /**
  * What the model is told when the answer is no.
@@ -86,8 +94,8 @@ const DENIED = "The person watching this session denied this.";
 export default function (pi: any) {
   const token = process.env[TOKEN_VAR];
 
-  // **First.** Everything below this line is about proving this line ran.
-  pi.on("tool_call", async (event: any, ctx: any) => {
+  // **First, and the only thing that actually gates anything.**
+  const live = pi.on("tool_call", async (event: any, ctx: any) => {
     try {
       // `json` and `print` modes answer no-ops rather than dialogs. Blocking
       // is the honest outcome: nobody could be asked, so nobody said yes.
@@ -109,9 +117,25 @@ export default function (pi: any) {
     }
   });
 
-  // **Last.** Nothing reaches this if the line above did not run.
-  pi.registerCommand(READY, {
-    description: token ?? "",
-    handler: async () => {},
-  });
+  // **Second, and only if the first returned.** This is what the bridge
+  // watches fire; it cannot be registered without `live`, and `live` cannot
+  // exist without the hook above it.
+  if (typeof live === "function" && token) {
+    pi.on("user_bash", async (event: any, ctx: any) => {
+      // Everything else is somebody else's command. Returning nothing
+      // continues to the next handler and then to local execution, which is
+      // what an ordinary `!` should do.
+      if (!event || event.command !== PROBE_COMMAND) {
+        return undefined;
+      }
+      try {
+        await ctx.ui.confirm(`${PROBE_TITLE}:${token}`, "{}", { signal: ctx.signal });
+      } catch {
+        // The host saw the dialog or it did not. Either way nothing runs.
+      }
+      // A result rather than a backend: pi records the command as finished
+      // and executes nothing.
+      return { result: { output: "", exitCode: 0, cancelled: false, truncated: false } };
+    });
+  }
 }

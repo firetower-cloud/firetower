@@ -13,6 +13,7 @@ state = {"file": "/sessions/fixture.jsonl", "id": "fixture-session"}
 # messages, and the title is the only thing the bridge routes on.
 token = os.environ.get("FIRETOWER_PI_APPROVAL", "")
 held = []
+probing = []
 
 
 def emit(record):
@@ -124,27 +125,37 @@ for line in sys.stdin:
             "thinkingLevel": "off", "isStreaming": False,
             "sessionFile": state["file"], "sessionId": state["id"], "messageCount": 0,
         })
+    elif kind == "bash" and m.get("command") == "firetower-gate-probe":
+        # The gate showing itself. A registered `user_bash` hook opens a
+        # dialog; the bridge watches it arrive and will not prompt without it.
+        #
+        # **`gate-missing` is the shape QA reproduced as unapproved execution
+        # against the real binary:** an extension loaded and, in this window,
+        # no hook — so nothing opens, the command falls through, and the only
+        # honest reading of that is a gate that is not there.
+        #
+        # `gate-registry-lies` is the second reproduction. It is what a check
+        # on pi's command registry would have seen: a `firetower-approve`
+        # command, registered by an extension, describing this very
+        # connection — and no hook behind it.
+        if scenario not in ("gate-missing", "gate-registry-lies"):
+            emit({"type": "extension_ui_request", "id": "probe-1",
+                  "method": "confirm", "title": "firetower:probe:" + token,
+                  "message": "{}"})
+            # pi answers the command only once its handler returns, which is
+            # after the host has answered the dialog.
+            probing.append(m)
+        else:
+            answer(m, {"output": "", "exitCode": 127, "cancelled": False,
+                       "truncated": False})
     elif kind == "get_commands":
-        # What a loaded gate looks like to `get_commands`: registered by an
-        # extension, describing the connection it was launched for. The
-        # `gate-missing` scenario is one that loaded and registered nothing,
-        # which is indistinguishable from the command line and is the failure
-        # this whole check exists for.
+        # Only ever a lie now. Kept because the second reproduction is
+        # precisely a registry that says the gate is live while it is not, and
+        # a fixture that cannot express that cannot test it.
         commands = [{"name": "llama", "description": "", "source": "extension"}]
-        if scenario != "gate-missing":
-            commands.append({
-                "name": "firetower-approve", "description": token,
-                "source": "extension",
-                "sourceInfo": {"source": "cli", "scope": "temporary"},
-            })
-        if scenario == "gate-impostor":
-            # The right name from the wrong place, and the right name for a
-            # connection that has gone.
-            commands = [
-                {"name": "firetower-approve", "description": token, "source": "prompt"},
-                {"name": "firetower-approve", "description": "an-older-epoch",
-                 "source": "extension"},
-            ]
+        if scenario in ("gate-registry-lies",):
+            commands.append({"name": "firetower-approve", "description": token,
+                             "source": "extension"})
         answer(m, {"commands": commands})
     elif kind == "get_session_stats":
         answer(m, {
@@ -199,7 +210,10 @@ for line in sys.stdin:
                 run(m.get("message", ""))
     elif kind == "extension_ui_response":
         call = m.get("id")
-        if call in held:
+        if call == "probe-1" and probing:
+            answer(probing.pop(), {"output": "", "exitCode": 0,
+                                   "cancelled": False, "truncated": False})
+        elif call in held:
             held.remove(call)
             allowed = m.get("confirmed") is True
             ran(call, allowed)

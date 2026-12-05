@@ -147,6 +147,17 @@ impl Peer {
             .unwrap();
     }
 
+    /// Read one record, keeping it, and say so when it is the failure.
+    async fn record_into(&mut self, kept: &mut Vec<Record>) -> Option<String> {
+        let record = self.record().await;
+        let failed = match &record {
+            Record::Failed { detail } => Some(detail.clone()),
+            _ => None,
+        };
+        kept.push(record);
+        failed
+    }
+
     /// The error a failed connection ended on.
     async fn failure(mut self) -> String {
         loop {
@@ -358,12 +369,7 @@ async fn a_restart_reopens_the_session_it_was_in() {
     let records = peer.ready().await;
     assert_eq!(
         sent(&records),
-        [
-            "set_auto_retry",
-            "switch_session",
-            "get_state",
-            "get_commands"
-        ],
+        ["set_auto_retry", "switch_session", "get_state", "bash"],
         "a resume should be one switch, one check, and the gate proved after it"
     );
     peer.finish().await;
@@ -416,7 +422,7 @@ async fn a_session_file_that_no_longer_exists_starts_a_fresh_one() {
     let records = peer.ready().await;
     assert_eq!(
         sent(&records),
-        ["set_auto_retry", "get_state", "get_commands"],
+        ["set_auto_retry", "get_state", "bash"],
         "nothing should have been asked to reopen"
     );
     peer.finish().await;
@@ -838,22 +844,30 @@ fn the_gate_refuses_in_firetowers_own_words() {
     // the connection it was launched for.
     assert!(gate.contains(&format!("\"{}\"", ft_core::pi::APPROVAL_TITLE)));
     assert!(gate.contains(&format!("\"{}\"", ft_core::pi::APPROVAL_ENV)));
-    // And it registers the command whose existence proves the hook above it
-    // registered, which is what the bridge refuses to prompt without.
-    assert!(gate.contains(&format!("\"{}\"", ft_core::pi::APPROVAL_READY_COMMAND)));
+    // And the probe the bridge watches for, under its own title and naming
+    // the command that triggers it.
+    assert!(gate.contains(&format!("\"{}\"", ft_core::pi::PROBE_TITLE)));
+    assert!(gate.contains(&format!("\"{}\"", ft_core::pi::PROBE_COMMAND)));
 
-    // **The hook first, the proof of it second.** Reversed, a command could
-    // be registered by an extension whose hook never was, and the check that
-    // the session rests on would pass over a gate that is not there.
+    // **The probe cannot be registered without the enforcement hook.**
+    // Ordering alone is what QA broke: a command registered after a hook
+    // proves nothing once an exception, a reorder or a `return` lands between
+    // them. So the probe's registration reads the value `pi.on` returned, and
+    // a reorder is a temporal-dead-zone error rather than a silent pass.
     let hook = gate
-        .find("pi.on(\"tool_call\"")
-        .expect("the gate registers no tool_call hook");
-    let proof = gate
-        .find("pi.registerCommand(")
-        .expect("nothing proves the hook registered");
+        .find("const live = pi.on(\"tool_call\"")
+        .expect("the gate registers no tool_call hook, or not into `live`");
+    let probe = gate
+        .find("pi.on(\"user_bash\"")
+        .expect("the gate registers no probe hook");
     assert!(
-        hook < proof,
-        "the proof is registered before the thing it proves"
+        hook < probe,
+        "the probe is registered before what it depends on"
+    );
+    let between = &gate[hook..probe];
+    assert!(
+        between.contains("typeof live === \"function\""),
+        "the probe does not depend on the tool_call registration having returned"
     );
 
     // **The turn's signal is passed in.** Without it a `confirm` outstanding
@@ -883,6 +897,28 @@ fn the_gate_refuses_in_firetowers_own_words() {
     );
 }
 
+/// **Reproduced by QA against the real binary as unapproved execution.**
+///
+/// A registry that says the gate is live while it is not. The second of two
+/// reproductions: a `firetower-approve` command registered by an extension,
+/// describing this very connection, and **no `tool_call` hook behind it**. A
+/// check that asked pi what commands it had returned true, nothing opened on
+/// the wire, and an `rm` ran.
+///
+/// It is not a contrived extension. It is the shape a partial re-registration
+/// takes across a session switch, which an ordinary bug in our own gate can
+/// reach — and an asymmetry makes it likelier than it looks: a factory that
+/// throws at startup kills pi, while one that throws on a switch does not.
+#[tokio::test]
+async fn a_registry_that_says_the_gate_is_live_does_not_make_it_live() {
+    let peer = Peer::start("gate-registry-lies").await;
+    let detail = peer.failure().await;
+    assert_eq!(
+        detail,
+        "The session did not start: pi is not running the extension that asks before a tool runs."
+    );
+}
+
 /// **The failure that would have sunk this.**
 ///
 /// A missing `-e` path and an extension that throws on load both abort pi's
@@ -903,21 +939,6 @@ async fn a_gate_that_registered_nothing_stops_the_session_before_a_prompt() {
     assert_eq!(
         detail,
         "The session did not start: pi is not running the extension that asks before a tool runs."
-    );
-}
-
-/// And it has to be *this connection's* gate, registered by an extension.
-///
-/// A command of the right name out of a prompt file proves nothing about a
-/// hook, and one describing a connection that has gone is a session switch
-/// that did not rebind. Either would be a gate assumed rather than observed.
-#[tokio::test]
-async fn a_gate_belonging_to_something_else_does_not_count() {
-    let peer = Peer::start("gate-impostor").await;
-    let detail = peer.failure().await;
-    assert!(
-        detail.contains("asks before a tool runs"),
-        "a gate that is not this connection's was accepted: {detail}"
     );
 }
 
@@ -976,4 +997,42 @@ async fn what_somebody_stopped_being_asked_about_outlives_the_connection() {
         "a rule this session already had was put to somebody again"
     );
     peer.finish().await;
+}
+
+/// **And the proof is made again after a session switch.**
+///
+/// This is QA's second reproduction in miniature, and the half of it that can
+/// be held deterministically. A switch re-invokes every extension's default
+/// export, so whatever was proved belonged to the instance being replaced —
+/// and the window it opens is exactly where a hook goes missing while a
+/// command registered every time survives.
+///
+/// An asymmetry makes that likelier than it looks: a factory that throws at
+/// startup kills pi, and one that throws on a switch does not. The startup
+/// behaviour does not generalise, so nothing here may lean on it.
+#[tokio::test]
+async fn the_gate_is_proved_again_after_a_session_switch() {
+    let held = tempfile::tempdir().unwrap();
+    let saved = a_session_file(held.path());
+    let mut peer = Peer::start_with("gate-missing", Some(&saved), &Default::default()).await;
+    let mut records = Vec::new();
+    let detail = loop {
+        match peer.record_into(&mut records).await {
+            Some(detail) => break detail,
+            None => continue,
+        }
+    };
+    assert_eq!(
+        detail,
+        "The session did not start: pi is not running the extension that asks before a tool runs."
+    );
+    // After the switch, not before it — or it would be proving the gate of
+    // the instance that was replaced.
+    let order = sent(&records);
+    let switched = order.iter().position(|c| c == "switch_session");
+    let proved = order.iter().position(|c| c == "bash");
+    assert!(
+        switched.is_some() && proved > switched,
+        "the gate was not proved after the switch: {order:?}"
+    );
 }
