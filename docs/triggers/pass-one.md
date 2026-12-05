@@ -571,3 +571,71 @@ to the people building it too. T4 is verified against a faked GitHub API, and
 the first real hook is created when this is deployed somewhere GitHub can
 reach. That is what dogfooding pass one means, and it is the honest limit of
 the evidence in the pull request.
+
+---
+
+## Rulings the copy sheet asked for
+
+Six things it left open rather than guessing at, and one it found that nobody
+had named.
+
+**An agent may propose a GitHub trigger.** D15 says the approval rule is
+unchanged "because it is one", and the registration seam already makes it safe:
+a proposal creates without activating, and the person turning it on is what
+spends the token against github.com. So `Proposed by an agent` and the Review
+screen are live. **Inherited, not rebuilt** — Review renders the new kind's
+server-written `reads` sentence and nothing else new. No new approval UI.
+
+**A failed turn-on from a list row routes to the trigger's page.** The sheet and
+the page both have somewhere to put a message and a row does not. The
+recommendation is taken as drawn.
+
+**`Run now` is not offered on a GitHub trigger.** On a cron schedule it replays
+the spec at a fire time; a trigger has no event, so there is no delivery to
+compose a fact block from — and a fabricated identifier block is precisely what
+D14 forbids. Offering it would mean inventing the facts or sending an empty
+block. Pass two's `Retry this delivery` is the real answer to this want,
+because it replays a delivery that actually happened.
+
+**`Waiting for you` becomes two sections with their own column heads**, which is
+the shape the page already uses — the prototype notes that `Waiting for you`
+and `Your schedules` each call `ColumnHeads` today. One set of heads cannot say
+`Next run` over a GitHub row.
+
+**`merge_commit_sha` is added to the identifier list, and `base sha` stays.**
+The copy sheet is right that a prompt about a merge wants the commit that
+merged, and D4 already derives it. It is admissible for the same reason the
+other five are: it is a GitHub-generated hash, not authored text, so it is the
+same safety class as `base sha`.
+
+The rule D14 states is prose versus references, not a count of five. Keeping
+the list artificially short here would have the opposite of D14's effect —
+somebody who cannot name what merged reaches for the title, which is the one
+thing the control exists to keep out. So the list is six, and the test for a
+seventh is unchanged: GitHub generates it, a person cannot author it, and it
+carries no prose.
+
+**The watched repository defaults the checked-out one, and they may diverge.**
+Defaulting is the obvious kindness and costs nothing. Divergence is allowed
+because it is legitimate — a release trigger can watch the product repository
+and do its work in the docs one — so the two controls are labelled for which is
+which rather than collapsed into one.
+
+### The finding: auto-merge removes the gate D10 rests on
+
+D10 cut loop protection on the grounds that a merged-pull-request loop is
+human-gated — "somebody merges the agent's request each lap, so it is a person
+choosing to start runs rather than a runaway". That reasoning holds exactly as
+long as a person merges.
+
+**On a repository with auto-merge enabled for the agent's own requests, there is
+no person in the lap.** The trigger fires, the agent opens a request, the
+request merges itself, and the trigger fires again — at CI speed, with no cap,
+no loop bound and no queue, because pass one has none of the three by design.
+
+This is not a reason to reopen D10, which weighed a cost and chose. It is a
+reason pass one must not be switched on against a repository that auto-merges
+what Firetower opens, and it is the clearest statement available of what "not
+shippable to users" means here. T10's branch validation — a trigger's watched
+ref may not be where its own runs push — is what closes it, and it is pass
+three. Anyone dogfooding this should read that sentence twice.
