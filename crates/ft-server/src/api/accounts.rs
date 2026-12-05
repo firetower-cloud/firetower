@@ -2493,6 +2493,14 @@ mod tests {
         //
         // The four satellite tables were recreated empty a moment ago, so
         // their `org_id` goes on with `NOT NULL` and nothing to backfill.
+        //
+        // `provider`, `base_url` and `models` are the same bookkeeping one
+        // ticket later (`20261214120100_pi_connections.sql`): a pi connection
+        // names which provider a key is for. Nothing here is about them — they
+        // are null on every row this test makes — but `ACCOUNT_COLUMNS`
+        // selects `a.*` into a struct that has them, so leaving them off turns
+        // this into a test that fails about a missing column instead of
+        // passing or failing about credentials.
         sqlx::raw_sql(
             // The ids this migration invents are `legacy:<user>:<kind>`, and a
             // colon is not a label — which is exactly why a path is slugged
@@ -2506,6 +2514,9 @@ mod tests {
              UPDATE agent_accounts a SET org_id = m.org_id \
                FROM memberships m WHERE m.user_id = a.user_id; \
              ALTER TABLE agent_accounts ALTER COLUMN org_id SET NOT NULL; \
+             ALTER TABLE agent_accounts ADD COLUMN provider text; \
+             ALTER TABLE agent_accounts ADD COLUMN base_url text; \
+             ALTER TABLE agent_accounts ADD COLUMN models   jsonb; \
              ALTER TABLE agent_account_limits   ADD COLUMN org_id text NOT NULL; \
              ALTER TABLE agent_account_switches ADD COLUMN org_id text NOT NULL; \
              ALTER TABLE agent_fallbacks        ADD COLUMN org_id text NOT NULL;",
