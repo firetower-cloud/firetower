@@ -303,6 +303,22 @@ that generalise, and each of them is a thing that goes wrong without saying so.
   is open afterwards is the only check. Assume nothing an agent reports about
   its own success until a second question agrees with it.
 
+- **A gate loaded is not a gate registered.** pi has no host-approval
+  protocol, so a tool call is held by an extension Firetower loads on the
+  command line. A missing file and a module that throws both stop pi starting,
+  which is fail-closed; a module that **loads cleanly and registers nothing**
+  is not — a hook that throws blocks the call, no hook at all lets it run, and
+  nothing reports either way. Having passed the flag is not evidence. The gate
+  registers its hook first and announces itself second, and the session will
+  not send a prompt until that announcement has been *observed*. The general
+  rule: where an approval depends on something the agent loads for you, make
+  the agent tell you it is live, and treat not knowing as not allowed.
+- **A dialog is not cancelled by cancelling the turn.** pi's `confirm` held a
+  tool call straight through an `abort` — no turn end, no tool result, for as
+  long as it was watched. Passing the turn's own `AbortSignal` into the dialog
+  is what settles it. Anything a host blocks on needs its own answer to every
+  way a turn can end, and an agent's stop command is not automatically one.
+
 Two smaller ones worth carrying forward:
 
 - **A price of zero is not a price.** An endpoint nobody has priced reports a

@@ -557,7 +557,7 @@ async fn serve(stream: UnixStream, session: Arc<Session>) -> Result<()> {
                 let result = wait.await.unwrap_or_else(|_| {
                     serde_json::json!({
                         "behavior": "deny",
-                        "message": "Firetower stopped before this was answered",
+                        "message": STOPPED_BEFORE_ANSWERED,
                     })
                 });
                 send(&mut writer, &FromAgent::Decided { result }).await?;
@@ -566,6 +566,14 @@ async fn serve(stream: UnixStream, session: Arc<Session>) -> Result<()> {
     }
     Ok(())
 }
+
+/// What an agent is told when nothing can answer it any more.
+///
+/// A denial, because the alternative is an agent let through by a process
+/// going away. Said in one place because pi's approval gate needs the same
+/// sentence when its connection ends holding a dialog — see
+/// `crate::pi::release`.
+pub const STOPPED_BEFORE_ANSWERED: &str = "Firetower stopped before this was answered";
 
 /// Everything since `from_line`, then everything after that as it happens.
 async fn replay_then_follow(
