@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 42] = [
+const THE_PROGRAMME: [i64; 43] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -614,6 +614,28 @@ const THE_PROGRAMME: [i64; 42] = [
     // an installation that stopped between them would be an installation
     // where one fire time can start two agents.
     20261214120000, // the_claim_becomes_two_claims  a trigger is not a clock
+    // **The other half of that file's hand-back**, and the same three
+    // questions answered again.
+    //
+    // **Can it refuse?** Yes, in one place, and the refusal would be the good
+    // outcome: `schedule_runs_delivery_live` is a unique index over
+    // `(schedule_id)` for the live rows that have a `dedupe_key`, so it would
+    // refuse an installation already holding two live delivery-started runs
+    // of one schedule. None can: no row written before `20261214120000` has a
+    // `dedupe_key` at all, and the receiver that writes the first one ships
+    // with this. The predicate is partial for exactly that reason — an index
+    // over *every* live row would be a new rule about `Run now`, which this
+    // release is not changing.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `schedule_runs`, and
+    // nothing else: one table, three statements. Two build an index and the
+    // third drops one.
+    //
+    // **May it share a transaction?** Yes, and it must: the `drop index` and
+    // the `create index` that replaces it are one ordering, and an
+    // installation that stopped between them would be an installation whose
+    // run history has no index at all.
+    20261215120000, // a_delivery_claims_its_schedule  serialisation is a claim
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2300,6 +2322,7 @@ fn a_published_migration_is_never_edited() {
         (20261213120100, "0.77.0"), // everyone_is_the_memberships
         (20261213120200, "0.77.0"), // users_carry_no_organisation
         (20261214120000, "0.77.0"), // the_claim_becomes_two_claims
+        (20261215120000, "0.77.0"), // a_delivery_claims_its_schedule
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it

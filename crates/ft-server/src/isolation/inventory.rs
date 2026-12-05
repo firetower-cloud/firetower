@@ -488,21 +488,31 @@ pub(super) const INHERITED: &[Inherited] = &[
                 own id for it, and when GitHub last proved it is listening by \
                 delivering a `ping`.",
         reached: Reached::ByOwnKey,
-        note: "**Nothing in the crate reads it yet**, and saying otherwise \
-               would be the only dishonest line in this file: the table \
-               lands with the migration that reshapes the claim, and the \
-               registration and the receiver are later tickets in the same \
-               pass. The assessment is of the shape they are specified to \
-               have and has to be re-read when they land. \
+        note: "**The receiver has landed, so this is now an assessment of \
+               statements rather than of a specification.** It said \
+               `ByOwnKey` before there was a reader and it still says it, \
+               for the reason it gave: the read that matters is \
+               `Db::hook_binding`, and the receiver has no principal at all \
+               — nobody is signed in, the row is found by its own id out of \
+               the path GitHub posts to, and the organisation is read *off* \
+               the trigger behind it. What holds that read is the id being \
+               unguessable and the HMAC over the body, not a filter, and the \
+               id is in a URL held by a third party, which is a weaker place \
+               to keep one than a log. \
                \
-               It is `ByOwnKey` rather than `ByParentId` because the read \
-               that matters is the receiver's, and the receiver has no \
-               principal at all: nobody is signed in, the row is found by its \
-               own id out of the path GitHub posts to, and the organisation \
-               is read *off* the trigger behind it. What holds that read is \
-               the id being unguessable and the HMAC over the body — not a \
-               filter, and the id is in a URL held by a third party, which is \
-               a weaker place to keep one than a log.",
+               That read is **deliberately unguarded**, which it has to be: \
+               it is the statement that answers which organisation this is. \
+               It is on `rls::DELIBERATELY_UNGUARDED` with its reason, it \
+               joins `organizations` so an organisation that cannot be \
+               resolved produces no row, and its handle never leaves the \
+               function — `api::hooks::acting_for` scopes the state the \
+               handler was given instead, because `Pool::as_org` inherits \
+               the guard rather than turning it back on. \
+               `Db::heard_from_hook` is the one write, keyed the same way \
+               and made only by a delivery that verified. \
+               \
+               **Registration and removal are still a later ticket**, so \
+               nothing here creates the row in anger yet.",
     },
     Inherited {
         table: "schedule_triggers",
@@ -583,18 +593,24 @@ pub(super) const INHERITED: &[Inherited] = &[
                 carried, the idempotency key derived from inside the signed \
                 body, and what Firetower did about it or why it did nothing.",
         reached: Reached::ByParentId,
-        note: "**Nothing in the crate reads or writes it yet**; it lands with \
-               the migration that reshapes the claim, and the receiver that \
-               fills it is a later ticket in the same pass. The assessment is \
-               of the shape that ticket is specified to have. \
+        note: "**The receiver has landed and this is what it writes**, so \
+               the assessment is of statements now rather than of a \
+               specification. `Db::record_delivery` is the write and \
+               `Db::deliveries_of` is the read, and that read is \
+               `WHERE trigger_id = $1` as specified — so it inherits exactly \
+               what `schedule_triggers` inherits and carries the same caveat: \
+               the parent is a gap. Both go through the state keyed to the \
+               organisation the hook resolved, which is the guarded one. \
                \
-               Every read of it is specified as `WHERE trigger_id = $1` for \
-               one screen, so it inherits exactly what `schedule_triggers` \
-               inherits and carries the same caveat: the parent is a gap. \
                Worth one more line than that, because a row here is evidence \
                about somebody's repository rather than about their schedule — \
                a pull request number and a commit sha, which say what was \
-               merged and when.",
+               merged and when. **And no more than that**: there is no \
+               payload column and `detail` is the back door that rule has to \
+               cover, so every sentence written there is composed from \
+               identifiers and the trigger's own configuration. \
+               \
+               The screen that draws it is a later ticket.",
     },
     Inherited {
         table: "update_runs",

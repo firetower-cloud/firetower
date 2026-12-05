@@ -4203,15 +4203,14 @@ impl Db {
         .await
     }
 
-    /// Take a delivery, or find it has already been taken.
+    /// Take a delivery, or find out who has it.
     ///
-    /// **The same lock, on the other claim.** A delivery has no fire time, so
-    /// what stands between one merge and two agents is
+    /// **The same lock, on the other claim, plus the one the hand-back here
+    /// used to name as missing.** A delivery has no fire time, so what stands
+    /// between one merge and two agents is
     /// `(schedule_id, dedupe_key) where dedupe_key is not null` and the key
     /// derived from inside the signed body — `pull_request.number` with
-    /// `merge_commit_sha` for a merged pull request. `None` means this event
-    /// has already been claimed, which is what a redelivery is and is not an
-    /// error.
+    /// `merge_commit_sha` for a merged pull request.
     ///
     /// **Never keyed on `X-GitHub-Delivery`.** The signature covers the body
     /// and nothing else, so the header is attacker-mutable: a genuine
@@ -4219,16 +4218,34 @@ impl Db {
     /// running stack. The delivery id is recorded beside the run as evidence
     /// of a redelivery; it is not this.
     ///
-    /// **What this does not yet close, named so the next ticket does not have
-    /// to find it.** Two deliveries carrying *different* keys — two merges
-    /// landing together — both claim, because they conflict on nothing. That
-    /// is not the replay case and no unique index can close it: serialising a
-    /// schedule against itself means proving no live run exists *in the same
-    /// statement that claims*, the shape the schedules migration describes for
-    /// the teardown claim. `require_live` is not that — it asks whether the
-    /// schedule is on and at the revision claimed, not whether one of its runs
-    /// is still going. The receiver owns adding it, and this is the seam.
-    #[allow(clippy::too_many_arguments)]
+    /// ## Serialisation is a claim here, and it takes two mechanisms
+    ///
+    /// This used to say that two deliveries carrying *different* keys — two
+    /// merges landing together — both claim, because they conflict on
+    /// nothing, and that the receiver owned closing it. It is closed, and it
+    /// needed both halves below, because neither is the whole of it:
+    ///
+    /// * `NOT EXISTS (… state IN ('claimed', 'running'))` **inside the
+    ///   insert** is the answer about what has already committed — an earlier
+    ///   run of this schedule still going, whatever started it, including a
+    ///   cron occurrence or somebody's `Run now`. It is in the statement for
+    ///   `require_live`'s reason: a read above the insert is a window.
+    /// * `schedule_runs_delivery_live` — unique over `(schedule_id)` where
+    ///   the row has a `dedupe_key` and is live — is the answer about what has
+    ///   *not* committed. Two concurrent inserts cannot see each other's rows
+    ///   under `read committed`, so the `NOT EXISTS` above is true for both
+    ///   of them and a `SELECT … FOR UPDATE` on the schedule does not help:
+    ///   the subquery is evaluated below the lock, against the statement's own
+    ///   snapshot, and is not re-checked. A unique index has no snapshot in
+    ///   it. The second insert blocks on the index entry and then finds it
+    ///   taken, which arrives here as a unique violation naming that index —
+    ///   and losing it is [`Admitted::Busy`], which is an answer rather than
+    ///   an error.
+    ///
+    /// Always at the approved revision and always `claimed`: a delivery that
+    /// is declined writes no run row at all, because the screen that explains
+    /// a decline reads `trigger_deliveries` and a run row would claim the key
+    /// for an event nothing ran.
     pub async fn claim_delivery(
         &self,
         id: &ScheduleRunId,
@@ -4237,22 +4254,304 @@ impl Db {
         dedupe_key: &str,
         revision: i32,
         source: &str,
-        state: &str,
-        detail: Option<&str>,
-        require_live: bool,
-    ) -> Result<Option<ScheduleRunId>> {
-        self.take(
-            id,
-            schedule,
-            trigger,
-            Claim::Delivery(dedupe_key.to_string()),
-            revision,
-            source,
-            state,
-            detail,
-            require_live,
+    ) -> Result<Admitted> {
+        let taken = self
+            .take(
+                id,
+                schedule,
+                trigger,
+                Claim::Delivery(dedupe_key.to_string()),
+                revision,
+                source,
+                "claimed",
+                None,
+                true,
+            )
+            .await;
+
+        match taken {
+            Ok(Some(run)) => return Ok(Admitted::Claimed(run)),
+            // **The index spoke, and what it said is not an error.** Only
+            // this one: any other unique violation is a bug and travels as
+            // one, which is why the name is matched rather than the code
+            // alone.
+            Err(e) if violates(&e, "schedule_runs_delivery_live") => return Ok(Admitted::Busy),
+            Err(e) => return Err(e),
+            Ok(None) => {}
+        }
+
+        // Nothing was inserted and nothing raised, which is three different
+        // things: the key was already claimed, a run is already going, or the
+        // schedule is not live at the revision claimed. **Reads, now that the
+        // claim has been lost** — there is no race left to run, so asking is
+        // an answer rather than a guess, and the receiver needs to know which
+        // sentence to write down.
+        if let Some((run, at)) = self.run_claiming(schedule, dedupe_key).await? {
+            return Ok(Admitted::AlreadyHandled { run, at });
+        }
+        match self.busy(schedule).await? {
+            true => Ok(Admitted::Busy),
+            false => Ok(Admitted::NotLive),
+        }
+    }
+
+    /// The run that already holds this key, and when it took it.
+    async fn run_claiming(
+        &self,
+        schedule: &ScheduleId,
+        dedupe_key: &str,
+    ) -> Result<Option<(ScheduleRunId, chrono::DateTime<chrono::Utc>)>> {
+        let found: Option<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+            "SELECT id, claimed_at FROM schedule_runs
+              WHERE schedule_id = $1 AND dedupe_key = $2",
         )
-        .await
+        .bind(schedule.as_str())
+        .bind(dedupe_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found.map(|(id, at)| (ScheduleRunId::from_stored(id), at)))
+    }
+
+    /// Whether a run of this schedule is still going.
+    ///
+    /// `schedule_runs_live`, read as what it is: a question, asked after the
+    /// claim has already been lost, to find out which sentence to write down.
+    /// It is not the serialisation — see [`Self::claim_delivery`].
+    async fn busy(&self, schedule: &ScheduleId) -> Result<bool> {
+        // `EXISTS` rather than `SELECT 1 … LIMIT 1`, and not for taste: a
+        // bare `1` is `int4`, sqlx decodes by the column's own type, and
+        // reading it into an `i64` is a type mismatch at run time. This
+        // function is only reached on the path where the claim has already
+        // been lost, so that error surfaced as a delivery the receiver
+        // answered 2xx and wrote nothing down about — which is the failure
+        // mode a decline is supposed to be the opposite of. Caught by
+        // `two_merges_landing_together_start_one_run`.
+        let going: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM schedule_runs
+                 WHERE schedule_id = $1 AND state IN ('claimed', 'running'))",
+        )
+        .bind(schedule.as_str())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(going)
+    }
+
+    /// Give a delivery's claim back.
+    ///
+    /// **The other half of "mark a delivery seen only after the work
+    /// commits".** Doing it the other way round turns a transient failure
+    /// into permanent loss that logs as successful deduplication, which is
+    /// the worst available failure because it is invisible and reads as
+    /// correct. So the claim is taken, the work is attempted, and if the work
+    /// could not be started the row goes — which leaves the next arrival of
+    /// the same delivery to be processed rather than deduplicated away.
+    ///
+    /// Deleted rather than settled to a terminal state, which
+    /// [`Self::release_teardown`] is the precedent for: a state would keep
+    /// the `dedupe_key`, and keeping the key is keeping the claim.
+    pub async fn release_delivery(&self, id: &ScheduleRunId) -> Result<()> {
+        sqlx::query("DELETE FROM schedule_runs WHERE id = $1 AND state = 'claimed'")
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Everything behind a hook id, or nothing at all.
+    ///
+    /// **The bootstrap read, and the one statement in the receiver that runs
+    /// before there is an organisation to be held to.** GitHub posts to an
+    /// address carrying [`schedule_trigger_hooks::id`]; the secret that
+    /// verifies the delivery is filed against that row, and the organisation
+    /// the rest of the work acts in is read *off* the trigger behind it. So
+    /// this cannot be scoped to an organisation: it is what answers which one.
+    /// `api::connectors::claim_pending` is the same circularity in a smaller
+    /// place, and `docs/org-scoping.md`'s second shape is the name for it.
+    ///
+    /// **Unguarded, narrowly, and the handle does not leave this function.**
+    /// `Pool::as_org` *inherits* the guard rather than turning it back on, so
+    /// an unguarded handle that escaped into the rest of the request would
+    /// leave every policy in the schema off for the remainder of an
+    /// unauthenticated request. This returns rows, never a handle, and the
+    /// receiver scopes the state it was given — which is guarded — to the
+    /// organisation this answers with.
+    ///
+    /// **The join to `organizations` is the organisation being resolved, and
+    /// it is in the statement on purpose.** An organisation that cannot be
+    /// resolved has to refuse rather than fall through to something broader,
+    /// and a `WHERE` clause cannot be forgotten by a later reader the way a
+    /// Rust-side check can. A hook whose schedule names an organisation that
+    /// no longer exists is therefore indistinguishable from a hook id nobody
+    /// recognises — which is also the right answer for the caller, who gets
+    /// one generic refusal either way.
+    ///
+    /// **It discloses nothing.** A miss and a hit are the same statement over
+    /// the same index; what is returned never reaches the response, because
+    /// the delivery is still unverified at this point and the next thing that
+    /// happens to it is the HMAC.
+    pub async fn hook_binding(&self, hook: &str) -> Result<Option<HookBinding>> {
+        // Its own handle for its own statement, built here and dropped here.
+        let bootstrap = self.pool.unguarded();
+        let row = sqlx::query(
+            "SELECT h.id AS hook, h.hook_id, h.listening_at,
+                    t.id AS trigger_id, t.kind, t.config, t.enabled,
+                    s.id AS schedule_id, s.revision, s.owner_id,
+                    (s.active AND s.approved_at IS NOT NULL) AS live,
+                    o.id AS org_id
+               FROM schedule_trigger_hooks h
+               JOIN schedule_triggers t ON t.id = h.trigger_id
+               JOIN schedules s ON s.id = t.schedule_id
+               JOIN organizations o ON o.id = s.org_id
+              WHERE h.id = $1",
+        )
+        .bind(hook)
+        .fetch_optional(&bootstrap)
+        .await?;
+
+        Ok(row.map(|r| HookBinding {
+            hook: r.get("hook"),
+            host_hook_id: r.get("hook_id"),
+            listening_at: r.get("listening_at"),
+            trigger_id: TriggerId::from_stored(r.get::<String, _>("trigger_id")),
+            kind: r.get("kind"),
+            config: r.get("config"),
+            enabled: r.get("enabled"),
+            schedule_id: ScheduleId::from_stored(r.get::<String, _>("schedule_id")),
+            revision: r.get("revision"),
+            owner_id: r.get("owner_id"),
+            org_id: r.get("org_id"),
+            live: r.get("live"),
+        }))
+    }
+
+    /// Write down a registration on the host.
+    ///
+    /// **One hook per trigger**, which the unique on `trigger_id` enforces: a
+    /// re-registration replaces the row rather than adding a second, because
+    /// two live hooks on one trigger is two deliveries for one merge.
+    ///
+    /// The secret is not here and there is no column for it. It is generated
+    /// per hook and sealed into the vault under `vault::HOOK` with this row's
+    /// own `id` as the name, so the handle is the row — which is why the id is
+    /// what a payload URL carries and why the host's own small integer is
+    /// not. **Creating the hook on github.com is the registration ticket's
+    /// work**; this is the row the receiver reads.
+    pub async fn register_hook(
+        &self,
+        id: &str,
+        trigger: &TriggerId,
+        host_hook_id: i64,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO schedule_trigger_hooks (id, trigger_id, hook_id)
+             VALUES ($1, $2, $3)
+                  ON CONFLICT (trigger_id) DO UPDATE
+                 SET id = excluded.id, hook_id = excluded.hook_id,
+                     listening_at = NULL, updated_at = now()",
+        )
+        .bind(id)
+        .bind(trigger.as_str())
+        .bind(host_hook_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// GitHub has spoken through this hook, so the trigger is listening.
+    ///
+    /// Written from the only place that can ever know it: a `ping` is the
+    /// listening proof and nothing polls behind the webhook, so if the
+    /// receiver does not write this nothing ever will. Idempotent — a second
+    /// `ping` moves the moment forward, which is what `Last heard` draws.
+    pub async fn heard_from_hook(&self, hook: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE schedule_trigger_hooks
+                SET listening_at = now(), updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(hook)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Write down one delivery GitHub made.
+    ///
+    /// **This is the record of what arrived, and it carries no payload.** Not
+    /// even in `detail`, which the table's own comment names as the back door
+    /// the rule has to cover: a sentence composed here must be composed from
+    /// identifiers and the trigger's own configuration, never from
+    /// attacker-authored text — a pull request title, a branch name an
+    /// attacker chose — because interpolating one would retain the payload
+    /// one column over from the column that refuses to.
+    ///
+    /// **It claims nothing**, deliberately: a redelivery repeats a key that
+    /// is already claimed, so a row here cannot be a run row, and a duplicate
+    /// that cannot be recorded is a duplicate the screen cannot explain.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_delivery(
+        &self,
+        id: &ft_core::TriggerDeliveryId,
+        trigger: &TriggerId,
+        hook: &str,
+        delivery_id: &str,
+        event: &str,
+        dedupe_key: Option<&str>,
+        run: Option<&ScheduleRunId>,
+        outcome: &str,
+        detail: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO trigger_deliveries
+               (id, trigger_id, hook_id, delivery_id, event, dedupe_key, run_id, outcome, detail)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(id.as_str())
+        .bind(trigger.as_str())
+        .bind(hook)
+        .bind(delivery_id)
+        .bind(event)
+        .bind(dedupe_key)
+        .bind(run.map(|r| r.as_str()))
+        .bind(outcome)
+        .bind(detail)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// What arrived at one trigger, newest first.
+    ///
+    /// `trigger_deliveries_history` is `(trigger_id, received_at desc)`, so
+    /// this never sorts. The screen is a later ticket; this is what it reads
+    /// and what the receiver's tests ask.
+    pub async fn deliveries_of(&self, trigger: &TriggerId, limit: i64) -> Result<Vec<Delivery>> {
+        Ok(sqlx::query(
+            "SELECT id, delivery_id, event, dedupe_key, run_id, outcome, detail, received_at
+               FROM trigger_deliveries
+              WHERE trigger_id = $1
+              ORDER BY received_at DESC, id DESC
+              LIMIT $2",
+        )
+        .bind(trigger.as_str())
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(|r| Delivery {
+            id: ft_core::TriggerDeliveryId::from_stored(r.get::<String, _>("id")),
+            delivery_id: r.get("delivery_id"),
+            event: r.get("event"),
+            dedupe_key: r.get("dedupe_key"),
+            run_id: r
+                .get::<Option<String>, _>("run_id")
+                .map(ScheduleRunId::from_stored),
+            outcome: r.get("outcome"),
+            detail: r.get("detail"),
+            received_at: r.get("received_at"),
+        })
+        .collect())
     }
 
     /// One insert, under whichever claim the caller is making.
@@ -4293,6 +4592,12 @@ impl Db {
         // at run time, on the claim. The two targets are the only difference
         // between the two arms, which is why the statement is one string with
         // one substitution rather than two statements free to drift.
+        //
+        // **And the second substitution is the delivery arm's serialisation**
+        // — `Claim::alone`, empty for a cron occurrence, which has never been
+        // serialised against its own schedule and is not being changed here.
+        // Both are `&'static str` literals chosen by the arm, so neither
+        // string ever carries a caller's value; the values are all bound.
         let taken: Option<String> = sqlx::query_scalar(&format!(
             "INSERT INTO schedule_runs
                (id, schedule_id, trigger_id, fire_at, dedupe_key, revision, state, source,
@@ -4301,9 +4606,10 @@ impl Db {
                     CASE WHEN $6 IN ('claimed', 'running') THEN NULL ELSE now() END
                FROM schedules s
               WHERE s.id = $2
-                AND (NOT $9 OR (s.active AND s.approved_at IS NOT NULL AND s.revision = $5))
+                AND (NOT $9 OR (s.active AND s.approved_at IS NOT NULL AND s.revision = $5)){}
                  ON CONFLICT {} DO NOTHING
                RETURNING id",
+            claim.alone(),
             claim.conflict_target(),
         ))
         .bind(id.as_str())
@@ -4517,8 +4823,17 @@ impl Db {
     ///
     /// `before` is a cursor, not an offset — see
     /// [`crate::api::schedules::RunPage`]. `schedule_runs_history` is
-    /// `(schedule_id, fire_at desc)`, so this is a range scan from where the
-    /// last page stopped whether it is the first page or the fortieth.
+    /// `(schedule_id, coalesce(fire_at, claimed_at) desc)`, so this is a range
+    /// scan from where the last page stopped whether it is the first page or
+    /// the fortieth.
+    ///
+    /// **The order is [`ARRIVED`] rather than `fire_at`, and that is the
+    /// receiver's work rather than a tidy-up.** A run a delivery started has
+    /// no fire time: it sorts *first* under `desc`, because PostgreSQL puts
+    /// nulls first there, and `fire_at < $3` is null rather than false, so it
+    /// is invisible to the cursor and never appears on any page after the
+    /// first. A trigger run that cannot appear in the history is a trigger
+    /// run nobody can see.
     pub async fn runs_of(
         &self,
         schedule: &ScheduleId,
@@ -4528,8 +4843,8 @@ impl Db {
         Ok(sqlx::query(&format!(
             "SELECT {RUN_COLUMNS} FROM schedule_runs r
               WHERE r.schedule_id = $1
-                AND ($3::timestamptz IS NULL OR r.fire_at < $3)
-              ORDER BY r.fire_at DESC
+                AND ($3::timestamptz IS NULL OR {ARRIVED} < $3)
+              ORDER BY {ARRIVED} DESC, r.id DESC
               LIMIT $2"
         ))
         .bind(schedule.as_str())
@@ -4549,7 +4864,7 @@ impl Db {
                FROM schedule_runs r
                JOIN schedules s ON s.id = r.schedule_id
               WHERE s.owner_id = $1
-              ORDER BY r.fire_at DESC
+              ORDER BY {ARRIVED} DESC, r.id DESC
               LIMIT $2"
         ))
         .bind(person)
@@ -4571,7 +4886,7 @@ impl Db {
         Ok(sqlx::query(&format!(
             "SELECT {RUN_COLUMNS} FROM schedule_runs r
               WHERE r.schedule_id = $1 AND r.source <> 'manual'
-              ORDER BY r.fire_at DESC
+              ORDER BY {ARRIVED} DESC, r.id DESC
               LIMIT $2"
         ))
         .bind(schedule.as_str())
@@ -5377,6 +5692,22 @@ const SCHEDULE_COLUMNS: &str = "s.id, s.owner_id, s.created_by, s.from_session_i
      extract(epoch FROM s.max_runtime)::bigint AS max_runtime_secs, \
      extract(epoch FROM s.needs_you_within)::bigint AS needs_you_secs";
 
+/// **When a run happened, whichever claim it made.**
+///
+/// `fire_at` is the occurrence a clock named and is null on every run a
+/// delivery started; `claimed_at` is when the row was taken and is never
+/// null. The coalesce is the one expression both kinds of run sort by, and it
+/// is deliberately the same value `api::schedules::as_run` reports as
+/// `fireAt` — so the cursor a client sends back is a value of this expression
+/// rather than of one of its arms. `schedule_runs_history` is an index on
+/// exactly this, so nothing below sorts.
+///
+/// A tie-break on `r.id` goes with it everywhere: `fire_at` was unique within
+/// a schedule because the occurrence claim made it so, and `claimed_at` is a
+/// clock reading with no such guarantee, so the order needs something total
+/// under it to be stable across two pages.
+const ARRIVED: &str = "coalesce(r.fire_at, r.claimed_at)";
+
 const RUN_COLUMNS: &str = "r.id, r.schedule_id, r.trigger_id, r.fire_at, r.revision, r.state, \
      r.outcome, r.detail, r.summary, r.session_id, r.host_name, r.source, r.error_code, \
      r.workspace_kept, r.claimed_at, r.launched_at, r.ended_at";
@@ -5536,6 +5867,32 @@ impl Claim {
         }
     }
 
+    /// The clause that proves no run of this schedule is already going.
+    ///
+    /// **Only the delivery arm has one**, and that is a statement about what
+    /// this release changes rather than about what is right. A cron
+    /// occurrence has never been serialised inside its own claim — the sweep
+    /// reads `DueTrigger::busy` and records a `skipped` row above it — and
+    /// adding the condition here would be a new rule about `Run now` arriving
+    /// under cover of the receiver's ticket.
+    ///
+    /// What it covers and what it does not: this sees every run that has
+    /// **committed**, whatever started it, and it cannot see a concurrent
+    /// insert that has not. `schedule_runs_delivery_live` is the other half.
+    /// See [`Db::claim_delivery`].
+    fn alone(&self) -> &'static str {
+        match self {
+            Self::Occurrence(_) => "",
+            Self::Delivery(_) => {
+                "
+                AND NOT EXISTS (
+                      SELECT 1 FROM schedule_runs live
+                       WHERE live.schedule_id = s.id
+                         AND live.state IN ('claimed', 'running'))"
+            }
+        }
+    }
+
     fn fire_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
         match self {
             Self::Occurrence(at) => Some(*at),
@@ -5549,6 +5906,101 @@ impl Claim {
             Self::Delivery(key) => Some(key),
         }
     }
+}
+
+/// What a hook id resolves to, and the whole of what the receiver may know
+/// before it has verified anything.
+///
+/// Deliberately flat and deliberately small. Every field here is read from
+/// rows GitHub cannot influence — the registration, the trigger, the
+/// schedule and the organisation — which is what makes it safe to carry
+/// across the verification step; nothing from the delivery is in it.
+#[derive(Debug, Clone)]
+pub struct HookBinding {
+    /// Firetower's own id for the registration, which is the path segment
+    /// GitHub posts to and the vault name the secret is filed under.
+    ///
+    /// **Not `host_hook_id`.** An address GitHub posts to has to be
+    /// unguessable, and a host's own small integer is neither unguessable nor
+    /// ours.
+    pub hook: String,
+    /// The host's own id for the registration, for a delete and a health read.
+    pub host_hook_id: i64,
+    /// When GitHub last proved this hook is listening. `None` is registered
+    /// and never heard from, which is a different state from listening.
+    pub listening_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub trigger_id: TriggerId,
+    /// `schedule_triggers.kind` as stored, so an unknown one can be stepped
+    /// over rather than guessed at.
+    pub kind: String,
+    pub config: serde_json::Value,
+    pub enabled: bool,
+    pub schedule_id: ScheduleId,
+    pub revision: i32,
+    pub owner_id: String,
+    /// **Resolved, not asserted.** The statement joins `organizations`, so a
+    /// binding exists only where the organisation does — see
+    /// [`Db::hook_binding`]. Still a `String` here rather than an
+    /// [`crate::org::Org`], because minting one of those is `org`'s business
+    /// and not this module's.
+    pub org_id: String,
+    /// Whether the schedule is on and approved.
+    pub live: bool,
+}
+
+/// One delivery GitHub made, as the screen reads it.
+#[derive(Debug, Clone)]
+pub struct Delivery {
+    pub id: ft_core::TriggerDeliveryId,
+    /// GitHub's own `X-GitHub-Delivery`. **Evidence, never the key** — a
+    /// redelivery reuses it, which is how a catch-up tells itself apart from
+    /// a duplicate.
+    pub delivery_id: String,
+    pub event: String,
+    pub dedupe_key: Option<String>,
+    pub run_id: Option<ScheduleRunId>,
+    pub outcome: String,
+    pub detail: Option<String>,
+    pub received_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// What became of a delivery that asked to start a run.
+///
+/// **Four outcomes rather than an `Option`,** because the screen that draws
+/// them has a different sentence for each and the copy sheet writes all four.
+/// `None` would be "something stopped it", which is the one thing a person
+/// looking at a merge that started nothing already knows.
+#[derive(Debug)]
+pub enum Admitted {
+    /// The run row is written and this delivery owns it.
+    Claimed(ScheduleRunId),
+    /// This event has already been claimed, by the run and at the moment
+    /// given. A redelivery is the ordinary way here, and a replay under a
+    /// fresh `X-GitHub-Delivery` is the other.
+    AlreadyHandled {
+        run: ScheduleRunId,
+        at: chrono::DateTime<chrono::Utc>,
+    },
+    /// A run of this schedule is still going.
+    ///
+    /// **And this merge will not be picked up later**, which is the whole of
+    /// why the bounded queue exists as a later ticket: a cron occurrence is
+    /// fungible and a merge is not.
+    Busy,
+    /// The schedule is off, unapproved, or at a revision nobody approved.
+    NotLive,
+}
+
+/// Whether an error is PostgreSQL refusing a named unique constraint.
+///
+/// `23505` alone is not enough: every unique index in the schema raises it,
+/// and treating one of them as an answer while the rest are bugs means
+/// matching the name. `sqlx` keeps the constraint on the database error, so
+/// nothing here parses a message.
+fn violates(e: &anyhow::Error, constraint: &str) -> bool {
+    e.downcast_ref::<sqlx::Error>()
+        .and_then(|e| e.as_database_error())
+        .is_some_and(|e| e.constraint() == Some(constraint))
 }
 
 /// One run's row, as stored.

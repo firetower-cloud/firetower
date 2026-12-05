@@ -148,6 +148,11 @@ id_type!(
     "pos",
     "Identifies one position in an agent team: a profile, where it sits, and what is said to it there."
 );
+id_type!(
+    TriggerDeliveryId,
+    "dlv",
+    "Identifies one delivery a git host made to a trigger. **Firetower's row, not the host's delivery id** — that one is attacker-mutable, is reused by a redelivery, and is recorded as evidence beside this rather than being it."
+);
 
 #[cfg(test)]
 mod tests {

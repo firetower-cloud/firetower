@@ -30,7 +30,7 @@ pub use grants::{Level, SubjectKind};
 pub use ids::{
     AgentTeamId, ArtifactId, ArtifactVersionId, DeliveryId, DirectoryId, HostId, MarketId, OrgId,
     PositionId, ProjectId, RepoId, RoleId, ScheduleId, ScheduleRunId, SessionId, SkillId,
-    SkillVersionId, TeamId, TriggerId, UserId, WorkspaceId,
+    SkillVersionId, TeamId, TriggerDeliveryId, TriggerId, UserId, WorkspaceId,
 };
 pub use path::{slug, ResourcePath};
 pub use session::{

@@ -22,6 +22,14 @@ mod consumption;
 mod conversation;
 mod events;
 mod forwards;
+/// The receiver, which is **not part of the API** and is filed here anyway.
+///
+/// It is absent from `api::router` below, so it is outside the generated
+/// contract and neither client gains an operation for it; `lib.rs::hooks`
+/// mounts it beside `operational`, outside `auth::require`. What puts the
+/// file here is the ratchet in `isolation::resolution`, which scans
+/// `src/api.rs` and `src/api/**` — and this handler has to be scanned by it.
+pub(crate) mod hooks;
 pub(crate) mod hosts;
 mod library;
 pub(crate) mod limits;

@@ -908,6 +908,7 @@ fn build_router(
     let mut app = axum::Router::new()
         .merge(api)
         .merge(posters(state.clone()))
+        .merge(hooks(state.clone()))
         .merge(operational(state))
         // Axum's `Json` refuses a body over 2 MB unless told otherwise, which
         // is the right default for an API of small JSON and the wrong one for
@@ -1084,6 +1085,36 @@ fn posters(state: AppState) -> axum::Router {
         .with_state(state)
 }
 
+/// Where GitHub posts a delivery.
+///
+/// **Merged here rather than into `api` above**, which is the whole of how
+/// the receiver gets to be outside `auth::require` without the gate changing.
+/// That function is an allowlist of five exact paths and it gains none: the
+/// gate is layered on the generated router only, and this is merged beside
+/// `operational` and `posters`, which are outside it for their own reasons.
+/// A prefix match added to an exact-path allowlist is the thing that goes
+/// wrong later, so none is added.
+///
+/// **Not in `api::router`**, so it is absent from `api/openapi.json` and
+/// neither generated client gains an operation. That is correct: nothing
+/// calls this route but GitHub, and a client that could call it would be a
+/// client that could forge a delivery if it also held the secret.
+///
+/// It carries its own `DefaultBodyLimit`, tighter than the app-wide
+/// `BIGGEST_BODY` that is layered below — see `api::hooks::BIGGEST_DELIVERY`
+/// for what that does and does not buy. The route-local layer wins: the outer
+/// one sets a request extension and the inner one replaces it, verified
+/// against the pinned axum source rather than assumed.
+///
+/// The launch is a later ticket, so what a claimed run is handed to here is
+/// `api::hooks::nothing_launches_yet`, which says so in a log line.
+fn hooks(state: AppState) -> axum::Router {
+    api::hooks::router(api::hooks::Receiver {
+        state,
+        start: api::hooks::nothing_launches_yet(),
+    })
+}
+
 /// Liveness and readiness, deliberately outside the API contract.
 ///
 /// They are for whatever restarts containers, not for the interface, and
@@ -1167,6 +1198,68 @@ mod tests {
         // And the default this layer exists to override.
         assert_eq!(
             body_of(None, 3 * 1024 * 1024).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
+    /// The same route under **two** limits, the way `build_router` layers
+    /// them: `inner` on the route and `outer` on the whole application.
+    async fn nested_body_of(outer: usize, inner: usize, bytes: usize) -> axum::http::StatusCode {
+        use tower::ServiceExt as _;
+
+        let route = axum::Router::new()
+            .route(
+                "/hooks/github/{hook}",
+                axum::routing::post(|_: axum::body::Bytes| async { "ok" }),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(inner));
+        let app = axum::Router::new()
+            .merge(route)
+            .layer(axum::extract::DefaultBodyLimit::max(outer));
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/hooks/github/hk_1")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(vec![b'A'; bytes]))
+            .unwrap();
+        app.oneshot(request).await.unwrap().status()
+    }
+
+    /// **The receiver's own limit wins over the application's.**
+    ///
+    /// The one route anybody on the internet can post to must not inherit
+    /// 128 MiB, which is there because an attachment travels as base64 and is
+    /// five times GitHub's own ceiling. Whether a route-local layer beats an
+    /// outer one is a fact about axum rather than about us —
+    /// `DefaultBodyLimitService::call` is `req.extensions_mut().insert(..)`
+    /// and `Extensions::insert` replaces — so it is pinned here by execution
+    /// rather than by a comment citing a version. An axum upgrade that
+    /// changed it would turn the receiver's cap back into the application's,
+    /// silently, and this is what would fail.
+    ///
+    /// Both directions, because a test of only the first would pass against a
+    /// build where neither layer did anything.
+    #[tokio::test]
+    async fn a_route_local_body_limit_beats_the_application_wide_one() {
+        use axum::http::StatusCode;
+
+        let small = api::hooks::BIGGEST_DELIVERY;
+        // Over the receiver's cap and far under the application's: the inner
+        // layer is the one that answers.
+        assert_eq!(
+            nested_body_of(BIGGEST_BODY, small, small + 1).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        // And a delivery-sized body still gets through both.
+        assert_eq!(
+            nested_body_of(BIGGEST_BODY, small, 64 * 1024).await,
+            StatusCode::OK
+        );
+        // The control: with the outer limit the tighter of the two, it is the
+        // one that answers — so the assertion above is about which layer
+        // wins and not about either number.
+        assert_eq!(
+            nested_body_of(1024, small, 2048).await,
             StatusCode::PAYLOAD_TOO_LARGE
         );
     }

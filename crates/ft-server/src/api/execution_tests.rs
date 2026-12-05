@@ -10537,12 +10537,19 @@ async fn two_occurrences_at_one_fire_time_claim_once() {
 /// changed, and it still has to claim nothing: the signature covers the body
 /// and nothing else, so the header is attacker-mutable and a receiver keyed
 /// on it launches twice.
+///
+/// **And the second delivery is told *which* of three things stopped it**,
+/// which is what `Admitted` is for and what an `Option` could not say. Here
+/// it is the key, even though the first run is also still live — the claim
+/// asks about the key before it asks about congestion, so a replay is
+/// reported as the duplicate it is rather than as a busy schedule.
 #[tokio::test]
 async fn two_deliveries_carrying_one_key_claim_once() {
     let (state, principal, _, _, _) = fixture().await;
     let made = armed(&state, &principal, "One merge").await;
-    // What T3 derives: the pull request's number with the merge commit it
-    // produced. Opaque here, which is the point of the column being `text`.
+    // What the receiver derives: the pull request's number with the merge
+    // commit it produced. Opaque here, which is the point of the column
+    // being `text`.
     let key = "pull_request_merged:412:9f2c1ab4";
 
     let first = state
@@ -10554,13 +10561,13 @@ async fn two_deliveries_carrying_one_key_claim_once() {
             key,
             made.revision,
             "github",
-            "claimed",
-            None,
-            false,
         )
         .await
         .unwrap();
-    assert!(first.is_some(), "the merge starts a run");
+    assert!(
+        matches!(first, crate::db::Admitted::Claimed(_)),
+        "the merge starts a run: {first:?}"
+    );
 
     let again = state
         .db
@@ -10571,13 +10578,13 @@ async fn two_deliveries_carrying_one_key_claim_once() {
             key,
             made.revision,
             "github",
-            "claimed",
-            None,
-            false,
         )
         .await
         .expect("a redelivery is not an error");
-    assert!(again.is_none(), "and the second delivery starts nothing");
+    assert!(
+        matches!(again, crate::db::Admitted::AlreadyHandled { .. }),
+        "and the second delivery starts nothing, because the key is taken: {again:?}"
+    );
 
     let runs = runs_of(&state, &made.id).await;
     assert_eq!(runs.len(), 1, "one event, one run");
@@ -10591,6 +10598,14 @@ async fn two_deliveries_carrying_one_key_claim_once() {
 /// that: one schedule claiming both an occurrence and a delivery in the same
 /// pass gets two runs, and a single index over the two columns is what would
 /// have made one of them disappear.
+///
+/// **The occurrence is recorded rather than live**, and that one word is the
+/// difference between this test and the one below it. `claim_delivery` now
+/// serialises a delivery against every live run of its schedule, so a
+/// *claimed* occurrence here would stop the delivery and this test would be
+/// asserting the absence of the serialisation it is not about. `missed` is a
+/// history line about a schedule rather than a run of it, which is exactly
+/// the shape that leaves the namespace question on its own.
 #[tokio::test]
 async fn an_occurrence_and_a_delivery_are_different_claims() {
     let (state, principal, _, _, _) = fixture().await;
@@ -10605,7 +10620,7 @@ async fn an_occurrence_and_a_delivery_are_different_claims() {
             Utc::now(),
             made.revision,
             "cron",
-            "claimed",
+            "missed",
             None,
             false,
         )
@@ -10620,14 +10635,15 @@ async fn an_occurrence_and_a_delivery_are_different_claims() {
             "pull_request_merged:7:aa11bb22",
             made.revision,
             "github",
-            "claimed",
-            None,
-            false,
         )
         .await
         .unwrap();
 
-    assert!(clocked.is_some() && merged.is_some());
+    assert!(clocked.is_some(), "the occurrence is recorded");
+    assert!(
+        matches!(merged, crate::db::Admitted::Claimed(_)),
+        "and the delivery claims its own row: {merged:?}"
+    );
     assert_eq!(runs_of(&state, &made.id).await.len(), 2);
 }
 
@@ -16276,4 +16292,1372 @@ async fn switching_without_a_session_says_there_is_no_session() {
     );
 
     state.fleet.stop_supervising(&host.id).await;
+}
+
+// ── the receiver ───────────────────────────────────────────────────────
+//
+// **Everything in this block is driven through the real route**, headers and
+// body and all, because every one of the three findings behind this design
+// came from doing it rather than arguing about it: a mutated `X-GitHub-Event`
+// dispatching the wrong trigger, a replay under a fresh `X-GitHub-Delivery`
+// launching twice, and a withheld delivery released late launching at the
+// wrong commit. None of the three is visible from a unit test of the parser.
+//
+// There are no payload fixtures in this repository, so the signed deliveries
+// below are minted here. A locally-minted correctly-signed delivery is
+// indistinguishable from GitHub's to everything downstream of the signature
+// check, which is what makes this provable on a laptop at all — hook
+// *registration* against real github.com is not, and is a later ticket
+// verified against a faked API.
+
+/// A trigger with a hook registered and a secret sealed, ready to be posted
+/// to.
+struct Listening {
+    schedule: ft_core::schedule::Schedule,
+    trigger: ft_core::TriggerId,
+    /// Firetower's own id for the registration — the path segment.
+    hook: String,
+    secret: String,
+}
+
+/// The repository every trigger here watches, by its numeric id.
+const WATCHED: i64 = 1_296_269;
+
+/// An armed GitHub trigger, with a hook and a secret.
+///
+/// Built on [`armed`] rather than beside it: a trigger is a schedule whose
+/// cause is a merge rather than a clock, so everything that is not the cause
+/// is already decided, and a second fixture would be a second set of
+/// decisions free to disagree with the first.
+async fn listening(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    name: &str,
+    base: Option<&str>,
+) -> Listening {
+    let made = armed(state, principal, name).await;
+    let watching = crate::schedules::github::Watching {
+        repo: crate::schedules::github::Repository {
+            id: WATCHED,
+            name: "firetower-cloud/firetower".into(),
+        },
+        event: crate::schedules::github::Event::PullRequestMerged,
+        base: base.map(str::to_string),
+    };
+
+    // The cron trigger `create` wrote goes, because a trigger models one
+    // cause. `insert_trigger` with no `next_fire_at` is what leaves the clock
+    // unarmed, which is the resting state of a trigger that is not a clock.
+    state.db.replace_triggers(&made.id).await.unwrap();
+    let trigger = ft_core::TriggerId::new();
+    state
+        .db
+        .insert_trigger(&trigger, &made.id, "github", &watching.config(), None)
+        .await
+        .unwrap();
+
+    let hook = format!("hk_{}", ulid::Ulid::new().to_string().to_lowercase());
+    state
+        .db
+        .register_hook(&hook, &trigger, 44_321)
+        .await
+        .unwrap();
+
+    // Sealed exactly where the receiver looks for it: this organisation, the
+    // hook scope, the registration row's own id, the trigger's owner.
+    //
+    // **Per hook, and the fixture got this wrong once**, which is worth a
+    // line: a constant here made every trigger share a secret, and
+    // `a_delivery_that_does_not_verify_is_refused_and_changes_nothing`
+    // caught it by failing on the one case it exists for — a signature valid
+    // for another hook. The production secret is generated per hook for the
+    // same reason, so a fixture with one shared secret cannot ask the
+    // question that matters.
+    let secret = format!("secret-for-{hook}");
+    let org = org_of(state).await;
+    state
+        .vault
+        .put(
+            crate::vault::Key::of(
+                &org,
+                crate::vault::HOOK,
+                &hook,
+                state
+                    .db
+                    .schedule(&made.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .owner_id
+                    .as_str(),
+            ),
+            &secret,
+            "registering a hook",
+        )
+        .await
+        .unwrap();
+
+    Listening {
+        schedule: made,
+        trigger,
+        hook,
+        secret,
+    }
+}
+
+/// The receiver as `lib.rs` mounts it.
+fn receiver(state: &AppState) -> axum::Router {
+    crate::api::hooks::router(crate::api::hooks::Receiver {
+        state: state.clone(),
+        start: crate::api::hooks::nothing_launches_yet(),
+    })
+}
+
+/// The same receiver, where starting a run fails.
+///
+/// What this stands in for is every way a launch can fail that is not the
+/// delivery's fault: no machine, a provider refusing, the control plane
+/// losing its database mid-launch. The receiver's contract is the same for
+/// all of them — the claim goes back, so the next arrival of this delivery is
+/// processed rather than deduplicated away.
+fn receiver_that_cannot_start(state: &AppState) -> axum::Router {
+    crate::api::hooks::router(crate::api::hooks::Receiver {
+        state: state.clone(),
+        start: std::sync::Arc::new(|_| {
+            Box::pin(async { Err(anyhow::anyhow!("no machine could be reached")) })
+        }),
+    })
+}
+
+/// A `pull_request` payload for a merge into `base`, as GitHub shapes one.
+fn merged_into(base: &str, number: u64, sha: &str, at: DateTime<Utc>) -> serde_json::Value {
+    serde_json::json!({
+        "action": "closed",
+        "number": number,
+        "pull_request": {
+            "number": number,
+            "merged": true,
+            "merged_at": at.to_rfc3339(),
+            "merge_commit_sha": sha,
+            "base": { "ref": base, "sha": "1122334455667788990011223344556677889900" },
+            "head": { "ref": "ana/retry-window" },
+            "user": { "login": "ana" },
+            "title": "Narrow the worker's retry window"
+        },
+        "repository": {
+            "id": WATCHED,
+            "full_name": "firetower-cloud/firetower",
+            "pushed_at": at.to_rfc3339()
+        }
+    })
+}
+
+/// One delivery, signed, as GitHub would send it.
+///
+/// `event` is set because GitHub sets it. **Nothing reads it**, which is what
+/// several of the tests below are about.
+fn delivery(
+    hook: &str,
+    secret: &str,
+    event: &str,
+    delivery_id: &str,
+    payload: &serde_json::Value,
+) -> axum::http::Request<axum::body::Body> {
+    let body = serde_json::to_vec(payload).unwrap();
+    signed(hook, event, delivery_id, body.clone())
+        .header(
+            "x-hub-signature-256",
+            crate::schedules::github::signature_of(secret, &body),
+        )
+        .body(axum::body::Body::from(body))
+        .unwrap()
+}
+
+/// The same, without a signature yet.
+fn signed(
+    hook: &str,
+    event: &str,
+    delivery_id: &str,
+    _body: Vec<u8>,
+) -> axum::http::request::Builder {
+    axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/hooks/github/{hook}"))
+        .header("content-type", "application/json")
+        .header("x-github-event", event)
+        .header("x-github-delivery", delivery_id)
+}
+
+/// Post it, and read the whole answer back.
+async fn post(
+    router: &axum::Router,
+    request: axum::http::Request<axum::body::Body>,
+) -> (axum::http::StatusCode, Vec<u8>) {
+    use tower::ServiceExt as _;
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    (status, body.to_vec())
+}
+
+/// What arrived at a trigger, newest first.
+async fn arrivals(state: &AppState, trigger: &ft_core::TriggerId) -> Vec<crate::db::Delivery> {
+    state.db.deliveries_of(trigger, 50).await.unwrap()
+}
+
+/// **A genuine signed delivery claims exactly one run.**
+///
+/// The demo line's first half, and the thing everything else is a
+/// counterexample to.
+#[tokio::test]
+async fn a_signed_merge_claims_one_run() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+    let router = receiver(&state);
+
+    let (status, _) = post(
+        &router,
+        delivery(
+            &it.hook,
+            &it.secret,
+            "pull_request",
+            "d-0001",
+            &merged_into(
+                "main",
+                4830,
+                "9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+                Utc::now(),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+    let runs = runs_of(&state, &it.schedule.id).await;
+    assert_eq!(runs.len(), 1, "one merge, one run");
+    assert_eq!(runs[0].source, ft_core::schedule::RunSource::Github);
+
+    let seen = arrivals(&state, &it.trigger).await;
+    assert_eq!(seen.len(), 1, "one delivery, one row");
+    assert_eq!(seen[0].outcome, "started");
+    assert_eq!(seen[0].run_id.as_ref(), Some(&runs[0].id));
+    // **The key is the number with the merge commit**, and the delivery id is
+    // recorded beside it as evidence rather than being it.
+    assert_eq!(
+        seen[0].dedupe_key.as_deref(),
+        Some("pull_request_merged:4830:9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b")
+    );
+    assert_eq!(seen[0].delivery_id, "d-0001");
+    // And the event is the body's, which is the sharpest single assertion
+    // that the header was not consulted.
+    assert_eq!(seen[0].event, "pull_request");
+}
+
+/// **The same delivery replayed under a fresh `X-GitHub-Delivery` claims
+/// none.**
+///
+/// The demo line's second half, and **the assertion that fails on a
+/// delivery-id dedupe.** A genuine delivery replayed under a mutated delivery
+/// id made a receiver keyed on that header launch twice, measured against a
+/// running stack. The key comes from inside the signed body, so changing the
+/// header changes nothing that decides anything — and the second delivery is
+/// still *recorded*, because a duplicate that cannot be recorded is a
+/// duplicate the screen cannot explain.
+#[tokio::test]
+async fn the_same_delivery_under_a_fresh_delivery_id_claims_none() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+    let router = receiver(&state);
+    let payload = merged_into(
+        "main",
+        4830,
+        "9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+        Utc::now(),
+    );
+
+    let first = delivery(&it.hook, &it.secret, "pull_request", "d-0001", &payload);
+    // Byte for byte the same body, so the same signature verifies — only the
+    // header a replay would mutate is different.
+    let again = delivery(
+        &it.hook,
+        &it.secret,
+        "pull_request",
+        "d-9999-fresh",
+        &payload,
+    );
+
+    assert_eq!(
+        post(&router, first).await.0,
+        axum::http::StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        post(&router, again).await.0,
+        axum::http::StatusCode::ACCEPTED
+    );
+
+    assert_eq!(
+        runs_of(&state, &it.schedule.id).await.len(),
+        1,
+        "one event, one run, however many deliveries describe it"
+    );
+
+    let seen = arrivals(&state, &it.trigger).await;
+    assert_eq!(seen.len(), 2, "two deliveries, two rows");
+    let replay = seen
+        .iter()
+        .find(|d| d.delivery_id == "d-9999-fresh")
+        .unwrap();
+    assert_eq!(replay.outcome, "duplicate");
+    assert!(replay.run_id.is_none(), "it started nothing");
+    assert!(
+        replay
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("Nothing started. Already handled at "),
+        "the row says it was already handled: {:?}",
+        replay.detail
+    );
+}
+
+/// **A mutated `X-GitHub-Event` dispatches what the body says, not what the
+/// header says.**
+///
+/// The header is outside the signature, so it is attacker-mutable and cannot
+/// authorise a dispatch. This is one direction of that; the test below it is
+/// the other, and the pair is what makes the header's irrelevance a property
+/// rather than a claim.
+///
+/// **A note on the specification.** The ticket asks for "a delivery with
+/// `X-GitHub-Event` mutated to another event dispatches nothing", which is
+/// true of a body that is not a merge and false of one that is: a receiver
+/// that reads the body correctly acts on the genuine merge it was sent
+/// whatever the header claims. Asserting it as written would have required
+/// the receiver to cross-check the header, which would make the header
+/// authoritative in exactly the way the finding forbids. So the property is
+/// asserted from both sides instead.
+#[tokio::test]
+async fn a_mutated_event_header_dispatches_what_the_body_says() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+
+    let (status, _) = post(
+        &receiver(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            // Not what it is.
+            "push",
+            "d-0001",
+            &merged_into(
+                "main",
+                77,
+                "aa11bb22cc33dd44ee55ff6677889900aabbccdd",
+                Utc::now(),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+    assert_eq!(runs_of(&state, &it.schedule.id).await.len(), 1);
+    assert_eq!(
+        arrivals(&state, &it.trigger).await[0].event,
+        "pull_request",
+        "the history records the event the body carried, not the header's"
+    );
+}
+
+/// **And an event header naming a merge over another payload dispatches
+/// nothing.**
+///
+/// The other direction: a receiver that trusted the header would try to read
+/// a merge out of a `ping` body and dispatch the trigger. This one reads the
+/// body, finds a `ping`, and claims nothing.
+#[tokio::test]
+async fn an_event_header_naming_a_merge_over_another_payload_dispatches_nothing() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+
+    let (status, _) = post(
+        &receiver(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            "pull_request",
+            "d-0001",
+            &serde_json::json!({
+                "zen": "Non-blocking is better than blocking.",
+                "hook_id": 44_321,
+                "hook": { "type": "Repository" },
+                "repository": { "id": WATCHED }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+    assert!(
+        runs_of(&state, &it.schedule.id).await.is_empty(),
+        "a ping claims nothing, whatever the header says it is"
+    );
+    assert_eq!(arrivals(&state, &it.trigger).await[0].event, "ping");
+}
+
+/// **A bad signature, a missing signature, and another hook's secret are each
+/// refused — and a valid hook id with a bad signature changes nothing at
+/// all.**
+///
+/// The third is the one a shared secret would have passed, which is why the
+/// secret is generated per hook and independent of every other.
+///
+/// The second half is the assertion the first half does not make: refusing is
+/// not the same as having no effect, and a receiver that wrote a history row
+/// or moved `listening_at` before verifying would pass the status check and
+/// fail this.
+#[tokio::test]
+async fn a_delivery_that_does_not_verify_is_refused_and_changes_nothing() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+    let next_door = listening(&state, &principal, "Another trigger", Some("main")).await;
+    let router = receiver(&state);
+    let payload = merged_into(
+        "main",
+        4830,
+        "9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+        Utc::now(),
+    );
+    let body = serde_json::to_vec(&payload).unwrap();
+
+    let refusals = [
+        // A signature that is not one.
+        delivery(&it.hook, "not the secret", "pull_request", "d-1", &payload),
+        // Another hook's secret, which verifies for that hook and not this.
+        delivery(&it.hook, &next_door.secret, "pull_request", "d-2", &payload),
+        // None at all.
+        signed(&it.hook, "pull_request", "d-3", body.clone())
+            .body(axum::body::Body::from(body.clone()))
+            .unwrap(),
+    ];
+
+    for request in refusals {
+        let (status, answered) = post(&router, request).await;
+        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        assert!(answered.is_empty());
+    }
+
+    // Nothing claimed, nothing recorded, and the hook is no more "listening"
+    // than it was.
+    assert!(runs_of(&state, &it.schedule.id).await.is_empty());
+    assert!(arrivals(&state, &it.trigger).await.is_empty());
+    assert!(
+        state
+            .db
+            .hook_binding(&it.hook)
+            .await
+            .unwrap()
+            .unwrap()
+            .listening_at
+            .is_none(),
+        "an unverified delivery is not a hook proving it is listening"
+    );
+}
+
+/// **An unknown hook id is refused with a response indistinguishable from the
+/// bad-signature refusal.**
+///
+/// The lookup has to precede the verification, because the secret that
+/// verifies is filed against the row being looked up. So this route is an
+/// enumeration oracle unless the two refusals are one refusal — asserted byte
+/// for byte rather than by reading the code, because "they look the same" is
+/// how they stop being the same.
+#[tokio::test]
+async fn an_unknown_hook_id_is_refused_exactly_as_a_bad_signature_is() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+    let router = receiver(&state);
+    let payload = merged_into(
+        "main",
+        1,
+        "aa11bb22cc33dd44ee55ff6677889900aabbccdd",
+        Utc::now(),
+    );
+
+    let unknown = post(
+        &router,
+        delivery(
+            "hk_01jnothingatallhereatall",
+            &it.secret,
+            "pull_request",
+            "d-1",
+            &payload,
+        ),
+    )
+    .await;
+    let bad_signature = post(
+        &router,
+        delivery(&it.hook, "not the secret", "pull_request", "d-2", &payload),
+    )
+    .await;
+
+    assert_eq!(
+        unknown, bad_signature,
+        "an unknown hook id and a bad signature answer differently, which \
+         makes this route an oracle for which hook ids exist"
+    );
+    assert_eq!(unknown.0, axum::http::StatusCode::NOT_FOUND);
+}
+
+/// **A body over the receiver's own cap is refused.**
+///
+/// The app-wide limit is 128 MiB for base64 attachments, which is five times
+/// GitHub's own ceiling and the wrong number for the one route anybody on the
+/// internet can post to. The route-local layer is the tighter one and it is
+/// the one that wins — asserted rather than assumed, because what makes it
+/// win is which layer replaces the request extension.
+#[tokio::test]
+async fn a_body_over_the_receivers_cap_is_refused() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+
+    let huge = vec![b'A'; crate::api::hooks::BIGGEST_DELIVERY + 1];
+    let request = signed(&it.hook, "pull_request", "d-1", huge.clone())
+        .header(
+            "x-hub-signature-256",
+            crate::schedules::github::signature_of(&it.secret, &huge),
+        )
+        .body(axum::body::Body::from(huge))
+        .unwrap();
+
+    let (status, _) = post(&receiver(&state), request).await;
+    assert_eq!(status, axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(arrivals(&state, &it.trigger).await.is_empty());
+
+    // And the app-wide ceiling this is tighter than, so the test fails if the
+    // route-local layer is ever dropped and the outer one inherited instead.
+    assert!(crate::api::hooks::BIGGEST_DELIVERY < 128 * 1024 * 1024);
+}
+
+/// A `Content-Encoding` the receiver never asked for is refused, not
+/// inflated.
+#[tokio::test]
+async fn a_body_the_receiver_did_not_ask_to_be_compressed_is_refused() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+    let payload = merged_into(
+        "main",
+        9,
+        "aa11bb22cc33dd44ee55ff6677889900aabbccdd",
+        Utc::now(),
+    );
+    let body = serde_json::to_vec(&payload).unwrap();
+
+    let request = signed(&it.hook, "pull_request", "d-1", body.clone())
+        .header("content-encoding", "gzip")
+        .header(
+            "x-hub-signature-256",
+            crate::schedules::github::signature_of(&it.secret, &body),
+        )
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    assert_eq!(
+        post(&receiver(&state), request).await.0,
+        axum::http::StatusCode::NOT_FOUND
+    );
+    assert!(arrivals(&state, &it.trigger).await.is_empty());
+}
+
+/// **A withheld delivery released late is refused on freshness.**
+///
+/// The delivery timestamp is unsigned, so this one verifies perfectly. In the
+/// spike three pushes were held and one doorbell released, and a control
+/// plane launched at the wrong commit — the only thing that refuses it is a
+/// moment read from inside the signed body.
+#[tokio::test]
+async fn a_withheld_delivery_released_late_is_refused_on_freshness() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+
+    let long_ago = Utc::now() - chrono::TimeDelta::hours(6);
+    let (status, _) = post(
+        &receiver(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            "pull_request",
+            "d-1",
+            &merged_into(
+                "main",
+                4810,
+                "bb22cc33dd44ee55ff6677889900aabbccddeeff",
+                long_ago,
+            ),
+        ),
+    )
+    .await;
+    // Accepted, because the sender holds the secret and telling it otherwise
+    // would be a lie. Recorded, and nothing claimed.
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+    assert!(runs_of(&state, &it.schedule.id).await.is_empty());
+    assert_eq!(arrivals(&state, &it.trigger).await[0].outcome, "stale");
+}
+
+/// **A delivery whose work fails is not marked seen, and the same delivery
+/// arriving again is processed rather than deduplicated away.**
+///
+/// The claim is what makes a replay a no-op, so releasing it is the whole of
+/// what "not seen" means. Marking first turns a transient failure into
+/// permanent loss that logs as successful deduplication — invisible, and it
+/// reads as correct.
+#[tokio::test]
+async fn a_delivery_whose_work_fails_is_processed_again_rather_than_deduplicated() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+    let payload = merged_into(
+        "main",
+        4830,
+        "9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+        Utc::now(),
+    );
+
+    let (status, _) = post(
+        &receiver_that_cannot_start(&state),
+        delivery(&it.hook, &it.secret, "pull_request", "d-1", &payload),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+    // The claim went back, so there is no run row holding the key.
+    assert!(
+        runs_of(&state, &it.schedule.id).await.is_empty(),
+        "a claim that could not be started is given back"
+    );
+    // And the attempt is visible rather than silent, which is the half that
+    // stops this being indistinguishable from nothing having arrived.
+    let seen = arrivals(&state, &it.trigger).await;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].outcome, "failed");
+    assert!(seen[0].run_id.is_none());
+
+    // **The assertion this test exists for.** The same delivery again, on a
+    // receiver that can start, claims a run.
+    let (status, _) = post(
+        &receiver(&state),
+        delivery(&it.hook, &it.secret, "pull_request", "d-1", &payload),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+    assert_eq!(
+        runs_of(&state, &it.schedule.id).await.len(),
+        1,
+        "processed, not deduplicated away"
+    );
+}
+
+/// **Two deliveries with different keys arriving concurrently produce one
+/// run, not two.**
+///
+/// The race no unique index on the key can close, because two merges landing
+/// together carry *different* keys and conflict on nothing. Both read
+/// `schedule_runs_live`, both see no live run, and under `read committed`
+/// neither can see the other's uncommitted row — so the serialisation has to
+/// be a claim, and the claim is `schedule_runs_delivery_live`.
+///
+/// It matters more in pass one than it would later: serialisation is one of
+/// the four things named as already bounding a trigger, and pass one has no
+/// spend cap, no loop bound and no queue. If serialisation reads rather than
+/// claims, pass one has no bound at all.
+#[tokio::test]
+async fn two_merges_landing_together_start_one_run() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+    let router = receiver(&state);
+    let now = Utc::now();
+
+    let one = delivery(
+        &it.hook,
+        &it.secret,
+        "pull_request",
+        "d-1",
+        &merged_into(
+            "main",
+            4830,
+            "9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+            now,
+        ),
+    );
+    let two = delivery(
+        &it.hook,
+        &it.secret,
+        "pull_request",
+        "d-2",
+        &merged_into(
+            "main",
+            4831,
+            "bb22cc33dd44ee55ff6677889900aabbccddeeff",
+            now,
+        ),
+    );
+
+    let (first, second) = tokio::join!(post(&router, one), post(&router, two));
+    assert_eq!(first.0, axum::http::StatusCode::ACCEPTED);
+    assert_eq!(second.0, axum::http::StatusCode::ACCEPTED);
+
+    let runs = runs_of(&state, &it.schedule.id).await;
+    assert_eq!(
+        runs.len(),
+        1,
+        "two merges at once is one run, not two agents in one workspace"
+    );
+
+    // And the one that lost says so, rather than vanishing. Pass one inherits
+    // `skipped` and makes it legible with a row — the strongest argument in
+    // the product for building the bounded queue.
+    let seen = arrivals(&state, &it.trigger).await;
+    assert_eq!(seen.len(), 2, "both deliveries are recorded");
+    let outcomes: std::collections::BTreeSet<&str> =
+        seen.iter().map(|d| d.outcome.as_str()).collect();
+    assert_eq!(
+        outcomes,
+        ["busy", "started"].into_iter().collect(),
+        "one claimed and one found a run already going: {outcomes:?}"
+    );
+    let busy = seen.iter().find(|d| d.outcome == "busy").unwrap();
+    assert_eq!(
+        busy.detail.as_deref(),
+        Some(
+            "Nothing started. The previous run was still going, and this merge will not be \
+             picked up later."
+        )
+    );
+}
+
+/// A merge into a branch the trigger does not watch starts nothing, and the
+/// row names both branches.
+#[tokio::test]
+async fn a_merge_into_an_unwatched_branch_starts_nothing() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+
+    post(
+        &receiver(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            "pull_request",
+            "d-1",
+            &merged_into(
+                "develop",
+                4830,
+                "9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+                Utc::now(),
+            ),
+        ),
+    )
+    .await;
+
+    assert!(runs_of(&state, &it.schedule.id).await.is_empty());
+    let seen = arrivals(&state, &it.trigger).await;
+    assert_eq!(seen[0].outcome, "other_branch");
+    assert_eq!(
+        seen[0].detail.as_deref(),
+        Some("Nothing started. It merged into develop, not main.")
+    );
+}
+
+/// **A delivery describing a repository this hook does not watch is
+/// refused.**
+///
+/// A signature proves the sender holds this hook's secret. It does not prove
+/// the payload describes this hook's repository, which is a different claim.
+/// It writes no history row, because a row here would be a row about somebody
+/// else's repository in this trigger's history and there is no truthful
+/// `detail` for it that is not payload.
+#[tokio::test]
+async fn a_delivery_about_another_repository_is_refused() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+
+    let mut payload = merged_into(
+        "main",
+        4830,
+        "9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+        Utc::now(),
+    );
+    payload["repository"]["id"] = serde_json::json!(WATCHED + 1);
+
+    let answered = post(
+        &receiver(&state),
+        delivery(&it.hook, &it.secret, "pull_request", "d-1", &payload),
+    )
+    .await;
+
+    // **The same generic refusal**, asserted against one of the others rather
+    // than against a status on its own. This case is not what the
+    // enumeration-oracle argument is about — reaching it needs the secret —
+    // but a second shape of answer is still a second thing a caller can tell
+    // apart, and it is refused rather than accepted because nothing is
+    // written down about it either: a 2xx would make it the one case
+    // invisible on both sides of the wire.
+    let bad_signature = post(
+        &receiver(&state),
+        delivery(&it.hook, "not the secret", "pull_request", "d-2", &payload),
+    )
+    .await;
+    assert_eq!(answered, bad_signature);
+    assert_eq!(answered.0, axum::http::StatusCode::NOT_FOUND);
+
+    assert!(runs_of(&state, &it.schedule.id).await.is_empty());
+    assert!(
+        arrivals(&state, &it.trigger).await.is_empty(),
+        "nothing is written about a repository this trigger does not watch"
+    );
+}
+
+/// **A `ping` makes a trigger listening, and the word never reaches a
+/// screen.**
+///
+/// GitHub sends one the moment a hook is created and nothing polls behind the
+/// webhook, so the receiver is the only thing that can ever write this. A
+/// trigger created and never pinged is a different state from one listening
+/// and waiting, and collapsing them into one grey row is the failure the
+/// state exists to prevent.
+#[tokio::test]
+async fn a_ping_is_what_makes_a_trigger_listening() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+    assert!(state
+        .db
+        .hook_binding(&it.hook)
+        .await
+        .unwrap()
+        .unwrap()
+        .listening_at
+        .is_none());
+
+    post(
+        &receiver(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            "ping",
+            "d-1",
+            &serde_json::json!({
+                "zen": "Anything added dilutes everything else.",
+                "hook_id": 44_321,
+                "hook": { "type": "Repository" },
+                "repository": { "id": WATCHED }
+            }),
+        ),
+    )
+    .await;
+
+    assert!(
+        state
+            .db
+            .hook_binding(&it.hook)
+            .await
+            .unwrap()
+            .unwrap()
+            .listening_at
+            .is_some(),
+        "the hook has proved it is listening"
+    );
+    let seen = arrivals(&state, &it.trigger).await;
+    assert_eq!(seen[0].outcome, "listening");
+    assert_eq!(seen[0].detail.as_deref(), Some("Listening."));
+    assert!(seen[0].dedupe_key.is_none(), "a ping claims nothing");
+    assert!(runs_of(&state, &it.schedule.id).await.is_empty());
+}
+
+/// **A run a delivery started is in the history, and on every page of it.**
+///
+/// The half of the claim's reshaping that had no answer for a delivery, named
+/// in that migration's own header so this ticket would own it rather than
+/// discover it: a row with a null `fire_at` sorts *first* under `desc` and is
+/// invisible to a `fire_at` cursor, so it never appeared on any page after
+/// the first. A trigger run that cannot appear in the history is a trigger
+/// run nobody can see.
+///
+/// Both halves are asserted — the order, and the paging — because the order
+/// alone was wrong in a way that looked right: the delivery row was at the
+/// top of the first page, which is where the newest row belongs.
+#[tokio::test]
+async fn a_run_a_delivery_started_pages_through_the_history_with_the_rest() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "Mixed history", Some("main")).await;
+
+    // Six occurrences, oldest first, each an hour apart and all in the past.
+    let base = Utc::now() - chrono::TimeDelta::hours(12);
+    for hour in 0..6 {
+        state
+            .db
+            .claim_run(
+                &ft_core::ScheduleRunId::new(),
+                &it.schedule.id,
+                None,
+                base + chrono::TimeDelta::hours(hour),
+                it.schedule.revision,
+                "cron",
+                "missed",
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+    }
+
+    // Then a merge, which is the newest thing that happened.
+    post(
+        &receiver(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            "pull_request",
+            "d-1",
+            &merged_into(
+                "main",
+                4830,
+                "9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+                Utc::now(),
+            ),
+        ),
+    )
+    .await;
+
+    let delivered = runs_of(&state, &it.schedule.id)
+        .await
+        .into_iter()
+        .find(|r| r.source == ft_core::schedule::RunSource::Github)
+        .expect("the merge's run is in the history");
+
+    // Newest first, and the merge is the newest.
+    let page = state.db.runs_of(&it.schedule.id, 3, None).await.unwrap();
+    assert_eq!(page.len(), 3);
+    assert_eq!(page[0].id, delivered.id, "the newest row is the merge's");
+    assert!(page[0].fire_at.is_none(), "and it has no fire time");
+
+    // **The cursor the client sends back is what the API reported**, which
+    // for a run with no fire time is when it was taken. Paging on it has to
+    // walk off the delivery row rather than stall on it.
+    let mut seen = vec![];
+    let mut before = None;
+    loop {
+        let page = state.db.runs_of(&it.schedule.id, 3, before).await.unwrap();
+        if page.is_empty() {
+            break;
+        }
+        before = Some(super::schedules::as_run(page.last().unwrap()).fire_at);
+        seen.extend(page.into_iter().map(|r| r.id));
+    }
+    assert_eq!(seen.len(), 7, "seven runs, paged in threes: {seen:?}");
+    let mut unique: Vec<&str> = seen.iter().map(|id| id.as_str()).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), 7, "no row drawn twice and none stepped over");
+    assert!(unique.contains(&delivered.id.as_str()));
+}
+
+/// **The receiver acts in the organisation it claimed.**
+///
+/// The counterpart of
+/// `api::connectors::tests::a_callback_does_its_work_through_the_organisation_it_claimed`,
+/// and the assertion that makes the `WITHOUT_AN_ORGANISATION` entry a
+/// reasoned exception rather than a line in a list. The receiver has no
+/// principal: nobody is signed in, and the organisation comes off the trigger
+/// row behind the hook id in the path.
+///
+/// **Asserted through the state the resolution helper actually returns**, and
+/// on three things rather than one. That nothing was claimed in a second
+/// organisation is not the assertion — it would pass against a handler whose
+/// guard was off entirely.
+#[tokio::test]
+async fn a_delivery_does_its_work_through_the_organisation_it_claimed() {
+    use sqlx::Row as _;
+
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+    let here = org_of(&state).await;
+
+    // A second organisation with something of its own in an org-bearing
+    // table, planted underneath the policies so there is genuinely something
+    // there to reach for.
+    let plain = state.db.pool().unguarded();
+    sqlx::query("INSERT INTO organizations (id, name) VALUES ('next_door', 'Next Door')")
+        .execute(&plain)
+        .await
+        .unwrap();
+    for (org, tag) in [(here.as_str(), "here"), ("next_door", "there")] {
+        sqlx::query(
+            "INSERT INTO orphaned_hooks (id, org_id, owned_by, hook_id, repo_id, repo_name, reason)
+             VALUES ($1, $2, 'ana', 1, 1, 'a/b', 'delete_failed')",
+        )
+        .bind(format!("oh_{tag}"))
+        .bind(org)
+        .execute(&plain)
+        .await
+        .unwrap();
+    }
+
+    let binding = state.db.hook_binding(&it.hook).await.unwrap().unwrap();
+    let (org, acting) = crate::api::hooks::acting_for(&state, &binding).expect("it resolves");
+    assert_eq!(
+        org.as_str(),
+        here.as_str(),
+        "the trigger's own organisation"
+    );
+
+    // 1. The guard is **on**, which is the thing "nothing was claimed next
+    //    door" cannot show: the bootstrap read above is unguarded by
+    //    necessity, and `Pool::as_org` inherits the guard rather than turning
+    //    it back on, so an unguarded handle escaping into here would leave
+    //    every policy in the schema off for the rest of an unauthenticated
+    //    request.
+    let row = sqlx::query("SELECT current_user::text AS who, current_setting($1, true) AS org")
+        .bind(crate::db::pool::ORG_SETTING)
+        .fetch_one(acting.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        row.get::<String, _>("who"),
+        crate::db::pool::TENANT_ROLE,
+        "the working handle is not the owner, which bypasses every policy"
+    );
+    // 2. And bound to the organisation that was resolved, which is what the
+    //    policies compare against.
+    assert_eq!(
+        row.get::<Option<String>, _>("org").as_deref(),
+        Some(here.as_str())
+    );
+
+    // 3. So an **unfiltered** read through it sees one organisation's rows.
+    let reachable: Vec<String> = sqlx::query_scalar("SELECT org_id FROM orphaned_hooks")
+        .fetch_all(acting.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        reachable,
+        vec![here.as_str().to_string()],
+        "a statement with no organisation in it still saw only one"
+    );
+}
+
+/// **The bootstrap's unguarded handle never becomes the handle the receiver
+/// works through.**
+///
+/// `AppState::acting_in` fixes the organisation; it does not re-enable a
+/// guard that is off, because `Pool::as_org` inherits it deliberately —
+/// "a handle somebody opted out of does not quietly opt back in when it is
+/// scoped". So the hole this closes is one that could be written by accident
+/// in a single line: scoping the handle the lookup used instead of the state
+/// the handler was given.
+///
+/// The contrast is the assertion. The same two statements through a
+/// deliberately unguarded handle run as the owner, who bypasses every policy,
+/// and that is what the receiver's working handle must not be.
+#[tokio::test]
+async fn the_receivers_bootstrap_handle_is_not_the_handle_it_works_through() {
+    use sqlx::Row as _;
+
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+
+    let binding = state.db.hook_binding(&it.hook).await.unwrap().unwrap();
+    let (_, acting) = crate::api::hooks::acting_for(&state, &binding).expect("it resolves");
+
+    let who = |pool: crate::db::Pool| async move {
+        sqlx::query("SELECT current_user::text AS who")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get::<String, _>("who")
+    };
+
+    // What an unguarded handle is, so that the line below is a contrast
+    // rather than an assertion about one value.
+    let unguarded = who(state.db.pool().unguarded()).await;
+    assert_ne!(
+        unguarded,
+        crate::db::pool::TENANT_ROLE,
+        "the control did not hold: an unguarded handle is supposed to be the \
+         owner, and this whole test is about not being it"
+    );
+
+    assert_eq!(
+        who(acting.db.pool().clone()).await,
+        crate::db::pool::TENANT_ROLE,
+        "the receiver's working handle inherited the bootstrap's opt-out, so \
+         every row-level-security policy in the schema is off for the rest of \
+         an unauthenticated request"
+    );
+}
+
+/// **A valid signed delivery whose hook binding cannot be resolved is refused
+/// and does nothing.**
+///
+/// The organisation is read off a row addressed by a path segment the caller
+/// chose, so "there is no organisation" is a state this route can be put into
+/// by an anonymous request. It refuses, with the same generic refusal an
+/// unknown hook id gets — and it refuses **before** the secret is read, so a
+/// perfectly good signature never gets looked at.
+///
+/// The blank is the arm that is reachable. `schedules.org_id` is a foreign key
+/// to `organizations`, so a row naming an organisation that does not exist
+/// cannot be written while that key holds; `Db::hook_binding`'s join is
+/// defence in depth against the day it does not. What a column *can* hold is
+/// the empty string, which is exactly the value the `org_isolation` policies
+/// single out with `nullif(…, '')`, and that is what this plants.
+#[tokio::test]
+async fn a_delivery_whose_organisation_cannot_be_resolved_is_refused() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+    let plain = state.db.pool().unguarded();
+
+    sqlx::query("INSERT INTO organizations (id, name) VALUES ('', 'No organisation at all')")
+        .execute(&plain)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE schedules SET org_id = '' WHERE id = $1")
+        .bind(it.schedule.id.as_str())
+        .execute(&plain)
+        .await
+        .unwrap();
+
+    // It still resolves to a *binding* — the join found an organisations row
+    // — and `acting_for` is what refuses it.
+    let binding = state.db.hook_binding(&it.hook).await.unwrap().unwrap();
+    assert!(
+        crate::api::hooks::acting_for(&state, &binding).is_none(),
+        "a blank organisation is not an organisation"
+    );
+
+    let (status, answered) = post(
+        &receiver(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            "pull_request",
+            "d-1",
+            &merged_into(
+                "main",
+                4830,
+                "9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+                Utc::now(),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+    assert!(answered.is_empty());
+
+    // Nothing claimed, nothing recorded, and the hook is no more listening.
+    assert!(state
+        .db
+        .runs_of(&it.schedule.id, 50, None)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(arrivals(&state, &it.trigger).await.is_empty());
+    assert!(binding.listening_at.is_none());
+}
+
+/// A delivery to a trigger whose schedule is off starts nothing, and says so.
+#[tokio::test]
+async fn a_delivery_to_a_paused_trigger_starts_nothing() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+    state
+        .db
+        .set_schedule_active(&it.schedule.id, false, None)
+        .await
+        .unwrap();
+
+    post(
+        &receiver(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            "pull_request",
+            "d-1",
+            &merged_into(
+                "main",
+                4830,
+                "9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+                Utc::now(),
+            ),
+        ),
+    )
+    .await;
+
+    assert!(runs_of(&state, &it.schedule.id).await.is_empty());
+    let seen = arrivals(&state, &it.trigger).await;
+    assert_eq!(seen[0].outcome, "paused");
+    assert_eq!(
+        seen[0].detail.as_deref(),
+        Some("Nothing started. This trigger was paused.")
+    );
+}
+
+/// **The different-keys race, at the claim rather than through the route.**
+///
+/// `two_merges_landing_together_start_one_run` above is the behaviour and this
+/// is the mechanism, because the two can fail for different reasons and only
+/// one of them is the claim. Two deliveries carrying *different* keys conflict
+/// on nothing, so the unique index on the key cannot close this: under
+/// `read committed` neither statement's snapshot can see the other's
+/// uncommitted row, so the `NOT EXISTS` inside the insert is true for both.
+/// What closes it is `schedule_runs_delivery_live`, and losing that index is
+/// an answer rather than an error.
+#[tokio::test]
+async fn two_deliveries_with_different_keys_claim_once() {
+    let (state, principal, _, _, _) = fixture().await;
+    let made = armed(&state, &principal, "Two merges").await;
+
+    let claim = |key: &'static str| {
+        let db = state.db.clone();
+        let schedule = made.id.clone();
+        let revision = made.revision;
+        async move {
+            db.claim_delivery(
+                &ft_core::ScheduleRunId::new(),
+                &schedule,
+                None,
+                key,
+                revision,
+                "github",
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))
+        }
+    };
+
+    let (one, two) = tokio::join!(
+        tokio::spawn(claim("pull_request_merged:4830:aa11")),
+        tokio::spawn(claim("pull_request_merged:4831:bb22")),
+    );
+    let (one, two) = (one.unwrap(), two.unwrap());
+
+    // Neither is an error. That is the half a unique violation would break if
+    // it were allowed to propagate, and the reason `claim_delivery` matches
+    // the index by name rather than letting `23505` travel.
+    let outcomes = [
+        one.as_ref().expect("the first is an answer, not an error"),
+        two.as_ref().expect("the second is an answer, not an error"),
+    ];
+    let claimed = outcomes
+        .iter()
+        .filter(|a| matches!(a, crate::db::Admitted::Claimed(_)))
+        .count();
+    let busy = outcomes
+        .iter()
+        .filter(|a| matches!(a, crate::db::Admitted::Busy))
+        .count();
+    assert_eq!(
+        (claimed, busy),
+        (1, 1),
+        "one claimed and one found a run already going: {outcomes:?}"
+    );
+    assert_eq!(runs_of(&state, &made.id).await.len(), 1);
+}
+
+/// **The constraint the delivery claim adds does not reach the clock.**
+///
+/// `schedule_runs_delivery_live` makes "one live run per schedule" a database
+/// constraint where `schedule_runs_live` was only ever a read — but only for
+/// rows a delivery claimed, and the predicate is where that is decided.
+///
+/// **This is the test for the behaviour it must not change.** An overlapping
+/// cron occurrence reads `DueTrigger::busy`, sees a live run and records a
+/// `skipped` row, which is a designed outcome with its own vocabulary. If the
+/// index bound cron rows it would fire first, and that path would get a unique
+/// violation where it used to get a clean `skipped` — an overlapping schedule
+/// writing `failed`, or erroring, where the product says `skipped`.
+///
+/// It cannot. A cron row has no `dedupe_key`, and
+/// `schedule_runs_one_claim` — `num_nonnulls(fire_at, dedupe_key) = 1` —
+/// makes that a property of the schema rather than a habit of the callers, so
+/// a cron row is never in the index at all. Asserted by execution, because
+/// "the predicate excludes it" is exactly the kind of reasoning that is right
+/// about the index and wrong about the statement.
+#[tokio::test]
+async fn an_overlapping_cron_occurrence_is_still_skipped_rather_than_refused() {
+    let (state, principal, _, _, _) = fixture().await;
+    let made = armed(&state, &principal, "Overlapping clock").await;
+
+    // A run of this schedule, live.
+    let live = state
+        .db
+        .claim_run(
+            &ft_core::ScheduleRunId::new(),
+            &made.id,
+            None,
+            Utc::now() - chrono::TimeDelta::hours(1),
+            made.revision,
+            "cron",
+            "claimed",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(live.is_some(), "the first occurrence is claimed");
+
+    // The next occurrence, behind it. This is the statement the sweep makes.
+    let skipped = state
+        .db
+        .claim_run(
+            &ft_core::ScheduleRunId::new(),
+            &made.id,
+            None,
+            Utc::now(),
+            made.revision,
+            "cron",
+            "skipped",
+            Some("Skipped. The previous run was still going."),
+            false,
+        )
+        .await
+        .expect("a `skipped` row is not a unique violation");
+    assert!(skipped.is_some(), "and it is recorded rather than refused");
+
+    // And a second *live* cron run is still allowed, which is what `Run now`
+    // during a scheduled run does today. The delivery claim must not have
+    // retrofitted an invariant onto the clock.
+    let by_hand = state
+        .db
+        .claim_run(
+            &ft_core::ScheduleRunId::new(),
+            &made.id,
+            None,
+            Utc::now() + chrono::TimeDelta::minutes(1),
+            made.revision,
+            "manual",
+            "claimed",
+            None,
+            false,
+        )
+        .await
+        .expect("a hand-started run beside a live one is not a unique violation");
+    assert!(by_hand.is_some());
+
+    let states: Vec<String> = state
+        .db
+        .runs_of(&made.id, 50, None)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.state.clone())
+        .collect();
+    assert_eq!(
+        states.len(),
+        3,
+        "three rows, none of them refused: {states:?}"
+    );
+    assert_eq!(
+        states.iter().filter(|s| *s == "skipped").count(),
+        1,
+        "the overlap is `skipped`, which is the word the product uses"
+    );
 }

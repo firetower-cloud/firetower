@@ -1,0 +1,127 @@
+-- Two things `20261214120000_the_claim_becomes_two_claims.sql` handed to the
+-- receiver, and the receiver is this release. Both are about a row whose
+-- `fire_at` is null, which is a row nothing in the product could write until
+-- now.
+--
+-- ── the different-keys race, which no index closed ─────────────────────
+--
+-- `schedule_runs_delivery` claims one *event*: two deliveries describing one
+-- merge carry one derived key, conflict, and start one run. The hand-back on
+-- `db::claim_delivery` names what it does not close, and this file closes it:
+--
+--   "Two deliveries carrying *different* keys — two merges landing together —
+--    both claim, because they conflict on nothing."
+--
+-- **Both read `schedule_runs_live` and both see no live run.** That index is
+-- `(schedule_id) where state in ('claimed', 'running')` and it is not unique:
+-- it answers *is a run of this schedule still going*, and answering a
+-- question is not winning anything. Under `read committed` each statement
+-- takes its own snapshot, so neither of two concurrent inserts can see the
+-- other's uncommitted row — a `not exists` over rows that do not exist yet
+-- takes no lock and gives no answer about the future. The same is true of
+-- `select … for update` on the schedule row: the subquery is evaluated
+-- against the statement's snapshot *below* the lock, and PostgreSQL only
+-- re-checks a qualifier when the locked row was itself concurrently updated,
+-- which it was not. Both shapes read as working code.
+--
+-- So serialisation becomes a **unique index**, which is the only shape in
+-- this schema that has ever been a claim. The second insert blocks on the
+-- index entry until the first transaction ends and then finds it taken —
+-- there is no snapshot in it to be stale.
+--
+-- **Why this matters more in pass one than it would later.** The decision
+-- record names four things already bounding a trigger, and serialisation is
+-- one of them; pass one has no spend cap, no loop bound and no queue. If
+-- serialisation is a read rather than a claim, pass one has *no* bound at
+-- all, which is not what it says about itself.
+--
+-- **Partial on `dedupe_key is not null`, which is the half that keeps it from
+-- being a new rule for cron.** A fire time and a delivery are both claims on
+-- `schedule_runs`, and an index over every live row would be a brand-new
+-- constraint on behaviour this release is not changing: a person pressing
+-- `Run now` while a scheduled run is going writes a second live row today,
+-- and an installation upgrading into this file could already hold two. So it
+-- claims exactly the rows that are new — delivery-started and live — and the
+-- build cannot fail on existing data, because no row written before
+-- `20261214120000` has a `dedupe_key` at all.
+--
+-- **What the index therefore does not do, said rather than left to be
+-- found.** It does not make a delivery lose to a live *cron* run, because a
+-- cron run is not in it. That case needs no index: the earlier run's row is
+-- already committed and visible, so one `not exists` inside the admitting
+-- statement is a true answer rather than a guess about the future. The
+-- receiver carries both, each doing the part it can — the `not exists` for
+-- what has committed, this index for what has not. Neither alone is the
+-- claim.
+create unique index schedule_runs_delivery_live on schedule_runs (schedule_id)
+    where dedupe_key is not null and state in ('claimed', 'running');
+
+-- ── and the ordering, which had no answer for a delivery ───────────────
+--
+-- The other half of that hand-back, in its own words: "**A row with a null
+-- `fire_at` sorts first under `desc` and is invisible to that cursor**, so
+-- the ticket that starts writing them owns the history's ordering as part of
+-- its own work."
+--
+-- Both halves are wrong in different directions and both are invisible:
+--
+--   * `order by fire_at desc` is `nulls first` by default, so every delivery
+--     ever received sorts above every scheduled run, newest-first or not;
+--   * the cursor is `fire_at < $3`, and `null < anything` is null rather than
+--     false — so a delivery row is excluded from every page after the first.
+--     A trigger run that cannot appear in the history is a trigger run
+--     nobody can see.
+--
+-- The answer is the value the API already reports. `api::schedules::as_run`
+-- sends `fire_at.unwrap_or(claimed_at)` as `fireAt`, because a run with no
+-- fire time reports when it was taken — so the cursor a client sends back is
+-- already a `coalesce(fire_at, claimed_at)` and the index it pages through
+-- should be the same expression rather than one of its two arms. `claimed_at`
+-- is `not null` on every row, which is what makes the expression total.
+--
+-- **And `id` is the third column, which is not decoration.** `fire_at` was
+-- unique within a schedule because the occurrence claim made it so, and that
+-- is what the cursor's own comment rested on when it said it needed no
+-- tie-break. `claimed_at` is a clock reading with no such guarantee, so the
+-- order needs something total under it to be stable across two pages — and
+-- the tie-break has to be *in the index* or the ordering it exists to supply
+-- is only most of the sort and the page sorts the rest.
+--
+-- **Replaced rather than added beside.** Two indexes on `(schedule_id, …)`
+-- would be one index for the rows with a fire time and one for all of them,
+-- which is the shape that lets a reader believe the first one is still the
+-- answer to something. The name does not change, because what it is for has
+-- not: it is still the rows the detail page draws, newest first, with the
+-- ordering in the index so the page never sorts.
+--
+-- **Measured rather than guessed**, as `migrations/README.md` asks. Against a
+-- migrated schema seeded with 200,000 `schedule_runs` — one row per
+-- occurrence, so roughly six years of a schedule firing every fifteen minutes
+-- — the unique index above is **34 ms**, the drop is **2 ms**, the rebuild
+-- below is **250 ms** and the commit is **10 ms**: a little over a quarter of
+-- a second for the file. The first run on a cold cache was 95 ms and 295 ms,
+-- which is the number to expect on an installation that has not touched this
+-- table since it started.
+--
+-- **And it is still an index the page reads rather than sorts**, which is the
+-- only thing that would have made this a regression. Checked with `explain`
+-- against the seeded table rather than assumed, because an expression index
+-- is matched by the expression and a cursor on one of its arms would silently
+-- stop using it: both the first page and a page behind a cursor plan as
+-- `Index Scan using schedule_runs_history` with no sort above the limit, and
+-- the cursor is an `Index Cond` rather than a filter.
+--
+-- The rebuild is the expensive statement because it is the one that sorts
+-- every row, and it is three times the unique index above because that one
+-- only has to find the rows matching a predicate no existing row matches. No
+-- statement here rewrites a row and none validates a constraint.
+--
+-- Every statement takes `ACCESS EXCLUSIVE` on `schedule_runs` and the first
+-- holds it to the end of the migration, so what waits is every other reader
+-- and writer, for that long. Nothing else is locked: this file touches one
+-- table, which is what `migrations/README.md` asks for and what the file
+-- before it had to relax.
+drop index schedule_runs_history;
+
+create index schedule_runs_history
+    on schedule_runs (schedule_id, (coalesce(fire_at, claimed_at)) desc, id desc);

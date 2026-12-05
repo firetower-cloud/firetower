@@ -658,7 +658,7 @@ async fn record_missed(
 /// Copied at claim time rather than joined through `trigger_id`, which is
 /// `on delete set null` — a deleted trigger would otherwise make a historical
 /// scheduled run look hand-started, and the pause rule reads this column.
-fn source_of(kind: &str) -> &'static str {
+pub(crate) fn source_of(kind: &str) -> &'static str {
     match kind {
         "cron" => "cron",
         "github" => "github",

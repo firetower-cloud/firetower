@@ -254,7 +254,7 @@ pub async fn of_membership(pool: &Pool, who: &str, wanted: &str) -> Result<Optio
 /// every component in the state on [`Which::Fixed`] before the handler is
 /// given it, so `state.db.…` — the obvious thing to reach for — is already
 /// the request's organisation rather than the installation's. The handlers
-/// that are handed an unmoved state instead are seven, each with a written
+/// that are handed an unmoved state instead are ten, each with a written
 /// reason, in `isolation::resolution::WITHOUT_AN_ORGANISATION`.
 ///
 /// **Cached, and it is not an optimisation.** Ticket C3 puts an organisation

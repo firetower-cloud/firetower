@@ -851,11 +851,23 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "db.rs",
-        5,
+        6,
         "machine_held_elsewhere, whose filter is org_id <> $1; the three \
-         scheduler sweeps, which are the deployment's clock; and ping(), which \
+         scheduler sweeps, which are the deployment's clock; ping(), which \
          answers /readyz before an administrator exists and would otherwise be \
-         refused on a brand-new installation",
+         refused on a brand-new installation; and hook_binding, which is the \
+         receiver's bootstrap read — GitHub posts to an address carrying a \
+         schedule_trigger_hooks id, and the organisation the rest of that \
+         request acts in is read off the trigger behind it, so this is the \
+         statement that *answers* which organisation rather than one held to \
+         it. The same circularity as claim_pending above. Its handle is built \
+         inside that function and never leaves it: Pool::as_org inherits the \
+         guard rather than turning it back on, so an unguarded handle escaping \
+         into the rest of an unauthenticated request would leave every policy \
+         in the schema off for the remainder of it. It returns rows, and the \
+         receiver scopes the guarded state it was handed. The join to \
+         organizations is in the statement so that an organisation which \
+         cannot be resolved is a miss rather than a fall-through",
     ),
     (
         "lib.rs",

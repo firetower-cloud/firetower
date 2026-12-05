@@ -984,11 +984,14 @@ fn every_installation_keyed_component_is_moved_by_acting_in() {
 /// which is the whole point of writing a sentence per handler rather than a
 /// number:
 ///
-/// - six of them do no organisation-scoped work, or must answer when there
-///   is no organisation to do it in;
-/// - the connector callback **does** organisation-scoped work. It is on this
-///   list because it has no *principal*, not because it has no organisation,
-///   and it is the one entry a reviewer should not skim.
+/// - eight of them do no organisation-scoped work, or must answer when
+///   there is no organisation to do it in;
+/// - the connector callback and the GitHub receiver **do** organisation-scoped
+///   work. They are on this list because they have no *principal*, not
+///   because they have no organisation, and they are the two entries a
+///   reviewer should not skim. The receiver is the sharper of the two: the
+///   callback's organisation comes off a row an authenticated request minted,
+///   and the receiver's comes off a row addressed by an anonymous one.
 const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
     (
         "api.rs",
@@ -1064,9 +1067,40 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
          `api::connectors::tests::a_callback_does_its_work_through_the_organisation_it_claimed` \
          is that asserted",
     ),
+    (
+        "api/hooks.rs",
+        "github_delivery",
+        "**The connector callback's reason, one step further out.** This one \
+         does organisation-scoped work too — it claims a run and writes a \
+         delivery — and it has no principal either, because the caller is \
+         github.com and nobody is signed in. Its organisation comes off the \
+         trigger row behind the `schedule_trigger_hooks` row named by the \
+         path, which `Db::hook_binding` resolves by joining `organizations` \
+         so that an organisation which cannot be resolved produces no \
+         binding at all; `api::hooks::acting_for` refuses a blank beside \
+         that and then keys the state — `state.acting_in(&org)` — which is \
+         the same seam the extractor uses, reached the one way available \
+         here. \
+         **Where it is weaker than the callback, said rather than left to be \
+         inferred**: that row was minted by an authenticated request and \
+         this one is addressed by an anonymous one, so what holds the lookup \
+         is the hook id being unguessable and the HMAC over the body rather \
+         than anything about the caller. The bootstrap read is unguarded by \
+         necessity and its handle never leaves that function, because \
+         `Pool::as_org` inherits the guard rather than turning it back on. \
+         `api::execution_tests::a_delivery_does_its_work_through_the_organisation_it_claimed` \
+         is that asserted, and \
+         `the_receivers_bootstrap_handle_is_not_the_handle_it_works_through` \
+         is the half that assertion cannot reach",
+    ),
 ];
 
-/// **An eighth handler taking `State<AppState>` is a failing test.**
+/// **An eleventh handler taking `State<AppState>` is a failing test.**
+///
+/// The ordinal is the length of the list below plus one, and it was already
+/// stale by two before the receiver joined: the list held nine and this line
+/// said "an eighth". Keeping the count true is not loosening the ratchet;
+/// leaving it stale is how a reader learns to stop believing the prose.
 ///
 /// Scans for the extractor rather than for a route, because the extractor is
 /// what decides: a handler written `State(state): State<AppState>` resolves
@@ -1148,7 +1182,7 @@ fn the_handlers_that_take_no_organisation_are_named() {
          every component it touches, whatever the request is acting in — so \
          it either wants `Acting<AppState>`, which is one word, or it has a \
          reason that belongs in `WITHOUT_AN_ORGANISATION` beside the other \
-         seven."
+         nine."
     );
 }
 
