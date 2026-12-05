@@ -11577,6 +11577,7 @@
           "Codex",
           "KimiCode",
           "CursorAgent",
+          "Pi",
           "Shell"
         ]
       },
@@ -18864,7 +18865,8 @@
         "enum": [
           "ClaudeStreamJson",
           "CodexAppServer",
-          "Acp"
+          "Acp",
+          "PiRpc"
         ]
       },
       "Reach": {
@@ -22967,13 +22969,20 @@
             "description": "How much room the model has at all.",
             "minimum": 0
           },
+          "costFromProvider": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether [`cost_usd`](Usage::cost_usd) is what the provider billed\nrather than what the agent worked out.\n\nA separate field rather than a second meaning for the number, for the\nreason `tokens_known` is one: `SUM` skips `NULL` and so does\n`COALESCE(…, 0)`, so anything folded into the amount is lost in exactly\nthe queries that read it. `None` means there is no amount to qualify.\n\nOnly pi answers this. Everything else estimates, and says so by leaving\nit `None` — an unanswered question is not a `false`."
+          },
           "costUsd": {
             "type": [
               "number",
               "null"
             ],
             "format": "double",
-            "description": "The agent's own estimate, in dollars. Its arithmetic, not ours."
+            "description": "What the turn cost, in dollars, where the agent says.\n\nUsually the agent's own arithmetic rather than ours — a token count put\nthrough a price table it carries. pi is the first one that can report a\nfigure the **provider** billed instead, which is a different kind of\nnumber, so the two are no longer interchangeable: see\n[`cost_from_provider`](Usage::cost_from_provider), which says which of\nthem this is.\n\n`None` is *not reported*, never zero. An endpoint nobody has priced\nreports a cost of zero, which would read in every total on the page as\na turn that was free; it arrives here as nothing, with its tokens\nintact."
           },
           "denied": {
             "type": "array",

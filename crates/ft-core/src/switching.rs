@@ -53,7 +53,11 @@ use crate::Agent;
 pub fn can_report_limits(agent: Agent) -> bool {
     match agent {
         Agent::ClaudeCode | Agent::Codex => true,
-        Agent::KimiCode | Agent::CursorAgent | Agent::Shell => false,
+        // pi cannot report a plan limit, and in Phase 0 there is no plan to
+        // report: a key has no window to run out of. It can refuse — a
+        // provider answers 429 — but a refusal is not a window, and this field
+        // is the question "will something here ever say you are spent".
+        Agent::KimiCode | Agent::CursorAgent | Agent::Pi | Agent::Shell => false,
     }
 }
 
@@ -619,11 +623,14 @@ mod tests {
     /// `can_report_limits` is a fact about the engine, not about what it has
     /// said lately — and the two that cannot are permanent.
     #[test]
-    fn two_engines_can_never_report_a_limit() {
+    fn three_engines_can_never_report_a_limit() {
         assert!(can_report_limits(Agent::ClaudeCode));
         assert!(can_report_limits(Agent::Codex));
         assert!(!can_report_limits(Agent::KimiCode));
         assert!(!can_report_limits(Agent::CursorAgent));
+        // pi can be refused by a provider, which is not the same thing as
+        // reporting a window — and a key has no window to report.
+        assert!(!can_report_limits(Agent::Pi));
 
         // Kimi reports real percentages and is still never a target. Both
         // halves matter: the figure is kept because the poll is real, and the

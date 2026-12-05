@@ -165,6 +165,14 @@ enum Command {
         #[arg(long, default_value = "KimiCode")]
         agent: String,
     },
+    /// Hold one pi RPC connection beneath the session supervisor.
+    #[command(hide = true)]
+    PiRun {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        workspace: std::path::PathBuf,
+    },
     /// Answer the agent's permission prompts. Run by the agent, never by hand.
     ///
     /// An MCP server the agent starts for itself, from the configuration the
@@ -258,6 +266,9 @@ async fn main() -> Result<()> {
         }) => {
             let kind = ft_core::Agent::from_name(&agent).context("unknown ACP agent")?;
             return ft_worker::acp::run(&session, &workspace, kind).await;
+        }
+        Some(Command::PiRun { session, workspace }) => {
+            return ft_worker::pi::run(&session, &workspace).await;
         }
         Some(Command::McpApprove { session, workspace }) => {
             return ft_worker::approver::serve(&session, &workspace).await;
@@ -452,6 +463,7 @@ fn directory_name(kind: ft_core::Agent) -> &'static str {
         ft_core::Agent::Codex => "codex",
         ft_core::Agent::KimiCode => "kimi",
         ft_core::Agent::CursorAgent => "cursor-agent",
+        ft_core::Agent::Pi => "pi",
         ft_core::Agent::Shell => "shell",
     }
 }

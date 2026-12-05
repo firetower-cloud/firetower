@@ -63,7 +63,7 @@ export const ListSchedulesResponseItem = zod.object({
   "base": zod.string().nullish(),
   "choices": zod.object({
   "accountId": zod.string().nullish().describe('The subscription it spends. Null only on a draft nobody has approved,\nor an engine that authenticates nothing.'),
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
   "profile": zod.string().nullish(),
   "settings": zod.object({
   "effort": zod.string().nullish(),
@@ -186,7 +186,7 @@ export const createScheduleBodyCadenceFourOnTwoNthMin = 0;
 
 export const CreateScheduleBody = zod.object({
   "accountId": zod.string().nullish(),
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).optional().describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).optional().describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "base": zod.string().nullish().describe('The branch each run starts from. Only meaningful with a repository.'),
   "cadence": zod.union([zod.object({
   "at": zod.string(),
@@ -256,7 +256,7 @@ export const CreateScheduleResponse = zod.object({
   "base": zod.string().nullish(),
   "choices": zod.object({
   "accountId": zod.string().nullish().describe('The subscription it spends. Null only on a draft nobody has approved,\nor an engine that authenticates nothing.'),
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
   "profile": zod.string().nullish(),
   "settings": zod.object({
   "effort": zod.string().nullish(),
@@ -431,7 +431,7 @@ export const OneScheduleResponse = zod.object({
   "base": zod.string().nullish(),
   "choices": zod.object({
   "accountId": zod.string().nullish().describe('The subscription it spends. Null only on a draft nobody has approved,\nor an engine that authenticates nothing.'),
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
   "profile": zod.string().nullish(),
   "settings": zod.object({
   "effort": zod.string().nullish(),
@@ -559,7 +559,7 @@ export const updateScheduleBodyCadenceFourOnTwoNthMin = 0;
 
 export const UpdateScheduleBody = zod.object({
   "accountId": zod.string().nullish(),
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).optional().describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).optional().describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "base": zod.string().nullish().describe('The branch each run starts from. Only meaningful with a repository.'),
   "cadence": zod.union([zod.object({
   "at": zod.string(),
@@ -629,7 +629,7 @@ export const UpdateScheduleResponse = zod.object({
   "base": zod.string().nullish(),
   "choices": zod.object({
   "accountId": zod.string().nullish().describe('The subscription it spends. Null only on a draft nobody has approved,\nor an engine that authenticates nothing.'),
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
   "profile": zod.string().nullish(),
   "settings": zod.object({
   "effort": zod.string().nullish(),
@@ -769,7 +769,7 @@ export const ApproveScheduleResponse = zod.object({
   "base": zod.string().nullish(),
   "choices": zod.object({
   "accountId": zod.string().nullish().describe('The subscription it spends. Null only on a draft nobody has approved,\nor an engine that authenticates nothing.'),
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
   "profile": zod.string().nullish(),
   "settings": zod.object({
   "effort": zod.string().nullish(),
@@ -898,7 +898,7 @@ export const PauseScheduleResponse = zod.object({
   "base": zod.string().nullish(),
   "choices": zod.object({
   "accountId": zod.string().nullish().describe('The subscription it spends. Null only on a draft nobody has approved,\nor an engine that authenticates nothing.'),
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
   "profile": zod.string().nullish(),
   "settings": zod.object({
   "effort": zod.string().nullish(),
@@ -1029,7 +1029,7 @@ export const ResumeScheduleResponse = zod.object({
   "base": zod.string().nullish(),
   "choices": zod.object({
   "accountId": zod.string().nullish().describe('The subscription it spends. Null only on a draft nobody has approved,\nor an engine that authenticates nothing.'),
-  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
+  "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('**The engine that will actually run** — the profile\'s, where one pins\nan engine, rather than the one the request named.'),
   "profile": zod.string().nullish(),
   "settings": zod.object({
   "effort": zod.string().nullish(),
