@@ -2264,9 +2264,9 @@ fn a_published_migration_is_never_edited() {
     /// than done here, because a check that runs in one job on one platform
     /// is its own trap and deserves its own ticket.
     const UNPUBLISHED: &[(i64, &str)] = &[
-        (20261213120000, "0.76.0"), // the_mirror_comes_down
-        (20261213120100, "0.76.0"), // everyone_is_the_memberships
-        (20261213120200, "0.76.0"), // users_carry_no_organisation
+        (20261213120000, "0.77.0"), // the_mirror_comes_down
+        (20261213120100, "0.77.0"), // everyone_is_the_memberships
+        (20261213120200, "0.77.0"), // users_carry_no_organisation
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
