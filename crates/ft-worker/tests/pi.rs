@@ -360,10 +360,6 @@ async fn a_resume_that_silently_opened_a_different_session_is_a_failure() {
         detail.contains("did not reopen this session"),
         "a silently new session was accepted as a resume: {detail}"
     );
-    assert!(
-        detail.contains("still on disk"),
-        "the failure should say the conversation is intact: {detail}"
-    );
 }
 
 /// An extension can cancel a switch, and that is a refusal pi *does* report.

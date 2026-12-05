@@ -110,8 +110,9 @@ A later connection reopens the session by its file, with `switch_session`.
 answers `success: true, cancelled: false` and quietly opens a fresh empty
 session with a new id — verified against v1.8.0. So the response alone is not
 evidence, and the bridge asks `get_state` afterwards and compares. A session
-that did not reopen is a failure, and the message says the conversation is still
-on disk.
+that did not reopen is a failure; which path it asked for and which it got go
+to the worker's log, where somebody debugging a host can use them, rather than
+into a message nobody can act on.
 
 A session file that has **gone** is a different case: the volume was wiped, or
 the host was replaced. That starts a fresh session carrying the previous
