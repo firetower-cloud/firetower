@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.76.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.75.0...firetower-v0.76.0) (2026-12-05)
+
+
+### Features
+
+* a session can hand the whole task to a team it is not in ([d6e48cf](https://github.com/firetower-cloud/firetower/commit/d6e48cfaccdf4db77b13ca4d6d1f5d4ab60cf38e))
+
+
+### Bug Fixes
+
+* **server:** the "not in a team" spawn refusal names the teams you can see ([2bb17c2](https://github.com/firetower-cloud/firetower/commit/2bb17c2313a3465817c66b880a951abe6e98a184))
+
 ## [0.75.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.74.0...firetower-v0.75.0) (2026-12-04)
 
 
