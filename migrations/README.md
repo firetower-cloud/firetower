@@ -9,8 +9,15 @@ engineer a day. The first has cost several, and goes first for that reason.
 check it again immediately before you push.** Not when you start the ticket —
 the gap between those two moments is the whole of the problem.
 
-It keeps happening. Two that can be pointed at in this repository:
+It keeps happening. Three that can be pointed at in this repository:
 
+- **A4 and `artifact_project`**, on 2026-12-02 — the earliest, and the one
+  that is hardest to find because the commit says *move* rather than
+  *renumber*. `skills_path_per_org` was written as
+  `20261201120000_skills_path_per_org.sql` (added in `f6a4b284`), which is
+  the version `4c0987b7` had already taken for `artifact_project` the day
+  before. `884b01b5`, "move A4's migration past a version that main now
+  uses", is the fix, and `20261201121000` is where it landed;
 - **M1 and P2**, on 2026-12-03. `memberships` and `connectors_org` were
   written from the same `main` on the same day; the renumbering is why
   `20261207120000` and `20261208120000` are a day apart in a set where
