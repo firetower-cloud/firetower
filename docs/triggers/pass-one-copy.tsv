@@ -1,0 +1,184 @@
+# Pass-one copy sheet, as text. Generated from the triggers-pass-one-copy artifact.
+# Every customer-facing string pass one ships. An engineer implements from this file
+# verbatim; a string not in it is invented copy and is a finding.
+# SOURCE: carried = verbatim from the prototype · new = written for pass one
+#         code = already in desktop/src, unchanged · edit = changed, with the reason in NOTE
+#
+SECTION	SURFACE	STATE	STRING	SOURCE	TESTID	NOTE
+The list — Schedules, ⌘5	List	Destination and page title	Schedules	code	sch-page-title	destinations.ts:127 and SchedulesPage's Section title. Not renamed in pass one.
+The list — Schedules, ⌘5	List	Page note	Start an agent on a clock, or when something happens on a repository. Each run starts a new workspace and follows the prompt you set.	carried	sch-page-note	Prototype's first sentence. Second sentence is the shipped one with the word new restored — see the copy note at the end.
+The list — Schedules, ⌘5	List	Primary action	New schedule	code	sch-new	The prototype's + New trigger goes with the rename, which is not in pass one.
+The list — Schedules, ⌘5	List	Section heading, unchanged	Waiting for you	code	sch-sec-waiting	Can now hold a GitHub row: an agent proposal, or one Firetower stopped on the inherited streak.
+The list — Schedules, ⌘5	List	Section heading	On GitHub	carried	trg-sec-github	
+The list — Schedules, ⌘5	List	Section heading	On a clock	carried	trg-sec-clock	Replaces the shipped Your schedules, which stops distinguishing once a row can be an event.
+The list — Schedules, ⌘5	List	Column head, GitHub table	Trigger	carried	trg-col-name	The clock table keeps Schedule. Two heads for one column — see the awkwardness note.
+The list — Schedules, ⌘5	List	Column head, GitHub table	Last heard	carried	trg-col-heard	D17. Framing A. Not Listening.
+The list — Schedules, ⌘5	List	Column head, GitHub table	Last run	code	trg-col-lastrun	
+The list — Schedules, ⌘5	List	Row sub-line, a named branch	firetower-cloud/firetower, when a pull request is merged into main	carried	trg-row-reads	Server-written, Trigger.reads. Repository first, cause second — the row form.
+The list — Schedules, ⌘5	List	Row sub-line, any branch	firetower-cloud/firetower, when a pull request is merged into any branch	new	trg-row-reads-any	The variant when Merged into is Any branch.
+The list — Schedules, ⌘5	List	Row tag — hook created, GitHub never came back	Not listening	carried	trg-tag-notlistening	Set by T4 after turn-on. The only health tag pass one can set.
+The list — Schedules, ⌘5	List	Row tag — a person paused it	Paused	carried	trg-tag-paused	A GitHub row needs this; a clock row does not, because its Next run column says it.
+The list — Schedules, ⌘5	List	Row — created, never turned on	(no tag, switch off, Last heard reads an em dash)	new	trg-row-neveron	No string. It has no hook and that is a correct resting state. Not Listening must not appear here.
+The list — Schedules, ⌘5	List	Row tag, inherited	Kept failing	code	trg-tag-keptfailing	words.ts. Reachable: the three-failures and five-runs streak is inherited (D11).
+The list — Schedules, ⌘5	List	Row tag, inherited	Kept needing you	code	trg-tag-keptneeding	
+The list — Schedules, ⌘5	List	Row tag, inherited	Kept failing and asking	code	trg-tag-keptboth	
+The list — Schedules, ⌘5	List	Row tag, inherited	Kept overrunning	code	trg-tag-keptover	
+The list — Schedules, ⌘5	List	Row tag, inherited	Firetower stopped it	code	trg-tag-ftstopped	
+The list — Schedules, ⌘5	List	Row tag, inherited	Proposed by an agent	code	trg-tag-proposed	Live only if propose_schedule carries a GitHub trigger in pass one. Open.
+The list — Schedules, ⌘5	List	Switch, on	Pause future runs	code	trg-row-toggle	aria-label and title.
+The list — Schedules, ⌘5	List	Switch, off	Turn it on	code	trg-row-toggle	Registers the hook. The one registration seam.
+The list — Schedules, ⌘5	List	Row menu	Pause future runs	code	trg-menu-pause	
+The list — Schedules, ⌘5	List	Row menu	Turn it on	code	trg-menu-on	
+The list — Schedules, ⌘5	List	Row menu	Run now	code	trg-menu-runnow	A trigger has no delivery to compose a fact block from. Open — not drawn.
+The list — Schedules, ⌘5	List	Row menu	Delete	code	trg-menu-delete	
+Authoring — the sheet	Sheet	Title	New schedule	code	sch-sheet-title	
+Authoring — the sheet	Sheet	Title, editing	Edit schedule	code	sch-sheet-title	
+Authoring — the sheet	Sheet	Field label	Name	code	sch-fld-name	
+Authoring — the sheet	Sheet	Name placeholder	Dependency audit	code	sch-fld-name-ph	A clock example under a GitHub cause. Flagged, not changed — it is a placeholder and the sheet is shared.
+Authoring — the sheet	Sheet	Block label	When	carried	trg-fld-when	Replaces the cadence block for a GitHub cause.
+Authoring — the sheet	Sheet	Event card	A pull request is merged	carried	trg-ev-merged	The only event pass one can create. The other five cards are cut.
+Authoring — the sheet	Sheet	Event card sub-line	any branch, or one you pick	carried	trg-ev-merged-sub	
+Authoring — the sheet	Sheet	Field label	Repository	carried	trg-fld-repo	The repository Firetower watches. Distinct from the composer's repository chip, which decides what a run checks out.
+Authoring — the sheet	Sheet	Field tooltip	Which repository Firetower watches	new	trg-fld-repo	Mirrors the composer chip's own title, which reads Which repositories each run checks out.
+Authoring — the sheet	Sheet	Field label	Merged into	new	trg-fld-base	The prototype carried this as a Branch filter row. Filters are T10; the base branch is part of the event.
+Authoring — the sheet	Sheet	Branch menu, first option	Any branch	new	trg-base-any	Defaults to the repository's own default branch.
+Authoring — the sheet	Sheet	Read-back, a named branch	When a pull request is merged into main of firetower-cloud/firetower.	carried	trg-reads	The prototype's sentence with both filter clauses absent.
+Authoring — the sheet	Sheet	Read-back, any branch	When a pull request is merged into any branch of firetower-cloud/firetower.	new	trg-reads-any	
+Authoring — the sheet	Sheet	Field label	Prompt	code	sch-fld-prompt	The prototype drew What the agent should do. The sheet is shared with clock schedules and T6 is additive, so it does not move.
+Authoring — the sheet	Sheet	Prompt placeholder	What should the agent do?	code	sch-fld-prompt-ph	
+Authoring — the sheet	Sheet	Chip	request number	new	trg-chip-number	D14's five identifiers. Resolves to #4821.
+Authoring — the sheet	Sheet	Chip	repository	new	trg-chip-repo	Renders the repository named in the sheet above, not a field from the payload. On a fork-origin request the payload names the contributor fork instead.
+Authoring — the sheet	Sheet	Chip	author	new	trg-chip-author	Resolves to @ana. Safe because a login is bounded and validated — it cannot carry a newline or prose — not because of its character set. Brackets are legal: dependabot[bot] is a real login.
+Authoring — the sheet	Sheet	Chip	base commit	new	trg-chip-sha	D14's base sha. Resolves to 9c21f0e.
+Authoring — the sheet	Sheet	Chip	link	new	trg-chip-url	Built from the configured repository and the number, never copied out of the payload.
+Authoring — the sheet	Sheet	Preview label	As the agent will get it	carried	trg-prev-label	
+Authoring — the sheet	Sheet	Preview note	Filled in from the newest pull request on this repository.	carried	trg-prev-note	
+Authoring — the sheet	Sheet	Fact block, first line	A pull request was merged.	carried	trg-facts-lead	From the prototype's framing B, which D14 keeps as the prepended block.
+Authoring — the sheet	Sheet	Fact block label	Repository	new	trg-facts-k-repo	
+Authoring — the sheet	Sheet	Fact block label	Pull request	new	trg-facts-k-number	
+Authoring — the sheet	Sheet	Fact block label	Author	new	trg-facts-k-author	
+Authoring — the sheet	Sheet	Fact block label	Merged into	new	trg-facts-k-base	Carries the base branch and the base sha: main at 9c21f0e.
+Authoring — the sheet	Sheet	Fact block label	Link	new	trg-facts-k-url	
+Authoring — the sheet	Sheet	Footer	Cancel	code	sch-sheet-cancel	
+Authoring — the sheet	Sheet	Primary action, GitHub cause	Create and turn on	carried	trg-sheet-create	Creates it and registers the hook in one act. The clock half keeps Create schedule.
+Authoring — the sheet	Sheet	Primary action, clock cause	Create schedule	code	sch-sheet-create	Unchanged. A clock schedule still arrives switched off.
+Authoring — the sheet	Sheet	Primary action, editing	Save changes	code	sch-sheet-save	
+Authoring — the sheet	Sheet	Footer note, a team	Up to 3 agents a run, with nobody watching.	code	sch-sheet-team	Kept: no control above discloses it, and nothing else stands between a team trigger and a surprise.
+Authoring — the sheet	Sheet	Footer note, GitHub cause	(absent)	new	sch-sheet-where	It stays switched off until you turn it on is false here, and An agent can propose a schedule for you to approve explains a feature nobody asked about.
+When GitHub will not create the hook	Sheet	The sign-in no longer works	GitHub no longer accepts your sign-in. Nothing was created.	new	trg-err-signin	First sentence is section 8's, carried. Control: Connect GitHub.
+When GitHub will not create the hook	Trigger page	The same, turning it on	GitHub no longer accepts your sign-in.	carried	trg-err-signin-page	The switch going back to off is the rest. Control: Connect GitHub.
+When GitHub will not create the hook	Sheet	No admin on the repository	GitHub needs admin on firetower-cloud/firetower to create a hook, and you do not have it. Nothing was created.	new	trg-err-admin	Unguessable: pushing to a repository does not let you hook it. The repository picker above is the way through.
+When GitHub will not create the hook	Trigger page	The same, turning it on	GitHub needs admin on firetower-cloud/firetower to create a hook, and you do not have it.	new	trg-err-admin-page	
+When GitHub will not create the hook	Sheet	The repository is at GitHub's hook limit	firetower-cloud/firetower is at GitHub's limit of 20 hooks for this event. Nothing was created. Delete one on GitHub, or choose another repository.	new	trg-err-hooklimit	The one sentence in the feature that sends somebody to github.com. Firetower cannot delete a hook it does not own.
+When GitHub will not create the hook	Trigger page	The same, turning it on	firetower-cloud/firetower is at GitHub's limit of 20 hooks for this event. Delete one on GitHub, or choose another repository.	new	trg-err-hooklimit-page	
+When GitHub will not create the hook	Sheet	GitHub did not answer	GitHub did not answer. Nothing was created.	new	trg-err-nogithub	Pressing the button again is the way through, and the button is still there.
+When GitHub will not create the hook	Sheet	The repository is gone	firetower-cloud/ft-worker no longer exists on GitHub.	carried	trg-err-norepo	Section 8(iii). GitHub answers 404 for both gone and no-access, so read the repository before choosing between this and the admin message.
+When GitHub will not create the hook	Sheet	Firetower could not save it	Firetower could not write that down.	code	sch-err-write	
+When GitHub will not create the hook	Control	Way through, the sign-in	Connect GitHub	carried	trg-act-connect	
+After turning it on — the three listening states	Trigger page	Registering the hook	Setting up on GitHub.	carried	trg-state-setup	Follows the turn-on, not the save.
+After turning it on — the three listening states	Trigger page	GitHub confirmed the hook	Listening.	carried	trg-state-listening	
+After turning it on — the three listening states	Trigger page	GitHub never came back	Not listening.	carried	trg-state-notlistening	
+After turning it on — the three listening states	Trigger page	GitHub never came back, second line	GitHub accepted the hook and nothing has arrived from it.	carried	trg-state-notlistening-why	The prototype's own least favourite string. It survives because pass one still cannot show the difference between a hook GitHub refused and one it created and never used.
+After turning it on — the three listening states	Trigger page	Control, re-read the hook	Check again	carried	trg-act-checkagain	Nothing periodic behind it in pass one.
+After turning it on — the three listening states	Trigger page	Control	Delete trigger	carried	trg-act-delete	
+After turning it on — the three listening states	Trigger page	Check again finds no hook	GitHub does not have this hook.	new	trg-state-nohook	Delete trigger is already beside it as the way out.
+After turning it on — the three listening states	Trigger page	History, the oldest row	Listening.	carried	trg-run-ping	Makes listening a thing that happened at a time. The word ping appears nowhere.
+What arrived — the screen people live in	Trigger page	Back	Schedules	code	trg-back	The prototype drew Triggers.
+What arrived — the screen people live in	Trigger page	Sub-line	When a pull request is merged into main of firetower-cloud/firetower.	carried	trg-page-reads	Followed by the listening state, or by Paused.
+What arrived — the screen people live in	Trigger page	History heading	What arrived	carried	trg-hist-title	With the total beside it.
+What arrived — the screen people live in	Trigger page	Filter	All	carried	trg-hist-all	
+What arrived — the screen people live in	Trigger page	Filter	Started	carried	trg-hist-started	
+What arrived — the screen people live in	Trigger page	Filter	Nothing started	carried	trg-hist-nothing	
+What arrived — the screen people live in	Trigger page	Column head	What arrived, and what it did	carried	trg-hist-col-did	
+What arrived — the screen people live in	Trigger page	Column head	Arrived	carried	trg-hist-col-when	
+What arrived — the screen people live in	Trigger page	Column head	Took	carried	trg-hist-col-took	
+What arrived — the screen people live in	Trigger page	Pager	Older	carried	trg-hist-older	
+What arrived — the screen people live in	Trigger page	Pager count	10 of 214	carried	trg-hist-count	
+What arrived — the screen people live in	Row	A run started and finished	Opened #4830 with one entry under Unreleased.	code	trg-run-did	The agent's own sentence — run.detail, then run.summary. Not fixed copy.
+What arrived — the screen people live in	Row	Decline — the same merge, twice	Nothing started. Already handled at 14:40.	carried	trg-run-dupe	D4's dedupe is pass one. Reachable by two deliveries describing one event, or by a replay.
+What arrived — the screen people live in	Row	Decline — a run was already going	Nothing started. The previous run was still going, and this merge will not be picked up later.	new	trg-run-skipped	Pass one inherits skipped. D24 says doing so silently is the exact failure the vocabulary exists to make legible, so the second clause is there to stop it sounding fine. Delete rather than edit when T7 lands.
+What arrived — the screen people live in	Row	Decline — merged into another branch	Nothing started. It merged into develop, not main.	new	trg-run-otherbranch	Names both branches, the way the prototype's filter decline named the filter rather than saying filtered.
+What arrived — the screen people live in	Row	Decline — the trigger was paused	Nothing started. This trigger was paused.	carried	trg-run-paused	
+What arrived — the screen people live in	Row	Decline — no room on the machine	Nothing started. There was no room on wren, and this merge will not be picked up later.	new	trg-run-refused	The capacity gate is inherited with launch wiring, so this is reachable in pass one and the prototype never drew it.
+What arrived — the screen people live in	Row	The run failed	Failed. wren could not be reached.	carried	trg-run-failed	Server-written.
+What arrived — the screen people live in	Row	The run stopped to ask	Stopped to ask you something. Waiting in its workspace.	carried	trg-run-needsyou	Server-written.
+What arrived — the screen people live in	Trigger page	Runs are being refused for room	Runs are being refused rather than started. Nothing is deleted to make room. A refused run is not a failure, so this trigger is not moving towards pausing itself. Each merge that was refused is gone and nothing will go back for it.	edit	trg-nocapacity	Replaces the schedule's version, whose last clause — the next run will be attempted at its usual time — is false for a trigger.
+The facts rail	Trigger page	Card heading	On GitHub	new	trg-facts-github	Mirrors the list section rather than reusing Trigger, which collides with the destination's name.
+The facts rail	Trigger page	Card row	Repository	carried	trg-facts-repo	
+The facts rail	Trigger page	Card row	Merged into	new	trg-facts-base	
+The facts rail	Trigger page	Card row	Last heard	carried	trg-facts-heard	
+The facts rail	Trigger page	Card row	Connected as	carried	trg-facts-who	Whose sign-in registered the hook. One Firetower holds one token per person per host.
+The facts rail	Trigger page	Card heading, unchanged	Environment	code	sch-facts-env	Repository, Base branch, Machine.
+The facts rail	Trigger page	Card heading	When a merge starts nothing	new	trg-facts-nothing	Four facts about a merge starting nothing had nowhere else to live. Each row below is a label and a value; both are strings.
+The facts rail	Trigger page	Rail label	If a run is already going	new	trg-facts-busy-k	
+The facts rail	Trigger page	Rail value	Nothing starts for the new merge, and nothing goes back for it later.	new	trg-facts-busy-v	The rail counterpart of the skipped history row. Delete both when T7 lands.
+The facts rail	Trigger page	Rail label	If Firetower is not running	new	trg-facts-down-k	
+The facts rail	Trigger page	Rail value	The delivery is lost. GitHub does not retry.	new	trg-facts-down-v	The most load-bearing new sentence in pass one. Nothing else anywhere says this, and pass one produces no history row for it.
+The facts rail	Trigger page	Rail label	If a machine is low on disk	new	trg-facts-disk-k	
+The facts rail	Trigger page	Rail value	The run is refused and nothing starts. It does not count as a failure. The merge is gone.	new	trg-facts-disk-v	
+The facts rail	Trigger page	Rail label	If this trigger is paused	new	trg-facts-paused-k	
+The facts rail	Trigger page	Rail value	GitHub keeps delivering and Firetower ignores it. Nothing is kept for when you turn it back on.	new	trg-facts-paused-v	Decision-relevant at the moment somebody chooses between pausing and deleting, and nothing shows it before the fact.
+The facts rail	Trigger page	Card heading, unchanged	When a run cannot finish	code	sch-facts-finish	
+The facts rail	Trigger page	Rail label, unchanged	If approval is needed	code	sch-facts-approval-k	
+The facts rail	Trigger page	Rail value, unchanged	The action is blocked. The run carries on.	code	sch-facts-approval-v	
+The facts rail	Trigger page	Rail label, unchanged	If the agent needs you	code	sch-facts-asks-k	
+The facts rail	Trigger page	Rail value, unchanged	After 15 minutes it stops waiting. The workspace stays open and the question is kept, so you can still answer it.	code	sch-facts-asks-v	
+The facts rail	Trigger page	Rail label, unchanged	If a run overruns	code	sch-facts-overrun-k	
+The facts rail	Trigger page	Rail value, changed	It is never stopped. A second overrun pauses this trigger.	edit	sch-facts-overrun-v	The shipped sentence adds that the next run is skipped, which for a trigger is the D24 failure and has its own row.
+The facts rail	Trigger page	Rail label, removed	If a run is missed	cut	sch-facts-missed-k	A trigger has no occurrence to miss.
+The facts rail	Trigger page	Rail value, removed	A run whose time passes while Firetower is down is recorded as missed. It is never run late.	cut	sch-facts-missed-v	Describes a clock. The trigger equivalent is If Firetower is not running, above.
+Deleting	Confirm	Title	Delete Changelog for anything user-visible?	code	sch-del-title	
+Deleting	Confirm	Body, a trigger with a hook	The schedule stops and its hook is removed from firetower-cloud/firetower on GitHub. Its run history is deleted and cannot be recovered. Workspaces from past runs are not affected, and a run in progress carries on — to stop that, use Stop the run first.	edit	trg-del-body	The shipped body does not mention the hook. Deleting writes to a third party under the person's own account, which is worth stating before a destructive press. D9: best effort.
+Deleting	Confirm	Body, never turned on	The schedule stops. Its run history is deleted and cannot be recovered. Workspaces from past runs are not affected, and a run in progress carries on — to stop that, use Stop the run first.	code	sch-del-body	Unchanged. There is no hook to remove.
+Deleting	Confirm	Action	Delete schedule	code	sch-del-action	
+The empty state	Empty	Gallery heading	Start from an example	code	sch-eg-title	Count becomes 9.
+The empty state	Empty	Gallery note, once the list has rows	Each is a prompt and what starts it. Starting from one opens the sheet with it filled in.	edit	sch-eg-note	The shipped line says a prompt and a cadence, which stops being true once a card can be an event.
+The empty state	Empty	Example 1, name	Changelog for anything user-visible	carried	trg-eg1-name	
+The empty state	Empty	Example 1, cause	When a pull request is merged into main	carried	trg-eg1-says	
+The empty state	Empty	Example 1, what it does	Reads the diff and adds an entry for anything a person would notice.	carried	trg-eg1-does	
+The empty state	Empty	Example 1, what it leaves	Opens a pull request	carried	trg-eg1-makes	
+The empty state	Empty	Example 1, prompt	Read pull request {request number} and the diff it merged. If anything in it changes what a person using Firetower would see, add a CHANGELOG.md entry in the voice of the entries already there. If nothing in it is user-visible, stop and say so. Open a pull request against main with the entry and nothing else.	carried	trg-eg1-prompt	{request number} is the chip, not a template token. No braces ever reach the screen.
+The empty state	Empty	Example 2, name	Fix the docs a merge contradicts	new	trg-eg2-name	
+The empty state	Empty	Example 2, cause	When a pull request is merged into main	new	trg-eg2-says	
+The empty state	Empty	Example 2, what it does	Finds statements in the docs the merge made untrue, and fixes the clear ones.	new	trg-eg2-does	Mirrors the shipped Docs drift check's voice, scoped to one merge rather than a weekly sweep.
+The empty state	Empty	Example 2, what it leaves	Opens a pull request	new	trg-eg2-makes	
+The empty state	Empty	Example 2, prompt	Read pull request {request number} and the diff it merged. Compare it against the README and everything under docs/. List every statement the merge made untrue, with the file and line. Fix the ones where there is only one possible correction and open a pull request against main; leave the rest in the description.	new	trg-eg2-prompt	
+The empty state	Empty	Example 3, name	Note what a merge left to do	new	trg-eg3-name	
+The empty state	Empty	Example 3, cause	When a pull request is merged into main	new	trg-eg3-says	
+The empty state	Empty	Example 3, what it does	Reads the diff for anything left unfinished and opens an issue for each.	new	trg-eg3-does	
+The empty state	Empty	Example 3, what it leaves	Opens issues	new	trg-eg3-makes	
+The empty state	Empty	Example 3, prompt	Read pull request {request number} and the diff it merged. Find anything left unfinished in it: a TODO, a stubbed function, a test that was skipped. Open one issue for each that is not already tracked, with the file and line. Change no code.	new	trg-eg3-prompt	
+The empty state	Empty	The six clock examples	(unchanged)	code	sch-eg-clock	examples.ts, all six, untouched. Note: SchedulesPage's own doc comment says eight and there are six.
+The reachability dead end	Dead end	Headline, all three	GitHub cannot reach this Firetower.	carried	trg-dead-head	
+The reachability dead end	Dead end	Second line — bound to loopback	It answers at http://localhost:8099, and GitHub refuses localhost and 127.0.0.1 outright. Delivery needs an address GitHub can resolve from the internet and a certificate it can verify.	carried	trg-dead-localhost	Kept long on purpose: a dead end that names what would change it.
+The reachability dead end	Dead end	Second line — a name that does not resolve	https://ft.internal.acme.com does not resolve from outside your network.	carried	trg-dead-resolve	
+The reachability dead end	Dead end	Second line — a private certificate	ft.acme.com presents a certificate signed by your own authority. GitHub verifies against public ones.	carried	trg-dead-cert	Names whose fault it is without saying so.
+The reachability dead end	Dead end	Third line, all three	A clock works here. A GitHub event does not.	carried	trg-dead-clock	
+The reachability dead end	Dead end	Control	Deployment settings	carried	trg-dead-act	The only destination pass one offers. The tunnel recipe page is T12.
+The reachability dead end	Dead end	Reachable	(nothing is said)	carried	trg-dead-ok	No banner, no badge, no edition label anywhere.
+#
+# CUT — drawn in the prototype, not shipped in pass one.
+WHERE	STRING	WHY IT WENT	WHERE IT RETURNS
+Authoring	The spend limit control	Limit [6] runs an hour	D11 — no spend cap, and a cron schedule has none either
+Facts rail	The limit row	Limit / 6 runs an hour	D11
+What arrived	Decline — over the limit	Nothing started. Six runs an hour is this trigger's limit.	D11
+List	Row tag	Kept hitting its limit	D11
+Trigger page	The runaway stop	Firetower stopped this trigger after it hit its limit six hours running. / Six runs an hour, every hour since 08:00. It will not run again until you turn it on.	D11
+Authoring	The filter block	Only when / Branch / Opened by / Files it touched / + Add a filter	T10, pass three
+What arrived	Decline — a filter excluded it	Nothing started. It touched no file under crates/**.	T10, pass three
+What arrived	Decline — Firetower authored it	Nothing started. Firetower opened this one.	D10 — provenance suppression is cut
+Authoring	The loop guard	Opened by: anyone except Firetower	D10
+Trigger page	The redelivery banner	GitHub tried three times while Firetower was down. / It keeps them until Thursday. / Send them again	T9, pass two
+What arrived	Decline — Firetower was down	Nothing answered. Firetower was not running.	T9, pass two
+What arrived	Redelivery control	Send it again / until Thursday	T9, pass two
+List	Row tag	Signed out of GitHub	T8, pass two
+List	Row tag	GitHub turned it off	T8, pass two
+List	Row tag	Repository gone	T8, pass two
+Authoring	Five of the six event cards	A commit lands on a branch / A check fails / A review is asked of you / Somebody comments / An issue or pull request is labelled	Merged-pull-request only
+Authoring	The long tail	Anything else GitHub sends	D2 — only write-gated events
+Authoring	Chips	title / body / branch	D14 — the prompt carries identifiers, not prose
+List	Primary action	+ New trigger	The destination is not renamed in pass one
+Trigger page	Back	Triggers	The destination is not renamed in pass one
+Facts rail	The spend card	Spend / This week / Last week + two headroom bars	No ticket builds it
+Mobile	Everything	Nothing is listening yet. Triggers are made on the desktop.	T11, pass three
+Docs	The tunnel recipe	(the whole page)	T12, pass three
