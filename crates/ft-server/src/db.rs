@@ -4167,11 +4167,15 @@ impl Db {
 
     /// Take an occurrence, or find somebody already has.
     ///
-    /// **This is the whole of the locking.** `unique (schedule_id, fire_at)`
-    /// is the lock and the insert is the claim: two passes, or two processes,
-    /// or a pass that overlaps its own tick produce one agent either way.
-    /// `None` means somebody else got there first, which is the same
-    /// `Ok(0) => {}` `reclaim::sweep` treats as fine.
+    /// **This is the whole of the locking.** The partial unique index
+    /// `(schedule_id, fire_at) where fire_at is not null` is the lock and the
+    /// insert is the claim: two passes, or two processes, or a pass that
+    /// overlaps its own tick produce one agent either way. `None` means
+    /// somebody else got there first, which is the same `Ok(0) => {}`
+    /// `reclaim::sweep` treats as fine.
+    ///
+    /// [`Self::claim_delivery`] is the other half, for a cause that has no
+    /// fire time.
     #[allow(clippy::too_many_arguments)]
     pub async fn claim_run(
         &self,
@@ -4179,6 +4183,86 @@ impl Db {
         schedule: &ScheduleId,
         trigger: Option<&TriggerId>,
         fire_at: chrono::DateTime<chrono::Utc>,
+        revision: i32,
+        source: &str,
+        state: &str,
+        detail: Option<&str>,
+        require_live: bool,
+    ) -> Result<Option<ScheduleRunId>> {
+        self.take(
+            id,
+            schedule,
+            trigger,
+            Claim::Occurrence(fire_at),
+            revision,
+            source,
+            state,
+            detail,
+            require_live,
+        )
+        .await
+    }
+
+    /// Take a delivery, or find it has already been taken.
+    ///
+    /// **The same lock, on the other claim.** A delivery has no fire time, so
+    /// what stands between one merge and two agents is
+    /// `(schedule_id, dedupe_key) where dedupe_key is not null` and the key
+    /// derived from inside the signed body — `pull_request.number` with
+    /// `merge_commit_sha` for a merged pull request. `None` means this event
+    /// has already been claimed, which is what a redelivery is and is not an
+    /// error.
+    ///
+    /// **Never keyed on `X-GitHub-Delivery`.** The signature covers the body
+    /// and nothing else, so the header is attacker-mutable: a genuine
+    /// delivery replayed under a fresh delivery id launched twice against a
+    /// running stack. The delivery id is recorded beside the run as evidence
+    /// of a redelivery; it is not this.
+    ///
+    /// **What this does not yet close, named so the next ticket does not have
+    /// to find it.** Two deliveries carrying *different* keys — two merges
+    /// landing together — both claim, because they conflict on nothing. That
+    /// is not the replay case and no unique index can close it: serialising a
+    /// schedule against itself means proving no live run exists *in the same
+    /// statement that claims*, the shape the schedules migration describes for
+    /// the teardown claim. `require_live` is not that — it asks whether the
+    /// schedule is on and at the revision claimed, not whether one of its runs
+    /// is still going. The receiver owns adding it, and this is the seam.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn claim_delivery(
+        &self,
+        id: &ScheduleRunId,
+        schedule: &ScheduleId,
+        trigger: Option<&TriggerId>,
+        dedupe_key: &str,
+        revision: i32,
+        source: &str,
+        state: &str,
+        detail: Option<&str>,
+        require_live: bool,
+    ) -> Result<Option<ScheduleRunId>> {
+        self.take(
+            id,
+            schedule,
+            trigger,
+            Claim::Delivery(dedupe_key.to_string()),
+            revision,
+            source,
+            state,
+            detail,
+            require_live,
+        )
+        .await
+    }
+
+    /// One insert, under whichever claim the caller is making.
+    #[allow(clippy::too_many_arguments)]
+    async fn take(
+        &self,
+        id: &ScheduleRunId,
+        schedule: &ScheduleId,
+        trigger: Option<&TriggerId>,
+        claim: Claim,
         revision: i32,
         source: &str,
         state: &str,
@@ -4202,26 +4286,36 @@ impl Db {
         // occurrence, which is a history line about a schedule rather than a
         // run of it, and is worth keeping whatever happened to the schedule
         // since.
-        let taken: Option<String> = sqlx::query_scalar(
+        // **The conflict target repeats the index's predicate, and it has
+        // to.** A partial unique index is not inferred by an `ON CONFLICT`
+        // that names only its columns: PostgreSQL raises `there is no unique
+        // or exclusion constraint matching the ON CONFLICT specification` —
+        // at run time, on the claim. The two targets are the only difference
+        // between the two arms, which is why the statement is one string with
+        // one substitution rather than two statements free to drift.
+        let taken: Option<String> = sqlx::query_scalar(&format!(
             "INSERT INTO schedule_runs
-               (id, schedule_id, trigger_id, fire_at, revision, state, source, detail, ended_at)
-             SELECT $1, $2, $3, $4, $5, $6, $7, $8,
+               (id, schedule_id, trigger_id, fire_at, dedupe_key, revision, state, source,
+                detail, ended_at)
+             SELECT $1, $2, $3, $4, $10, $5, $6, $7, $8,
                     CASE WHEN $6 IN ('claimed', 'running') THEN NULL ELSE now() END
                FROM schedules s
               WHERE s.id = $2
                 AND (NOT $9 OR (s.active AND s.approved_at IS NOT NULL AND s.revision = $5))
-                 ON CONFLICT (schedule_id, fire_at) DO NOTHING
+                 ON CONFLICT {} DO NOTHING
                RETURNING id",
-        )
+            claim.conflict_target(),
+        ))
         .bind(id.as_str())
         .bind(schedule.as_str())
         .bind(trigger.map(|t| t.as_str()))
-        .bind(fire_at)
+        .bind(claim.fire_at())
         .bind(revision)
         .bind(state)
         .bind(source)
         .bind(detail)
         .bind(require_live)
+        .bind(claim.dedupe_key())
         .fetch_optional(&self.pool)
         .await?;
         Ok(taken.map(ScheduleRunId::from_stored))
@@ -5414,12 +5508,63 @@ pub struct DueTrigger {
     pub busy: bool,
 }
 
+/// Which of the two claims a run is making.
+///
+/// **`schedule_runs_one_claim` in Rust.** The database holds
+/// `num_nonnulls(fire_at, dedupe_key) = 1`, so exactly one of the two columns
+/// is present on every row; this is the same statement in a shape a call site
+/// cannot get wrong. Two `Option` parameters would let somebody pass both or
+/// neither and find out from a constraint violation in production, and a row
+/// setting neither is the one that can be inserted twice.
+enum Claim {
+    /// A moment on a clock, which is what a cron has and a delivery does not.
+    Occurrence(chrono::DateTime<chrono::Utc>),
+    /// An idempotency key derived from inside the signed body of a delivery.
+    Delivery(String),
+}
+
+impl Claim {
+    /// The `ON CONFLICT` target that infers this claim's index.
+    ///
+    /// The predicate is not decoration: without it the partial index is not
+    /// inferred at all. Both are literals rather than anything interpolated,
+    /// so this string never carries a caller's value.
+    fn conflict_target(&self) -> &'static str {
+        match self {
+            Self::Occurrence(_) => "(schedule_id, fire_at) WHERE fire_at IS NOT NULL",
+            Self::Delivery(_) => "(schedule_id, dedupe_key) WHERE dedupe_key IS NOT NULL",
+        }
+    }
+
+    fn fire_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        match self {
+            Self::Occurrence(at) => Some(*at),
+            Self::Delivery(_) => None,
+        }
+    }
+
+    fn dedupe_key(&self) -> Option<&str> {
+        match self {
+            Self::Occurrence(_) => None,
+            Self::Delivery(key) => Some(key),
+        }
+    }
+}
+
 /// One run's row, as stored.
 #[derive(Debug, Clone)]
 pub struct RunRow {
     pub id: ScheduleRunId,
     pub schedule_id: ScheduleId,
-    pub fire_at: chrono::DateTime<chrono::Utc>,
+    /// Which occurrence this is, for a run a clock started.
+    ///
+    /// **`None` is a run that has no fire time**, which is every run a
+    /// delivery started: the column is nullable and `dedupe_key` is what
+    /// claims those rows instead. Nothing in this release writes one.
+    pub fire_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// When the run was taken. Always set, which is why it is what stands in
+    /// for `fire_at` where a client's type still demands a moment.
+    pub claimed_at: chrono::DateTime<chrono::Utc>,
     pub revision: i32,
     pub state: String,
     pub outcome: Option<String>,
@@ -5439,6 +5584,7 @@ fn run_from_row(r: &sqlx::postgres::PgRow) -> RunRow {
         id: ScheduleRunId::from_stored(r.get::<String, _>("id")),
         schedule_id: ScheduleId::from_stored(r.get::<String, _>("schedule_id")),
         fire_at: r.get("fire_at"),
+        claimed_at: r.get("claimed_at"),
         revision: r.get("revision"),
         state: r.get("state"),
         outcome: r.get("outcome"),
@@ -5469,7 +5615,8 @@ pub struct LiveRun {
     /// round trip to the machine and the answer is already written down.
     pub outcome: Option<String>,
     pub detail: Option<String>,
-    pub fire_at: chrono::DateTime<chrono::Utc>,
+    /// `None` for a run no clock started. See [`RunRow::fire_at`].
+    pub fire_at: Option<chrono::DateTime<chrono::Utc>>,
     pub claimed_at: chrono::DateTime<chrono::Utc>,
     pub launched_at: Option<chrono::DateTime<chrono::Utc>>,
     pub ended_at: Option<chrono::DateTime<chrono::Utc>>,

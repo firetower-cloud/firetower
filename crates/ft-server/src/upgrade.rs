@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 41] = [
+const THE_PROGRAMME: [i64; 42] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -582,6 +582,38 @@ const THE_PROGRAMME: [i64; 41] = [
     20261213120000, // the_mirror_comes_down         the trigger, and its function
     20261213120100, // everyone_is_the_memberships   the view stops reading the column
     20261213120200, // users_carry_no_organisation   org_id and role go
+    // ── and one that is not this programme's ───────────────────────────
+    //
+    // **Not multi-tenancy work at all**, and it is here because the test
+    // below asks for *every* migration at or after `PROGRAMME_STARTS_AT`
+    // rather than for the ones this ticket wrote.
+    // `20261207120000_connectors_org.sql` already joined from another ticket
+    // for the same reason. The list's value is the audit, and an unaudited
+    // file is what it exists to catch — so a file from elsewhere answers the
+    // three questions too.
+    //
+    // **Can it refuse?** Yes, in one place, and the refusal is the good
+    // outcome: `schedule_runs_one_claim` — `num_nonnulls(fire_at,
+    // dedupe_key) = 1` — is validated against every existing row as it is
+    // added. Every row written before this release has a `fire_at` and no
+    // `dedupe_key`, so it passes; a row that somehow had neither would stop
+    // the upgrade rather than be carried forward as a run nothing can claim.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `schedule_runs` and on
+    // `schedule_triggers`, both small — `schedule_runs` is one row per
+    // occurrence and `schedule_triggers` one per trigger. Three of the four
+    // statements on `schedule_runs` are catalogue-only (`DROP NOT NULL`, a
+    // nullable `ADD COLUMN` with no default, and the check, which scans but
+    // does not rewrite); the index rebuild is the only one that builds
+    // anything, and it is a `SHARE` the transaction already holds. The two
+    // `CREATE TABLE`s lock nothing that exists except the two parents they
+    // reference.
+    //
+    // **May it share a transaction?** Yes, and it must: the `drop index` and
+    // the partial `create unique index` that replaces it are the claim, and
+    // an installation that stopped between them would be an installation
+    // where one fire time can start two agents.
+    20261214120000, // the_claim_becomes_two_claims  a trigger is not a clock
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2267,6 +2299,7 @@ fn a_published_migration_is_never_edited() {
         (20261213120000, "0.77.0"), // the_mirror_comes_down
         (20261213120100, "0.77.0"), // everyone_is_the_memberships
         (20261213120200, "0.77.0"), // users_carry_no_organisation
+        (20261214120000, "0.77.0"), // the_claim_becomes_two_claims
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it

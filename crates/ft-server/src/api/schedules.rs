@@ -1512,7 +1512,14 @@ pub(crate) fn as_run(row: &crate::db::RunRow) -> ScheduleRun {
     ScheduleRun {
         id: ScheduleRunId::from_stored(row.id.as_str()),
         schedule_id: row.schedule_id.clone(),
-        fire_at: row.fire_at,
+        // **The seam, and it is named rather than hidden.** The column is
+        // nullable now; `ScheduleRun.fire_at` is not, because making a
+        // required field optional is a breaking change to both generated
+        // clients and that change belongs with the one that turns `Trigger`
+        // into a tagged union. Until then a run with no fire time reports
+        // when it was taken, which is the closest true moment — and nothing
+        // in this release writes one, so this arm has no caller yet.
+        fire_at: row.fire_at.unwrap_or(row.claimed_at),
         revision: row.revision,
         state: counted.state,
         outcome: counted.outcome,

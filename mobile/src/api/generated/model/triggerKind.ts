@@ -9,14 +9,21 @@
 /**
  * What kind of thing starts a run.
  *
- * A cron is the only one that exists. The others are the stated future, and
- * they are in this enum rather than in a comment because
- * `schedule_runs.source` records which kind fired a run and the history has
- * to be able to say so about a kind this build does not have yet.
+ * Two now. The rest are the stated future, and they are in this enum rather
+ * than in a comment because `schedule_runs.source` records which kind fired
+ * a run and the history has to be able to say so about a kind this build
+ * does not have yet.
+ *
+ * **A host is a kind, not a parameter inside one.** `Github` rather than a
+ * `Webhook` carrying a host name, because GitLab verifies a webhook with a
+ * shared-secret header where GitHub signs the body — so verification is a
+ * per-kind arm, and one kind would have to hold both models in one config
+ * with nothing to say which it meant. GitLab and Gitea join this list.
  */
 export type TriggerKind = typeof TriggerKind[keyof typeof TriggerKind];
 
 
 export const TriggerKind = {
   cron: 'cron',
+  github: 'github',
 } as const;

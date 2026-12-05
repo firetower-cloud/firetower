@@ -216,6 +216,22 @@ pub(super) const EXCUSED: &[Excused] = &[
                  is reached by a version id. Nothing asserts it.",
     },
     Excused {
+        table: "orphaned_hooks",
+        why: Why::Unproven,
+        reason: "**A hook on github.com that Firetower can no longer remove**, \
+                 written outside the cascade that made it unremovable — the \
+                 owner's deletion takes their secrets and their triggers in \
+                 one transaction, and after it there is no credential and no \
+                 registration record left. It carries `org_id` because it has \
+                 to be readable after the schedule it came from is gone, so \
+                 there is no parent to inherit one from, and \
+                 `20261214120000_the_claim_becomes_two_claims.sql` plants the \
+                 policy itself for `connectors_org`'s reason. **Nothing reads \
+                 or writes it yet**: the registration that fills it and the \
+                 reconciliation sweep that drains it are later tickets in the \
+                 same pass, and this entry is what they are measured against.",
+    },
+    Excused {
         table: "owed_teardowns",
         why: Why::Unproven,
         reason: "A workspace a machine still owes a teardown for, written \
@@ -273,7 +289,17 @@ pub(super) const EXCUSED: &[Excused] = &[
 /// when this inventory landed and nine of them were gaps rather than
 /// decisions. Lower it when one closes; a build that needs it raised is
 /// adding a gap, which is the thing this file exists to make visible.
-const GAPS: usize = 9;
+///
+/// **Raised to ten by `orphaned_hooks`**, and said here rather than only in a
+/// pull request body. The table is the offboarding tombstone for a GitHub
+/// hook: it carries `org_id` and the policy that goes with one, and it is
+/// `Unproven` for the plainest possible reason — nothing in the crate reads
+/// or writes it yet, because the registration that fills it and the
+/// reconciliation sweep that drains it are later tickets in the same pass.
+/// It closes when the sweep lands with a surface, and leaving the ceiling at
+/// nine would have meant either a false assessment on the entry or a surface
+/// test with no statements to drive.
+const GAPS: usize = 10;
 
 // ── the tables that reach an organisation through a parent ────────────
 
@@ -455,6 +481,30 @@ pub(super) const INHERITED: &[Inherited] = &[
                organisation's.",
     },
     Inherited {
+        table: "schedule_trigger_hooks",
+        parent: "schedules",
+        hops: 2,
+        holds: "The registration on github.com for one trigger — the host's \
+                own id for it, and when GitHub last proved it is listening by \
+                delivering a `ping`.",
+        reached: Reached::ByOwnKey,
+        note: "**Nothing in the crate reads it yet**, and saying otherwise \
+               would be the only dishonest line in this file: the table \
+               lands with the migration that reshapes the claim, and the \
+               registration and the receiver are later tickets in the same \
+               pass. The assessment is of the shape they are specified to \
+               have and has to be re-read when they land. \
+               \
+               It is `ByOwnKey` rather than `ByParentId` because the read \
+               that matters is the receiver's, and the receiver has no \
+               principal at all: nobody is signed in, the row is found by its \
+               own id out of the path GitHub posts to, and the organisation \
+               is read *off* the trigger behind it. What holds that read is \
+               the id being unguessable and the HMAC over the body — not a \
+               filter, and the id is in a URL held by a third party, which is \
+               a weaker place to keep one than a log.",
+    },
+    Inherited {
         table: "schedule_triggers",
         parent: "schedules",
         hops: 1,
@@ -524,6 +574,27 @@ pub(super) const INHERITED: &[Inherited] = &[
         note: "Joined to `agent_teams` for the reads a person makes, which the \
                `agent_teams` surface covers; the edit path is `WHERE team_id = \
                $1`.",
+    },
+    Inherited {
+        table: "trigger_deliveries",
+        parent: "schedules",
+        hops: 2,
+        holds: "One delivery GitHub made — its own delivery id, the event it \
+                carried, the idempotency key derived from inside the signed \
+                body, and what Firetower did about it or why it did nothing.",
+        reached: Reached::ByParentId,
+        note: "**Nothing in the crate reads or writes it yet**; it lands with \
+               the migration that reshapes the claim, and the receiver that \
+               fills it is a later ticket in the same pass. The assessment is \
+               of the shape that ticket is specified to have. \
+               \
+               Every read of it is specified as `WHERE trigger_id = $1` for \
+               one screen, so it inherits exactly what `schedule_triggers` \
+               inherits and carries the same caveat: the parent is a gap. \
+               Worth one more line than that, because a row here is evidence \
+               about somebody's repository rather than about their schedule — \
+               a pull request number and a commit sha, which say what was \
+               merged and when.",
     },
     Inherited {
         table: "update_runs",

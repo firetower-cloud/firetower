@@ -101,14 +101,22 @@ pub enum MonthlyOn {
 
 /// What kind of thing starts a run.
 ///
-/// A cron is the only one that exists. The others are the stated future, and
-/// they are in this enum rather than in a comment because
-/// `schedule_runs.source` records which kind fired a run and the history has
-/// to be able to say so about a kind this build does not have yet.
+/// Two now. The rest are the stated future, and they are in this enum rather
+/// than in a comment because `schedule_runs.source` records which kind fired
+/// a run and the history has to be able to say so about a kind this build
+/// does not have yet.
+///
+/// **A host is a kind, not a parameter inside one.** `Github` rather than a
+/// `Webhook` carrying a host name, because GitLab verifies a webhook with a
+/// shared-secret header where GitHub signs the body — so verification is a
+/// per-kind arm, and one kind would have to hold both models in one config
+/// with nothing to say which it meant. GitLab and Gitea join this list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum TriggerKind {
     Cron,
+    /// A GitHub event, delivered to a hook Firetower registered.
+    Github,
 }
 
 /// One trigger, with everything the row needs to render it.
@@ -248,6 +256,10 @@ pub enum Outcome {
 pub enum RunSource {
     /// A trigger fired. Only these are considered by the pause rule.
     Cron,
+    /// A GitHub delivery arrived and was claimed. Counted by the pause rule
+    /// exactly as a clock is: nobody is present either way, which is the
+    /// whole of what that rule is about.
+    Github,
     /// Somebody pressed Run now. **Ignored by the pause rule entirely**,
     /// whatever its outcome: you pressed it and you are there.
     Manual,

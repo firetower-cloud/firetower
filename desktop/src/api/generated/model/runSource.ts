@@ -14,5 +14,6 @@ export type RunSource = typeof RunSource[keyof typeof RunSource];
 
 export const RunSource = {
   cron: 'cron',
+  github: 'github',
   manual: 'manual',
 } as const;

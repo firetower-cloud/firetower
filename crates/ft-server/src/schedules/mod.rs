@@ -43,6 +43,7 @@ use ft_core::{ScheduleId, ScheduleRunId, TriggerId};
 use std::time::Duration;
 
 pub mod cadence;
+pub mod github;
 pub mod launch;
 pub mod pause;
 pub mod settle;
@@ -660,6 +661,7 @@ async fn record_missed(
 fn source_of(kind: &str) -> &'static str {
     match kind {
         "cron" => "cron",
+        "github" => "github",
         // A kind this build does not know still has to be recorded as *not*
         // manual, because the alternative is laundering it past the pause
         // rule.
@@ -692,10 +694,34 @@ pub fn trigger_config(
     })
 }
 
-/// The one kind there is.
+/// What a `TriggerKind` is stored as.
+///
+/// Exhaustive on purpose. A `_` arm here would compile the day a third kind
+/// is added and store it as something else, which is the one direction this
+/// function must not fail in — [`kind_of`] is where tolerance belongs,
+/// because that is where rows come in.
 pub fn kind_name(kind: TriggerKind) -> &'static str {
     match kind {
         TriggerKind::Cron => "cron",
+        TriggerKind::Github => "github",
+    }
+}
+
+/// Which kind a stored `schedule_triggers.kind` names.
+///
+/// **`None` for a kind this build does not know, and that is the point.** A
+/// downgrade reads rows a newer version wrote, and the house answer is to
+/// skip the row with a log line rather than refuse it — `providers.rs` does
+/// exactly this for an unknown `git_connections.kind`, and
+/// [`paused_reason`] below for an unknown pause rule. Refusing would take a
+/// whole schedule off the screen because one trigger on it came from the
+/// future; guessing `Cron` would draw a GitHub trigger as a clock, with a
+/// cadence and three next fire times that are all invented.
+pub fn kind_of(stored: &str) -> Option<TriggerKind> {
+    match stored {
+        "cron" => Some(TriggerKind::Cron),
+        "github" => Some(TriggerKind::Github),
+        _ => None,
     }
 }
 
@@ -712,9 +738,16 @@ pub fn error_code(code: crate::api::ErrorCode) -> String {
 }
 
 /// How a run was started, for a client.
+///
+/// Tolerant of a value it does not know, for [`kind_of`]'s reason, and the
+/// fallback is `Cron` rather than `Manual` on purpose: reading an unknown
+/// source as hand-started would be the one guess that changes an answer,
+/// because the pause rule ignores manual runs entirely and would stop
+/// counting a failing schedule a downgrade cannot name.
 pub fn run_source(stored: &str) -> RunSource {
     match stored {
         "manual" => RunSource::Manual,
+        "github" => RunSource::Github,
         _ => RunSource::Cron,
     }
 }
@@ -745,7 +778,19 @@ pub fn reason_name(reason: PausedReason) -> &'static str {
 }
 
 /// The trigger a schedule's row has, as a client reads it.
+///
+/// **Only a cron, and that is now said rather than implied.** Every field of
+/// `ft_core::schedule::Trigger` below the kind — the cadence, the zone, the
+/// expression, the read-back, the next three fire times — is a fact about a
+/// clock, so there is nothing truthful this can answer for a GitHub trigger
+/// until `Trigger` becomes a tagged union. It returned `None` for one before
+/// this line existed, by falling off the missing `cadence` key; a row whose
+/// config happened to carry that key would have been drawn as a cron. The
+/// guard is the difference between a decision and an accident.
 pub fn trigger_of(row: &crate::db::TriggerRow, active: bool) -> Option<ft_core::schedule::Trigger> {
+    if kind_of(&row.kind) != Some(TriggerKind::Cron) {
+        return None;
+    }
     let cadence: Cadence = serde_json::from_value(row.config.get("cadence")?.clone()).ok()?;
     let timezone = row.config.get("tz")?.as_str()?.to_string();
     let clock = cadence::Clock::of(&cadence, &timezone).ok()?;

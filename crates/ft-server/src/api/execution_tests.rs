@@ -9870,7 +9870,7 @@ async fn a_page_of_history_is_a_page_and_the_next_one_follows_it() {
     // a cursor a cursor: no row is drawn twice and none is stepped over.
     let next = state
         .db
-        .runs_of(&made.id, 5, Some(*newest.last().unwrap()))
+        .runs_of(&made.id, 5, *newest.last().unwrap())
         .await
         .unwrap();
     assert_eq!(next.len(), 5);
@@ -9886,7 +9886,7 @@ async fn a_page_of_history_is_a_page_and_the_next_one_follows_it() {
     // And the tail is short rather than padded.
     let last = state
         .db
-        .runs_of(&made.id, 5, Some(next.last().unwrap().fire_at))
+        .runs_of(&made.id, 5, next.last().unwrap().fire_at)
         .await
         .unwrap();
     assert_eq!(last.len(), 2, "twelve runs in pages of five");
@@ -10471,6 +10471,218 @@ async fn one_occurrence_is_never_claimed_twice() {
         .filter(|r| r.fire_at == moment)
         .count();
     assert_eq!(at_that_moment, 1, "one agent per fire time");
+}
+
+/// **The occurrence claim still claims, now that it is partial.**
+///
+/// `one_occurrence_is_never_claimed_twice` above drives this through the
+/// sweep, which is the behaviour. This asks the narrower question the
+/// migration changed: `schedule_runs_occurrence` is now
+/// `where fire_at is not null`, and a partial unique index is only inferred
+/// by an `ON CONFLICT` that repeats its predicate. Without the predicate the
+/// insert does not return `None` — it **raises**, at run time, on the claim.
+/// So the assertion is `Ok(None)` rather than merely "one row".
+#[tokio::test]
+async fn two_occurrences_at_one_fire_time_claim_once() {
+    let (state, principal, _, _, _) = fixture().await;
+    let made = armed(&state, &principal, "One moment").await;
+    let moment = Utc::now();
+
+    let first = state
+        .db
+        .claim_run(
+            &ft_core::ScheduleRunId::new(),
+            &made.id,
+            None,
+            moment,
+            made.revision,
+            "cron",
+            "claimed",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(first.is_some(), "the first pass takes the occurrence");
+
+    let second = state
+        .db
+        .claim_run(
+            &ft_core::ScheduleRunId::new(),
+            &made.id,
+            None,
+            moment,
+            made.revision,
+            "cron",
+            "claimed",
+            None,
+            false,
+        )
+        .await
+        .expect("the conflict is a no-op, not an error: the predicate is in the target");
+    assert!(second.is_none(), "the second finds it taken");
+    assert_eq!(runs_of(&state, &made.id).await.len(), 1);
+}
+
+/// **Two deliveries carrying one derived key start one run.**
+///
+/// The other claim, and the reason it exists. A delivery has no fire time, so
+/// what stands between one merge and two agents is
+/// `(schedule_id, dedupe_key)` and a key derived from inside the signed body.
+/// Two deliveries may describe one event — a redelivery is the ordinary case
+/// — and the second has to find the first's claim rather than make its own.
+///
+/// **The key is deliberately not the delivery id.** A genuine delivery
+/// replayed under a fresh `X-GitHub-Delivery` is this test with one argument
+/// changed, and it still has to claim nothing: the signature covers the body
+/// and nothing else, so the header is attacker-mutable and a receiver keyed
+/// on it launches twice.
+#[tokio::test]
+async fn two_deliveries_carrying_one_key_claim_once() {
+    let (state, principal, _, _, _) = fixture().await;
+    let made = armed(&state, &principal, "One merge").await;
+    // What T3 derives: the pull request's number with the merge commit it
+    // produced. Opaque here, which is the point of the column being `text`.
+    let key = "pull_request_merged:412:9f2c1ab4";
+
+    let first = state
+        .db
+        .claim_delivery(
+            &ft_core::ScheduleRunId::new(),
+            &made.id,
+            None,
+            key,
+            made.revision,
+            "github",
+            "claimed",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(first.is_some(), "the merge starts a run");
+
+    let again = state
+        .db
+        .claim_delivery(
+            &ft_core::ScheduleRunId::new(),
+            &made.id,
+            None,
+            key,
+            made.revision,
+            "github",
+            "claimed",
+            None,
+            false,
+        )
+        .await
+        .expect("a redelivery is not an error");
+    assert!(again.is_none(), "and the second delivery starts nothing");
+
+    let runs = runs_of(&state, &made.id).await;
+    assert_eq!(runs.len(), 1, "one event, one run");
+    assert_eq!(runs[0].source, ft_core::schedule::RunSource::Github);
+}
+
+/// **The two claims do not collide with each other.**
+///
+/// Two partial indexes rather than one over `coalesce(fire_at, dedupe_key)`,
+/// because a fire time and a merge commit sha share no namespace. This is
+/// that: one schedule claiming both an occurrence and a delivery in the same
+/// pass gets two runs, and a single index over the two columns is what would
+/// have made one of them disappear.
+#[tokio::test]
+async fn an_occurrence_and_a_delivery_are_different_claims() {
+    let (state, principal, _, _, _) = fixture().await;
+    let made = armed(&state, &principal, "Both causes").await;
+
+    let clocked = state
+        .db
+        .claim_run(
+            &ft_core::ScheduleRunId::new(),
+            &made.id,
+            None,
+            Utc::now(),
+            made.revision,
+            "cron",
+            "claimed",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let merged = state
+        .db
+        .claim_delivery(
+            &ft_core::ScheduleRunId::new(),
+            &made.id,
+            None,
+            "pull_request_merged:7:aa11bb22",
+            made.revision,
+            "github",
+            "claimed",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+    assert!(clocked.is_some() && merged.is_some());
+    assert_eq!(runs_of(&state, &made.id).await.len(), 2);
+}
+
+/// **A run claiming both, or neither, is refused by the database.**
+///
+/// The one that is easiest to leave out and the one that matters most: a row
+/// setting neither `fire_at` nor `dedupe_key` is in neither partial index,
+/// which means nothing claims it, which means it can be inserted twice — one
+/// merge, two agents, with nothing above the database in a position to
+/// notice.
+///
+/// **Written as raw SQL on purpose.** `Db::claim_run` and
+/// `Db::claim_delivery` cannot express either shape, which is the point of
+/// taking a `Claim` rather than two `Option`s — so a test driven through them
+/// would be asserting that Rust refuses, and what has to be true is that
+/// *PostgreSQL* refuses. This is the only way to ask the database directly.
+#[tokio::test]
+async fn a_run_claiming_both_or_neither_is_refused_by_the_database() {
+    let (state, principal, _, _, _) = fixture().await;
+    let made = armed(&state, &principal, "Neither and both").await;
+
+    let insert = |fire_at: Option<chrono::DateTime<Utc>>, key: Option<&'static str>| {
+        let pool = state.db.pool().clone();
+        let schedule = made.id.as_str().to_string();
+        async move {
+            sqlx::query(
+                "INSERT INTO schedule_runs
+                   (id, schedule_id, fire_at, dedupe_key, revision, state, source)
+                 VALUES ($1, $2, $3, $4, 1, 'claimed', 'github')",
+            )
+            .bind(ft_core::ScheduleRunId::new().as_str().to_string())
+            .bind(schedule)
+            .bind(fire_at)
+            .bind(key)
+            .execute(&pool)
+            .await
+        }
+    };
+
+    let neither = insert(None, None)
+        .await
+        .expect_err("a row claiming nothing");
+    let both = insert(Some(Utc::now()), Some("pull_request_merged:9:cc33"))
+        .await
+        .expect_err("a row claiming two things at once");
+
+    for refusal in [&neither, &both] {
+        assert!(
+            refusal.to_string().contains("schedule_runs_one_claim"),
+            "the database refused it, by name: {refusal}"
+        );
+    }
+
+    // And nothing landed, so the claim is still the claim.
+    assert!(runs_of(&state, &made.id).await.is_empty());
 }
 
 /// **Criterion 23: an occurrence behind a run still in flight is skipped, with
