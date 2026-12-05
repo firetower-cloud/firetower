@@ -39,7 +39,7 @@ export const OpenChallengeResponse = zod.object({
  */
 export const AnswerChallengeBody = zod.object({
   "challenge": zod.string(),
-  "code": zod.string().describe('Eight digits. Spaces are trimmed, because the message groups them.')
+  "code": zod.string().describe('Eight digits. Whitespace anywhere in it is ignored, so a code pasted\nout of the message is accepted whatever came with it.')
 }).describe('The code, and which challenge it answers.')
 
 export const AnswerChallengeResponse = zod.object({

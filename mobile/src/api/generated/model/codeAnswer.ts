@@ -11,6 +11,9 @@
  */
 export interface CodeAnswer {
   challenge: string;
-  /** Eight digits. Spaces are trimmed, because the message groups them. */
+  /**
+     * Eight digits. Whitespace anywhere in it is ignored, so a code pasted
+     * out of the message is accepted whatever came with it.
+     */
   code: string;
 }
