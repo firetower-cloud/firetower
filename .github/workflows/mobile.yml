@@ -39,6 +39,14 @@ on:
       # release workflow builds the same app from the same lockfile, so it
       # wants the same courtesy.
       - ".github/workflows/mobile-release.yml"
+      # The sign-in path's copy and its guess limit, because
+      # `signin-copy-port.test.ts` holds this client's quoted sentences to
+      # them. The client tells four refusals apart by their words and counts
+      # down from the server's `WRONG`, so a reword or a changed limit is a
+      # behaviour change here — and a check that does not run on the change
+      # it is checking is not a check.
+      - "crates/ft-server/src/auth/copy.rs"
+      - "crates/ft-server/src/auth/challenge.rs"
 
 permissions:
   contents: read

@@ -29,8 +29,30 @@ import { LEDE_GUTTER, useEdges } from "~/ui/edges";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { router } from "expo-router";
 import * as Linking from "expo-linking";
-import { ArrowRight, CircleSlash2, Lock, ShieldOff } from "lucide-react-native";
-import { cleartext, firetowerId, reach, signIn, type Bootstrap } from "~/api/probe";
+import { ArrowRight, CircleSlash2, KeyRound, Lock, MailCheck, ShieldOff } from "lucide-react-native";
+import { cleartext, firetowerId, reach, type Bootstrap } from "~/api/probe";
+import {
+  again,
+  answer,
+  AT_THE_PASSWORD,
+  knock,
+  minutes,
+  onward,
+  pastThePassword,
+  type Door,
+} from "~/api/signin";
+import {
+  ANOTHER_CODE,
+  ANOTHER_CODE_SENT,
+  BACK_TO_PASSWORD,
+  CHECK_YOUR_EMAIL,
+  CODE_PLACEHOLDER,
+  NO_ADDRESS_HERE,
+  NOTHING_SENT,
+  SENDING,
+  sentTo,
+  triesLeft,
+} from "~/ui/signin-copy";
 import { remember, servers } from "~/native/servers";
 import { Mark } from "~/ui/Mark";
 import { ReplacePassword } from "~/ui/ReplacePassword";
@@ -433,27 +455,74 @@ function Who({
   const { color } = useTheme();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [wrong, setWrong] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [door, setDoor] = useState<Door>(AT_THE_PASSWORD);
 
   const open = boot.authModes.includes("open");
   const proxyOnly = !boot.authModes.includes("password") && boot.authModes.includes("proxy");
+  const past = pastThePassword(door);
 
   useEffect(() => {
     // Nothing stands in front of this one; there is nobody to be.
     if (open) onIn("", "everyone");
   }, [open, onIn]);
 
+  /**
+   * What an answer does to the screen, and to the stage above it.
+   *
+   * The one place a door is acted on. A session leaves this screen;
+   * everything else stays on it, including the three refusals that send the
+   * door back to the password.
+   */
+  const apply = (next: Door) => {
+    if (next.at !== "in") return setDoor(next);
+    // Not a refusal: the password was right. Saying so under the field they
+    // just filled in would send them looking for a typo that is not there.
+    if (next.mustChangePassword) return onLocked(next.user);
+    onIn(next.token, next.user);
+  };
+
   const go = async () => {
     setBusy(true);
-    setWrong(null);
-    const out = await signIn(url, username.trim(), password);
+    const next = await knock(url, boot, username.trim(), password);
     setBusy(false);
-    if (!out.ok) return setWrong(out.why);
-    // Not `setWrong`: the password was right. Saying so under the field they
-    // just filled in would send them looking for a typo that is not there.
-    if (out.mustChangePassword) return onLocked(out.user);
-    onIn(out.token, out.user);
+    apply(next);
+  };
+
+  /** The code, answered. A wrong one clears the field for the next eight. */
+  const send = async () => {
+    if (door.at !== "code") return;
+    setBusy(true);
+    const next = await answer(url, door, code);
+    setBusy(false);
+    if (next.at === "code") setCode("");
+    apply(next);
+  };
+
+  /** Another code, or another attempt at the send that failed. */
+  const resend = async () => {
+    setSending(true);
+    const next =
+      door.at === "code"
+        ? await again(url, door, username.trim(), password)
+        : await knock(url, boot, username.trim(), password);
+    setSending(false);
+    apply(next);
+  };
+
+  /** The password alone, which is what `no-address` promises. */
+  const anyway = async () => {
+    setBusy(true);
+    const next = await onward(url, username.trim(), password);
+    setBusy(false);
+    apply(next);
+  };
+
+  const toThePassword = () => {
+    setCode("");
+    setDoor(AT_THE_PASSWORD);
   };
 
   const ready = username.trim().length > 0 && password.length > 0;
@@ -462,8 +531,14 @@ function Who({
     <View>
       <Steps on={1} />
       <View className="mb-7 items-center">
+        {/* The step, as a mark: a lock while the question is the password,
+            a sent message once it is a code. */}
         <View className="h-12 w-12 items-center justify-center rounded-2xl border border-sage-deep bg-sage-tint">
-          <Lock color={color.sage} size={21} />
+          {past ? (
+            <MailCheck color={color.sage} size={21} />
+          ) : (
+            <Lock color={color.sage} size={21} />
+          )}
         </View>
         {/* The organisation, named before anybody types a password. This is the
             whole reason `/bootstrap` is asked first. */}
@@ -486,14 +561,30 @@ function Who({
 
         {/* **v54's copy.** The one thing people get wrong here is thinking
             this is an account with us. It is not: a Firetower is somebody
-            else's server and the credential is theirs to issue and reset. */}
-        <Text className="mt-3 text-center font-sans text-read text-dim">
-          An account on this Firetower. It exists on this server only — it is not an account with
-          us.
-        </Text>
+            else's server and the credential is theirs to issue and reset.
+            Only while the password is the question: past it, the account has
+            been identified and this is answering a question nobody has. */}
+        {past ? null : (
+          <Text className="mt-3 text-center font-sans text-read text-dim">
+            An account on this Firetower. It exists on this server only — it is not an account
+            with us.
+          </Text>
+        )}
       </View>
 
-      {proxyOnly ? (
+      {past ? (
+        <SecondStep
+          door={door}
+          code={code}
+          onCode={setCode}
+          onAnswer={send}
+          onAgain={resend}
+          onOnward={anyway}
+          onPassword={toThePassword}
+          busy={busy}
+          sending={sending}
+        />
+      ) : proxyOnly ? (
         <View className="rounded-xl border border-line bg-panel px-4 py-4">
           <Text className="text-center font-sans text-read text-dim">
             This server signs people in through something in front of it. That needs a browser,
@@ -526,8 +617,11 @@ function Who({
             onSubmitEditing={() => ready && go()}
           />
 
-          {wrong ? (
-            <Text className="mt-3 text-center font-sans text-meta text-brick">{wrong}</Text>
+          {/* Everything the server said about the password, including the
+              three refusals that sent the door back here from the code form.
+              The sentences are the server's; see `ui/signin-copy.ts`. */}
+          {door.at === "password" && door.said ? (
+            <Text className="mt-3 text-center font-sans text-meta text-brick">{door.said}</Text>
           ) : null}
 
           <Primary label="Sign in" onPress={go} disabled={!ready} busy={busy} />
@@ -546,6 +640,127 @@ function Who({
 
       <Pressable onPress={onBack} className="mt-6 items-center py-2">
         <Text className="font-sans text-meta text-mute">Not this server</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+/**
+ * The second step of `password+code`, and the two states where it could not
+ * start.
+ *
+ * Drawn by `Who` in place of the password fields. A function of the [`Door`]
+ * and nothing else — no state, no requests — the same shape as the desk's
+ * `ui/SignInCode.tsx`, which is the one it is a port of.
+ *
+ * **The words are mostly not this file's.** Every refusal here is the
+ * server's, shown as it arrived; see `ui/signin-copy.ts` for why.
+ */
+function SecondStep({
+  door,
+  code,
+  onCode,
+  onAnswer,
+  onAgain,
+  onOnward,
+  onPassword,
+  busy,
+  sending,
+}: {
+  door: Door;
+  code: string;
+  onCode: (v: string) => void;
+  onAnswer: () => void;
+  onAgain: () => void;
+  /** Sign in on the password alone, which is what `no-address` promises. */
+  onOnward: () => void;
+  /** Back to the password field. */
+  onPassword: () => void;
+  busy: boolean;
+  sending: boolean;
+}) {
+  const { color } = useTheme();
+
+  if (door.at === "no-address") {
+    return (
+      <View>
+        <Text className="text-center font-medium text-title text-bone">{NO_ADDRESS_HERE}</Text>
+        <Text className="mt-2 text-center font-sans text-read text-dim">{door.said}</Text>
+        <Primary label="Sign in" onPress={onOnward} busy={busy} />
+      </View>
+    );
+  }
+
+  if (door.at === "cannot-send") {
+    return (
+      <View>
+        <Text className="text-center font-medium text-title text-bone">{NOTHING_SENT}</Text>
+        <Text className="mt-2 text-center font-sans text-read text-dim">{door.said}</Text>
+        <Primary label="Try again" onPress={onAgain} busy={sending} />
+        <Pressable onPress={onPassword} className="mt-4 min-h-[44px] items-center justify-center">
+          <Text className="font-sans text-meta text-mute">{BACK_TO_PASSWORD}</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  if (door.at !== "code") return null;
+
+  /* The one thing on this screen that is not a refusal. A new code is good
+     news and is drawn as such; everything else here went wrong. */
+  const good = door.said === ANOTHER_CODE_SENT;
+
+  return (
+    <View>
+      <Text className="text-center font-medium text-title text-bone">{CHECK_YOUR_EMAIL}</Text>
+      <Text className="mb-5 mt-2 text-center font-sans text-read text-dim">
+        {sentTo(door.sentTo, minutes(door.expiresInSeconds))}
+      </Text>
+
+      <View className="flex-row items-center gap-2">
+        <KeyRound color={color.mute} size={16} />
+        <Field
+          testID="code"
+          autoFocus
+          value={code}
+          onChangeText={onCode}
+          onSubmitEditing={() => code.trim() && onAnswer()}
+          placeholder={CODE_PLACEHOLDER}
+          keyboardType="number-pad"
+          /* So the keyboard offers the code out of the message rather than
+             making somebody leave the app to read it. */
+          textContentType="oneTimeCode"
+          autoComplete="one-time-code"
+          returnKeyType="go"
+          style={{ flex: 1, textAlign: "center", fontFamily: "JetBrainsMono_400Regular" }}
+        />
+      </View>
+
+      {door.said || door.left !== undefined ? (
+        <Text
+          className={`mt-3 text-center font-sans text-meta ${good ? "text-dim" : "text-brick"}`}
+        >
+          {door.said}
+          {door.left !== undefined ? (
+            <Text className="font-sans text-meta text-mute"> {triesLeft(door.left)}</Text>
+          ) : null}
+        </Text>
+      ) : null}
+
+      <Primary label="Sign in" onPress={onAnswer} disabled={!code.trim()} busy={busy} />
+
+      <Pressable
+        onPress={onAgain}
+        disabled={sending || busy}
+        className="mt-4 min-h-[44px] items-center justify-center"
+      >
+        <Text className="font-sans text-meta text-slate underline">
+          {sending ? SENDING : ANOTHER_CODE}
+        </Text>
+      </Pressable>
+
+      <Pressable onPress={onPassword} className="min-h-[44px] items-center justify-center">
+        <Text className="font-sans text-meta text-mute">{BACK_TO_PASSWORD}</Text>
       </Pressable>
     </View>
   );

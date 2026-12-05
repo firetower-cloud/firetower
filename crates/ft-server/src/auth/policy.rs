@@ -271,15 +271,72 @@ impl Way {
             .any(|s| matches!(s, Step::Code | Step::Google))
     }
 
+    /// Whether anything in this build can finish this way at all.
+    ///
+    /// **A different question from [`Way::completable`], and the difference
+    /// is what this function exists for.** That one asks whether *this
+    /// deployment* has what a way needs — a relay, a registered client — and
+    /// its answer can change without a new binary, which is why it takes a
+    /// [`Reachable`]. This one asks whether the code that finishes the way
+    /// is here: the handlers on the server and the screens on the clients.
+    /// Nothing an operator can configure moves it.
+    ///
+    /// **It is a ceiling on the other one**, so every caller that already
+    /// asks *can somebody walk through this door* gets the answer for free:
+    /// `/bootstrap` will not advertise a way nothing can finish,
+    /// [`SignIn::password_way`] will not choose one, and the write path
+    /// already refuses a policy where nothing can be finished.
+    ///
+    /// ## Why this is not just `Reachable::google`
+    ///
+    /// It was, and that was an accident waiting. `google_client_registered`
+    /// answers a hardcoded `false` today and its own documentation says *the
+    /// next ticket replaces the body* — and on the day it does, `google`
+    /// becomes completable on any deployment with a registered client while
+    /// there is still no OIDC exchange on the server and no Google screen in
+    /// either client. That is the exact failure this build already shipped
+    /// once, with `password+code`: a way the policy permitted, the server
+    /// insisted on, and no client could walk, which locked an owner out of
+    /// his own Firetower. The two facts are separated here so that wiring
+    /// the deployment's half cannot accidentally claim the build's.
+    ///
+    /// **Flip the arm in the same commit that adds the handler**, and the
+    /// whole product follows.
+    pub const fn implemented(self) -> bool {
+        match self {
+            // `POST /auth/login`, and the password form on both clients.
+            Way::Password => true,
+            // `POST /auth/challenge` and `POST /auth/challenge/answer`, and
+            // the code step on both clients.
+            Way::PasswordCode => true,
+            // Modelled, named, storable — and there is no sign-in for it
+            // anywhere. See the note on [`Way::Google`].
+            Way::Google => false,
+        }
+    }
+
+    /// Every way this build can actually finish.
+    pub fn every_implemented() -> Vec<Way> {
+        Way::EVERY
+            .iter()
+            .copied()
+            .filter(|w| w.implemented())
+            .collect()
+    }
+
     /// Whether somebody could actually finish this way in.
     ///
     /// **A way is advertised only if it can be completed**, and a way is
-    /// completable only if every one of its steps is. That is the whole rule,
-    /// and expressing it over [`Step`] rather than over `Way` is what makes it
-    /// general: `password+code` is gated on a mail path without this function
-    /// ever naming mail.
+    /// completable only if this build implements it and every one of its
+    /// steps is reachable. Expressing the second half over [`Step`] rather
+    /// than over `Way` is what makes it general: `password+code` is gated on
+    /// a mail path without this function ever naming mail.
+    ///
+    /// [`Way::implemented`] is in front of it so that a way with no code
+    /// behind it can never be advertised, however well configured the
+    /// deployment is. The two are different questions — see that function.
     pub fn completable(self, there: &Reachable) -> bool {
-        self.steps().iter().all(|s| s.reached(there))
+        self.implemented() && self.steps().iter().all(|s| s.reached(there))
     }
 
     /// The first step of this way that cannot be completed, if any.
@@ -336,7 +393,31 @@ pub(super) fn allowed_from_env(list: Option<String>) -> Result<Option<Arc<[Way]>
     if ways.is_empty() {
         bail!("{METHODS_ENV} is set and names no way in. Unset it to permit all of them.");
     }
-    Ok(Some(Arc::from(canonical(ways))))
+
+    // **An allowlist of ways this build has no code for is the same locked
+    // door, one step further on.** It parses, it is spelt right, and the
+    // deployment comes up serving a `/bootstrap` nobody can act on.
+    //
+    // Refused here rather than warned about at boot, which is the line
+    // `SignIn::locked_out` takes one layer down. The two conditions look
+    // alike and are not: a relay that is not configured yet can start working
+    // without a new binary, so refusing to start over it would be a container
+    // nobody can get into to fix. A way with no handler and no screen cannot
+    // come right while this process is running, so there is nothing to wait
+    // for — and the person who set the variable is the person reading this.
+    //
+    // **Only when nothing in the list works.** `password,google` has a door
+    // in it, and refusing to boot over the second entry would shut a
+    // deployment that is fine.
+    let ceiling = canonical(ways);
+    if !ceiling.iter().any(|w| w.implemented()) {
+        bail!("{}", super::copy::nothing_this_build_can_finish(&ceiling));
+    }
+    for way in ceiling.iter().copied().filter(|w| !w.implemented()) {
+        tracing::warn!("{}", super::copy::not_wired_here(way));
+    }
+
+    Ok(Some(Arc::from(ceiling)))
 }
 
 /// The `auth_policy` row, as the administrator last wrote it.
@@ -1204,7 +1285,88 @@ mod tests {
             "Google is modelled and not wired in this build"
         );
 
-        assert!(Way::EVERY.iter().all(|w| w.completable(&Reachable::all())));
+        // **`Reachable::all()` no longer makes Google completable**, and
+        // that is [`Way::implemented`]'s whole point: a deployment can have
+        // everything a way needs and still be running a build with no code
+        // to finish it.
+        assert!(Way::EVERY
+            .iter()
+            .filter(|w| w.implemented())
+            .all(|w| w.completable(&Reachable::all())));
+        assert!(
+            !Way::Google.completable(&Reachable::all()),
+            "a registered client does not conjure a sign-in handler"
+        );
+    }
+
+    /// What this build can finish, and what the answer is a ceiling on.
+    ///
+    /// **Two ways of being unavailable, held apart.** `password+code` is
+    /// implemented and may be unreachable — a deployment with no relay.
+    /// `google` is reachable the moment somebody registers a client and is
+    /// not implemented at all. Only the second is a fact about the binary,
+    /// and only the second can never come right while a container is up.
+    #[test]
+    fn a_way_with_no_code_behind_it_is_never_completable() {
+        assert!(Way::Password.implemented());
+        assert!(
+            Way::PasswordCode.implemented(),
+            "the second step is wired on the server and drawn by both clients"
+        );
+        assert!(
+            !Way::Google.implemented(),
+            "there is no OIDC exchange and no Google screen anywhere in this build"
+        );
+        assert_eq!(
+            Way::every_implemented(),
+            vec![Way::Password, Way::PasswordCode]
+        );
+
+        // **The ceiling, not a parallel rule.** Whatever a deployment has,
+        // a way this build cannot finish is not offered — which is what
+        // keeps `/bootstrap`, `password_way` and the write path right on the
+        // day `google_client_registered` starts answering `true`.
+        for there in [
+            Reachable::default(),
+            Reachable::with_mail(),
+            Reachable::all(),
+        ] {
+            assert!(
+                !Way::Google.completable(&there),
+                "a way nothing can finish must never be completable"
+            );
+        }
+    }
+
+    /// The hole this ticket was asked to look at: an allowlist nobody can
+    /// walk through.
+    ///
+    /// `FIRETOWER_AUTH_METHODS=google` parses, is spelt right, and describes
+    /// a deployment that comes up and admits nobody. It is refused where the
+    /// variable is read, at start-up, before the process has done anything.
+    #[test]
+    fn an_allowlist_of_ways_this_build_cannot_finish_is_refused() {
+        let said = format!(
+            "{:#}",
+            allowed_from_env(Some("google".into())).expect_err("a door onto nothing is not a door")
+        );
+        assert!(
+            said.contains("google") && said.contains("nobody could sign in"),
+            "the refusal has to say what would happen: {said}"
+        );
+        assert!(
+            said.contains("password") && said.contains("password+code"),
+            "and what would work instead: {said}"
+        );
+
+        // **The control, and it is the half that decides this is a rule
+        // rather than a ban on one word.** The same way, beside one that
+        // works, is permitted: there is a door, and refusing to boot over the
+        // second entry would shut a deployment that is fine.
+        let mixed = allowed_from_env(Some("password,google".into()))
+            .expect("a list with a door in it comes up")
+            .expect("named");
+        assert_eq!(&*mixed, &[Way::Password, Way::Google]);
     }
 
     /// Ways come back in one order whatever order they went in, with no
