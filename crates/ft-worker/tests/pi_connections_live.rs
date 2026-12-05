@@ -111,7 +111,10 @@ async fn a_key_connection_names_the_model_and_attributes_the_cost() {
     );
     // **And the cost is attributed.** A provider pi ships with is priced, so
     // there is a figure and it is more than nothing.
-    assert!(spent.input_tokens > 0 && spent.output_tokens > 0, "{spent:?}");
+    assert!(
+        spent.input_tokens > 0 && spent.output_tokens > 0,
+        "{spent:?}"
+    );
     assert!(
         spent.cost_usd.is_some_and(|c| c > 0.0),
         "a priced connection reported no cost: {spent:?}"
@@ -333,7 +336,10 @@ impl Stub {
             .expect("starting the stub endpoint — this test needs node");
         let stub = Self { child, port };
         for _ in 0..60 {
-            if reqwest::get(format!("{}/models", stub.base())).await.is_ok() {
+            if reqwest::get(format!("{}/models", stub.base()))
+                .await
+                .is_ok()
+            {
                 return stub;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;

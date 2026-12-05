@@ -1408,9 +1408,17 @@ impl Agent {
     pub fn signs_in_with_a_code(&self) -> bool {
         match self {
             Agent::Codex | Agent::KimiCode | Agent::CursorAgent => true,
-            // pi signs in with a key, and its OAuth providers are a later
-            // question than the one this method is asked during setup.
-            Agent::ClaudeCode | Agent::Pi | Agent::Shell => false,
+            // **False because Firetower does not offer pi's own sign-in yet,
+            // not because it has none.** pi ships eight device-code logins,
+            // and all of them except GitHub Copilot are meant to be offered.
+            // This answer is what makes a connection require a pasted key, so
+            // flipping it before there is somewhere to put what a login
+            // returns would refuse every key connection.
+            //
+            // It flips when Phase 1 lands the vault round trip of pi's
+            // `auth.json`.
+            Agent::Pi => false,
+            Agent::ClaudeCode | Agent::Shell => false,
         }
     }
 
