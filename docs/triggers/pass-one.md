@@ -695,3 +695,49 @@ overstating.
 - **Freshness is one hour.** Nothing specified it; the decisions record left the bound's shape decided and its number open. T3 chose it.
 - **`ping` handling and the hook row write live in T3**, not T4, because the receiver is the only thing that can ever see a `ping` — so T4 would have had no way to write `listening_at`.
 - **Three states share one sentence.** A trigger that is off, one whose approval was cleared, and one on a superseded revision all show the sheet's `paused` line, because it is the only one that exists. That is a copy gap rather than a behaviour one, and it is worth a reviewer's eye.
+
+---
+
+## The copy gap, closed — and a behaviour hole behind it
+
+T3's receiver collapses three states into one `NotLive` outcome and shows the
+sheet's `paused` sentence for all of them, because it was the only one that
+existed. Saying "paused" for the other two names a cause the person did not
+create and points at a remedy that is right for only one of the three. Two
+strings now exist, and **T6 is where they become visible** — which means the
+receiver has to carry the reason through rather than flatten it.
+
+| State | String | `data-testid` |
+| --- | --- | --- |
+| A person turned it off | `Nothing started. This trigger was paused.` | `trg-run-paused` |
+| Nobody has approved what it says now | `Nothing started. This trigger is waiting for you to turn it on.` | `trg-run-notapproved` |
+| The approved revision is superseded | `Nothing started. This trigger was edited while this merge was waiting to run.` | `trg-run-superseded` |
+
+The second is present tense with no actor in it, which is what tells it apart
+from `was paused`: the trigger is waiting, nobody did anything to it, and the
+remedy is the last four words — which are the menu item's own words. The third
+names the edit, because naming the edit is what sends somebody to look at what
+changed, and it avoids *revision*, a word nobody has met in the UI. One rail
+label widened with them: `If this trigger is paused` → `If this trigger is not
+on`, because a trigger waiting for approval loses merges exactly the way a
+paused one does.
+
+### The hole: `Waiting for you` cannot see a self-made trigger that was edited
+
+`Waiting for you` filters on `made.byAgent && !approvedAt`. So a trigger
+somebody **made themselves** and then edited falls outside it: the edit cleared
+the approval, the hook is still registered and GitHub is still delivering, and
+every merge is declined — while the list says nothing about a person being
+needed. The new history row says it; the place somebody actually looks does
+not.
+
+That is behaviour, not copy, and it defeats the one thing pass one claims to
+do: it fires, once, and **you can watch it**.
+
+**T6 widens that filter** so a trigger needing a person appears there whoever
+made it. If the filter is shared with schedules and cannot be scoped without
+duplicating it, fix it for both and say so prominently in the commit: an edit
+clearing the approval with nothing on screen saying so is the same defect for a
+clock as for an event, and duplicating a filter to keep a known hole open on
+the cron side is worse than fixing it. This is not the index case — nothing
+breaks here, something hidden becomes visible.

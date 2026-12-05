@@ -2,7 +2,7 @@
 # Every customer-facing string pass one ships. An engineer implements from this file
 # verbatim; a string not in it is invented copy and is a finding.
 # SOURCE: carried = verbatim from the prototype · new = written for pass one
-#         code = already in desktop/src, unchanged · edit = changed, with the reason in NOTE
+#         code = already in desktop/src, unchanged · edit = changed, reason in NOTE
 #
 SECTION	SURFACE	STATE	STRING	SOURCE	TESTID	NOTE
 The list — Schedules, ⌘5	List	Destination and page title	Schedules	code	sch-page-title	destinations.ts:127 and SchedulesPage's Section title. Not renamed in pass one.
@@ -93,12 +93,14 @@ What arrived — the screen people live in	Trigger page	Column head	What arrived
 What arrived — the screen people live in	Trigger page	Column head	Arrived	carried	trg-hist-col-when	
 What arrived — the screen people live in	Trigger page	Column head	Took	carried	trg-hist-col-took	
 What arrived — the screen people live in	Trigger page	Pager	Older	carried	trg-hist-older	
-What arrived — the screen people live in	Trigger page	Pager count	10 of 214	carried	trg-hist-count	
+What arrived — the screen people live in	Trigger page	Pager count	10 of 214	carried	trg-hist-count	A count, not a literal: the shape is {shown} of {total}. The prototype drew 10 of 214.
 What arrived — the screen people live in	Row	A run started and finished	Opened #4830 with one entry under Unreleased.	code	trg-run-did	The agent's own sentence — run.detail, then run.summary. Not fixed copy.
 What arrived — the screen people live in	Row	Decline — the same merge, twice	Nothing started. Already handled at 14:40.	carried	trg-run-dupe	D4's dedupe is pass one. Reachable by two deliveries describing one event, or by a replay.
 What arrived — the screen people live in	Row	Decline — a run was already going	Nothing started. The previous run was still going, and this merge will not be picked up later.	new	trg-run-skipped	Pass one inherits skipped. D24 says doing so silently is the exact failure the vocabulary exists to make legible, so the second clause is there to stop it sounding fine. Delete rather than edit when T7 lands.
 What arrived — the screen people live in	Row	Decline — merged into another branch	Nothing started. It merged into develop, not main.	new	trg-run-otherbranch	Names both branches, the way the prototype's filter decline named the filter rather than saying filtered.
-What arrived — the screen people live in	Row	Decline — the trigger was paused	Nothing started. This trigger was paused.	carried	trg-run-paused	
+What arrived — the screen people live in	Row	Decline — a person turned it off	Nothing started. This trigger was paused.	carried	trg-run-paused	Correct only for a person switching it off. As shipped, T3's receiver uses this one sentence for all three NotLive reasons, because it is the only one that exists.
+What arrived — the screen people live in	Row	Decline — nobody has approved what it says now	Nothing started. This trigger is waiting for you to turn it on.	new	trg-run-notapproved	An agent proposed it and nobody has turned it on, or an edit cleared the approval. Present tense and no agent named, which is what tells it apart from paused: nobody switched anything off. A hook exists and GitHub is delivering, so the row being here at all is the evidence.
+What arrived — the screen people live in	Row	Decline — the approved revision is superseded	Nothing started. This trigger was edited while this merge was waiting to run.	new	trg-run-superseded	An edit landed between the delivery being claimed and the run starting, so the revision it would have run is no longer current. Naming the edit is what sends somebody to look at what changed.
 What arrived — the screen people live in	Row	Decline — no room on the machine	Nothing started. There was no room on wren, and this merge will not be picked up later.	new	trg-run-refused	The capacity gate is inherited with launch wiring, so this is reachable in pass one and the prototype never drew it.
 What arrived — the screen people live in	Row	The run failed	Failed. wren could not be reached.	carried	trg-run-failed	Server-written.
 What arrived — the screen people live in	Row	The run stopped to ask	Stopped to ask you something. Waiting in its workspace.	carried	trg-run-needsyou	Server-written.
@@ -116,7 +118,7 @@ The facts rail	Trigger page	Rail label	If Firetower is not running	new	trg-facts
 The facts rail	Trigger page	Rail value	The delivery is lost. GitHub does not retry.	new	trg-facts-down-v	The most load-bearing new sentence in pass one. Nothing else anywhere says this, and pass one produces no history row for it.
 The facts rail	Trigger page	Rail label	If a machine is low on disk	new	trg-facts-disk-k	
 The facts rail	Trigger page	Rail value	The run is refused and nothing starts. It does not count as a failure. The merge is gone.	new	trg-facts-disk-v	
-The facts rail	Trigger page	Rail label	If this trigger is paused	new	trg-facts-paused-k	
+The facts rail	Trigger page	Rail label	If this trigger is not on	new	trg-facts-paused-k	Widened from If this trigger is paused, so it covers a trigger waiting for approval as well as one somebody switched off. Both lose merges the same way.
 The facts rail	Trigger page	Rail value	GitHub keeps delivering and Firetower ignores it. Nothing is kept for when you turn it back on.	new	trg-facts-paused-v	Decision-relevant at the moment somebody chooses between pausing and deleting, and nothing shows it before the fact.
 The facts rail	Trigger page	Card heading, unchanged	When a run cannot finish	code	sch-facts-finish	
 The facts rail	Trigger page	Rail label, unchanged	If approval is needed	code	sch-facts-approval-k	
