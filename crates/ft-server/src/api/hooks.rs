@@ -71,7 +71,7 @@ use axum::{
 
 use crate::{
     db::{self, Admitted},
-    schedules::github::{self, Delivered, Merged, Repository, Watching},
+    schedules::github::{self, Delivered, Merged, Watching},
     AppState,
 };
 
@@ -110,12 +110,12 @@ pub const BIGGEST_DELIVERY: usize = 1024 * 1024;
 
 /// What a claimed delivery is handed to.
 ///
-/// **The seam T5 fills, and the whole of why it is a seam.** The launch is
-/// not this ticket: this one ends at a claimed run row and a recorded
-/// delivery, so nothing here reaches `launch::spawn` or `create_session_as`.
-/// What it does instead is hand over everything a launch cannot get for
-/// itself — the payload is never stored, so the facts below exist only inside
-/// this request.
+/// **A seam rather than a call, and it stays one now that it is filled.**
+/// `lib.rs` hands over [`launches_the_run`]; a test hands over something that
+/// starts nothing, or something that fails, so that what this file asserts
+/// about is the claim and the delivery row rather than a machine. What it
+/// carries is everything a launch cannot get for itself — the payload is
+/// never stored, so the facts below exist only inside this request.
 ///
 /// **It must return when the work is handed off, not when it is done.**
 /// GitHub's timeout is ten seconds and it never retries, so a delivery that
@@ -140,26 +140,52 @@ pub struct Starting {
     /// Whose trigger this is, for the authority and plan selection a launch
     /// re-reads at the gate.
     pub owner: String,
-    /// **From the trigger's config**, which a person wrote. Never from the
-    /// payload, and above all never from `head.repo.full_name`, which on a
-    /// fork-origin request names the contributor's own fork.
-    pub repo: Repository,
+    /// **The trigger's config**, which a person wrote — the repository, the
+    /// event and the base branch. Never from the payload, and above all never
+    /// `head.repo.full_name`, which on a fork-origin request names the
+    /// contributor's own fork.
+    ///
+    /// The whole of it rather than the repository alone, because the fact
+    /// block carries the base branch too and that branch is admissible for
+    /// exactly one reason: it came from here.
+    pub watching: Watching,
     /// The identifiers, validated. No title, no body, no head branch name.
     pub merged: Merged,
 }
 
-/// What pass one does with a claimed run, until T5.
+/// What a claimed run is handed to in the shipped control plane.
 ///
-/// Says so rather than pretending: the row is claimed and nothing launches
-/// it, so it sits in `claimed` until the settle sweep reaches it. That is the
-/// one thing about this ticket a reader should not have to infer.
+/// **A triggered run is a session exactly as a scheduled one is** (D21): a
+/// profile or a team, a machine, a fresh workspace, the whole approved
+/// `NewSession` in `spec`, the same `pins`, approval, `revision`, streak,
+/// `max_runtime` and teardown. So this reaches
+/// [`crate::schedules::launch::spawn`] — the path a cron occurrence takes —
+/// rather than a launch of its own, and what a delivery contributes is the
+/// fact block and nothing else.
+///
+/// **It returns when the work is handed off, not when it is done.** GitHub's
+/// timeout is ten seconds and it never retries. What is done here is the part
+/// that cannot be deferred: deciding that the launch *can* be attempted,
+/// because the `Err` of this future is what gives the claim back.
+pub fn launches_the_run() -> Start {
+    Arc::new(|starting: Starting| Box::pin(crate::schedules::launch::from_a_delivery(starting)))
+}
+
+/// What pass one did with a claimed run before there was a launch, kept for
+/// the receiver's own tests.
+///
+/// **A substitute for the seam rather than a stand-in for the launch.** Every
+/// assertion in `execution_tests` about what the receiver *records* wants a
+/// hand-off that cannot fail and starts nothing, so that what is being tested
+/// is the claim and the delivery row rather than a machine.
+#[cfg(test)]
 pub fn nothing_launches_yet() -> Start {
     Arc::new(|starting: Starting| {
         Box::pin(async move {
             tracing::info!(
                 run = %starting.run,
                 schedule = %starting.schedule,
-                "a delivery claimed a run; launching it is the next ticket"
+                "a delivery claimed a run, and this receiver was given no launch"
             );
             Ok(())
         })
@@ -505,18 +531,28 @@ async fn take(
     }
 
     // Off, unapproved, or at a revision nobody approved. Asked before the
-    // claim so the history says paused rather than saying nothing — and
-    // asked again *inside* the claim, where it cannot be raced.
+    // claim so the history says why rather than saying nothing — and asked
+    // again *inside* the claim, where it cannot be raced.
+    //
+    // **Which of them, not that it was one of them.** A trigger whose
+    // approval an edit cleared is still registered and GitHub is still
+    // delivering to it, so every merge is declined — and telling somebody
+    // they paused it sends them looking for a switch they did not touch. The
+    // two are different sentences in the copy sheet for that reason.
     if !binding.enabled || !binding.live {
+        let (outcome, said) = match binding.approved {
+            false => (outcome::NOT_APPROVED, words::NOT_APPROVED),
+            true => (outcome::PAUSED, words::PAUSED),
+        };
         return wrote(
             state,
             binding,
             delivered,
             delivery_id,
-            outcome::PAUSED,
+            outcome,
             Some(&key),
             None,
-            Some(words::PAUSED),
+            Some(said),
         )
         .await;
     }
@@ -570,18 +606,23 @@ async fn take(
             )
             .await
         }
-        Admitted::NotLive => {
+        // **The race, and it carries which of the three it lost to.** The
+        // binding was read live and at this revision, so arriving here means
+        // somebody switched it off, cleared its approval or edited it in the
+        // moment between the read and the claim.
+        Admitted::NotLive(stalled) => {
+            let (outcome, said) = stalled_as(stalled);
             return wrote(
                 state,
                 binding,
                 delivered,
                 delivery_id,
-                outcome::PAUSED,
+                outcome,
                 Some(&key),
                 None,
-                Some(words::PAUSED),
+                Some(said),
             )
-            .await
+            .await;
         }
     };
 
@@ -596,7 +637,7 @@ async fn take(
         trigger: binding.trigger_id.clone(),
         run: run.clone(),
         owner: binding.owner_id.clone(),
-        repo: watching.repo.clone(),
+        watching: watching.clone(),
         merged: merged.clone(),
     };
     if let Err(e) = start(starting).await {
@@ -630,6 +671,20 @@ async fn take(
         None,
     )
     .await
+}
+
+/// Which outcome and which sentence a stalled schedule is.
+///
+/// **One mapping, reached from both places the distinction is determined** —
+/// here, where the claim loses a race, and `schedules::launch`'s gate 0,
+/// where an edit lands between the claim and the launch. Two copies of it is
+/// how the row and the run come to say different things about one merge.
+pub(crate) fn stalled_as(stalled: db::Stalled) -> (&'static str, &'static str) {
+    match stalled {
+        db::Stalled::SwitchedOff => (outcome::PAUSED, words::PAUSED),
+        db::Stalled::NotApproved => (outcome::NOT_APPROVED, words::NOT_APPROVED),
+        db::Stalled::Superseded => (outcome::SUPERSEDED, words::SUPERSEDED),
+    }
 }
 
 /// One delivery, written down.
@@ -686,8 +741,18 @@ pub mod outcome {
     pub const BUSY: &str = "busy";
     /// It merged into a branch this trigger does not watch.
     pub const OTHER_BRANCH: &str = "other_branch";
-    /// The trigger was off, unapproved, or at an unapproved revision.
+    /// Somebody switched the trigger off.
+    ///
+    /// **No longer "off, unapproved, or at an unapproved revision".** The
+    /// three were one outcome and one sentence, which told somebody they had
+    /// paused a trigger an edit had left waiting for them.
     pub const PAUSED: &str = "paused";
+    /// Nobody has approved what the trigger says now — an agent proposed it
+    /// and no person has turned it on, or an edit cleared the approval.
+    pub const NOT_APPROVED: &str = "not_approved";
+    /// An edit landed between the delivery being claimed and the run
+    /// starting, so the revision it would have run is no longer current.
+    pub const SUPERSEDED: &str = "superseded";
     /// GitHub proved the hook is listening.
     pub const LISTENING: &str = "listening";
     /// Verified and too old to act on. See `github::FRESH_WITHIN`.
@@ -707,6 +772,13 @@ pub mod outcome {
 /// so the set can be reviewed and replaced together — and so that a string
 /// that is not in the sheet is visible as the one line that has no id.
 ///
+/// `pub(crate)` because the launch path writes two of them as well: the
+/// distinction between a trigger nobody has approved and one edited while a
+/// merge was waiting is determined in two places — the claim here, and gate 0
+/// in `schedules::launch`, which is the window between the claim and the
+/// launch — and one module is what stops the two saying different things
+/// about one merge.
+///
 /// **And this is the back door the no-payload rule has to cover.** A sentence
 /// here is composed by Firetower, not stored from the delivery, so
 /// interpolating attacker-authored text into one — a pull request title, a
@@ -714,7 +786,7 @@ pub mod outcome {
 /// the column that refuses to. Only two values are ever substituted: a
 /// moment, and a branch name validated as a git ref, which cannot carry
 /// whitespace or prose.
-mod words {
+pub(crate) mod words {
     /// `trg-run-ping`. The word `ping` appears nowhere a customer can read.
     pub const LISTENING: &str = "Listening.";
 
@@ -725,8 +797,21 @@ mod words {
         "Nothing started. The previous run was still going, and this merge will not be picked \
          up later.";
 
-    /// `trg-run-paused`.
+    /// `trg-run-paused`. **Somebody switched it off**, and nothing else:
+    /// the two sentences below are what the other two states say.
     pub const PAUSED: &str = "Nothing started. This trigger was paused.";
+
+    /// `trg-run-notapproved`. Present tense and no agent named, which is
+    /// what tells it apart from paused — nobody switched anything off. A
+    /// hook exists and GitHub is delivering, so the row being here at all is
+    /// the evidence.
+    pub const NOT_APPROVED: &str =
+        "Nothing started. This trigger is waiting for you to turn it on.";
+
+    /// `trg-run-superseded`. Naming the edit is what sends somebody to look
+    /// at what changed.
+    pub const SUPERSEDED: &str =
+        "Nothing started. This trigger was edited while this merge was waiting to run.";
 
     /// `trg-run-dupe`. Reachable by two deliveries describing one event, or
     /// by a replay.
@@ -741,5 +826,65 @@ mod words {
     /// filter decline named the filter rather than saying filtered.
     pub fn other_branch(landed: &str, watched: &str) -> String {
         format!("Nothing started. It merged into {landed}, not {watched}.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **Every sentence a person reads about a delivery is in the copy
+    /// sheet**, asserted against the file rather than reviewed against it.
+    ///
+    /// The ticket that wrote these verified each with `grep -F` by hand. This
+    /// is the same check, and it cannot be forgotten by the next ticket to
+    /// add an outcome.
+    #[test]
+    fn every_sentence_is_in_the_copy_sheet() {
+        let sheet = include_str!("../../../../docs/triggers/pass-one-copy.tsv");
+        for said in [
+            words::LISTENING.to_string(),
+            words::BUSY.to_string(),
+            words::PAUSED.to_string(),
+            words::NOT_APPROVED.to_string(),
+            words::SUPERSEDED.to_string(),
+            words::other_branch("develop", "main"),
+        ] {
+            assert!(
+                sheet.contains(&said),
+                "{said:?} is not in docs/triggers/pass-one-copy.tsv, so it is invented copy"
+            );
+        }
+        // The one with a clock reading in it, which cannot be matched whole.
+        assert!(sheet.contains("Nothing started. Already handled at "));
+    }
+
+    /// **Three states, three outcomes, three sentences.**
+    ///
+    /// They were one of each. A trigger whose approval an edit cleared is
+    /// still registered and GitHub is still delivering to it, so every merge
+    /// is declined — and a row saying somebody paused it sends them looking
+    /// for a switch they did not touch.
+    #[test]
+    fn a_schedule_that_will_not_take_a_run_says_which_of_the_three_it_is() {
+        let said: Vec<(&str, &str)> = [
+            db::Stalled::SwitchedOff,
+            db::Stalled::NotApproved,
+            db::Stalled::Superseded,
+        ]
+        .into_iter()
+        .map(stalled_as)
+        .collect();
+
+        let outcomes: std::collections::BTreeSet<&str> =
+            said.iter().map(|(outcome, _)| *outcome).collect();
+        assert_eq!(outcomes.len(), 3, "{said:?}");
+        let sentences: std::collections::BTreeSet<&str> =
+            said.iter().map(|(_, sentence)| *sentence).collect();
+        assert_eq!(sentences.len(), 3, "{said:?}");
+
+        // And none of them is the `Started` filter's word, because none of
+        // them started anything.
+        assert!(outcomes.iter().all(|o| *o != outcome::STARTED));
     }
 }

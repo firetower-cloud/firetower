@@ -1119,12 +1119,13 @@ fn posters(state: AppState) -> axum::Router {
 /// one sets a request extension and the inner one replaces it, verified
 /// against the pinned axum source rather than assumed.
 ///
-/// The launch is a later ticket, so what a claimed run is handed to here is
-/// `api::hooks::nothing_launches_yet`, which says so in a log line.
+/// What a claimed delivery is handed to is `api::hooks::launches_the_run`,
+/// which reaches `schedules::launch::spawn` — the same path a cron occurrence
+/// takes, because a triggered run is a session exactly as a scheduled one is.
 fn hooks(state: AppState) -> axum::Router {
     api::hooks::router(api::hooks::Receiver {
         state,
-        start: api::hooks::nothing_launches_yet(),
+        start: api::hooks::launches_the_run(),
     })
 }
 

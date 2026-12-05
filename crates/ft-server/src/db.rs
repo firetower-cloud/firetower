@@ -3827,6 +3827,27 @@ impl Db {
         .map(schedule_from_row))
     }
 
+    /// Which organisation a schedule belongs to.
+    ///
+    /// **The row's own answer, not the installation's.** `schedules.org_id`
+    /// is written once by the insert and nothing in the crate filters on it
+    /// — which is why `isolation::inventory` carries this table as its
+    /// loudest gap — so a launch that wants the owner's organisation has to
+    /// read it, and this is the one place that does.
+    ///
+    /// `None` is a schedule that is gone, or one whose organisation this
+    /// handle may not see. Both are the same answer to the caller and
+    /// neither falls back to anything broader: falling back is what makes a
+    /// cross-organisation launch look like a working one.
+    pub async fn org_of_schedule(&self, id: &ScheduleId) -> Result<Option<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT org_id FROM schedules WHERE id = $1")
+                .bind(id.as_str())
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
     /// Write a schedule down. Inactive and unapproved: turning it on is a
     /// separate act, which is the whole of the propose-but-not-activate rule.
     #[allow(clippy::too_many_arguments)]
@@ -4291,7 +4312,12 @@ impl Db {
         }
         match self.busy(schedule).await? {
             true => Ok(Admitted::Busy),
-            false => Ok(Admitted::NotLive),
+            // **Which of the three, not that it was one of them.** A
+            // schedule somebody switched off, one whose approval an edit
+            // cleared, and one approved at a revision that is no longer
+            // current are three different things a person does, and flattening
+            // them tells somebody they paused something they did not pause.
+            false => Ok(Admitted::NotLive(self.stalled(schedule, revision).await?)),
         }
     }
 
@@ -4310,6 +4336,36 @@ impl Db {
         .fetch_optional(&self.pool)
         .await?;
         Ok(found.map(|(id, at)| (ScheduleRunId::from_stored(id), at)))
+    }
+
+    /// Which of the three ways a schedule is not live at a revision.
+    ///
+    /// **A read, after the claim has already been lost**, for
+    /// [`Self::busy`]'s reason: there is no race left to run, so asking is an
+    /// answer rather than a guess. A schedule that has gone altogether reads
+    /// as switched off, which is the only one of the three that is still true
+    /// of it.
+    async fn stalled(&self, schedule: &ScheduleId, revision: i32) -> Result<Stalled> {
+        let row: Option<(bool, bool, i32)> = sqlx::query_as(
+            "SELECT active, approved_at IS NOT NULL, revision
+               FROM schedules WHERE id = $1",
+        )
+        .bind(schedule.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(match row {
+            // Asked in the order the sentences are written in: an unapproved
+            // schedule is waiting for somebody whether or not its switch is
+            // on, and a superseded revision is only legible on one that is
+            // otherwise ready to run.
+            Some((_, false, _)) => Stalled::NotApproved,
+            Some((_, true, now)) if now != revision => Stalled::Superseded,
+            Some((false, _, _)) => Stalled::SwitchedOff,
+            // Live and at the claimed revision, and the claim still did not
+            // land. Nothing else is left, so this is the honest answer rather
+            // than a fourth sentence nobody wrote.
+            Some(_) | None => Stalled::SwitchedOff,
+        })
     }
 
     /// Whether a run of this schedule is still going.
@@ -4397,6 +4453,8 @@ impl Db {
             "SELECT h.id AS hook, h.hook_id, h.listening_at,
                     t.id AS trigger_id, t.kind, t.config, t.enabled,
                     s.id AS schedule_id, s.revision, s.owner_id,
+                    s.active,
+                    (s.approved_at IS NOT NULL) AS approved,
                     (s.active AND s.approved_at IS NOT NULL) AS live,
                     o.id AS org_id
                FROM schedule_trigger_hooks h
@@ -4421,6 +4479,8 @@ impl Db {
             revision: r.get("revision"),
             owner_id: r.get("owner_id"),
             org_id: r.get("org_id"),
+            active: r.get("active"),
+            approved: r.get("approved"),
             live: r.get("live"),
         }))
     }
@@ -6068,7 +6128,18 @@ pub struct HookBinding {
     /// [`crate::org::Org`], because minting one of those is `org`'s business
     /// and not this module's.
     pub org_id: String,
-    /// Whether the schedule is on and approved.
+    /// Whether somebody has it switched on.
+    ///
+    /// **Separate from [`Self::approved`], because the two are different
+    /// sentences.** A schedule somebody switched off and a schedule whose
+    /// approval an edit cleared are both "not live", and telling a person
+    /// they paused something they did not pause is the failure the copy
+    /// sheet's two strings exist to prevent.
+    pub active: bool,
+    /// Whether anybody has approved what it says now.
+    pub approved: bool,
+    /// Whether the schedule is on **and** approved. Both halves, for the one
+    /// question that wants them together.
     pub live: bool,
 }
 
@@ -6146,6 +6217,25 @@ pub struct Delivery {
     pub received_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// Why a schedule would not take a run at the revision that was claimed.
+///
+/// **Three states the receiver used to collapse into one.** The copy sheet
+/// writes a sentence for each, and the distinction is not cosmetic: a trigger
+/// an edit left unapproved is still registered and GitHub is still delivering
+/// to it, so every merge is declined — and a row saying somebody paused it
+/// sends them looking for a switch they did not touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stalled {
+    /// Somebody switched it off.
+    SwitchedOff,
+    /// Nobody has approved what it says now. An agent proposed it and no
+    /// person has turned it on, or an edit cleared the approval.
+    NotApproved,
+    /// Approved, and at a revision that is no longer current: an edit landed
+    /// between the delivery being claimed and the run starting.
+    Superseded,
+}
+
 /// What became of a delivery that asked to start a run.
 ///
 /// **Four outcomes rather than an `Option`,** because the screen that draws
@@ -6169,8 +6259,9 @@ pub enum Admitted {
     /// why the bounded queue exists as a later ticket: a cron occurrence is
     /// fungible and a merge is not.
     Busy,
-    /// The schedule is off, unapproved, or at a revision nobody approved.
-    NotLive,
+    /// The schedule is off, unapproved, or at a revision nobody approved —
+    /// and **which one**, because the three are three different sentences.
+    NotLive(Stalled),
 }
 
 /// Whether an error is PostgreSQL refusing a named unique constraint.

@@ -505,13 +505,7 @@ impl Merged {
         let base = pull.get("base")?;
         let base_sha = commit(base.get("sha"))?;
         let base_ref = ref_name(base.get("ref"))?;
-        let author = identifier(
-            pull.get("user").and_then(|u| u.get("login")),
-            // GitHub's own ceiling is 39 for a person. `dependabot[bot]` and
-            // its kin are longer, so this is loose enough for an app's login
-            // and nowhere near enough for prose.
-            64,
-        )?;
+        let author = identifier(pull.get("user").and_then(|u| u.get("login")), LONGEST_LOGIN)?;
         let repository = body.get("repository")?;
         let repo_id = repository
             .get("id")
@@ -552,8 +546,17 @@ impl Merged {
 /// said".
 fn commit(value: Option<&serde_json::Value>) -> Option<String> {
     let s = value?.as_str()?;
-    let ok = (7..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit());
-    ok.then(|| s.to_string())
+    is_commit(s).then(|| s.to_string())
+}
+
+/// The same check, for a caller that already holds the string.
+///
+/// **One validator rather than two opinions.** The composition of a fact
+/// block re-asks this at the point the value reaches a prompt, which is the
+/// only place it matters — and a second copy of the rule there is how the two
+/// come to disagree.
+pub fn is_commit(s: &str) -> bool {
+    (7..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Bounded identifier data: one line, no control characters, within `most`.
@@ -564,9 +567,22 @@ fn commit(value: Option<&serde_json::Value>) -> Option<String> {
 /// logins are not merely alphanumerics and hyphens.
 fn identifier(value: Option<&serde_json::Value>, most: usize) -> Option<String> {
     let s = value?.as_str()?;
-    let ok = !s.is_empty() && s.len() <= most && !s.chars().any(char::is_control);
-    ok.then(|| s.to_string())
+    is_identifier(s, most).then(|| s.to_string())
 }
+
+/// The same check, for a caller that already holds the string. See
+/// [`is_commit`] for why there is one of these rather than two.
+pub fn is_identifier(s: &str, most: usize) -> bool {
+    !s.is_empty() && s.len() <= most && !s.chars().any(char::is_control)
+}
+
+/// How long a login may be.
+///
+/// GitHub's own ceiling is 39 for a person. `dependabot[bot]` and its kin are
+/// longer, so this is loose enough for an app's login and nowhere near enough
+/// for prose. Named because [`Merged::of`] and the fact block both have to
+/// use the same number.
+pub const LONGEST_LOGIN: usize = 64;
 
 /// A branch name, validated as a git ref rather than as loose text.
 ///
@@ -583,7 +599,12 @@ fn identifier(value: Option<&serde_json::Value>, most: usize) -> Option<String> 
 /// no-payload rule covers `detail` too and a reader of that column should not
 /// have to work out which fields were checked.
 fn ref_name(value: Option<&serde_json::Value>) -> Option<String> {
-    let s = value?.as_str()?;
+    ref_name_of(value?.as_str()?)
+}
+
+/// The same check, for a caller that already holds the string. See
+/// [`is_commit`] for why there is one of these rather than two.
+pub fn ref_name_of(s: &str) -> Option<String> {
     let ok = !s.is_empty()
         && s.len() <= 255
         && !s.starts_with('-')

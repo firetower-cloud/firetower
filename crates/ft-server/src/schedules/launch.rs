@@ -25,6 +25,7 @@
 use crate::api::sessions::{create_session_as, Launch};
 use crate::api::ErrorCode;
 use crate::AppState;
+use anyhow::Context as _;
 use ft_core::{RepoId, ScheduleId, ScheduleRunId, SessionId, UserId};
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -141,6 +142,59 @@ pub fn spawn(state: AppState, schedule: crate::db::ScheduleRow, run: ScheduleRun
         drop(room);
         launching().write().await.remove(run.as_str());
     });
+}
+
+/// Start a run a delivery claimed.
+///
+/// **Fills `api::hooks::Start`, and reaches the path a cron occurrence
+/// takes.** A triggered run is a session exactly as a scheduled one is
+/// (D21) — the whole approved `NewSession` in `spec`, the same `pins`,
+/// approval, `revision`, streak, `max_runtime` and teardown — so there is no
+/// parallel launch here and nothing job-specific. What a delivery adds is
+/// [`Why::Delivery`] and the references inside it.
+///
+/// **It returns when the work is handed off.** [`spawn`] is a `tokio::spawn`
+/// and is not awaited, because GitHub's timeout is ten seconds and it never
+/// retries: a delivery that waited for a session to start would be lost for
+/// ever on a slow machine. What happens here instead is the part that cannot
+/// be deferred — reading the schedule and composing the references — because
+/// an `Err` from this is what gives the claim back, and a claim that is not
+/// given back is a merge nothing will ever pick up again.
+///
+/// **The state is already the hook's organisation**, scoped and guarded by
+/// `api::hooks::acting_for`, so the gate's vault reads and
+/// `create_session_as` all happen inside it rather than inside whichever one
+/// the installation happens to hold.
+pub async fn from_a_delivery(starting: crate::api::hooks::Starting) -> anyhow::Result<()> {
+    let crate::api::hooks::Starting {
+        state,
+        schedule,
+        trigger,
+        run,
+        owner: _,
+        watching,
+        merged,
+    } = starting;
+
+    // Read rather than carried: the receiver holds a `HookBinding`, which is
+    // what a delivery is judged against, and a launch wants the schedule as
+    // every other launch reads it — one shape, so the gate cannot be handed
+    // something assembled differently.
+    let row = state
+        .db
+        .schedule(&schedule)
+        .await?
+        .context("the schedule a delivery claimed a run on is gone")?;
+
+    // **Composed before anything is spawned**, so a reference that is not the
+    // shape a fact block may carry gives the claim back rather than starting
+    // a run with a block missing a line.
+    let facts = crate::schedules::facts::Facts::of(&watching, &merged)
+        .context("a delivery's references are not a shape a fact block may carry")?;
+
+    tracing::info!(trigger = %trigger, run = %run, "a delivery is starting a run");
+    spawn(state, row, run, Why::Delivery(Arc::new(facts)));
+    Ok(())
 }
 
 /// Wait until the worker says it has finished making this workspace.
@@ -295,7 +349,12 @@ mod tests {
 ///
 /// An enum rather than a `bool`, because a literal at a call site is exactly
 /// how `inherit_settings` went wrong.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// **No longer `Copy`, because one arm carries something.** A delivery brings
+/// facts that exist nowhere else — the payload is never stored, so the only
+/// copy of them is the one the receiver's request is holding — and they have
+/// to travel with the launch rather than be looked up again.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Why {
     /// The clock reached an occurrence. The schedule has to still be on: a
     /// run claimed a moment before somebody pressed pause is not the one more
@@ -306,6 +365,14 @@ pub enum Why {
     /// agent's proposal that nobody has read must not run because somebody
     /// pressed the wrong thing — but being switched off is not a refusal.
     ByHand,
+    /// GitHub delivered a merged pull request and it claimed a run.
+    ///
+    /// **The same gate as the clock**, including being switched off: a
+    /// trigger somebody turned off is not one more run that starts anyway,
+    /// and `claim_delivery` already conditioned the claim on it. What this
+    /// arm carries is the references the run is told about, which are the one
+    /// thing a trigger adds to a schedule — see [`crate::schedules::facts`].
+    Delivery(Arc<crate::schedules::facts::Facts>),
 }
 
 /// Why a launch did not happen.
@@ -344,7 +411,7 @@ pub(crate) async fn start(
     run: &ScheduleRunId,
     why: Why,
 ) -> anyhow::Result<Option<SessionId>> {
-    match gate(state, schedule, why).await {
+    match gate(state, schedule, &why).await {
         Err(stopped) => {
             let settled = state
                 .db
@@ -372,6 +439,20 @@ pub(crate) async fn start(
             Ok(None)
         }
         Ok(spec) => {
+            // **The one thing a trigger adds to a schedule.** The whole
+            // approved `NewSession` is what runs (D21); what a delivery
+            // contributes is a fixed labelled block of references in front of
+            // the prompt a person approved, and nothing else. See
+            // [`crate::schedules::facts`] for what is in it and what is
+            // deliberately not.
+            let spec = match &why {
+                Why::Delivery(facts) => ft_core::NewSession {
+                    prompt: Some(facts.before(spec.prompt.as_deref().unwrap_or_default())),
+                    ..spec
+                },
+                Why::Clock | Why::ByHand => spec,
+            };
+
             // **Minted here, not inside.** Written onto the run before the
             // launch is attempted, so a crash mid-launch leaves a claim that
             // can be reconciled instead of an orphan nothing can ask about.
@@ -380,9 +461,7 @@ pub(crate) async fn start(
 
             let launched = create_session_as(
                 state.clone(),
-                // A scheduled run has no principal: the installation's
-                // organisation. See `AppState::installation_org`.
-                state.installation_org().await?,
+                org_for(state, schedule, &why).await?,
                 schedule.owner_id.clone(),
                 whose(state, &schedule.owner_id).await,
                 spec,
@@ -469,11 +548,77 @@ pub(crate) async fn start(
     }
 }
 
+/// The organisation a run's work happens in.
+///
+/// **The trigger path goes through [`org_of_schedule`] and the two cron call
+/// sites do not, and that is the whole of this function.** Resolving the
+/// *installation's* organisation rather than the owner's is wrong in a way
+/// that works perfectly in a single-organisation test, and it is already
+/// written up as owed work in `isolation::inventory`'s entry for
+/// `schedules` — the table carries an `org_id` and nothing in the crate
+/// filters on it.
+///
+/// Fixing the clock is not this ticket's: a launch that has been resolving
+/// one organisation since the feature shipped is a change with its own
+/// evidence to produce, and bundling it into the trigger wiring would mean a
+/// bisect over the triggers pass answering for it. What this does is make
+/// the seam exist — one helper, one call site each — so the fix is a
+/// one-line change to the arms below rather than an argument about where it
+/// should live.
+async fn org_for(
+    state: &AppState,
+    schedule: &crate::db::ScheduleRow,
+    why: &Why,
+) -> anyhow::Result<crate::org::Org> {
+    match why {
+        Why::Delivery(_) => org_of_schedule(state, schedule).await,
+        // Owed, and deliberately untouched. See above.
+        Why::Clock | Why::ByHand => state.installation_org().await,
+    }
+}
+
+/// The organisation one schedule belongs to.
+///
+/// From the row rather than from the installation, which is the distinction:
+/// `schedules.org_id` is written once by the insert and is the owner's, and
+/// an installation that holds two organisations has two answers where
+/// `AppState::installation_org` has one.
+///
+/// A schedule whose organisation cannot be resolved is an error rather than
+/// a fall back to the installation's. Falling back is what makes a
+/// cross-organisation launch look like a working one.
+pub async fn org_of_schedule(
+    state: &AppState,
+    schedule: &crate::db::ScheduleRow,
+) -> anyhow::Result<crate::org::Org> {
+    let org = state
+        .db
+        .org_of_schedule(&schedule.id)
+        .await?
+        .context("this schedule names no organisation that could be resolved")?;
+    Ok(crate::org::Org::resolved(org))
+}
+
+/// The sentence a stalled schedule's run is refused with.
+///
+/// **The copy sheet's words for a delivery and this feature's own for a
+/// clock.** `api::hooks::stalled_as` is the one mapping, reached from both
+/// places the distinction is determined, so the delivery row and the run row
+/// cannot say different things about one merge. A cron occurrence keeps the
+/// sentence it has always had, because the two trigger strings are written
+/// about a trigger and the destination is not renamed in pass one.
+fn said_about(why: &Why, stalled: crate::db::Stalled, clock: impl Fn() -> String) -> String {
+    match why {
+        Why::Delivery(_) => crate::api::hooks::stalled_as(stalled).1.to_string(),
+        Why::Clock | Why::ByHand => clock(),
+    }
+}
+
 /// Every permission, read fresh.
 async fn gate(
     state: &AppState,
     schedule: &crate::db::ScheduleRow,
-    why: Why,
+    why: &Why,
 ) -> Result<ft_core::NewSession, Stopped> {
     // 0 · The schedule is still approved, still the revision that was
     // claimed — and, for a run the clock started, still on.
@@ -497,21 +642,39 @@ async fn gate(
         Some(now)
             if now.approved_at.is_some()
                 && now.revision == schedule.revision
-                && (now.active || why == Why::ByHand) => {}
+                && (now.active || *why == Why::ByHand) => {}
+        // **Which of the three, for a delivery.** `trg-run-superseded`'s own
+        // note names this exact window — "an edit landed between the delivery
+        // being claimed and the run starting" — so the distinction is
+        // determined here as well as in the claim, and flattening it is what
+        // leaves a person told they paused something an edit left waiting.
+        //
+        // A clock keeps its own sentence, because these two are written about
+        // a trigger and the destination is not renamed in pass one: a cron
+        // row saying "This trigger was edited" would be copy about a thing
+        // that screen does not call a trigger.
         Some(now) if now.approved_at.is_none() || now.revision != schedule.revision => {
+            let stalled = match now.approved_at.is_none() {
+                true => crate::db::Stalled::NotApproved,
+                false => crate::db::Stalled::Superseded,
+            };
             return Err(Stopped {
                 state: "refused",
-                detail: "The schedule changed before this run started, so it was not run on \
-                         what nobody has approved."
-                    .into(),
+                detail: said_about(why, stalled, || {
+                    "The schedule changed before this run started, so it was not run on what \
+                     nobody has approved."
+                        .into()
+                }),
                 code: ErrorCode::InvalidRequest,
                 and_stop: None,
-            })
+            });
         }
         Some(_) => {
             return Err(Stopped {
                 state: "refused",
-                detail: "The schedule was turned off before this run started.".into(),
+                detail: said_about(why, crate::db::Stalled::SwitchedOff, || {
+                    "The schedule was turned off before this run started.".into()
+                }),
                 code: ErrorCode::InvalidRequest,
                 and_stop: None,
             })
@@ -607,9 +770,7 @@ async fn gate(
             // actually carries it: git asks our helper, and the identity on
             // the wire is the one this gate chose.
             crate::providers::Transport::Web => {
-                // A scheduled launch has no request behind it, so the
-                // organisation is the installation's.
-                let org = state.installation_org().await.map_err(|e| Stopped {
+                let org = org_for(state, schedule, why).await.map_err(|e| Stopped {
                     state: "failed",
                     detail: format!("Firetower could not tell which organisation this schedule belongs to: {e:#}"),
                     code: ErrorCode::Internal,

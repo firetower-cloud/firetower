@@ -16336,6 +16336,19 @@ async fn listening(
     base: Option<&str>,
 ) -> Listening {
     let made = armed(state, principal, name).await;
+    listens_on(state, &made, base).await
+}
+
+/// The same, on a schedule a test has already made and approved.
+///
+/// Split out for the launch tests, which need a schedule that can actually
+/// start — a subscription with a credential, a machine that says it has the
+/// engine — and must not have a second opinion about what a trigger is.
+async fn listens_on(
+    state: &AppState,
+    made: &ft_core::schedule::Schedule,
+    base: Option<&str>,
+) -> Listening {
     let watching = crate::schedules::github::Watching {
         repo: crate::schedules::github::Repository {
             id: WATCHED,
@@ -16398,7 +16411,7 @@ async fn listening(
         .unwrap();
 
     Listening {
-        schedule: made,
+        schedule: made.clone(),
         trigger,
         hook,
         secret,
@@ -18426,4 +18439,526 @@ async fn everything_of(state: &AppState, person: &str) -> Vec<super::access::Fil
             id: o.id,
         })
         .collect()
+}
+
+// ── the launch ─────────────────────────────────────────────────────────
+//
+// Delivery → claim → `launch::spawn` → `create_session_as`. **A triggered run
+// is a session exactly as a scheduled one is** (D21), so what is asserted
+// here is the one thing a trigger adds — a fixed labelled block of references
+// in front of the prompt a person approved — and the absence of everything
+// the injection control exists to keep out.
+
+/// A schedule that can actually start, with a hook on it.
+///
+/// Three things are needed for a launch to get past the gate and none of them
+/// is about triggers: a machine that says it has the engine, a subscription
+/// with a credential, and the approval. `a_scheduled_run_is_handed_the_skills
+/// _it_was_approved_with` is the shape being followed.
+async fn launchable(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    host: &Host,
+    owner: &str,
+    base: Option<&str>,
+) -> Listening {
+    says_it_has(state, host, &[(Agent::ClaudeCode, true)]).await;
+    let account = a_subscription(state, owner, "a_claude", Agent::ClaudeCode).await;
+
+    let mut new = a_schedule("On merge", weekdays_at("08:30"));
+    new.account_id = Some(account);
+    let made = create(state, principal, new).await.unwrap();
+    let _ = super::schedules::approve_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+        Query(Default::default()),
+    )
+    .await
+    .expect("it activates");
+
+    listens_on(state, &made, base).await
+}
+
+/// The receiver as `lib.rs` mounts it: with the launch behind it.
+fn receiver_that_launches(state: &AppState) -> axum::Router {
+    crate::api::hooks::router(crate::api::hooks::Receiver {
+        state: state.clone(),
+        start: crate::api::hooks::launches_the_run(),
+    })
+}
+
+/// The session a trigger's run ended up starting, once the spawned launch has
+/// got there.
+///
+/// `launch::spawn` is a `tokio::spawn` and is deliberately not awaited —
+/// GitHub's timeout is ten seconds and it never retries — so the run row is
+/// where a test waits, exactly as `handed_to_worker` waits on a frame.
+async fn session_of_run(state: &AppState, schedule: &ft_core::ScheduleId) -> ft_core::SessionId {
+    for _ in 0..300 {
+        let runs = runs_of(state, schedule).await;
+        // **The id before the row**, which is the ordering the launch chose
+        // deliberately: the session id is written onto the run before the
+        // launch is attempted, so a crash mid-launch leaves a claim that can
+        // be reconciled rather than an orphan nothing can ask about. So this
+        // waits for the session itself.
+        if let Some(session) = runs.first().and_then(|r| r.session_id.clone()) {
+            if state.db.session(&session).await.unwrap().is_some() {
+                return session;
+            }
+        }
+        if let Some(stopped) = runs.iter().find(|r| r.state.is_terminal()) {
+            panic!(
+                "the run was stopped instead of started: {:?} {:?}",
+                stopped.state, stopped.detail
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("a delivery claimed a run and no session ever started");
+}
+
+/// **The demo line: a verified merged pull request becomes a running session
+/// under the owner's identity, from the approved `NewSession`, with a fact
+/// block composed only of identifiers.**
+#[tokio::test]
+async fn a_verified_merge_becomes_a_session_with_a_block_of_identifiers() {
+    let _turn = crate::schedules::launch::one_cap_test_at_a_time().await;
+    let (state, principal, host, ready, owner, _created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let it = launchable(&state, &principal, &host, &owner, Some("main")).await;
+
+    let (status, _) = post(
+        &receiver_that_launches(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            "pull_request",
+            "d_one",
+            &merged_into(
+                "main",
+                4821,
+                "4f3a1c2d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+                Utc::now(),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::ACCEPTED,
+        "the delivery is accepted when the work is handed off, never when it \
+         is done: GitHub's timeout is ten seconds and it never retries"
+    );
+
+    let session = session_of_run(&state, &it.schedule.id).await;
+    let row = state
+        .db
+        .session(&session)
+        .await
+        .unwrap()
+        .expect("the session a merge started");
+
+    // **Under the owner's identity**, which is the whole of what a trigger
+    // being a durable authorization means.
+    assert_eq!(row.owner.as_str(), owner);
+
+    // **The approved `NewSession`, with the block in front of it.** The
+    // prompt a person wrote is still there, unchanged and last.
+    assert!(
+        row.prompt.starts_with("A pull request was merged."),
+        "the block is prepended: {:?}",
+        row.prompt
+    );
+    assert!(
+        row.prompt
+            .ends_with("check every dependency for a newer version"),
+        "the brief a person approved is what the agent is still being asked \
+         for: {:?}",
+        row.prompt
+    );
+
+    // The six references, each by its own label.
+    for line in [
+        "Repository: firetower-cloud/firetower",
+        "Pull request: #4821",
+        "Author: @ana",
+        "Merged into: main at 1122334455667788990011223344556677889900",
+        "Merge commit: 4f3a1c2d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+        "Link: https://github.com/firetower-cloud/firetower/pull/4821",
+    ] {
+        assert!(
+            row.prompt.contains(line),
+            "{line:?} is missing from {:?}",
+            row.prompt
+        );
+    }
+
+    // **And the exclusions, which are the point.** The payload carried all
+    // three and none of them reached the agent's brief.
+    for kept_out in [
+        // `title` — free text, authored by anybody who can open a request.
+        "Narrow the worker's retry window",
+        // The head branch — naming one is the third thing an attacker
+        // controls, so it is the same class as the title.
+        "ana/retry-window",
+    ] {
+        assert!(
+            !row.prompt.contains(kept_out),
+            "{kept_out:?} is attacker-influenced text and it reached a prompt: {:?}",
+            row.prompt
+        );
+    }
+    assert!(
+        !row.prompt.contains("{{") && !row.prompt.contains("}}"),
+        "no template syntax, in any form: {:?}",
+        row.prompt
+    );
+
+    // The run is the trigger's, recorded as such, and carries the key derived
+    // from inside the signed body rather than a fire time.
+    let run = runs_of(&state, &it.schedule.id).await.remove(0);
+    assert_eq!(run.source, ft_core::schedule::RunSource::Github);
+    assert_eq!(
+        arrivals(&state, &it.trigger).await[0].outcome,
+        crate::api::hooks::outcome::STARTED
+    );
+}
+
+/// **The trigger path resolves the schedule's organisation, not the
+/// installation's.**
+///
+/// `schedules/launch.rs` reads `AppState::installation_org` at two call sites
+/// and that is wrong in a way which works perfectly in a single-organisation
+/// test — a launch that resolves the installation's organisation rather than
+/// the owner's. The cron fix is owed work and is not this ticket; what this
+/// asserts is that the seam exists and that the trigger path goes through it.
+#[tokio::test]
+async fn a_schedule_next_door_resolves_its_own_organisation_and_not_the_installations() {
+    let (state, _principal, host, _ready, owner) = fixture().await;
+    let here = org_of(&state).await;
+
+    // A second organisation, written the one way no request can: directly.
+    // `World::next_door` does the same thing for the same reason.
+    sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Next Door')")
+        .bind(crate::isolation::NEXT_DOOR)
+        .execute(&state.db.pool().unguarded())
+        .await
+        .expect("a second organisation");
+
+    // And a schedule in it. `insert_schedule` takes the organisation off the
+    // handle it is written through, which is the thing being read back.
+    let next_door = crate::org::Org::resolved(crate::isolation::NEXT_DOOR);
+    let theirs = ft_core::ScheduleId::new();
+    state
+        .db
+        .as_org(next_door.clone())
+        .insert_schedule(
+            &theirs,
+            &owner,
+            &owner,
+            None,
+            "Their release trigger",
+            &serde_json::json!({ "prompt": "ship it" }),
+            &serde_json::json!({}),
+            false,
+        )
+        .await
+        .expect("a schedule next door");
+
+    // **Read through a handle that may see it**, which is what the receiver
+    // hands the launch: `api::hooks::acting_for` scopes the state to the
+    // organisation the hook is bound to, and the launch reads the schedule
+    // through that. The process's own handle cannot see this row at all, and
+    // that is the policy underneath doing its job rather than a problem here.
+    let acting = state.acting_in(&next_door);
+    let row = acting
+        .db
+        .schedule(&theirs)
+        .await
+        .unwrap()
+        .expect("their schedule");
+
+    let resolved = crate::schedules::launch::org_of_schedule(&acting, &row)
+        .await
+        .expect("the organisation the schedule names");
+    assert_eq!(
+        resolved.as_str(),
+        next_door.as_str(),
+        "the organisation is read off the schedule"
+    );
+    // And what the two cron call sites read instead. The sweep runs on the
+    // process's own state, so for this schedule they would have resolved the
+    // installation's organisation — which is the owed work the seam now has
+    // somewhere to land.
+    assert_ne!(
+        state.installation_org().await.unwrap().as_str(),
+        next_door.as_str(),
+        "the two have to differ, or this test cannot fail"
+    );
+
+    // And a schedule here still answers with here, so the helper is reading
+    // the row rather than always answering the second organisation.
+    let ours = create(
+        &state,
+        &crate::auth::Principal {
+            subject: "admin".into(),
+            via: crate::auth::Via::Session,
+            user: state.accounts.user_by_name(&here, "admin").await.unwrap(),
+            org: Some(here.clone()),
+        },
+        a_schedule("Ours", weekdays_at("08:30")),
+    )
+    .await
+    .unwrap();
+    let ours = state.db.schedule(&ours.id).await.unwrap().unwrap();
+    assert_eq!(
+        crate::schedules::launch::org_of_schedule(&state, &ours)
+            .await
+            .unwrap()
+            .as_str(),
+        here.as_str()
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **The owner's authority is re-read at the gate, immediately before the
+/// vault, as cron does.**
+///
+/// A trigger is a durable authorization and the world moves under it. The
+/// sign-in paths are where `set_disabled` takes effect — it deletes
+/// `user_sessions` and nothing else — so a disabled person's browser is
+/// signed out while their triggers would keep firing for ever, under their
+/// identity, with nothing in the launch path noticing.
+///
+/// The delivery is still **accepted**: it verified, and the receiver has
+/// written down what arrived. What refuses is the launch, and the refusal is
+/// on the run.
+#[tokio::test]
+async fn a_merge_is_refused_at_the_gate_when_the_owners_authority_has_gone() {
+    let _turn = crate::schedules::launch::one_cap_test_at_a_time().await;
+    let (state, _principal, host, ready, _owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let theirs = colleague(&state, "kevin").await;
+    let owner = theirs.owner().expect("a signed-in colleague").to_string();
+    let made = armed(&state, &theirs, "Their release trigger").await;
+    let it = listens_on(&state, &made, Some("main")).await;
+
+    state
+        .accounts
+        .set_disabled(
+            &org_of(&state).await,
+            &ft_core::UserId::from_stored(owner.clone()),
+            true,
+        )
+        .await
+        .expect("an administrator may switch somebody off");
+
+    let (status, _) = post(
+        &receiver_that_launches(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            "pull_request",
+            "d_one",
+            &merged_into(
+                "main",
+                4821,
+                "aabbccddeeff00112233445566778899aabbccdd",
+                Utc::now(),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::ACCEPTED,
+        "the delivery verified; what refused is the launch"
+    );
+
+    let run = settled_run(&state, &it.schedule.id).await;
+    assert_eq!(run.state, ScheduleRunState::Refused);
+    assert!(
+        run.detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("disabled"),
+        "{:?}",
+        run.detail
+    );
+    // Not a streak — a stop. And it pauses, so re-enabling the person does
+    // not silently re-arm the trigger.
+    assert!(
+        !state
+            .db
+            .schedule(&it.schedule.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .active,
+        "a disabled owner stops the schedule rather than counting against it"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// The run a delivery ended at, once it has stopped.
+async fn settled_run(
+    state: &AppState,
+    schedule: &ft_core::ScheduleId,
+) -> ft_core::schedule::ScheduleRun {
+    for _ in 0..300 {
+        if let Some(run) = runs_of(state, schedule)
+            .await
+            .into_iter()
+            .find(|r| r.state.is_terminal())
+        {
+            return run;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("a delivery claimed a run and it never settled");
+}
+
+/// **A trigger an edit left unapproved says it is waiting for you, not that
+/// somebody paused it.**
+///
+/// The state that is easiest to be in and hardest to see. An edit clears the
+/// approval and turns the schedule off — and the hook stays registered,
+/// because an edit is not a person taking the trigger off GitHub by hand, so
+/// GitHub keeps delivering and every merge is declined. A row saying it was
+/// paused sends somebody looking for a switch they did not touch.
+#[tokio::test]
+async fn a_merge_into_a_trigger_nobody_has_approved_says_it_is_waiting() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+
+    // Clear the approval the way the product does. The trigger and its hook
+    // survive: `update_schedule` removes the hook on github.com, so this
+    // writes the row back as the state somebody is actually left in — a hook
+    // registered against a trigger nobody has approved.
+    state
+        .db
+        .set_schedule_active(&it.schedule.id, false, None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE schedules SET approved_at = NULL WHERE id = $1")
+        .bind(it.schedule.id.as_str())
+        .execute(&state.db.pool().unguarded())
+        .await
+        .expect("an edit clears the approval");
+
+    let (status, _) = post(
+        &receiver(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            "pull_request",
+            "d_one",
+            &merged_into(
+                "main",
+                4821,
+                "aabbccddeeff00112233445566778899aabbccdd",
+                Utc::now(),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+    let arrived = arrivals(&state, &it.trigger).await;
+    assert_eq!(arrived[0].outcome, crate::api::hooks::outcome::NOT_APPROVED);
+    assert_eq!(
+        arrived[0].detail.as_deref(),
+        Some("Nothing started. This trigger is waiting for you to turn it on.")
+    );
+    assert_ne!(
+        arrived[0].outcome,
+        crate::api::hooks::outcome::PAUSED,
+        "nobody switched anything off, and saying they did is the whole of \
+         what this distinction is for"
+    );
+}
+
+/// **An edit between the claim and the launch says the trigger was edited**,
+/// rather than that nobody approved it.
+///
+/// The window `trg-run-superseded` is written about, and it is the one place
+/// this distinction is the launch path's rather than the receiver's: the claim
+/// succeeded against the revision that was current, and gate 0 is what reads
+/// the schedule again immediately before the vault.
+#[tokio::test]
+async fn a_merge_edited_while_it_waited_to_run_says_so_rather_than_unapproved() {
+    let _turn = crate::schedules::launch::one_cap_test_at_a_time().await;
+    let (state, principal, host, ready, owner) = fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let it = launchable(&state, &principal, &host, &owner, Some("main")).await;
+
+    // A claimed delivery, exactly as the receiver leaves one.
+    let watching = crate::schedules::github::Watching::of(
+        &state.db.triggers_of(&it.schedule.id).await.unwrap()[0].config,
+    )
+    .expect("the trigger's configuration");
+    let row = state.db.schedule(&it.schedule.id).await.unwrap().unwrap();
+    let claim = state
+        .db
+        .claim_delivery(
+            &ft_core::ScheduleRunId::new(),
+            &it.schedule.id,
+            Some(&it.trigger),
+            "pull_request_merged:4821:aabbccddeeff00112233445566778899aabbccdd",
+            row.revision,
+            "github",
+        )
+        .await
+        .unwrap();
+    let run = match claim {
+        crate::db::Admitted::Claimed(run) => run,
+        other => panic!("the delivery did not claim a run: {other:?}"),
+    };
+
+    // And then an edit lands, which is what bumps the revision.
+    sqlx::query("UPDATE schedules SET revision = revision + 1 WHERE id = $1")
+        .bind(it.schedule.id.as_str())
+        .execute(&state.db.pool().unguarded())
+        .await
+        .expect("an edit between the claim and the launch");
+
+    let merged = match crate::schedules::github::Delivered::of(&merged_into(
+        "main",
+        4821,
+        "aabbccddeeff00112233445566778899aabbccdd",
+        Utc::now(),
+    )) {
+        crate::schedules::github::Delivered::Merged(it) => it,
+        other => panic!("not a merge: {other:?}"),
+    };
+    let facts = crate::schedules::facts::Facts::of(&watching, &merged).expect("the references");
+
+    crate::schedules::launch::start(
+        &state,
+        &row,
+        &run,
+        crate::schedules::launch::Why::Delivery(std::sync::Arc::new(facts)),
+    )
+    .await
+    .expect("a refusal is an outcome");
+
+    let settled = runs_of(&state, &it.schedule.id)
+        .await
+        .into_iter()
+        .find(|r| r.state.is_terminal())
+        .expect("it was recorded");
+    assert_eq!(settled.state, ScheduleRunState::Refused);
+    assert_eq!(
+        settled.detail.as_deref(),
+        Some(
+            "Refused. Nothing started. This trigger was edited while this merge was waiting to \
+             run."
+        ),
+        "the sheet's sentence for this window, not the one about nobody approving it"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
 }

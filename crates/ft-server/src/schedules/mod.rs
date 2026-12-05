@@ -43,6 +43,7 @@ use ft_core::{ScheduleId, ScheduleRunId, TriggerId};
 use std::time::Duration;
 
 pub mod cadence;
+pub mod facts;
 pub mod github;
 pub mod hooks;
 pub mod launch;
