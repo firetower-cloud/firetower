@@ -712,6 +712,64 @@ pub(crate) fn position_label(position: &crate::agent_teams::Position, ambiguous:
     }
 }
 
+/// The sentence for a session whose owner has no team to point it at.
+///
+/// Said when there are none, and said again when the teams could not be read
+/// — a refusal that lost its list is still a refusal an agent can act on.
+const NO_TEAMS_TO_START: &str =
+    "Start it as a team on the Agent teams screen — a team is a lead and the profiles under it, \
+     and the profiles under the lead are the ones it can hand work to.";
+
+/// What to say to a session with no team, which is the teams its owner has.
+///
+/// **Scoped to the owner, at Viewer**, the same read `api::sessions`'
+/// `standing_for` makes before it starts one: a team somebody cannot see is
+/// not a team to offer them. A lead whose profile is redacted is listed by
+/// team name alone rather than left out — the team is still startable, and a
+/// gap would read as *you have fewer teams than you have*.
+///
+/// **Infallible, deliberately.** Before this listed anything, the refusal was
+/// a literal and could not go wrong; reading the teams can. A database blip
+/// that turned "this session is not in a team" into "reading the agent teams
+/// somebody can see" would cost the agent the one sentence it could act on,
+/// which is a worse trade than losing the names.
+async fn teams_to_start(state: &AppState, owner: &str) -> String {
+    // Matched rather than defaulted, so the two stay different things here:
+    // no teams is a fact about the owner, a failed read is a fact about the
+    // database, and only one of them is worth a line in the log.
+    let teams = match state
+        .agent_teams
+        .visible(owner, crate::access::Level::Viewer)
+        .await
+    {
+        Ok(teams) => teams,
+        Err(e) => {
+            tracing::warn!(%owner, "listing the teams for a spawn refusal: {e:#}");
+            return NO_TEAMS_TO_START.to_string();
+        }
+    };
+    let named: Vec<String> = teams
+        .iter()
+        .map(
+            |t| match t.lead().map(|l| l.name.as_str()).unwrap_or_default() {
+                "" => t.name.clone(),
+                lead => format!("{} (led by {lead})", t.name),
+            },
+        )
+        .collect();
+    match named.is_empty() {
+        true => NO_TEAMS_TO_START.to_string(),
+        // "you can see", not "there are": the list is what this owner can
+        // reach, and saying otherwise would claim to speak for the whole
+        // installation. The same words `list_teams` answers with.
+        false => format!(
+            "Teams you can see: {}. A session joins a team when it starts, so name the one that \
+             fits and ask the person to start it.",
+            named.join(", ")
+        ),
+    }
+}
+
 /// Resolve what this session may hand work to.
 async fn reach_of(
     state: &AppState,
@@ -749,10 +807,15 @@ async fn reach_of(
     started before the cut, and an installation that upgraded this morning,
     working until somebody draws the team. */
     let Some(profile) = profile else {
+        /* **Named, because a screen is not an answer.** This refusal used to
+        point at Agent teams and stop, so an agent could not tell the person
+        the one thing they could act on: that a team they already drew would
+        have done the work. The teams are read as `standing_for` reads one,
+        scoped to the lead's owner at Viewer — what somebody cannot see is
+        not something to offer them. */
         bail!(
-            "this session is not in a team, so it does the work itself. Start it as a team on the \
-             Agent teams screen — a team is a lead and the profiles under it, and the profiles \
-             under the lead are the ones it can hand work to."
+            "this session is not in a team, so it does the work itself. {}",
+            teams_to_start(state, lead.owner.as_str()).await
         );
     };
     if !profile.can_delegate {
@@ -5931,6 +5994,189 @@ mod tests {
             .await
             .unwrap()
             .contains("Nothing sits under you"));
+    }
+
+    /// A session with no position is refused, and the refusal names the teams
+    /// its owner already has.
+    ///
+    /// The refusal used to point at the Agent teams screen and stop, so the
+    /// agent could not say the one useful thing: that a team is already drawn
+    /// and the person only has to start it.
+    #[tokio::test]
+    async fn a_session_with_no_team_is_told_which_teams_there_are() {
+        /// Standing nowhere and carrying no profile, which is "Just an agent".
+        async fn refusal(state: &AppState, session: &Session) -> String {
+            match reach_of(state, session, None, None).await {
+                Ok(_) => panic!("a session with no position cannot spawn"),
+                Err(e) => e.to_string(),
+            }
+        }
+
+        let (state, db, admin) = library().await;
+        let (host, lead) = lead_for(&db, &admin).await;
+        let bare = db.session(&lead).await.unwrap().expect("the session");
+
+        // Before any team exists, the sentence that was always there.
+        let refused = refusal(&state, &bare).await;
+        assert!(refused.contains("Agent teams screen"), "{refused}");
+
+        for (name, does) in [("Boss", "Leads."), ("Writer", "Writes.")] {
+            handle(
+                &state,
+                &call(
+                    host.clone(),
+                    &lead,
+                    "create_profile",
+                    json!({ "name": name, "does": does }),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        handle(
+            &state,
+            &call(
+                host.clone(),
+                &lead,
+                "create_team",
+                json!({
+                    "name": "Product",
+                    "lead": "Boss",
+                    "members": [{ "profile": "Writer" }],
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+
+        let refused = refusal(&state, &bare).await;
+        // The rule is unchanged; what it offers is not.
+        assert!(
+            refused.contains("this session is not in a team"),
+            "{refused}"
+        );
+        assert!(refused.contains("Product (led by Boss)"), "{refused}");
+        assert!(refused.contains("Teams you can see:"), "{refused}");
+        assert!(refused.contains("ask the person to start it"), "{refused}");
+        // A team is named by its lead, not by everybody in it.
+        assert!(!refused.contains("Writer"), "{refused}");
+    }
+
+    /// A team whose lead sits on a profile this owner cannot see is listed by
+    /// its name alone, rather than dropped.
+    ///
+    /// **A gap would under-report what exists.** The team is still a team Bob
+    /// can start — `standing_for` resolves it for him and `create_session_as`
+    /// is what refuses the profile — so leaving it out would tell him he has
+    /// one team when he has two, which is the one way this list can mislead.
+    /// Nothing catches that but a test: a dropped row looks exactly like a
+    /// person who really does have fewer teams.
+    #[tokio::test]
+    async fn a_team_whose_lead_is_redacted_is_named_rather_than_dropped() {
+        use crate::access::{Level, NewGrant, SubjectKind};
+
+        let (state, db, _admin) = library().await;
+        // The installation's own organisation, as `Org` rather than its id:
+        // everything that files something is keyed to the organisation the
+        // request resolved. `library()` reads it the same way.
+        let org = db.scoped().await.unwrap().org().clone();
+        let accounts = crate::accounts::Accounts::new(db.pool().clone());
+        let ana = accounts
+            .create_user(&org, "ana", "ana@example.test", "member")
+            .await
+            .unwrap()
+            .0
+            .id;
+        let bob = accounts
+            .create_user(&org, "bob", "bob@example.test", "member")
+            .await
+            .unwrap()
+            .0
+            .id;
+        let shared = state
+            .access
+            .create_directory(
+                &org,
+                "Handover",
+                &ana,
+                &[NewGrant {
+                    subject_kind: SubjectKind::Person,
+                    subject_id: bob.as_str().to_string(),
+                    level: Level::Viewer,
+                }],
+            )
+            .await
+            .unwrap();
+
+        // Ana's profiles stay in her own space. Bob never sees either.
+        let anas = state.access.personal_root(ana.as_str()).await.unwrap();
+        let profile = |name: &'static str| {
+            let state = state.clone();
+            let org = org.clone();
+            let anas = anas.clone();
+            let ana = ana.clone();
+            async move {
+                let new: crate::roles::NewRole = serde_json::from_value(json!({
+                    "name": name,
+                    "does": format!("does the {name} part"),
+                    "placement": "here",
+                }))
+                .unwrap();
+                state
+                    .roles
+                    .create(&org, ana.as_str(), &anas, &new)
+                    .await
+                    .unwrap()
+                    .as_str()
+                    .to_string()
+            }
+        };
+        let boss = profile("Boss").await;
+        let writer = profile("Writer").await;
+
+        // The team is filed in the shared directory, so Bob sees the team and
+        // not the profiles in it — an ordinary state, not a broken one.
+        let team: crate::agent_teams::NewAgentTeam = serde_json::from_value(json!({
+            "name": "Product",
+            "positions": [
+                { "key": "lead", "profile": boss },
+                { "key": "w", "parent": "lead", "profile": writer },
+            ],
+        }))
+        .unwrap();
+        state
+            .agent_teams
+            .create(&org, ana.as_str(), &anas, Some(shared.slug.as_str()), &team)
+            .await
+            .unwrap();
+
+        // The premise: Bob can see the team, and its lead is redacted.
+        let bobs = state
+            .agent_teams
+            .visible(bob.as_str(), Level::Viewer)
+            .await
+            .unwrap();
+        let seen = bobs.iter().find(|t| t.name == "Product").expect("the team");
+        let lead = seen.lead().expect("a lead");
+        assert!(
+            lead.redacted,
+            "the premise: Bob cannot see the lead profile"
+        );
+        assert_eq!(lead.name, "", "and a redacted position carries no name");
+
+        let said = teams_to_start(&state, bob.as_str()).await;
+        assert!(
+            said.contains("Product"),
+            "the team is still named — got {said}"
+        );
+        assert!(
+            !said.contains("led by"),
+            "and not with an empty lead after it — got {said}"
+        );
+
+        // Ana, who can see both, gets the lead named.
+        let hers = teams_to_start(&state, ana.as_str()).await;
+        assert!(hers.contains("Product (led by Boss)"), "{hers}");
     }
 
     // ── asking is not doing ────────────────────────────────────────────
