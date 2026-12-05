@@ -3050,6 +3050,45 @@ html[data-shell="browser"] .panel-float {
     font-size: 1.0625rem;
     color: var(--color-bone);
   }
+  /* ── The sign-in code, one box per digit ─────────────────────────
+     Eight of them, filling the card's width, because the number of boxes is
+     how this field says how long a code is — it used to say it in a
+     placeholder somebody had to read and then type over.
+
+     Each box is a real input: `.in`'s single-field shape is the wrong one
+     here, and the rules below are what replaces it. Same surface, same
+     radius and the same focus ring, so the field reads as a row of the thing
+     above it rather than as a second design. */
+  .first .code {
+    display: flex;
+    gap: 7px;
+    margin-top: 22px;
+  }
+  .first .code .box {
+    flex: 1;
+    min-width: 0;
+    height: 52px;
+    padding: 0;
+    border-radius: 12px;
+    background: var(--color-raise);
+    color: var(--color-bone);
+    font-family: var(--font-mono);
+    font-size: 1.3125rem;
+    text-align: center;
+    /* The box with the cursor in it is the cursor, so the caret inside it is
+       a second one saying the same thing half a character to the left. */
+    caret-color: transparent;
+    transition: box-shadow var(--dur-native) var(--ease-swift);
+  }
+  /* The ring `.first .in` uses when it has focus, on the one box that has
+     it: where you are in the code, without a label counting for you. */
+  .first .code .box:focus {
+    outline: none;
+    box-shadow: inset 0 0 0 1.5px var(--color-bone);
+  }
+  .first .code .box:disabled {
+    color: var(--color-dim);
+  }
   .first .go {
     width: 100%;
     justify-content: center;

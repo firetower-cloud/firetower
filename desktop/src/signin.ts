@@ -57,6 +57,32 @@ import {
  */
 export const GUESSES = 5;
 
+/**
+ * How many digits a code is.
+ *
+ * `DIGITS` in `crates/ft-server/src/auth/challenge.rs`, which does not
+ * publish it either: the challenge carries no length, so a field that draws
+ * one box per digit has to know the number. Held to the server's by
+ * `signin-port.test.ts`, which reads the Rust.
+ */
+export const DIGITS = 8;
+
+/**
+ * The digits in whatever arrived, and no more than a code's worth of them.
+ *
+ * **One rule for typing and for pasting, which is the point of it.** A code
+ * copied out of the message brings whatever was around it: a space, a line
+ * ending, the sentence it sat in. None of that is a digit anybody meant to
+ * type, so `1234 5678`, `12345678\n` and the whole line they were on all
+ * come out as the same eight characters.
+ *
+ * The server does the same to what it receives — `as_typed` in
+ * `auth/challenge.rs` — so this is the field being pleasant rather than the
+ * only thing between somebody and their own code. It was the only thing once,
+ * and the answer was *That isn't the code that was sent.*
+ */
+export const digits = (text: string): string => text.replace(/\D+/g, "").slice(0, DIGITS);
+
 /** What the door is showing. */
 export type Door =
   /** The username and password. `said` is a refusal to draw under them. */

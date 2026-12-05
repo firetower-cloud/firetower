@@ -490,11 +490,19 @@ export function Who({
     apply(next);
   };
 
-  /** The code, answered. A wrong one clears the field for the next eight. */
-  const send = async () => {
+  /**
+   * The code, answered. A wrong one clears the field for the next eight.
+   *
+   * **The code is a parameter with the state as its default.** The eighth
+   * digit sends the request itself, and at the moment it does, `setCode` has
+   * been called and `code` is still the seven that were there before — so a
+   * field that filled itself would answer with seven digits. The button below
+   * calls this with nothing and gets what the field is holding.
+   */
+  const send = async (typed: string = code) => {
     if (door.at !== "code") return;
     setBusy(true);
-    const next = await answer(url, door, code);
+    const next = await answer(url, door, typed);
     setBusy(false);
     if (next.at === "code") setCode("");
     apply(next);

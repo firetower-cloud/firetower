@@ -17,8 +17,10 @@
  *    challenge the server has thrown away. This is what makes that safe —
  *    the drift is a red suite rather than a silent behaviour change.
  *
- * 3. **The number of guesses the client counts down from is the server's.**
- *    The refusal carries no count, so the client has to know `WRONG`.
+ * 3. **The number of guesses the client counts down from is the server's**,
+ *    and so is **the number of boxes the field draws**. Neither is published:
+ *    the refusal carries no count and the challenge carries no length, so the
+ *    client has to know `WRONG` and `DIGITS`.
  *
  * The two sequencers are held to each other at the bottom, whole-file: the
  * phone's is a verbatim port of the desk's bar two lines, both of which are
@@ -191,6 +193,25 @@ describe("the guesses the client counts down from", () => {
     expect(rust, "WRONG is not a const in auth/challenge.rs any more").toBeTruthy();
     const client = read(DESK_FLOW).match(/export const GUESSES = (\d+);/);
     expect(client, "GUESSES is not a const in signin.ts any more").toBeTruthy();
+    expect(client?.[1]).toBe(rust?.[1]);
+  });
+});
+
+/**
+ * How many boxes the field draws.
+ *
+ * The same shape as the guess limit above and for the same reason: the
+ * challenge response carries no length, so a field that draws one box per
+ * digit has to know the number. A server that moved to six would leave two
+ * boxes nobody can fill and a code that never completes itself, with nothing
+ * else going red.
+ */
+describe("the boxes the field draws", () => {
+  it("are as many as the server's code has digits", () => {
+    const rust = read(SERVER_CHALLENGE).match(/const DIGITS: u32 = (\d+);/);
+    expect(rust, "DIGITS is not a const in auth/challenge.rs any more").toBeTruthy();
+    const client = read(DESK_FLOW).match(/export const DIGITS = (\d+);/);
+    expect(client, "DIGITS is not a const in signin.ts any more").toBeTruthy();
     expect(client?.[1]).toBe(rust?.[1]);
   });
 });

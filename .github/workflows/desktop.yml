@@ -40,6 +40,12 @@ on:
       # it is checking is not a check.
       - "crates/ft-server/src/auth/copy.rs"
       - "crates/ft-server/src/auth/challenge.rs"
+      # And the message a sign-in code arrives in, because
+      # `sign-in-code.test.tsx` pastes the line that message puts the code on
+      # — read out of `mail/copy.rs` rather than written down, so that the
+      # fixture is the string somebody is actually handed. A grouped code was
+      # the bug; a test fed a copy of the old format would not have found it.
+      - "crates/ft-server/src/mail/copy.rs"
 
 permissions:
   contents: read

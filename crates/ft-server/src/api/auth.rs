@@ -2001,17 +2001,33 @@ mod tests {
         assert_eq!(delivered.rcpt_to, vec!["dan@westlabs.com".to_string()]);
         let code = code_in(&delivered);
         assert!(
-            delivered.carries(&format!("{} {}", &code[..4], &code[4..])),
-            "the body groups the digits so they can be read back"
-        );
-        assert!(
             delivered.carries("works once"),
             "and says what it is worth: {}",
             delivered.data
         );
 
-        // A session, and the proof, in the one request.
-        let in_now = f.answer(&sent.challenge, &code).await.expect("the code");
+        // **The line somebody's pointer selects**, found by its digits rather
+        // than by its text, so that what it holds is how the message writes
+        // the code and not that the message contains a string this test
+        // already built.
+        let copied = delivered
+            .body()
+            .lines()
+            .find(|l| l.chars().filter(|c| c.is_ascii_digit()).collect::<String>() == code)
+            .expect("the message puts the code on a line of its own")
+            .to_string();
+        assert_eq!(
+            copied.trim(),
+            code,
+            "the message writes the code whole. It used to group it — `1234 \
+             5678` — and a pasted code was then refused as wrong, which is \
+             the defect this is written against"
+        );
+
+        // A session, and the proof, in the one request — answered with what
+        // was copied out of the message rather than with the digits this test
+        // fished out of the subject. That is the path a person takes.
+        let in_now = f.answer(&sent.challenge, &copied).await.expect("the code");
         assert!(!in_now.token.is_empty());
         assert_eq!(in_now.user.username, "dan");
         assert!(
