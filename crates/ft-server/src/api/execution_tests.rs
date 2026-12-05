@@ -18182,19 +18182,39 @@ async fn a_firetower_github_cannot_reach_registers_nothing() {
     serving.abort();
 }
 
-/// **A person turning a trigger off removes its hook**, and the local row and
-/// the secret go with it.
+/// **Pausing leaves the hook registered, and nothing reaches github.com.**
+///
+/// The specification said a person turning a trigger off removes the hook,
+/// and that half of it is a defect. Three things rest on a pause being
+/// Firetower-side: D18 lets a phone pause precisely because pausing writes no
+/// access of any kind; `Last heard` keeps ticking because GitHub is still
+/// delivering, so a paused trigger does not read as a dead one; and resuming
+/// cannot fail, because it is not a re-registration.
+///
+/// What makes it safe is the receiver, which declines every delivery that
+/// arrives — so this asserts the sentence the facts rail promises in advance
+/// rather than only the absence of a call.
 #[tokio::test]
-async fn turning_a_trigger_off_removes_the_hook() {
+async fn pausing_a_trigger_leaves_the_hook_registered_and_the_deliveries_declined() {
     let (state, principal, _, _, owner) = fixture().await;
     let fake = Arc::new(Fake::default());
     let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
     let state = reachable(&state);
-    let (made, _) = proposed(&state, &principal, "On merge").await;
+    let (made, trigger) = proposed(&state, &principal, "On merge").await;
     turn_it_on(&state, &principal, &made.id).await.unwrap();
     let hook = state.db.hooks_of_schedule(&made.id).await.unwrap()[0]
         .hook
         .clone();
+    let secret = state
+        .vault
+        .get(
+            crate::vault::Key::of(&org_of(&state).await, crate::vault::HOOK, &hook, &owner),
+            "test",
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .to_string();
 
     let _ = super::schedules::pause_schedule(
         Acting(state.clone()),
@@ -18204,20 +18224,16 @@ async fn turning_a_trigger_off_removes_the_hook() {
     .await
     .unwrap();
 
-    let deleted = fake.calls("DELETE");
-    assert_eq!(deleted.len(), 1, "one hook removed: {:?}", fake.seen());
-    assert_eq!(
-        deleted[0].path, "/repos/firetower-cloud/firetower/hooks/44321",
-        "addressed by the host's own id for the registration"
-    );
     assert!(
-        state
-            .db
-            .hooks_of_schedule(&made.id)
-            .await
-            .unwrap()
-            .is_empty(),
-        "a registration kept here is a hook id the receiver still recognises"
+        fake.calls("DELETE").is_empty(),
+        "a pause must write nothing to github.com, or a phone can no longer \
+         do it: {:?}",
+        fake.seen()
+    );
+    assert_eq!(
+        state.db.hooks_of_schedule(&made.id).await.unwrap().len(),
+        1,
+        "the registration survives a pause"
     );
     assert!(
         state
@@ -18228,8 +18244,102 @@ async fn turning_a_trigger_off_removes_the_hook() {
             )
             .await
             .unwrap()
-            .is_none(),
-        "the secret verifies deliveries to a hook that is gone"
+            .is_some(),
+        "and so does the secret, because deliveries still have to verify"
+    );
+
+    // **The sentence the facts rail promises.** GitHub keeps delivering and
+    // Firetower ignores it — which is only true if the delivery verifies,
+    // which is only possible if the hook and its secret are still here.
+    let (status, _) = post(
+        &receiver(&state),
+        delivery(
+            &hook,
+            &secret,
+            "pull_request",
+            "d_one",
+            &merged_into(
+                "main",
+                4821,
+                "aabbccddeeff00112233445566778899aabbccdd",
+                Utc::now(),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+    let arrived = arrivals(&state, &trigger).await;
+    assert_eq!(arrived[0].outcome, crate::api::hooks::outcome::PAUSED);
+    assert_eq!(
+        arrived[0].detail.as_deref(),
+        Some("Nothing started. This trigger was paused.")
+    );
+
+    // **And resuming is free rather than a re-registration that can fail.**
+    // The hook is already there, so nothing is asked of GitHub and the
+    // payload URL a person never saw does not change under them.
+    let before = fake.seen().len();
+    let _ = super::schedules::resume_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+    )
+    .await
+    .expect("turning it back on");
+    assert_eq!(
+        fake.seen().len(),
+        before,
+        "resuming asked GitHub for something: {:?}",
+        fake.seen()
+    );
+    assert_eq!(
+        state.db.hooks_of_schedule(&made.id).await.unwrap()[0].hook,
+        hook,
+        "the same registration, so the address GitHub posts to is unchanged"
+    );
+
+    serving.abort();
+}
+
+/// **An edit removes the hook, because an edit destroys the registration.**
+///
+/// The one that looks like a pause and is not. `update_schedule` reaches
+/// `Db::replace_triggers`, and `schedule_trigger_hooks.trigger_id` is
+/// `on delete cascade` — so after the edit there is no row left to address
+/// the hook with. That is the offboarding problem in miniature, which is why
+/// the removal goes ahead of the write rather than after it.
+#[tokio::test]
+async fn editing_a_trigger_removes_the_hook_because_the_registration_cascades() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+    let (made, _) = proposed(&state, &principal, "On merge").await;
+    turn_it_on(&state, &principal, &made.id).await.unwrap();
+
+    let _ = super::schedules::update_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+        Json(a_schedule("On merge", weekdays_at("09:30"))),
+    )
+    .await
+    .expect("an edit");
+
+    assert_eq!(
+        fake.calls("DELETE").len(),
+        1,
+        "the hook is removed while a row still names it: {:?}",
+        fake.seen()
+    );
+    assert!(
+        state
+            .db
+            .hooks_of_schedule(&made.id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the registration cascaded with the trigger it hung off"
     );
     assert!(
         state
@@ -18934,7 +19044,8 @@ async fn a_merge_edited_while_it_waited_to_run_says_so_rather_than_unapproved() 
         crate::schedules::github::Delivered::Merged(it) => it,
         other => panic!("not a merge: {other:?}"),
     };
-    let facts = crate::schedules::facts::Facts::of(&watching, &merged).expect("the references");
+    let facts = crate::schedules::facts::Facts::of(&watching, &merged, "https://github.com")
+        .expect("the references");
 
     crate::schedules::launch::start(
         &state,

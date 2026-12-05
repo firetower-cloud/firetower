@@ -438,8 +438,20 @@ impl Merged {
     /// as "it is a string we chose the shape of". The repository comes from
     /// the trigger's validated config and the number from the integer parsed
     /// above.
-    pub fn url(&self, repo: &Repository) -> String {
-        format!("https://github.com/{}/pull/{}", repo.name, self.number)
+    ///
+    /// `host` is the **connection's** own address rather than a fixed
+    /// `https://github.com`. It is operator configuration — normalised by
+    /// `providers::normalize_base` on write — so it carries none of the risk
+    /// the literal was protecting against, and it is the only way an
+    /// Enterprise Server trigger's link points at the host the pull request
+    /// is actually on.
+    pub fn url(&self, host: &str, repo: &Repository) -> String {
+        format!(
+            "{}/{}/pull/{}",
+            host.trim_end_matches('/'),
+            repo.name,
+            self.number
+        )
     }
 }
 
@@ -1109,15 +1121,16 @@ mod tests {
             "9f2c1ab4dd0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b"
         );
 
-        // The url is built from a fixed origin, the *configured* repository
-        // and the parsed number — not from the payload's `html_url`, and not
-        // from `head.repo.full_name`, which names the contributor's fork.
+        // The url is built from the connection's own address, the
+        // *configured* repository and the parsed number — not from the
+        // payload's `html_url`, and not from `head.repo.full_name`, which
+        // names the contributor's fork.
         let repo = Repository {
             id: 1_296_269,
             name: "firetower-cloud/firetower".into(),
         };
         assert_eq!(
-            merged.url(&repo),
+            merged.url("https://github.com", &repo),
             "https://github.com/firetower-cloud/firetower/pull/4830"
         );
 

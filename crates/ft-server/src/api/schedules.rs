@@ -965,15 +965,15 @@ pub(super) async fn pause_schedule(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Schedule>> {
     let row = mine(&state, &principal, &id).await?;
-    // **The hook goes, and this is the only pause that takes it.** A person
-    // turning a trigger off is the other half of the registration seam; a
-    // schedule that pauses *itself* on the streak, and an agent pausing one
-    // through the MCP tool, both leave the hook alone. `hooks`'s own header
-    // carries the argument for each.
+    // **The hook stays registered, and that is the whole of what makes this
+    // a write a phone may do.** Pausing is Firetower-side: GitHub keeps
+    // delivering and the receiver is what ignores it, which is what
+    // `trg-facts-paused-v` tells somebody in advance and what keeps
+    // `Last heard` ticking rather than reading as dead. D18 lets mobile pause
+    // precisely because pausing writes no access of any kind; removing a hook
+    // here would make it a write to github.com on somebody's token and take
+    // that away. `schedules::hooks`'s header carries the argument in full.
     //
-    // Before the switch moves, so the removal happens while the trigger is
-    // still the thing it was.
-    hooks::remove_for_schedule(&state, super::access::acting_in(&principal)?, &row.id).await;
     // **`paused_reason` stays null**, which is how "you paused this" is told
     // apart from "this gave up". The two have to read differently.
     state.db.set_schedule_active(&row.id, false, None).await?;

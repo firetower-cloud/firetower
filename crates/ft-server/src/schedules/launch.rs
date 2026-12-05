@@ -186,10 +186,33 @@ pub async fn from_a_delivery(starting: crate::api::hooks::Starting) -> anyhow::R
         .await?
         .context("the schedule a delivery claimed a run on is gone")?;
 
+    // The same organisation the launch itself will act in — read once here
+    // rather than twice, through the one helper.
+    let org = org_of_schedule(&state, &row).await?;
+
+    // **The host the link is built on**, which is the connection the hook was
+    // created through rather than a fixed `https://github.com`: an Enterprise
+    // Server trigger's pull request is not on github.com, and sending an
+    // agent to a public address that is not its repository is a worse answer
+    // than any risk the literal avoided. It is the deployment's own
+    // configuration, so it is neither payload-derived nor a person's.
+    //
+    // **The fall back is github.com, and it is a gap rather than a choice.** A
+    // trigger's config records which repository and not which host, so a
+    // deployment holding two GitHubs has no way to say which one a trigger
+    // watches — this resolves the one the owner is signed in to, which is the
+    // one registration used. An owner who has since signed out of GitHub
+    // leaves nothing to resolve, and github.com is the right guess for every
+    // installation but one.
+    let host = crate::schedules::hooks::signed_in_github(&state, &org, &row.owner_id)
+        .await
+        .map(|conn| conn.base_url.clone())
+        .unwrap_or_else(|| "https://github.com".to_string());
+
     // **Composed before anything is spawned**, so a reference that is not the
     // shape a fact block may carry gives the claim back rather than starting
     // a run with a block missing a line.
-    let facts = crate::schedules::facts::Facts::of(&watching, &merged)
+    let facts = crate::schedules::facts::Facts::of(&watching, &merged, &host)
         .context("a delivery's references are not a shape a fact block may carry")?;
 
     tracing::info!(trigger = %trigger, run = %run, "a delivery is starting a run");

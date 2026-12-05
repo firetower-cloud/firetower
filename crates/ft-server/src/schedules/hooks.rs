@@ -20,27 +20,48 @@
 //! and is not listening. **That is a correct resting state and carries no
 //! tag**, which is the distinction the `listening_at` column exists to keep.
 //!
-//! ## What "turned off" means here, and what it deliberately does not
+//! ## Pausing does not remove the hook, and that is load-bearing
 //!
-//! A *person* turning a trigger off removes the hook: `pause_schedule`, and
-//! the edit in `update_schedule`, which clears the approval and replaces the
-//! triggers. Two other things also stop a schedule and neither touches the
-//! host:
+//! **No pause touches github.com** — not a person's, not an agent's through
+//! the MCP tool, not a schedule stopping itself on the streak. A paused
+//! trigger keeps its registration, GitHub keeps delivering, and Firetower is
+//! the one ignoring it: the receiver writes `Nothing started. This trigger
+//! was paused.` against each delivery, which is exactly what the facts rail
+//! promises in advance.
 //!
-//! * **A schedule that pauses itself** — the three-failure streak, an
-//!   overrun, an owner who has been disabled — goes through
-//!   `Db::pause_schedule` from a background sweep. There is nobody there to
-//!   be told a third-party call failed, and a sweep that removed a hook
-//!   because one run overran would be spending somebody's token on a
-//!   decision they did not make.
-//! * **An agent pausing one** through the `pause_schedule` tool in
-//!   `delegate.rs`. An agent may stop runs; destroying a registration a
-//!   person then has to re-create is a further thing, and D15's rule is that
-//!   the acts which reach github.com on somebody's token are a person's.
+//! Three things rest on it, and each would break if a pause were a write to
+//! the host:
 //!
-//! In both of those the hook stays, GitHub keeps delivering, and the
-//! receiver writes `Nothing started. This trigger was paused.` against each
-//! delivery — which is the one state the facts rail describes in advance.
+//! * **A phone may pause and may not create** (D18), and the whole of why is
+//!   that pausing writes no access of any kind. A pause that deleted a hook
+//!   would be a write of access to github.com on somebody's token, so mobile
+//!   could no longer do it — and the prototype calls pausing from a phone
+//!   "plausibly the most valuable mobile case in the product".
+//! * **`Last heard` keeps ticking while paused**, because GitHub is still
+//!   delivering. A paused trigger whose hook had gone would read as dead
+//!   rather than paused, which is the collapse D17 chose a timestamp over an
+//!   assertion to prevent.
+//! * **Resuming is free.** It is not a re-registration, so it cannot fail,
+//!   and nothing about turning a trigger back on depends on GitHub being
+//!   reachable at that moment.
+//!
+//! ## What does remove it, and why an edit is in that class
+//!
+//! Deleting the trigger, and offboarding its owner. Both destroy the
+//! registration *record*, which is the thing that makes the hook addressable
+//! at all — so the removal has to happen while the row and the credential are
+//! still there.
+//!
+//! **An edit is in the same class, and that is not obvious.**
+//! `api::schedules::update_schedule` reaches `Db::replace_triggers`, which
+//! deletes the trigger rows — and `schedule_trigger_hooks.trigger_id` is
+//! `on delete cascade`, so the registration goes with them. That is the
+//! offboarding problem in miniature: after the edit there is no row left to
+//! address the hook with, and a hook nobody can account for is the one
+//! outcome this file exists to prevent. So the removal goes ahead of
+//! `write_one`, for the same reason it goes ahead of the transaction.
+//!
+//! A pause destroys no record, which is why it is the one that does not.
 //!
 //! ## The secret and the hook id must never meet in a log
 //!
@@ -400,6 +421,9 @@ fn refusal(rejection: Rejection, repo: &str) -> ApiError {
 /// Called before the thing that makes the registration unreachable — the
 /// delete that cascades the row away, or the edit that replaces the triggers
 /// — because afterwards there is nothing left to address the hook with.
+///
+/// **Not from a pause**, which destroys no record and must write nothing to
+/// github.com. See the module header for the three things that rest on it.
 pub async fn remove_for_schedule(state: &AppState, org: &Org, schedule: &ScheduleId) {
     let registered = match state.db.hooks_of_schedule(schedule).await {
         Ok(rows) => rows,
@@ -516,7 +540,7 @@ async fn forget_secret(state: &AppState, org: &Org, hook: &str, owner: &str) {
     }
 }
 
-/// The GitHub this person's token opens, and the token.
+/// The GitHub this person is signed in to.
 ///
 /// **One Firetower can hold two GitHubs** — github.com and an Enterprise
 /// Server — and a trigger's config says which repository but not which host,
@@ -524,22 +548,36 @@ async fn forget_secret(state: &AppState, org: &Org, hook: &str, owner: &str) {
 /// authorization for. The same heuristic `api::connection_for_remote` uses
 /// when a remote matches more than one connection, and for the same reason: a
 /// connection nobody has authorized is a credential that opens nothing.
+///
+/// **`holds` rather than a read**, so choosing among hosts does not decrypt
+/// anything. The read happens once, in [`credential`], on the one that won.
+pub(crate) async fn signed_in_github(
+    state: &AppState,
+    org: &Org,
+    owner: &str,
+) -> Option<Arc<Connection>> {
+    for conn in state.connections.all().await.iter() {
+        if conn.kind.id != "github" {
+            continue;
+        }
+        let key = crate::vault::Key::of(org, crate::vault::GIT, &conn.id, owner);
+        if state.vault.holds(key).await.unwrap_or(false) {
+            return Some(conn.clone());
+        }
+    }
+    None
+}
+
+/// The same connection, with the owner's working token.
 async fn credential(
     state: &AppState,
     org: &Org,
     owner: &str,
 ) -> Option<(Arc<Connection>, zeroize::Zeroizing<String>)> {
-    for conn in state.connections.all().await.iter() {
-        if conn.kind.id != "github" {
-            continue;
-        }
-        if let Some(token) =
-            crate::api::git_token(state, org, conn, owner, "registering a hook on GitHub").await
-        {
-            return Some((conn.clone(), token));
-        }
-    }
-    None
+    let conn = signed_in_github(state, org, owner).await?;
+    let token =
+        crate::api::git_token(state, org, &conn, owner, "registering a hook on GitHub").await?;
+    Some((conn, token))
 }
 
 /// A secret of this hook's own.
