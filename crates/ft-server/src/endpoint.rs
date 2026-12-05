@@ -186,10 +186,13 @@ pub fn read(answer: &serde_json::Value) -> Vec<Model> {
 /// Whether a base URL is one somebody could have meant, said before anything
 /// is fetched.
 ///
-/// Shape only — scheme, host, no credentials in it. Whether the address behind
-/// it is one the control plane will reach is a separate question, asked at
-/// fetch time, because the answer depends on where the fetch is made from and
-/// a worker may reach an endpoint this machine cannot.
+/// Shape, and as much of the destination as can be judged without a lookup:
+/// an address somebody typed as digits is one we can rule on here, and a name
+/// a cloud answers for itself needs no resolving either. **Both are refused
+/// at the point the connection is made**, so that an endpoint Firetower will
+/// never fetch from is never stored as though it might work. What needs DNS is
+/// decided at fetch time by [`out_of_bounds`], which is also where a name that
+/// resolves somewhere prohibited is caught.
 pub fn check_url(base: &str) -> Result<(), String> {
     let relaxed = std::env::var_os(LOOPBACK_ALLOWED).is_some();
     let url = reqwest::Url::parse(base.trim())
@@ -204,6 +207,19 @@ pub fn check_url(base: &str) -> Result<(), String> {
     }
     if url.host_str().is_some_and(|h| h.contains('%')) {
         return Err("that URL names a zone, not a host".into());
+    }
+    if let Some(host) = url.host_str() {
+        if metadata_name(host) {
+            return Err(format!("{host} is a metadata service, not an endpoint"));
+        }
+        // An address typed as digits needs no lookup to judge, and judging it
+        // now is the difference between refusing a connection and storing one
+        // that will never fetch.
+        if let Ok(address) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+            if let Some(why) = out_of_bounds(address, relaxed) {
+                return Err(format!("{host} is {why}"));
+            }
+        }
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err("put the key in the key field, not in the URL".into());
@@ -436,6 +452,14 @@ mod tests {
         assert!(check_url("https://api.venice.ai/v1?key=sk-abc").is_err());
         assert!(check_url("https://api.venice.ai:8443/v1").is_err());
         assert!(check_url("").is_err());
+        // **An address typed as digits is judged here**, before a row exists
+        // for it. The fetch would have refused it either way; what this stops
+        // is a stored connection pointing somewhere Firetower will never go.
+        assert!(check_url("https://169.254.169.254/v1").is_err());
+        assert!(check_url("https://10.0.0.1/v1").is_err());
+        assert!(check_url("https://[::1]/v1").is_err());
+        assert!(check_url("https://metadata.google.internal/v1").is_err());
+        assert!(check_url("https://1.1.1.1/v1").is_ok());
     }
 
     #[test]

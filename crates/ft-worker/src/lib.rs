@@ -7474,6 +7474,224 @@ mod connection_tests {
     }
 }
 
+/// **The negative result the whole credential design is for.**
+///
+/// A session's environment reaches its pane as `tmux new-session … -e K=V …
+/// env 'K=V' …`, so every variable it carries is in `argv` twice and in `ps`
+/// for the life of the session. QA read a provider key out of a live process
+/// tree that way on a machine carrying a dozen other sessions. This starts a
+/// real pi under a real tmux, through the launch path a session uses, and
+/// asserts the key appears nowhere in it.
+///
+/// `#[ignore]`d because it needs tmux and a pi binary:
+///
+/// ```sh
+/// cargo build -p ft-cli --bin firetower-worker
+/// FIRETOWER_PI_BIN=/path/to/pi cargo test -p ft-worker --lib \
+///     the_key_is_in_no_process_argument -- --ignored --nocapture
+/// ```
+#[cfg(test)]
+mod process_tree_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "needs tmux and a pi binary"]
+    async fn the_key_is_in_no_process_argument() {
+        const SECRET: &str = "sk-or-v1-NOTAREALKEY-canary-0a1b2c3d4e5f6071";
+        let pi = std::env::var("FIRETOWER_PI_BIN").unwrap_or_else(|_| "pi".into());
+        let root = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let worker = Worker::open(root.path()).await.unwrap();
+        let id = SessionId::new();
+
+        // Exactly what the control plane sends: the connection, and the key
+        // in the variable `api_key_var` names.
+        let connection = ft_core::connections::Connection {
+            provider: "openrouter".into(),
+            name: "Personal OpenRouter".into(),
+            base_url: None,
+            models: Vec::new(),
+        };
+        let mut env = vec![
+            ("PI_PROVIDER_KEY".to_string(), SECRET.to_string()),
+            (
+                ft_core::connections::CONNECTION_ENV.to_string(),
+                serde_json::to_string(&connection).unwrap(),
+            ),
+        ];
+
+        // The launch path, in the order `start_agent` walks it.
+        worker
+            .arrange_key(&id, ft_core::Agent::Pi, &mut env)
+            .await
+            .unwrap();
+        prepare_agent_home(
+            workspace.path(),
+            &id,
+            ft_core::Agent::Pi,
+            &[],
+            &mut env,
+            false,
+        )
+        .await
+        .unwrap();
+
+        // And the real tmux, running what a session really runs: the `pi-run`
+        // bridge, which is what `entry.rs` launches and what holds pi's
+        // stdio. pi started straight in a pane exits at once — it wants piped
+        // stdio, not a terminal — so a pane running pi directly would die and
+        // every assertion below would pass against an empty table.
+        //
+        // `PATH` carries the pi under test, the way `runtime::with_agents`
+        // carries an installed one.
+        let worker_binary = std::env::var("FIRETOWER_WORKER_BIN").unwrap_or_else(|_| {
+            let mut here = std::env::current_exe().unwrap();
+            here.pop();
+            if here.ends_with("deps") {
+                here.pop();
+            }
+            here.join("firetower-worker").display().to_string()
+        });
+        let pi_dir = std::path::Path::new(&pi)
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        env.push((
+            "PATH".into(),
+            format!("{pi_dir}:{}", std::env::var("PATH").unwrap_or_default()),
+        ));
+
+        let tmux = Tmux::named(format!("ft-keycheck-{}", id.as_str()));
+        tmux.start(
+            workspace.path(),
+            &format!(
+                "{} pi-run --session {} --workspace {}",
+                crate::askpass::quoted(std::path::Path::new(&worker_binary)),
+                id.as_str(),
+                crate::askpass::quoted(workspace.path()),
+            ),
+            &env,
+        )
+        .await
+        .expect("starting the pane");
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+
+        // Everything on this machine, with full arguments — the question is
+        // whether the key is anywhere a neighbour could read it.
+        let ps = tokio::process::Command::new("ps")
+            .args(["-eww", "-o", "pid=,ppid=,command="])
+            .output()
+            .await
+            .expect("asking the process table");
+        let table = String::from_utf8_lossy(&ps.stdout).to_string();
+
+        // **First, that there is something to look at.** A pane that died on
+        // the way up would make every assertion below pass for the wrong
+        // reason, which is the shape of a test that proves nothing.
+        let home = env
+            .iter()
+            .find(|(k, _)| k == "PI_CODING_AGENT_DIR")
+            .map(|(_, v)| v.clone())
+            .expect("pi is told where its directory is");
+        // **Tied to this session by parentage, not by a string match.** pi's
+        // own arguments are `pi --mode rpc` and name no session, so a pi left
+        // behind by an earlier run would otherwise stand in for this one —
+        // which is exactly how this test first passed with its pane already
+        // dead. The bridge names the session; pi is its child.
+        let row = |line: &str| -> Option<(u32, u32, String)> {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse().ok()?;
+            let ppid = parts.next()?.parse().ok()?;
+            Some((pid, ppid, parts.collect::<Vec<_>>().join(" ")))
+        };
+        let rows: Vec<(u32, u32, String)> = table.lines().filter_map(row).collect();
+        let bridge = match rows
+            .iter()
+            .find(|(_, _, c)| c.contains("pi-run") && c.contains(id.as_str()))
+        {
+            Some(found) => found,
+            None => panic!(
+                "the bridge for this session is not running, so this proves \
+                 nothing. Pane said:\n{}",
+                tmux.scrollback().await.unwrap_or_default()
+            ),
+        };
+        let ours: Vec<String> = rows
+            .iter()
+            .filter(|(pid, ppid, c)| *pid == bridge.0 || *ppid == bridge.0 || c.contains(&home))
+            .map(|(pid, ppid, c)| format!("{pid:>7} {ppid:>7}  {c}"))
+            .collect();
+        assert!(
+            rows.iter()
+                .any(|(_, ppid, c)| *ppid == bridge.0 && c.contains("--mode rpc")),
+            "the bridge is running but pi is not its child, so this proves \
+             nothing:\n{}",
+            ours.join("\n")
+        );
+
+        let leaked: Vec<&str> = table.lines().filter(|line| line.contains(SECRET)).collect();
+        let found = leaked.len();
+        let detail = leaked.join("\n");
+
+        // **And the other place a session's environment lives.** `ps` catches
+        // the `env 'K=V'` prefix only until it execs; tmux keeps the session
+        // environment for the life of the server, and `show-environment` will
+        // read it back to anybody who can reach the socket. A key that is out
+        // of `argv` but still in there has not gone anywhere.
+        // Not `unwrap_or_default`: an error here would become an empty list
+        // and the assertion below would pass by reading nothing, which is the
+        // same vacuum as asserting against a pane that never started.
+        let kept = tmux
+            .environment()
+            .await
+            .expect("reading the session environment tmux kept");
+        assert!(
+            !kept.is_empty(),
+            "tmux reported no session environment at all, so this proves nothing"
+        );
+        let held: Vec<String> = kept
+            .iter()
+            .filter(|(_, value)| value.contains(SECRET))
+            .map(|(name, _)| name.clone())
+            .collect();
+        println!(
+            "\n── the session environment tmux kept: {} variables, none of them the key",
+            kept.len()
+        );
+        for (name, value) in &kept {
+            if name.starts_with("FIRETOWER") || name.starts_with("PI_") {
+                println!("   {name}={value}");
+            }
+        }
+
+        // And what *is* there, so the claim is an absence with a method
+        // rather than an assertion.
+        println!("\n── this session's processes, with every argument they carry");
+        println!("    {:>7} {:>7}  command", "pid", "ppid");
+        for line in &ours {
+            println!("   {}", &line[..line.len().min(400)]);
+        }
+        let _ = tmux.kill().await;
+
+        assert!(
+            found == 0,
+            "the key is in {found} process argument(s):\n{detail}"
+        );
+        assert!(held.is_empty(), "tmux is still holding the key in {held:?}");
+        println!("\n── and the key command it names");
+        let command = env
+            .iter()
+            .find(|(k, _)| k == ft_core::connections::KEY_COMMAND_ENV)
+            .map(|(_, v)| v.clone())
+            .expect("pi is told how to ask");
+        println!("   {command}");
+        println!(
+            "   {}",
+            tokio::fs::read_to_string(&command).await.unwrap().trim()
+        );
+    }
+}
+
 #[cfg(test)]
 mod account_home_tests {
     use super::*;

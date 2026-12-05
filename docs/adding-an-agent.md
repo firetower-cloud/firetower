@@ -43,6 +43,12 @@ the whole feature.
   five rather than for eleven. An exhaustive match is the only version of this
   rule that a compiler enforces for the next person.
 
+  **Sweep the file, not the line.** `rustfmt` breaks a long `matches!` across
+  lines, so `grep 'matches!.*Agent::'` misses it — which is how the one in
+  `api/accounts.rs` that refused to create a pi account at all went unfound by
+  three people, and how `describe.rs` went unfound by a fourth. Read each file
+  as one string.
+
   The two worth knowing about, because they are what a silent default costs:
   `normalise.rs`'s `_ => Reader::Claude(…)` handed a new harness Claude Code's
   stream-json parser, so every transcript item, turn boundary and usage figure
