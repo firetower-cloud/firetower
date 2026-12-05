@@ -163,7 +163,9 @@ mod tests {
             let path = std::env::var_os("FIRETOWER_PROBE_TEST_PATH").unwrap();
             if mode == "version" {
                 assert_eq!(
-                    version_of("claude", &path, &[]).await.as_deref(),
+                    version_of("claude", &path, &[], Agent::ClaudeCode.probe_patience())
+                        .await
+                        .as_deref(),
                     Some("1.0.0")
                 );
             } else if mode == "readiness" {
@@ -221,9 +223,14 @@ mod tests {
     #[tokio::test]
     async fn a_missing_binary_is_an_answer_not_a_failure() {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        assert!(version_of("firetower-definitely-not-installed", &path, &[])
-            .await
-            .is_none());
+        assert!(version_of(
+            "firetower-definitely-not-installed",
+            &path,
+            &[],
+            Agent::ClaudeCode.probe_patience()
+        )
+        .await
+        .is_none());
     }
 
     /// A PATH holding exactly one agent, which answers at once.
