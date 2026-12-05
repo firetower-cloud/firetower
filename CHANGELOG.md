@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.75.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.74.0...firetower-v0.75.0) (2026-12-04)
+
+
+### Features
+
+* **desktop:** switch organisation from the rail, and give the installation an identity of its own ([9357b92](https://github.com/firetower-cloud/firetower/commit/9357b92570353923119c0d64f1451396c131dfb0))
+* **server:** /auth/me says what you are in each organisation ([fc5834d](https://github.com/firetower-cloud/firetower/commit/fc5834de2032a9955310b51d310b42c58ddce8a1))
+* **server:** a deployment chooses its ways in, and a code proves an address ([66dc9b1](https://github.com/firetower-cloud/firetower/commit/66dc9b13cf8bda5d1498d044501d5d4dc8b57956))
+* **server:** a deployment chooses its ways in, and a code proves an address ([7678598](https://github.com/firetower-cloud/firetower/commit/76785984ddccea9437fad67de27551b6e4668f52))
+* **server:** a request acts in the organisation its session is looking at (M3a) ([#637](https://github.com/firetower-cloud/firetower/issues/637)) ([346d164](https://github.com/firetower-cloud/firetower/commit/346d1647d0f196bbde576c906a1668b4e62ad344))
+* **server:** a state keyed to the organisation a request resolved ([29ca2dc](https://github.com/firetower-cloud/firetower/commit/29ca2dc163646609f9761c3be8bf773f8063a868))
+* **server:** every handler acts in the organisation its request resolved ([e33fe7f](https://github.com/firetower-cloud/firetower/commit/e33fe7f340934f8c631d3feb63f50ea8bf330437))
+* **server:** the installation has an identity of its own ([bc099c7](https://github.com/firetower-cloud/firetower/commit/bc099c7eb6fb7088d62a5c2a1879cc51de1cc552))
+
+
+### Bug Fixes
+
+* **server:** say what is measured, and what the exception actually does ([3a91339](https://github.com/firetower-cloud/firetower/commit/3a91339d16a4596c9e13cf937f3b8932206fcd59))
+* **server:** switching an account off closes the trusted-proxy door too ([bfb5f39](https://github.com/firetower-cloud/firetower/commit/bfb5f394abfd4d87b2bd8ea05d2bb7857745a768))
+* **server:** switching an account off closes the trusted-proxy door too ([5877399](https://github.com/firetower-cloud/firetower/commit/587739990e4b8dc642e1168d01fc007dd9330ef3))
+* **tools:** a ninety-minute run has to show what it is doing ([db8300f](https://github.com/firetower-cloud/firetower/commit/db8300f48c99660a6b7e0cf317b6ee9e8423387f))
+* **tools:** the mutation journal goes where --repair will look for it ([7e51451](https://github.com/firetower-cloud/firetower/commit/7e514514b7a1d5c8ff49d5fde6dbfd2e7390c02f))
+
 ## [0.74.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.73.0...firetower-v0.74.0) (2026-12-04)
 
 

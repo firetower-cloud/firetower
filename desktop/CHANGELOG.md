@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.47.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.46.0...desktop-v0.47.0) (2026-12-04)
+
+
+### Features
+
+* **desktop:** a window follows a switch made on the same sign-in ([6c8f524](https://github.com/firetower-cloud/firetower/commit/6c8f524277b97b337d9c18d7fcd3d5a630c10d10))
+* **desktop:** switch organisation from the rail, and give the installation an identity of its own ([9357b92](https://github.com/firetower-cloud/firetower/commit/9357b92570353923119c0d64f1451396c131dfb0))
+* **desktop:** switch organisation, from the rail and from the phone's header ([6b17062](https://github.com/firetower-cloud/firetower/commit/6b17062533a9ae07ce3f794dd9bd8f2d69909477))
+* **mobile:** the phone says when a membership has ended ([4b178f3](https://github.com/firetower-cloud/firetower/commit/4b178f3a28fa2a2a8643bc9ee7435faeab9797eb))
+* **server:** /auth/me says what you are in each organisation ([fc5834d](https://github.com/firetower-cloud/firetower/commit/fc5834de2032a9955310b51d310b42c58ddce8a1))
+* **server:** a deployment chooses its ways in, and a code proves an address ([66dc9b1](https://github.com/firetower-cloud/firetower/commit/66dc9b13cf8bda5d1498d044501d5d4dc8b57956))
+* **server:** a deployment chooses its ways in, and a code proves an address ([7678598](https://github.com/firetower-cloud/firetower/commit/76785984ddccea9437fad67de27551b6e4668f52))
+* **server:** a request acts in the organisation its session is looking at (M3a) ([#637](https://github.com/firetower-cloud/firetower/issues/637)) ([346d164](https://github.com/firetower-cloud/firetower/commit/346d1647d0f196bbde576c906a1668b4e62ad344))
+* **server:** the installation has an identity of its own ([bc099c7](https://github.com/firetower-cloud/firetower/commit/bc099c7eb6fb7088d62a5c2a1879cc51de1cc552))
+
+
+### Bug Fixes
+
+* **desktop:** the switcher's menu carries the name it was given ([1a008b0](https://github.com/firetower-cloud/firetower/commit/1a008b0c9aaa463395745c3e1f5729c553268267))
+* **server:** say what is measured, and what the exception actually does ([3a91339](https://github.com/firetower-cloud/firetower/commit/3a91339d16a4596c9e13cf937f3b8932206fcd59))
+
+
+### Performance Improvements
+
+* **desktop:** the switcher's context value does not change every render ([e23559d](https://github.com/firetower-cloud/firetower/commit/e23559d163b876bda845ae4e7aba281c6eac2768))
+
 ## [0.46.0](https://github.com/firetower-cloud/firetower/compare/desktop-v0.45.0...desktop-v0.46.0) (2026-12-04)
 
 
