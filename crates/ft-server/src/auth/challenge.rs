@@ -274,7 +274,7 @@ pub fn answer(id: &str, code: &str) -> Result<Answered, Refused> {
     // Constant time, so the wrong answer takes as long as the nearly-right
     // one. Eight digits is a small enough space that a character-by-character
     // oracle would be worth having.
-    if same(&live.code, code.trim()) {
+    if same(&live.code, &as_typed(code)) {
         let address = live.address.clone();
         held.remove(&user_id);
         return Ok(Answered { user_id, address });
@@ -306,6 +306,24 @@ pub fn answer(id: &str, code: &str) -> Result<Answered, Refused> {
 /// Tests also use it to put the process-wide store back between cases.
 pub fn forget(user_id: &str) {
     held().lock().unwrap().remove(user_id);
+}
+
+/// A code with every space taken out of it.
+///
+/// **`trim` was not enough, and the difference is the whole of a bug.** The
+/// message used to put the code on the page as `1234 5678`, so the most
+/// ordinary thing anybody could do — select it, copy it, paste it — produced
+/// a string with a space in the middle, which `trim` leaves exactly where it
+/// is. The code was refused and the screen said it was not the code that was
+/// sent. `mail::copy::sign_in_code` no longer writes that space; this is why
+/// a message already sitting in somebody's inbox still works, and why typing
+/// a code the way it was shown to you last week is not an error.
+///
+/// Every whitespace character rather than the space alone: a copy out of a
+/// terminal or a mail client brings a newline or a non-breaking space with
+/// it, and none of those are a digit anybody typed.
+fn as_typed(code: &str) -> String {
+    code.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// Whether two strings of equal length are the same, in constant time.
@@ -491,6 +509,93 @@ mod tests {
         // allowance.
         let again = open(&who, AT).expect("another code");
         assert_eq!(answer(&again.id, &again.code), opens(&who));
+    }
+
+    /// **The bug this was reported as, end to end.**
+    ///
+    /// Not *does `answer` accept a string with a space in it* — that is the
+    /// mechanism, and a test of the mechanism alone would stay green while
+    /// the message went on writing something the field refused. This takes
+    /// the code out of the message `api::auth` actually sends, the way a
+    /// pointer takes it, and answers the challenge with it.
+    ///
+    /// The two candidates disagree here, which is the point of the fixture:
+    /// with the message grouping the digits, the line this copies is
+    /// `1234 5678` and `trim` leaves the space in the middle, so this fails.
+    #[test]
+    fn the_code_out_of_the_email_is_the_code_that_works() {
+        let who = somebody();
+        let opened = open(&who, AT).expect("a code");
+        let written = crate::mail::copy::sign_in_code(Some("West Labs"), &opened.code, 10);
+
+        // The two places the message puts it: its own line in the body, and
+        // the end of the subject, which is what a notification preview shows.
+        let from_the_body = written.body.lines().nth(2).expect("the code's own line");
+        let from_the_subject = written.subject.rsplit_once(": ").expect("a subject").1;
+        assert_eq!(
+            from_the_body, from_the_subject,
+            "the body and the subject disagree about what the code is"
+        );
+        assert_eq!(
+            from_the_body, opened.code,
+            "the message writes something other than the code it was given"
+        );
+
+        assert_eq!(answer(&opened.id, from_the_body), opens(&who));
+    }
+
+    /// A code from a message sent before that fix, or retyped the way one of
+    /// those taught somebody to type it.
+    ///
+    /// The client sends eight digits and no spaces, so this is the server
+    /// standing on its own: a code that reaches it with a space in the middle
+    /// is the code, and the person holding it should not be the one who finds
+    /// out which build sent their email.
+    #[test]
+    fn a_code_with_a_space_in_the_middle_is_still_the_code() {
+        let who = somebody();
+        let opened = open(&who, AT).expect("a code");
+        let grouped = format!("{} {}", &opened.code[..4], &opened.code[4..]);
+        assert_eq!(answer(&opened.id, &grouped), opens(&who));
+    }
+
+    /// Whitespace at either end as well as in the middle: a selection that
+    /// took the indent and the line ending with it, which is what dragging
+    /// across a line in a mail client gives you.
+    ///
+    /// **Not a separate case for the ends alone.** `trim` already handled
+    /// those, so a fixture that only had whitespace at the ends would pass
+    /// against the build this ticket is fixing and prove nothing.
+    #[test]
+    fn whitespace_anywhere_in_a_pasted_code_is_not_part_of_it() {
+        let who = somebody();
+        let opened = open(&who, AT).expect("a code");
+        let dragged = format!("\t{} {}\r\n", &opened.code[..4], &opened.code[4..]);
+        assert_eq!(answer(&opened.id, &dragged), opens(&who));
+    }
+
+    /// **The control on the three above.** Taking whitespace out must not
+    /// turn a wrong code into a right one, and it must not let a short code
+    /// in by padding itself to the right length.
+    #[test]
+    fn taking_the_spaces_out_does_not_make_a_wrong_code_right() {
+        let who = somebody();
+        let opened = open(&who, AT).expect("a code");
+
+        // The right digits with one of them missing, spaced out to eight
+        // characters. A comparison that ignored length, or that compared
+        // before stripping, would let this through.
+        let short = format!("{} {}", &opened.code[..4], &opened.code[4..7]);
+        assert_eq!(short.len(), 8);
+        assert_eq!(answer(&opened.id, &short), Err(Refused::Wrong));
+
+        let wrong = wrong_code(&opened.code);
+        let spaced = format!("{} {}", &wrong[..4], &wrong[4..]);
+        assert_eq!(answer(&opened.id, &spaced), Err(Refused::Wrong));
+
+        // And the real one still opens it, so the two refusals above were
+        // about the codes and not about the challenge having gone.
+        assert_eq!(answer(&opened.id, &opened.code), opens(&who));
     }
 
     #[test]
