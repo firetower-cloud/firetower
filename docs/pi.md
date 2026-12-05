@@ -1,0 +1,183 @@
+# pi
+
+Firetower drives [`earendil-works/pi`](https://github.com/earendil-works/pi)
+through its RPC mode. This is a fourth transport: Claude Code keeps stream-json,
+Codex keeps its app-server, Kimi Code and Cursor Agent keep ACP.
+
+The version is **pinned to v1.8.0 exactly** and `install` fetches that rather
+than whatever is newest. pi ships breaking changes in minor releases, and a
+harness that moves under a running fleet changes what every session does. The
+control plane still asks GitHub what the newest release is, so the Agents screen
+will say a host is behind — on purpose, the day after pi publishes one.
+
+## Install it
+
+**Configuration → Agents → pi → Install** puts it on a host. It needs `curl` and
+`tar` and nothing else. **Not Node:** the published binary is bun-compiled.
+
+What arrives is a **directory**, not a file — `pi` beside `native/`, `assets/`,
+`theme/`, `export-html/` and `photon_rs_bg.wasm`, and the binary will not start
+without them. All of it lands in `agents/pi/<version>/bin/`, which is the
+directory appended to a session's `PATH`. The release publishes `SHA256SUMS`
+covering the archives, so the download is verified before it is unpacked.
+
+pi publishes no musl build, so **Install refuses on musl (Alpine)** rather than
+leaving a binary that cannot start. Its Windows assets are `.zip`; Firetower
+runs on neither platform and does not reach for them.
+
+## How a session is driven
+
+The connection runs beneath the existing tmux supervisor, as a
+`firetower-worker pi-run` child — the same arrangement the ACP harnesses use,
+and for the same reason: pi is a long-lived process that needs a handshake, its
+settings applied over the wire, and both directions journalled.
+
+Newline-delimited JSON, commands in and records out. Records are split on `\n`
+only, with an optional preceding `\r` stripped; `U+2028` and `U+2029` are valid
+inside JSON strings and are not boundaries. stdout carries protocol records and
+nothing else, and **stderr is never read as protocol data** — pi's diagnostics
+go to the tmux pane, like every other harness's.
+
+Three things the bridge does before the first prompt:
+
+- **`set_auto_retry false`.** Left on, pi turns a provider's refusal into a
+  silent retry loop that can run for hours: the session looks busy, nothing
+  reaches Firetower, and nobody is told. A refusal should arrive as a failed
+  turn carrying the provider's own words. A refusal of *this* command stops the
+  session rather than being noted and ignored.
+- **`switch_session`**, when there is a session to reopen. See below.
+- The person's remembered model and thinking level, over RPC, because the
+  process is already running and there is no command line left to put them on. A
+  setting pi refuses leaves it on whatever it was already running; it never
+  stops the session.
+
+Shutdown is closing pi's stdin and waiting. pi disposes its runtime and finishes
+pending work first, so it is given ten seconds before it is killed.
+
+## The turn ends on `agent_settled`
+
+Never on `agent_end`, which closes one low-level run — retries, overflow
+recovery, compaction, steering and follow-up work all continue past it. One
+Firetower turn is a prompt in and everything up to `agent_settled`, which is
+several of pi's own `turn_start`/`turn_end` pairs when there are tool calls.
+
+**A prompt that was `handled` starts no run**, so no `agent_settled` ever
+arrives for it. `prompt` answers with `data.disposition`, and on `"handled"` an
+extension command or an input handler consumed the prompt. Anything waiting
+unconditionally hangs; both the bridge and the normaliser branch on it.
+
+Stop sends `abort`, which waits for the session to go idle before it answers.
+pi reports the outcome as `agent_settled` with `aborted: true`, which Firetower
+reports as **interrupted** and never as failed.
+
+## Usage
+
+pi is the best-instrumented harness here. Every assistant `message_end` carries
+the whole bill for that model call — tokens, a cache split, and a price in US
+dollars — so there is no out-of-band probe and no `/usage` prompt. A turn with
+tool calls is several model calls, and they are added up rather than replaced.
+
+`get_session_stats` is asked once per turn, immediately before the record that
+ends it, for the context occupancy. It is a gauge rather than a bill: pi's
+cumulative figures are there to reconcile against, and the per-call usage is the
+better source.
+
+Two things worth knowing about the money:
+
+- **`cost.totalFromProvider` is undocumented.** It appears nowhere in pi's
+  v1.8.0 reference, and was observed on the wire against that release, nested at
+  `message.usage.cost.totalFromProvider`. It is read as optional and an absent
+  flag means *estimated* — reporting an estimate as billed is the error that
+  matters. It reaches `consumption_events.cost_from_provider`, which is a
+  boolean beside the amount for the reason `tokens_known` is one.
+- **A price of zero is not a price.** pi computes cost from the table in its
+  model configuration, so an endpoint nobody has priced reports `0` — the same
+  number a free turn reports. It is carried as nothing reported, with its tokens
+  intact, because every total on the usage page sums that column and a zero
+  there claims the turn cost nothing.
+
+## Resuming a session
+
+A later connection reopens the session by its file, with `switch_session`.
+
+**pi does not report a refused resume.** Asked for a path it cannot open, it
+answers `success: true, cancelled: false` and quietly opens a fresh empty
+session with a new id — verified against v1.8.0. So the response alone is not
+evidence, and the bridge asks `get_state` afterwards and compares. A session
+that did not reopen is a failure, and the message says the conversation is still
+on disk.
+
+A session file that has **gone** is a different case: the volume was wiped, or
+the host was replaced. That starts a fresh session carrying the previous
+conversation as context, the way the other harnesses do, rather than stranding a
+workspace over something nobody did.
+
+## Settings and pickers
+
+pi lists its own models, so Firetower keeps no catalogue for it — and because
+the options come from the agent, **nothing in pi's pickers is ever coloured**.
+Firetower is not in a position to classify a list it did not write. See
+[`adding-an-agent.md`](adding-an-agent.md#marking-a-choice-as-risky).
+
+pi has **no permission modes**. There is no mode picker and the session reports
+an empty one.
+
+It **cannot report a plan limit**, so `can_report_limits` is false. A key has no
+window to run out of. pi can be *refused* — a provider answers 429 — and a
+refusal is not a window, which is the distinction that field asks about.
+
+## Not here yet
+
+- **Approvals.** pi does not ask before a tool call by default. Routing one to a
+  person goes through an extension's blocking `tool_call` hook and the
+  `extension_ui_request` / `extension_ui_response` subprotocol.
+- **Connections.** A key reaches pi through the provider's own environment
+  variable today, and `Agent::api_key_var` answers with one name —
+  `OPENROUTER_API_KEY` — because pi is the only harness whose models span
+  providers rather than one plan. Per-connection providers, gateways, custom
+  base URLs and `apiKey: "!command"` are a separate change.
+- **Skills, MCP and prompt templates.** pi reads `skills/` under its agent
+  directory and an `mcp.json` in the shape Firetower already writes, so neither
+  needs new machinery — but `skills_home` and `plugins_home` answer `None` until
+  a live session has shown a skill listed on the first turn.
+- **The pi mark** in the three clients. `AgentMark` falls back to its generic
+  glyph; `AGENT_LABEL` and `AGENT_SHORT` carry the name.
+- **Images on a prompt.** pi takes them; a prompt carrying one is refused rather
+  than silently stripped.
+
+## Verification
+
+```sh
+cargo test -p ft-core --test normalise_pi --locked
+cargo test -p ft-worker --test pi --locked
+cargo test -p ft-worker --lib runtime --locked
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+# Use a dedicated test database through DATABASE_URL.
+cargo test --workspace --locked --no-fail-fast
+```
+
+`crates/ft-core/tests/streams/pi.ndjson` is a real journal, recorded by the
+bridge driving the v1.8.0 binary against a local OpenAI-compatible endpoint. It
+holds a turn with a tool call, a turn stopped half way, and a second connection
+that reopens the session and asks a follow-up. The transport tests drive a
+deterministic Python peer — `crates/ft-worker/tests/fixtures/pi.py` — and use no
+model and no credentials.
+
+Fixtures prove the shape, not the agent. Two `#[ignore]`d tests in
+`crates/ft-worker/tests/pi_live.rs` run against the real thing:
+
+```sh
+# Fetches 48MB from GitHub into a worker root with nothing in it.
+cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
+    installs_into_an_empty_worker_root
+
+# Spends a provider key. pi reads each provider's own variable, so swapping
+# providers is one variable and no code change.
+export OPENROUTER_API_KEY=…
+cargo test -p ft-worker --test pi_live -- --ignored --nocapture \
+    a_turn_streams_back_is_metered_can_be_stopped_and_is_remembered
+```
+
+`FIRETOWER_PI_BIN` points at a pi that is not on `PATH`;
+`FIRETOWER_PI_MODEL` chooses the model as `<provider>/<id>`.
