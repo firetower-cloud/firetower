@@ -481,7 +481,14 @@ describe("the controls on the code form", () => {
  * ends in it, and nothing else writes the state.
  */
 describe("the card's handlers", () => {
-  const source = readFileSync(new URL("./Connect.tsx", import.meta.url), "utf8");
+  /* Line endings normalised, for `signin-copy-port.test.ts`'s reason: Git on
+     Windows checks out with CRLF, and an assertion that spans a line stops
+     matching there while staying green everywhere else. None of the ones
+     below span a line today. The normalising is so that the next one can. */
+  const source = readFileSync(new URL("./Connect.tsx", import.meta.url), "utf8").replace(
+    /\r\n/g,
+    "\n",
+  );
 
   it("all end at the one function that moves the door", () => {
     expect(source).toContain("const apply = (next: Door) => {");

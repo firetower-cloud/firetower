@@ -233,7 +233,21 @@ describe("the two states where the second step cannot start", () => {
 /* ── The screen, read ─────────────────────────────────────────────────── */
 
 describe("the connect screen", () => {
-  const source = readFileSync(new URL("../../app/connect.tsx", import.meta.url), "utf8");
+  /**
+   * Line endings normalised, and here it is load-bearing rather than
+   * precautionary.
+   *
+   * Git on Windows checks out with CRLF, and the assertion below that spans
+   * three lines would stop matching there. **`mobile.yml` runs on Ubuntu
+   * only**, so nothing in this repository would ever have said so — the
+   * desk's suite has a Windows leg and found the same bug in the port test;
+   * this file has no leg that could. *the same assertions on a Windows
+   * checkout* is what stands in for one.
+   */
+  const source = readFileSync(new URL("../../app/connect.tsx", import.meta.url), "utf8").replace(
+    /\r\n/g,
+    "\n",
+  );
 
   /** Every state the sequencer can hand the screen. */
   const states = ["code", "no-address", "cannot-send"];
@@ -282,6 +296,39 @@ describe("the connect screen", () => {
     expect(source.slice(0, source.indexOf("function SecondStep({"))).not.toContain(
       'testID="code"',
     );
+  });
+});
+
+/**
+ * The platform this suite has no leg on.
+ *
+ * `mobile.yml` runs on Ubuntu and nothing else, so every assertion above that
+ * reads `app/connect.tsx` is checked against one set of line endings. The
+ * desk's port test was enforceable on two platforms out of three and failed
+ * on the third; this one is enforceable on one out of three and could not
+ * fail on the other two at all.
+ *
+ * So the Windows checkout is made rather than waited for, and the assertion
+ * that would break on it — the three-line one, which a mutation run already
+ * showed is the only wording here that bites — is run against it.
+ */
+describe("the same assertions on a Windows checkout", () => {
+  const crlf = readFileSync(new URL("../../app/connect.tsx", import.meta.url), "utf8").replace(
+    /\r?\n/g,
+    "\r\n",
+  );
+  const asRead = crlf.replace(/\r\n/g, "\n");
+
+  it("still finds the branch that draws the second step", () => {
+    expect(asRead).toContain("{past ? (\n        <SecondStep\n          door={door}");
+    // The control: it is the normalising doing the work, not the assertion
+    // being insensitive. Read as Windows hands it over, this does not match.
+    expect(crlf).not.toContain("{past ? (\n        <SecondStep\n          door={door}");
+  });
+
+  it("counts the same handlers and the same door writes", () => {
+    expect([...asRead.matchAll(/\n    apply\(next\);/g)]).toHaveLength(4);
+    expect([...asRead.matchAll(/setDoor\(/g)]).toHaveLength(2);
   });
 });
 

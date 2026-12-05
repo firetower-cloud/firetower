@@ -34,8 +34,31 @@
  * Read as text rather than imported: the Rust is not importable, and the two
  * clients live in different packages with different resolvers.
  */
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+
+/**
+ * Read a file the same way on every platform.
+ *
+ * **Git on Windows checks out with CRLF by default**, so on that runner every
+ * file below arrives with `\r\n` where macOS and Linux see `\n`. That is not
+ * cosmetic here: [`rustStrings`] joins Rust's line continuations by matching a
+ * backslash followed by a newline, and `\` + `\r\n` is not `\` + `\n` — so the
+ * two constants that span more than one line came back with a stray carriage
+ * return and an unjoined backslash still in them, and only there.
+ *
+ * **It passed on two platforms out of three and failed on the one it had not
+ * been run on**, which is this file's own subject one layer up: a check is
+ * worth what it is enforceable on, and this one was enforceable on part of
+ * the fleet. So the normalising is at the read rather than in each parser,
+ * and *the same answer from a Windows checkout* below drives this function
+ * over a real CRLF file — so the Windows answer is checked everywhere rather
+ * than only on Windows.
+ */
+const lf = (text: string) => text.replace(/\r\n/g, "\n");
+const read = (at: URL | string) => lf(readFileSync(at, "utf8"));
 
 const DESK_COPY = new URL("../../../desktop/src/ui/signin-copy.ts", import.meta.url);
 const PHONE_COPY = new URL("../../../mobile/src/ui/signin-copy.ts", import.meta.url);
@@ -73,8 +96,7 @@ const FROM_THE_SERVER = [
  * the parameters left in, which is what makes `A code went to ${masked}.`
  * comparable across two files that both have to produce that sentence.
  */
-function strings(at: URL): Map<string, string> {
-  const source = readFileSync(at, "utf8");
+function strings(source: string): Map<string, string> {
   const out = new Map<string, string>();
   /* Constants, on one line or wrapped onto the next by the formatter. */
   for (const m of source.matchAll(/^export const (\w+) =\s*\n?\s*"([^"]*)";$/gm)) {
@@ -102,8 +124,7 @@ function strings(at: URL): Map<string, string> {
  * newline and the next line's leading whitespace, so the literal in the
  * source is not the string the server sends.
  */
-function rustStrings(at: URL): Map<string, string> {
-  const source = readFileSync(at, "utf8");
+function rustStrings(source: string): Map<string, string> {
   const out = new Map<string, string>();
   for (const m of source.matchAll(/pub const (\w+): &str =\s*"([^"]*)";/g)) {
     out.set(m[1], m[2].replace(/\\\n\s*/g, ""));
@@ -112,8 +133,8 @@ function rustStrings(at: URL): Map<string, string> {
 }
 
 describe("the phone's sign-in copy is the desk's", () => {
-  const desk = strings(DESK_COPY);
-  const phone = strings(PHONE_COPY);
+  const desk = strings(read(DESK_COPY));
+  const phone = strings(read(PHONE_COPY));
 
   /* The control on everything below: a regex that matched nothing would make
      two empty maps equal, which is the shape of a check that cannot fail. */
@@ -136,8 +157,8 @@ describe("the phone's sign-in copy is the desk's", () => {
 });
 
 describe("the sentences the clients quote are the server's", () => {
-  const server = rustStrings(SERVER_COPY);
-  const desk = strings(DESK_COPY);
+  const server = rustStrings(read(SERVER_COPY));
+  const desk = strings(read(DESK_COPY));
 
   it("read the Rust", () => {
     expect(server.size).toBeGreaterThanOrEqual(FROM_THE_SERVER.length);
@@ -166,11 +187,79 @@ describe("the sentences the clients quote are the server's", () => {
 
 describe("the guesses the client counts down from", () => {
   it("are the ones the server allows", () => {
-    const rust = readFileSync(SERVER_CHALLENGE, "utf8").match(/const WRONG: usize = (\d+);/);
+    const rust = read(SERVER_CHALLENGE).match(/const WRONG: usize = (\d+);/);
     expect(rust, "WRONG is not a const in auth/challenge.rs any more").toBeTruthy();
-    const client = readFileSync(DESK_FLOW, "utf8").match(/export const GUESSES = (\d+);/);
+    const client = read(DESK_FLOW).match(/export const GUESSES = (\d+);/);
     expect(client, "GUESSES is not a const in signin.ts any more").toBeTruthy();
     expect(client?.[1]).toBe(rust?.[1]);
+  });
+});
+
+/**
+ * The platform this suite could not see.
+ *
+ * Everything above reads files out of the checkout, so what it proves is a
+ * fact about *this* checkout's line endings. On the Windows leg of
+ * `desktop.yml` that is a different file, and the four cases that read the
+ * Rust went red there while every other platform was green.
+ *
+ * So the CRLF checkout is made rather than waited for: the real files are
+ * rewritten with Windows line endings into a temporary directory and read
+ * back through [`read`], the same entry point the cases above use. Done this
+ * way, deleting the normalising from `read` fails here on a Mac.
+ *
+ * Each case carries its own control, because a fixture where the fixed and
+ * the broken reader agree would prove nothing: the un-normalised parse is
+ * asserted to be *different*, which is what says the line endings were the
+ * thing.
+ */
+describe("the same answer from a Windows checkout", () => {
+  /** The same bytes, with the line endings a Windows checkout has. */
+  const asWindows = (at: URL, name: string): string => {
+    const where = join(mkdtempSync(join(tmpdir(), "signin-copy-")), name);
+    writeFileSync(where, readFileSync(at, "utf8").replace(/\r?\n/g, "\r\n"));
+    return where;
+  };
+
+  it("parses the server's constants, continuations and all", () => {
+    const crlf = asWindows(SERVER_COPY, "copy.rs");
+    expect(rustStrings(read(crlf))).toEqual(rustStrings(read(SERVER_COPY)));
+
+    // The control. `\` + `\r\n` is not the continuation the join matches, so
+    // a reader that does not normalise keeps the backslash and the carriage
+    // return — on the two constants that span a line, and nowhere else.
+    const raw = rustStrings(readFileSync(crlf, "utf8"));
+    expect(raw.get("NO_ADDRESS_TO_SEND_TO")).not.toBe(
+      rustStrings(read(SERVER_COPY)).get("NO_ADDRESS_TO_SEND_TO"),
+    );
+    expect(raw.get("TOO_MANY_CODES")).toBe(
+      rustStrings(read(SERVER_COPY)).get("TOO_MANY_CODES"),
+    );
+  });
+
+  /**
+   * **This one is green without the normalising, and that is written down
+   * rather than left to be discovered.** [`strings`] anchors its patterns on
+   * a multiline `$`, which JavaScript matches before a carriage return as
+   * well as before a newline, so those regexes have always been insensitive
+   * to this. It is luck, not design — the two parsers in this file were
+   * written the same afternoon and only one of them happened to be right.
+   *
+   * Kept as the net for the next pattern added here. `rustStrings` was also
+   * fine until it grew one that matched `\n` directly.
+   */
+  it("parses both clients' copy modules, as it already did", () => {
+    for (const at of [DESK_COPY, PHONE_COPY]) {
+      expect(strings(read(asWindows(at, "signin-copy.ts")))).toEqual(strings(read(at)));
+    }
+  });
+
+  it("holds the two sequencers to each other", () => {
+    // The whole-file comparison is the one that would quietly keep working on
+    // a Windows runner — both files arrive with the same endings — and stop
+    // the moment only one of them did. Read normalised, it cannot.
+    expect(read(asWindows(PHONE_FLOW, "signin.ts"))).toBe(read(PHONE_FLOW));
+    expect(read(asWindows(DESK_FLOW, "signin.ts"))).toBe(read(DESK_FLOW));
   });
 });
 
@@ -191,11 +280,11 @@ describe("the phone's sign-in sequence is the desk's", () => {
   ] as const;
 
   it("is the same file, bar the header and the import", () => {
-    let desk = readFileSync(DESK_FLOW, "utf8");
+    let desk = read(DESK_FLOW);
     for (const [from, to] of PORTED) {
       expect(desk, `the desk's sequencer no longer contains: ${from.slice(0, 40)}`).toContain(from);
       desk = desk.replace(from, to);
     }
-    expect(readFileSync(PHONE_FLOW, "utf8")).toBe(desk);
+    expect(read(PHONE_FLOW)).toBe(desk);
   });
 });
