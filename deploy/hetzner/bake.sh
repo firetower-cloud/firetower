@@ -190,10 +190,18 @@ cat > /etc/systemd/system/firetower-authorize.service <<'UNIT'
 Description=Authorize the injected ssh keys for the Firetower account
 Documentation=https://github.com/firetower-cloud/firetower/blob/main/docs/hetzner-snapshot.md
 # cc_ssh runs inside cloud-init.service, so the keys exist once it has
-# finished. Ordered before sshd so "ssh answered" means the right account can
-# get in, rather than meaning it cannot yet.
+# finished. That is the only ordering here.
+#
+# **Not ordered before sshd**, however much we would like "ssh answered" to
+# mean the right account can get in. ssh.socket is pulled in by sockets.target,
+# which is Before=basic.target, and cloud-init.service is After=basic.target —
+# so Before=ssh.socket together with After=cloud-init.service is an ordering
+# cycle. systemd breaks a cycle by dropping an edge of its choosing, and the
+# edge it picked on one shape was ssh.socket itself: the machine booted with no
+# sshd at all, while an identical image on another shape was fine. A
+# non-deterministic machine nobody can reach is far worse than a one-second
+# window, and the control plane retries the connection anyway.
 After=cloud-init.service
-Before=ssh.service ssh.socket
 
 [Service]
 Type=oneshot

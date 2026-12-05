@@ -80,6 +80,25 @@ five created and two were out of stock. Nothing in the record separates
 across a retry and identical in all three locations — so this is not a
 momentary blip we happened to catch.
 
+### Stock moves within the hour
+
+Not a one-off reading. `cx33` in `hel1`, across 67 minutes of one afternoon,
+every attempt a real create:
+
+| UTC | `cx33` in `hel1` |
+| --- | --- |
+| 19:29 | created |
+| 19:50 | created |
+| 20:25 | `resource_unavailable` |
+| 20:35 | created |
+| 20:36 | `resource_unavailable` |
+
+Twice out of stock and back inside an hour, while `locations[].available` sat
+at `false` and `deprecation` at `null` throughout — the catalogue said exactly
+the same thing at every one of those five moments. Any cache of availability
+is stale almost immediately, and a shape that failed a minute ago is worth
+trying again.
+
 ### What this means for the contract
 
 `InfraDriver::availability()` can only ever be a **hint**, and
@@ -105,6 +124,11 @@ shapes of the same size before it reports failure — of the four sizes we sell,
 three have more than one x86 shape at that disk size, so a stock failure on
 one is usually recoverable without telling the customer anything. Only the
 last shape of a size failing is worth a message.
+
+`verify-snapshot.sh` already does this, and it earned its keep on the first
+run: asked for an 80 GB machine it tried `cx33`, got `resource_unavailable`,
+and came up on `cpx22` with nothing lost but a second. That is the behaviour
+to copy.
 
 ## Prices and disks, `hel1`, straight from the API
 
