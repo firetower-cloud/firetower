@@ -755,11 +755,14 @@ async fn an_artifacts_organisation_is_its_sessions_and_not_its_owners() {
 
     // The control. The two answers are different values, so the assertion
     // below distinguishes two builds rather than restating one.
-    let home: String = sqlx::query_scalar("SELECT org_id FROM users WHERE id = $1")
-        .bind(it.kevin.as_str())
-        .fetch_one(&plain)
-        .await
-        .expect("the organisation this account was created in");
+    let home: String = sqlx::query_scalar(
+        "SELECT org_id FROM memberships WHERE user_id = $1
+          ORDER BY created_at, org_id LIMIT 1",
+    )
+    .bind(it.kevin.as_str())
+    .fetch_one(&plain)
+    .await
+    .expect("the organisation this account is at home in");
     assert_eq!(
         home,
         it.here.as_str(),

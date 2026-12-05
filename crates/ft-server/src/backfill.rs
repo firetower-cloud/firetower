@@ -349,6 +349,66 @@ mod tests {
         .execute(pool)
         .await
         .expect("undoing release 2");
+
+        // **And `users.org_id`, which M3b dropped and which release 2 reads.**
+        //
+        // `ft_fill_org_in_batches` resolves an event's organisation with
+        // `coalesce(h.org_id, u.org_id)` — a control-plane event has no host,
+        // so the account is the fallback. That procedure is in
+        // `20261205130000_high_volume_org_release_2.sql`, **published in
+        // `firetower-v0.69.0`**, so its body cannot be changed: a byte of it
+        // is a checksum an installation has recorded.
+        //
+        // It does not need to be. On a real installation the procedure is
+        // called by `20261205130100` and `20261205130300`, both of which
+        // apply long before `20261213120200` drops the column — sqlx applies
+        // in version order, so the two can never meet. What meets them is
+        // *this fixture*, which starts from a fully migrated schema and winds
+        // one release back; the schema it then holds is one no installation
+        // can be in, with M3b applied and release 2 not.
+        //
+        // So the column goes back with the rest of release 1's world. The
+        // alternative is deleting these two tests, and what they hold is that
+        // an installation whose backfill had not finished still upgrades
+        // unattended — which is the defect this whole module was written for.
+        //
+        // **It comes back with a mirror of its own**, and that is not
+        // decoration. `back_to_release_1` is followed in one of these tests
+        // by `accounts::create_user`, which after M3b writes the membership
+        // and no `org_id` — so a column restored and left alone would be
+        // null for exactly the account whose control-plane event the
+        // backfill then has to resolve, and the test would fail on a
+        // reconstruction detail rather than on anything it is about.
+        //
+        // So the fixture reproduces what release 1's world guaranteed: the
+        // column is kept true. `after insert on memberships` rather than
+        // `before insert on users`, because `create_user` writes the account
+        // first and the membership second, so at the moment the `users` row
+        // lands there is nothing yet to read. It is the exact inverse of
+        // `ft_mirror_membership`, which `20261213120000` removed, and it
+        // lives here — in a test fixture, under `#[cfg(test)]` — rather than
+        // in a migration.
+        sqlx::raw_sql(
+            "alter table users add column if not exists org_id text;
+             update users u set org_id = m.org_id
+               from memberships m where m.user_id = u.id and u.org_id is null;
+
+             create or replace function ft_test_mirror_users_org() returns trigger
+             language plpgsql as $ft$
+             begin
+                 update users set org_id = new.org_id
+                  where id = new.user_id and org_id is null;
+                 return null;
+             end
+             $ft$;
+
+             create or replace trigger memberships_mirror_users_org
+                 after insert on memberships
+                 for each row execute function ft_test_mirror_users_org();",
+        )
+        .execute(pool)
+        .await
+        .expect("putting back the column release 2 resolves an event through");
     }
 
     /// Whether this column refuses a null, asked of the live catalogue.
@@ -708,7 +768,15 @@ mod tests {
             ("events", "session_id"),
             ("agent_lines", "session_id"),
             ("sessions", "user_id"),
-            ("users", "org_id"),
+            // **`sessions.org_id`, not `users.org_id`.** The route used to
+            // end at the account — `events → sessions → users → org_id` —
+            // and M3b dropped that column, so the chain would now end
+            // nowhere. It does not need to go that far: `sessions` has
+            // carried its own organisation since
+            // `20261204120000_sessions_org.sql`, filled in from
+            // `users.org_id` at the time, and it is `not null`. One hop
+            // shorter and the same answer.
+            ("sessions", "org_id"),
         ] {
             let nullable: String = sqlx::query_scalar(
                 "SELECT is_nullable FROM information_schema.columns

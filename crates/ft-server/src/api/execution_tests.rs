@@ -3615,9 +3615,9 @@ async fn an_open_engine_carries_neither_its_subscription_nor_its_run_settings() 
     ] {
         sqlx::query(
             "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,enabled,is_default,path)
-             SELECT $1,u.id,u.org_id,$3,$1,'Subscription',$1,'connected',true,$4,
+             SELECT $1,u.id,m.org_id,$3,$1,'Subscription',$1,'connected',true,$4,
                     ('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree
-               FROM users u WHERE u.id=$2",
+               FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id=$2",
         )
         .bind(id)
         .bind(&owner)
@@ -4803,9 +4803,9 @@ async fn a_subscription_for_another_engine_is_refused_saying_which() {
     let lead = a_lead_that_delegates(&state, &host, &ready, &owner, Agent::ClaudeCode).await;
     sqlx::query(
         "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,enabled,path)
-         SELECT 'a_codex',u.id,u.org_id,'Codex','Codex team','Subscription','a_codex','connected',true,
+         SELECT 'a_codex',u.id,m.org_id,'Codex','Codex team','Subscription','a_codex','connected',true,
                 ('u.' || (SELECT slug FROM principals WHERE id=$1) || '.a_codex')::ltree
-           FROM users u WHERE u.id=$1",
+           FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id=$1",
     )
     .bind(&owner)
     .execute(state.db.pool())
@@ -4879,9 +4879,9 @@ async fn list_compute_answers_machines_engines_and_subscriptions_together() {
     ] {
         sqlx::query(
             "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,enabled,is_default,path)
-             SELECT $1,u.id,u.org_id,$3,$1,'Subscription',$1,$4,true,($1='a_good'),
+             SELECT $1,u.id,m.org_id,$3,$1,'Subscription',$1,$4,true,($1='a_good'),
                     ('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree
-               FROM users u WHERE u.id=$2",
+               FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id=$2",
         )
         .bind(id)
         .bind(&owner)
@@ -4997,9 +4997,9 @@ async fn list_compute_leaves_out_a_subscription_this_person_may_only_see() {
     // shared directory would get wrong in the other direction.
     sqlx::query(
         "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,enabled,path)
-         SELECT 'a_anas',u.id,u.org_id,'ClaudeCode','anas plan','Subscription','a_anas','connected',true,
+         SELECT 'a_anas',u.id,m.org_id,'ClaudeCode','anas plan','Subscription','a_anas','connected',true,
                 ('u.' || (SELECT slug FROM principals WHERE id=$1) || '.a_anas')::ltree
-           FROM users u WHERE u.id=$1",
+           FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id=$1",
     )
     .bind(ana.id.as_str())
     .execute(state.db.pool())
@@ -5191,9 +5191,9 @@ async fn a_team_list_says_which_profiles_leave_a_field_open() {
 async fn a_subscription(state: &AppState, owner: &str, id: &str, kind: Agent) -> String {
     sqlx::query(
         "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,enabled,path)
-         SELECT $1,u.id,u.org_id,$3,$1,'Subscription',$1,'connected',true,
+         SELECT $1,u.id,m.org_id,$3,$1,'Subscription',$1,'connected',true,
                 ('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree
-           FROM users u WHERE u.id=$2",
+           FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id=$2",
     )
     .bind(id)
     .bind(owner)
@@ -7677,9 +7677,9 @@ async fn the_owners_subscription(state: &AppState, owner: &str) -> String {
     sqlx::query(
         "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,enabled,\
                                     is_default,path)
-         SELECT $1,u.id,u.org_id,'ClaudeCode','Claude (work)','Subscription',$1,'connected',true,true,
+         SELECT $1,u.id,m.org_id,'ClaudeCode','Claude (work)','Subscription',$1,'connected',true,true,
                 ('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree
-           FROM users u WHERE u.id=$2
+           FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id=$2
          ON CONFLICT (id) DO NOTHING",
     )
     .bind(&id)
@@ -8642,7 +8642,8 @@ async fn a_scheduled_launch_inherits_nothing_a_person_picked_later() {
     // What they were last working with, as the interactive path remembers it.
     sqlx::query(
         "INSERT INTO agent_control_preferences (user_id, org_id, agent, kind, value) \
-         SELECT u.id, u.org_id, 'Codex', 'sandbox', 'everything' FROM users u WHERE u.id = $1",
+         SELECT u.id, m.org_id, 'Codex', 'sandbox', 'everything' \
+           FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id = $1",
     )
     .bind(&owner)
     .execute(state.db.pool())
@@ -15851,15 +15852,22 @@ async fn switching_moves_current_and_leaves_the_server_where_it_was() {
          its cache and its registry row on from this release"
     );
 
-    let still: String = sqlx::query_scalar("SELECT org_id FROM users WHERE id = $1")
-        .bind(user.id.as_str())
-        .fetch_one(&state.db.pool().unguarded())
-        .await
-        .unwrap();
+    // Where this person is **at home** — the oldest of their memberships,
+    // which is what `users.org_id` held until M3b dropped it and what
+    // `org::at_home` answers now. A switch moves what a session is looking
+    // at; it must not move this.
+    let still: String = sqlx::query_scalar(
+        "SELECT org_id FROM memberships WHERE user_id = $1
+          ORDER BY created_at, org_id LIMIT 1",
+    )
+    .bind(user.id.as_str())
+    .fetch_one(&state.db.pool().unguarded())
+    .await
+    .unwrap();
     assert_eq!(
         still,
         here.as_str(),
-        "users.org_id is M3's to move, and nothing in M2 may move it"
+        "a switch moved where this person is at home, and nothing may move it"
     );
 
     state.fleet.stop_supervising(&host.id).await;

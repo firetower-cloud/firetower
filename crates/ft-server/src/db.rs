@@ -8438,9 +8438,9 @@ mod tests {
         let account = format!("aa_{}", SessionId::new());
         sqlx::query(
             "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path)
-             SELECT $1,u.id,u.org_id,'ClaudeCode','Acme','Subscription',$1,'ready',
+             SELECT $1,u.id,m.org_id,'ClaudeCode','Acme','Subscription',$1,'ready',
                     ('u.' || (SELECT slug FROM principals WHERE id = $2) || '.acme')::ltree
-               FROM users u WHERE u.id = $2",
+               FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id = $2",
         )
         .bind(&account)
         .bind(&owner)
@@ -8450,8 +8450,8 @@ mod tests {
 
         sqlx::query(
             "INSERT INTO agent_account_switches(session_id,org_id,to_account_id,next_session_id,after_line)
-             SELECT s.id,u.org_id,$2,$3,0
-               FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1",
+             SELECT s.id,s.org_id,$2,$3,0
+               FROM sessions s WHERE s.id = $1",
         )
         .bind(from.as_str())
         .bind(&account)
@@ -11156,11 +11156,12 @@ mod two_organisations {
                 sqlx::query(
                     "INSERT INTO agent_accounts
                        (id, user_id, org_id, kind, name, mode, credential_key, state, path)
-                     SELECT $1, u.id, u.org_id, 'ClaudeCode', 'Default account',
+                     SELECT $1, u.id, m.org_id, 'ClaudeCode', 'Default account',
                             'Subscription', $1, 'connected',
                             ('u.' || p.slug || '.claude')::ltree
                        FROM users u JOIN principals p ON p.id = u.id
-                      WHERE u.id = $2 AND u.org_id = $3",
+                       JOIN memberships m ON m.user_id = u.id
+                      WHERE u.id = $2 AND m.org_id = $3",
                 )
                 .bind(&id)
                 .bind(&owner)

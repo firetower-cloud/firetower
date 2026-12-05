@@ -36,7 +36,7 @@ pub struct Scoped { pool: Pool, org: Org }
 |---|---|
 | `org::of_installation(pool)` | the `installation` row, the bootstrap seed |
 | `org::of_membership(pool, who, wanted)` | the organisation a request named, checked against `memberships`. **Every authenticated request goes through this**, from `auth::admit`, with the id off `user_sessions.current_org_id` |
-| `org::at_home(pool, who)` | the oldest of a person's memberships, where nothing named an organisation: signing in, and the handful of reads keyed by a user id alone. Added by M3, and it is what `users.org_id` used to hold |
+| `org::at_home(pool, who)` | the oldest of a person's memberships, where nothing named an organisation: signing in, and the handful of reads keyed by a user id alone. Added by M3a, and it is what `users.org_id` held until M3b dropped it |
 
 If you find yourself wanting to mint an `Org` from a string in a handler, the
 organisation you have has not been checked against anything. That is the bug
@@ -188,44 +188,84 @@ deleted rather than left unable to fail. What survives, and still bites, is
 the half about a name only the *other* organisation has:
 `isolation::surfaces`'s `SOLO` assertions.
 
-## The membership that check will be against
+## The membership, which is where this fact now lives
 
 `memberships` is `(user_id, org_id, role)`, one row per person per
 organisation, added by `migrations/server/20261208120000_memberships.sql`
-(ticket M1). **Nothing reads it yet**, and that is deliberate: M1 is the
-expand half of an expand/contract change, so the new shape exists and is kept
-true while every existing reader carries on unchanged.
+(ticket M1). **It is the only copy as of M3b.**
 
 **`users.org_id` was the user's *original* organisation** — the one their
-account was created in — and nothing more. **Nothing in the product reads it
-any more.** M3a moved every one of those readers: the ones that took an
-organisation now take the request's, and the raw SQL that derived one from
-`u.org_id` asks `memberships` instead, which is the same set of rows today
-(`20261208120100`'s trigger and `20261208120200`'s backfill are why) and the
-right question when somebody is in two. The column is still `not null`,
-still written, and still referenced by `users_org_matches_principal`; M3b is
-the pull request that drops it, separately, because a migration cannot be
-reverted and a resolution change can.
+account was created in — and nothing more. M3a moved every reader of it: the
+ones that took an organisation now take the request's, and the raw SQL that
+derived one from `u.org_id` asks `memberships` instead, which is the same set
+of rows (`20261208120100`'s trigger and `20261208120200`'s backfill are why)
+and the right question when somebody is in two. **M3b dropped the column**,
+in `20261213120200_users_carry_no_organisation.sql`, along with
+`users_org_matches_principal` and the `org_isolation` policy that depended on
+it.
 
 `Accounts::member_of` is the fragment that replaced `u.org_id = $n`, and
 `org::at_home` is what replaced reading the column to answer "which
 organisation is this person's".
 
+**Two readers were in the schema rather than in the crate, and a `grep` of
+`crates/` could not see either.** They are worth naming because the method is
+the lesson, not the two files:
+
+- **`directory_access`**, the view sixty-odd call sites reach through
+  `access::filed_where`. Its everyone-team arm found its people with
+  `join users u on u.org_id = t.org_id`.
+  `20261213120100_everyone_is_the_memberships.sql` rewrites that arm to join
+  `memberships`, and has to run *before* the column is dropped — a view is a
+  dependency PostgreSQL refuses the drop on, and the only way past that
+  refusal is `cascade`, which would have dropped the view and left every
+  directory read selecting from nothing;
+- **`telemetry::registered`**, which counted seats with
+  `FROM users WHERE org_id = $1`. A **bare** `org_id`, with no alias, which
+  is why a search for `u.org_id` or `users.org_id` went straight past it.
+
+The audit that closed the list was by *SQL statement* rather than by alias —
+every string literal in the crate mentioning `users` and either column,
+printed whole — plus a catalogue sweep of `pg_depend`, `pg_policy`,
+`pg_rewrite`, `pg_trigger`, `pg_constraint` and `pg_attrdef` for everything
+depending on the two columns. **An audit of the crate is not an audit of the
+schema**, and this programme has now paid for that twice in one ticket.
+
 **`role` is on the membership, not on `users`,** because it is a fact about a
 person *in an organisation*. Somebody can run one organisation and be an
 ordinary member of another, and a column on `users` has nowhere to put the
-second answer. `users.role` keeps its value and keeps being read until M3,
-for the same reason `users.org_id` does.
+second answer. **M3b dropped `users.role`**, and this is the one place in the
+programme where the contract half changes an *answer* rather than a spelling:
 
-So for the length of M1 and M2 there are **two copies of one fact**, and
-which is the truth is written down rather than inferred: `users` is, and
-`memberships` is kept in step with it by a trigger,
-`ft_mirror_membership` in
-`20261208120100_memberships_mirrored.sql`. That trigger is the one piece of
-this convention that is not greppable from Rust, which is a real cost — it is
-paid for by covering the raw-SQL inserts the test fixtures are full of, so
-the new shape is true of every row in the suite rather than only of rows that
-went through `Accounts`. It goes when `users.org_id` and `users.role` do.
+- `accounts::role_in(n)` is the projection that replaced `u.role` — a scalar
+  subquery against `memberships`, pinned to the organisation the row is being
+  read in, beside the `member_of(n)` that filters on the same pair. It cannot
+  fan out: `memberships` is `primary key (user_id, org_id)` and both are
+  pinned;
+- **the role on a `User` is the role in the organisation it was read in**,
+  which makes it the same kind of field as `User::viewed_in`. Every
+  `me.role == "admin"` in `api/` therefore asks about the organisation the
+  request is acting in, which is what they all meant;
+- `active_admins` and `set_role` moved with it, and for them it is not a
+  rename. "The last administrator" is a question about an *organisation*, and
+  somebody who administers a different one is not cover for this one being
+  left with nobody;
+- `roles.rs`, `skills.rs` and `agent_teams.rs` each hold a copy of
+  `shareable`, whose last clause was `uu.role = 'admin'`. All three now ask
+  `memberships`, with no organisation bound and the `org_isolation` policy
+  holding them — which is exactly what the `users` form relied on, one table
+  along.
+
+For the length of M1, M2 and M3a there were **two copies of one fact**, and
+which was the truth was written down rather than inferred: `users` was, and
+`memberships` was kept in step with it by a trigger, `ft_mirror_membership`
+in `20261208120100_memberships_mirrored.sql`. That trigger was the one piece
+of this convention not greppable from Rust, which was a real cost — paid for
+by covering the raw-SQL inserts the test fixtures are full of, so the new
+shape was true of every row in the suite rather than only of rows that went
+through `Accounts`. **`20261213120000_the_mirror_comes_down.sql` removed
+it**, following the instruction its own file wrote for M3b, and
+`create_user` and `create_first_admin` now write the membership themselves.
 
 **One question about this table did not fit the three shapes in the
 row-level-security section below, and M2 answered it with a fourth.** "Which
@@ -674,12 +714,21 @@ found as a defect, or to assume somebody had already been through it. Fixed
 in B2. The lesson is the one `vault::names` taught: a written reason has to be
 checked against the code, and that includes the reasons in this document.
 
-### `User.orgId` on the wire, which is a single-organisation field
+### `User.orgId` and `User.role`, which are both read-in-an-organisation
 
-`User` carries `orgId`, and after M3 there is no column behind it. It is kept
+`User` carries `orgId`, and after M3b there is no column behind it. It is kept
 because the API is **additive-only** (`.github/scripts/additive-only.mjs`):
 removing a field a client may read is a breach, and the two generated clients
 declare it.
+
+**`role` is the same shape and is not deprecated.** `users.role` is gone too,
+and what answers now is `memberships.role` for the pair — so `role` is *the
+role in the organisation this record was read in*, exactly as `orgId` is the
+organisation it was read in. The difference is that `role` is still the right
+question and still read everywhere: `me.role == "admin"` appears in a dozen
+handlers, and each one is now asking about the organisation the request is
+acting in rather than about the account. Nothing on the wire changed shape;
+one of the two values it can hold started depending on where you ask.
 
 So it is defined rather than dropped, and the definition is **the
 organisation this record was read in**:
@@ -724,7 +773,9 @@ than not shipping. So:
 - every table carrying `org_id` gets `ENABLE ROW LEVEL SECURITY` and one
   policy, `org_id = nullif(current_setting('firetower.org_id', true), '')`.
   The list comes from the catalogue, not from a list in the file, so a table
-  that gains an organisation later cannot be forgotten;
+  that gains an organisation later cannot be forgotten — **and one that loses
+  an organisation leaves the set the same way**, which is what happened to
+  `users` in M3b and is covered below;
 - the server keeps its existing connection, and **every statement runs inside
   a transaction that first issues `SET LOCAL ROLE firetower_tenant` and the
   organisation.** Both are undone by the commit, so nothing rides a pooled
@@ -824,6 +875,38 @@ already set would mean nothing could ever resolve one.
 **If you are reaching for `unguarded()` and your query is none of those three,
 it is a tenant's query and it belongs on the default path.** It will work
 there. The guard costs it a transaction, not a filter it has to write.
+
+### `users` left the perimeter in M3b, and `memberships` holds it
+
+**The one table this programme has taken *out* of row-level security**, so it
+is worth being exact about what moved and what did not.
+`20261213120200_users_carry_no_organisation.sql` drops `users.org_id`, which
+takes the `org_isolation` policy with it — a policy cannot survive the column
+it is written on — and **disables row-level security on the table in the same
+statement**. That second half is not tidying: RLS *enabled* with no policy
+denies every row to anybody who is not the table's owner, and the tenant path
+runs as `firetower_tenant`, which is not. Dropping the policy and leaving the
+switch on is an upgrade that reports success and locks everybody out.
+`isolation::rls::users_left_the_perimeter_and_memberships_holds_it` is that
+asserted rather than hoped for.
+
+**The question moved rather than disappearing.** "Which organisation is this
+person in" is `memberships`, which carries `org_id`, keeps its policy, and is
+what `accounts::member_of` puts into every user read in `accounts.rs`. So the
+two layers are still two layers — they are one hop further out. A read of
+`users` that forgets its filter is no longer caught by the database; a read
+that uses `member_of` is held by the policy on the table that subquery hits.
+
+**It is also what sign-in requires**, which is the part that makes this a
+decision rather than a loss. `users_by_username` is unique across the
+installation and `accounts::authenticate_person` matches on it naming no
+organisation, because signing in names a person. With the policy still on,
+somebody whose only membership is in a second organisation could not sign in
+at all — and that is precisely the state invitations create.
+
+`isolation::rls`'s own fixture moved with it: `PLANTED_HERE` names
+`memberships` where it named `users`, because a statement selecting `org_id`
+from `users` no longer compiles against the schema.
 
 ### An organisation it cannot work out refuses the query
 
@@ -1040,6 +1123,23 @@ decision, so the exceptions are typed:
 `Unproven` is the honest answer for nine of the fourteen. It is also the
 cheapest way to make the file go green, so the count has a ceiling, and
 raising it takes a pull request that says which table and why.
+
+### `users` is in this inventory now, and that is the entry to read
+
+M3b moved it out of the org-bearing set and into `INHERITED`, reaching
+`principals` in one hop — `users.id references principals(id)`, and a
+principal is still filed in one organisation. Its entry is the longest in the
+file on purpose: it is the only table that has ever *left* the perimeter, and
+somebody reading the inventory in a year should find the argument rather than
+an unexplained line.
+
+Four tables that named `users` as their org-bearing parent moved with it and
+now name `principals`: `git_identities`, `update_runs`, `update_steps` and
+`user_sessions`. Three of those were already `Reached::Deployment` or
+`Reached::ByOwnKey` and the parent was incidental. The fourth,
+`git_identities`, carried the sentence *a person belongs to one organisation,
+so the id carries it* — which stopped being true the moment `memberships`
+could hold two rows, and has been replaced rather than reworded.
 
 ### The tables that carry no organisation
 

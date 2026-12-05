@@ -486,10 +486,25 @@ async fn active_days(
 }
 
 /// Seats, as at the end of the day being reported.
+///
+/// **Which organisation somebody is in is `memberships` from M3b on**, not
+/// `users.org_id` — that column is gone. This is the same count on every
+/// installation that exists, because every account has exactly one membership
+/// naming what its `org_id` used to say.
+///
+/// **`u.created_at` and deliberately not `m.created_at`**, which is the one
+/// thing here that could have been got wrong quietly. "As at the end of that
+/// day" is about when the *account* came into existence; a membership's
+/// `created_at` is when the row was written, and
+/// `20261208120200_memberships_backfill.sql` wrote every existing one at the
+/// moment of that upgrade. Counting from the membership would make every
+/// person on every installation look as though they arrived on the day M1
+/// landed, and every historical day before it would report zero seats.
 async fn registered(pool: &crate::db::Pool, org: &str, as_of: DateTime<Utc>) -> Result<i64> {
     sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM users
-          WHERE org_id = $1 AND NOT disabled AND created_at < $2",
+        "SELECT count(*) FROM users u
+           JOIN memberships m ON m.user_id = u.id
+          WHERE m.org_id = $1 AND NOT u.disabled AND u.created_at < $2",
     )
     .bind(org)
     .bind(as_of)

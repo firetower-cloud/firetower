@@ -935,6 +935,14 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
 /// is the resolution path, and no assertion in it goes anywhere near an
 /// unguarded handle — `auth::admit` and a bearer token are how every one of
 /// them asks.
+///
+/// `upgrade.rs` joined with M3b, and is the plainest case on the list: it
+/// reads `memberships` and `pg_catalog` **from outside the product** to check
+/// what a migration did to an installation's rows. There is no request, no
+/// principal and no organisation to be held to — the whole subject is a
+/// database part-way through an upgrade — and an assertion about what a
+/// migration wrote that was itself held to one organisation would be marking
+/// its own homework.
 const FIXTURES: &[&str] = &[
     "api/execution_tests.rs",
     "db/pool.rs",
@@ -943,6 +951,7 @@ const FIXTURES: &[&str] = &[
     "isolation/resolution.rs",
     "isolation/rls.rs",
     "isolation/surfaces.rs",
+    "upgrade.rs",
 ];
 
 /// How the count tells the product apart from its tests.
@@ -1133,9 +1142,25 @@ struct Installed {
 ///
 /// Four rather than the twenty `World` manages, because each one here is a
 /// raw insert and the point is the *resolution path* rather than the breadth.
-/// `principals` and `users` are the sign-in surface, `hosts` is the fleet,
-/// `org_settings` is a tenant's configuration — all four under policy.
-const PLANTED_HERE: &[&str] = &["principals", "users", "hosts", "org_settings"];
+/// `principals` and `memberships` are the sign-in surface, `hosts` is the
+/// fleet, `org_settings` is a tenant's configuration — all four under policy.
+///
+/// **`memberships` replaced `users` here in M3b, and it is not a swap of one
+/// table for an equivalent one.** `users` carried `org_id` and the
+/// `org_isolation` policy until
+/// `20261213120200_users_carry_no_organisation.sql` dropped both: an account
+/// is the installation's now, and *which organisation a person is in* is a
+/// row in `memberships`. So the table this file plants in has to be the one
+/// that still holds the fact — a `users` entry here would be a statement
+/// about a table with no `org_id` to select, which is a compile-time nonsense
+/// rather than a weaker test, and that is the only reason this cannot be left
+/// as it was.
+///
+/// `users` leaving the perimeter is a real reduction and it is recorded in
+/// that migration and in `docs/org-scoping.md` rather than only here.
+/// [`users_left_the_perimeter_and_memberships_holds_it`] is what stops it
+/// being an accident.
+const PLANTED_HERE: &[&str] = &["principals", "memberships", "hosts", "org_settings"];
 
 /// Everything an organisation needs to own rows in [`PLANTED_HERE`].
 ///
@@ -1144,7 +1169,7 @@ const PLANTED_HERE: &[&str] = &["principals", "users", "hosts", "org_settings"];
 /// is the one thing the policies are there to refuse. `World::next_door` does
 /// the same for the same reason.
 async fn plant(pool: &crate::db::Pool, org: &str, tag: &str) {
-    let statements: [(&str, Vec<String>); 5] = [
+    let statements: [(&str, Vec<String>); 6] = [
         (
             "INSERT INTO organizations (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
             vec![org.into(), format!("Organisation {tag}")],
@@ -1167,8 +1192,18 @@ async fn plant(pool: &crate::db::Pool, org: &str, tag: &str) {
             // paths below still collide. Nothing in this file reads the
             // username — it reads `org_id` with no filter at all, which is
             // the whole point — so the name only has to be distinct.
-            "INSERT INTO users (id, org_id, username, password_hash) VALUES ($1, $2, $3, 'x')",
-            vec![format!("u_{tag}"), org.into(), format!("admin_{tag}")],
+            "INSERT INTO users (id, username, password_hash) VALUES ($1, $2, 'x')",
+            vec![format!("u_{tag}"), format!("admin_{tag}")],
+        ),
+        (
+            // **The organisation this person is in**, which after M3b is a
+            // row here rather than a column on `users`. It is what
+            // [`PLANTED_HERE`] names, and the two statements have to stay
+            // together: an account with no membership is in no organisation,
+            // and the audit in `an_installation_with_a_neighbour` would
+            // refuse to run.
+            "INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'admin')",
+            vec![format!("u_{tag}"), org.into()],
         ),
         (
             "INSERT INTO hosts (id, org_id, name, state, compute, path) \
