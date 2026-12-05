@@ -428,16 +428,37 @@ impl Accounts {
         .await?;
 
         sqlx::query(
-            "INSERT INTO users (id, org_id, username, password_hash, role,
-                                must_change_password)
-             VALUES ($1, $2, $3, $4, 'admin', TRUE)",
+            "INSERT INTO users (id, username, password_hash, must_change_password)
+             VALUES ($1, $2, $3, TRUE)",
         )
         .bind(id.as_str())
-        .bind(org_id.as_str())
         .bind(username)
         .bind(hash_password(password)?)
         .execute(&mut *tx)
         .await?;
+
+        // **And the membership, which is what the account's organisation and
+        // its role both are now.** Until M3b this row was written for us by
+        // `ft_mirror_membership`, the trigger `20261208120100` put on `users`
+        // so that the new shape was true of every row — including the raw
+        // inserts the test suite is full of — while `users.org_id` was still
+        // the truth. `20261213120000_the_mirror_comes_down.sql` takes it
+        // away, so the two statements that make a person have to write it.
+        //
+        // `admin` is not a default here and must not become one: this is the
+        // person who claimed the deployment, and the only account that gets
+        // the role without anybody granting it.
+        //
+        // In the same transaction as the `users` row above, and that is the
+        // trigger's own argument rather than a new one: a person who exists
+        // with no membership is somebody who signs in successfully and can
+        // see nothing, which is a support ticket that looks like a bug in the
+        // product. A refused first boot is a clear failure that retries.
+        sqlx::query("INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'admin')")
+            .bind(id.as_str())
+            .bind(org_id.as_str())
+            .execute(&mut *tx)
+            .await?;
 
         // Bound to its organization now rather than at the end of the wizard.
         // A host registering itself at boot has to know which organization it
@@ -501,10 +522,17 @@ impl Accounts {
     /// Everyone in the organisation, administrators first, then by name.
     pub async fn users_of(&self, org: &crate::org::Org) -> Result<Vec<User>> {
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
+        // `ORDER BY` repeats the subquery rather than naming the output
+        // column: PostgreSQL resolves a bare output name in `ORDER BY`, but
+        // `role` inside an expression is an *input* column, and after M3b
+        // `users` has none — so `(role = 'admin')` would not be a weaker sort,
+        // it would fail to plan.
         let rows = sqlx::query(&format!(
-            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE {}
-             ORDER BY (u.role = 'admin') DESC, lower(u.username)",
-            member_of(1)
+            "SELECT u.*, p.slug, {role} AS role \
+               FROM users u JOIN principals p ON p.id = u.id WHERE {member} \
+              ORDER BY ({role} = 'admin') DESC, lower(u.username)",
+            role = role_in(1),
+            member = member_of(1),
         ))
         .bind(org.as_str())
         .fetch_all(self.acting_in(org).pool())
@@ -515,16 +543,23 @@ impl Accounts {
             .collect())
     }
 
-    /// How many administrators could still sign in, for the checks below.
+    /// How many administrators could still sign in **in this organisation**,
+    /// for the checks below.
     ///
-    /// `u.role`, not `m.role`: the two are mirrored and M3 does not move the
-    /// role onto the membership — that is a product decision about somebody
-    /// running one organisation and being an ordinary member of another, and
-    /// it is not this ticket's.
+    /// `m.role`, not `u.role`, and M3b is where that stops being a spelling
+    /// change. "The last administrator" was a question about the deployment
+    /// while a role was one scalar on an account; it is a question about *an
+    /// organisation* now that somebody can run one and be an ordinary member
+    /// of another. An organisation nobody can administer is the locked room
+    /// this count exists to prevent, and it is locked per organisation.
+    ///
+    /// `NOT u.disabled` stays on `users`: being switched off is a fact about
+    /// the account, not about one membership, and it is what stops a dormant
+    /// administrator counting as cover for the last live one.
     async fn active_admins(tx: &mut sqlx::PgConnection, org: &crate::org::Org) -> Result<i64> {
         Ok(sqlx::query(&format!(
-            "SELECT count(*) AS n FROM users u WHERE {} AND u.role = 'admin' AND NOT u.disabled",
-            member_of(1)
+            "SELECT count(*) AS n FROM users u WHERE {role} = 'admin' AND NOT u.disabled",
+            role = role_in(1),
         ))
         .bind(org.as_str())
         .fetch_one(tx)
@@ -597,17 +632,14 @@ impl Accounts {
             // be a weaker check, it would raise
             // `there is no unique or exclusion constraint matching the ON
             // CONFLICT specification` on every account ever created.
-            "INSERT INTO users (id, org_id, username, email, password_hash, role,
-                                must_change_password)
-             VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+            "INSERT INTO users (id, username, email, password_hash, must_change_password)
+             VALUES ($1, $2, $3, $4, TRUE)
              ON CONFLICT (username) DO NOTHING",
         )
         .bind(id.as_str())
-        .bind(org.as_str())
         .bind(username)
         .bind(email)
         .bind(hash_password(&password)?)
-        .bind(role)
         .execute(&mut *tx)
         .await;
 
@@ -624,6 +656,27 @@ impl Accounts {
         if done.rows_affected() == 0 {
             bail!("there is already a user called {username}");
         }
+
+        // **Which organisation they are in, and what they are in it.** Until
+        // M3b both were columns on the row above and `ft_mirror_membership`
+        // copied them here; `20261213120000_the_mirror_comes_down.sql` takes
+        // the trigger away, so this is the statement that places them.
+        //
+        // In the same transaction, for the reason the trigger's own file
+        // gives: a person with no membership signs in successfully and can
+        // see nothing. It is also why this is after the `rows_affected`
+        // check — a username collision must not leave a membership naming
+        // somebody else's account.
+        //
+        // No `ON CONFLICT`. The `users` insert above has just proved this id
+        // is new, so the pair cannot already exist, and an arm here would be
+        // a branch no test could reach.
+        sqlx::query("INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, $3)")
+            .bind(id.as_str())
+            .bind(org.as_str())
+            .bind(role)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
 
         Ok((
@@ -682,9 +735,10 @@ impl Accounts {
         // here would be one more thing that has to stay correct.
         let row = sqlx::query(&format!(
             "UPDATE users u SET email = $2, email_proven_at = NULL FROM principals p
-              WHERE p.id = u.id AND u.id = $1 AND {}
-          RETURNING u.*, p.slug",
-            member_of(3)
+              WHERE p.id = u.id AND u.id = $1 AND {member}
+          RETURNING u.*, p.slug, {role} AS role",
+            member = member_of(3),
+            role = role_in(3),
         ))
         .bind(id.as_str())
         .bind(email)
@@ -795,9 +849,10 @@ impl Accounts {
         let mut tx = acting.pool().begin().await?;
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let user = sqlx::query(&format!(
-            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
-             WHERE u.id = $1 AND {} FOR UPDATE OF u",
-            member_of(2)
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+             WHERE u.id = $1 AND {member} FOR UPDATE OF u",
+            member = member_of(2),
+            role = role_in(2),
         ))
         .bind(id.as_str())
         .bind(org.as_str())
@@ -809,15 +864,34 @@ impl Accounts {
         {
             bail!("{} is the only administrator", user.username);
         }
-        sqlx::query(&format!(
-            "UPDATE users u SET role = $1 WHERE u.id = $2 AND {}",
-            member_of(3)
-        ))
-        .bind(role)
-        .bind(id.as_str())
-        .bind(org.as_str())
-        .execute(&mut *tx)
-        .await?;
+        // **The membership, not the account.** `UPDATE users SET role` made
+        // somebody an administrator everywhere at once, which was the same
+        // thing as making them one here for exactly as long as an
+        // installation had one organisation. This writes the pair, so
+        // promoting somebody in this organisation leaves what they are next
+        // door alone — which is the fact `users.role` had nowhere to put.
+        //
+        // No `member_of` beside it: the `WHERE` **is** the membership, so a
+        // user who is not in `org` matches no row. The `SELECT ... FOR UPDATE
+        // OF u` above already refused them by then, and this is the same
+        // check rather than a weaker one.
+        //
+        // **`org_id = $3` is defence in depth and nothing pins it on its
+        // own**, which is worth writing down rather than leaving somebody to
+        // find. This runs through a handle keyed by `acting_in`, so the
+        // `org_isolation` policy on `memberships` already holds it to one
+        // organisation: a mutation run that widened this clause to every
+        // organisation changed no test's answer. That is the backstop
+        // working — `docs/org-scoping.md`'s "forgetting is safe" — and not a
+        // clause with no purpose. It earns its place the day somebody
+        // reaches for `unguarded()` here, which is exactly when the policy
+        // stops answering.
+        sqlx::query("UPDATE memberships SET role = $1 WHERE user_id = $2 AND org_id = $3")
+            .bind(role)
+            .bind(id.as_str())
+            .bind(org.as_str())
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(User {
             role: role.to_string(),
@@ -841,9 +915,10 @@ impl Accounts {
         let mut tx = acting.pool().begin().await?;
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let user = sqlx::query(&format!(
-            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
-             WHERE u.id = $1 AND {} FOR UPDATE OF u",
-            member_of(2)
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+             WHERE u.id = $1 AND {member} FOR UPDATE OF u",
+            member = member_of(2),
+            role = role_in(2),
         ))
         .bind(id.as_str())
         .bind(org.as_str())
@@ -954,9 +1029,10 @@ impl Accounts {
         // organisation stops at this line, before anything has been deleted.
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let user = sqlx::query(&format!(
-            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
-             WHERE u.id = $1 AND {} FOR UPDATE OF u",
-            member_of(2)
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+             WHERE u.id = $1 AND {member} FOR UPDATE OF u",
+            member = member_of(2),
+            role = role_in(2),
         ))
         .bind(id.as_str())
         .bind(org.as_str())
@@ -1233,9 +1309,10 @@ impl Accounts {
     ) -> Result<Option<User>> {
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let row = sqlx::query(&format!(
-            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
-             WHERE {} AND u.username = $2",
-            member_of(1)
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+             WHERE {member} AND u.username = $2",
+            member = member_of(1),
+            role = role_in(1),
         ))
         .bind(org.as_str())
         .bind(username.trim())
@@ -1289,9 +1366,10 @@ impl Accounts {
     pub async fn user_of(&self, org: &crate::org::Org, id: &UserId) -> Result<Option<User>> {
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let row = sqlx::query(&format!(
-            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
-             WHERE u.id = $1 AND {}",
-            member_of(2)
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+             WHERE u.id = $1 AND {member}",
+            member = member_of(2),
+            role = role_in(2),
         ))
         .bind(id.as_str())
         .bind(org.as_str())
@@ -1307,10 +1385,12 @@ impl Accounts {
     /// statement, on the six cold call sites above; the authenticated
     /// request path goes through [`Self::session_holder`], which already
     /// knows the organisation and does not pay for it.
+    /// **The organisation is resolved before the row, not after it**, which
+    /// is M3b's one change to this function. The role on a `User` is now a
+    /// fact about the person *in an organisation*, so the statement that
+    /// reads the row has to know which one — see [`role_in`]. The two
+    /// statements and their order are otherwise what they were.
     pub async fn user_by_id(&self, id: &UserId) -> Result<Option<User>> {
-        let Some(row) = self.user_row_by_id(id).await? else {
-            return Ok(None);
-        };
         let viewed_in = match self.home_org(id).await? {
             Some(org) => OrgId::from_stored(org.as_str().to_string()),
             None => OrgId::from_stored(
@@ -1320,20 +1400,38 @@ impl Accounts {
                     .to_string(),
             ),
         };
+        let Some(row) = self.user_row_by_id(id, &viewed_in).await? else {
+            return Ok(None);
+        };
         Ok(Some(user_from_row(row, &viewed_in)))
     }
 
-    /// The row behind [`Self::user_by_id`], without deciding what
-    /// organisation to stamp it with.
+    /// The row behind [`Self::user_by_id`], read **in** an organisation.
     ///
     /// Split out for [`Self::session_holder`], which has already resolved one
     /// and would otherwise pay for a second lookup on every authenticated
     /// request.
-    async fn user_row_by_id(&self, id: &UserId) -> Result<Option<sqlx::postgres::PgRow>> {
-        Ok(sqlx::query(
-            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1",
-        )
+    ///
+    /// **`viewed_in` decides the role and nothing else.** The row is still
+    /// found by id alone and is still not filtered by organisation — a
+    /// `users.id` is a ULID, so there is nothing to filter away, and
+    /// [`Self::user_by_id`] carries the argument for every caller of it. What
+    /// the organisation is for is [`role_in`]: somebody can administer one
+    /// organisation and be an ordinary member of another, so "their role" is
+    /// only a question once you say where. A person with no membership of
+    /// `viewed_in` still comes back — they exist — with [`NO_ROLE`].
+    async fn user_row_by_id(
+        &self,
+        id: &UserId,
+        viewed_in: &OrgId,
+    ) -> Result<Option<sqlx::postgres::PgRow>> {
+        Ok(sqlx::query(&format!(
+            "SELECT u.*, p.slug, {role} AS role \
+               FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1",
+            role = role_in(2),
+        ))
         .bind(id.as_str())
+        .bind(viewed_in.as_str())
         .fetch_optional(&self.pool)
         .await?)
     }
@@ -1355,9 +1453,10 @@ impl Accounts {
     ) -> Result<Option<User>> {
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let row = sqlx::query(&format!(
-            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
-             WHERE {} AND u.username = $2",
-            member_of(1)
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+             WHERE {member} AND u.username = $2",
+            member = member_of(1),
+            role = role_in(1),
         ))
         .bind(org.as_str())
         .bind(username.trim())
@@ -1402,19 +1501,23 @@ impl Accounts {
         username: &str,
         password: &str,
     ) -> Result<Option<(User, Option<crate::org::Org>)>> {
-        let row = sqlx::query(
-            "SELECT u.*, p.slug FROM users u JOIN principals p ON p.id = u.id \
-             WHERE u.username = $1",
-        )
-        .bind(username.trim())
-        .fetch_optional(&self.pool)
-        .await?;
+        // **The name answers who, and nothing else.** It used to answer the
+        // whole row in one statement; M3b splits it, because the role on a
+        // `User` is now a fact about the person *in an organisation* and the
+        // organisation is not known until the id is. `users_by_username` is
+        // unique across the installation, so this still matches at most one
+        // row — which is the claim the paragraphs above make, unchanged.
+        let who: Option<String> =
+            sqlx::query_scalar("SELECT u.id FROM users u WHERE u.username = $1")
+                .bind(username.trim())
+                .fetch_optional(&self.pool)
+                .await?;
 
         // The organisation this sign-in opens a session in, resolved before
         // the `User` is built because it is also what stamps it. It used to
         // be `users.org_id` read straight off the row; M3 takes that column
         // away and [`Self::home_org`] is the same answer from `memberships`.
-        let Some(row) = row else {
+        let Some(who) = who else {
             // Hash anyway, in `password_opens`: answering a missing username
             // faster than a wrong password is how an unauthenticated caller
             // enumerates accounts with a stopwatch. The organisation lookup
@@ -1426,7 +1529,7 @@ impl Accounts {
                     .map(|user| (user, None)),
             );
         };
-        let who = UserId::from_stored(row.get::<String, _>("id"));
+        let who = UserId::from_stored(who);
         let home = self.home_org(&who).await?;
         let stamp = match &home {
             Some(org) => OrgId::from_stored(org.as_str().to_string()),
@@ -1445,7 +1548,15 @@ impl Accounts {
             ),
         };
 
-        Ok(password_opens(Some(row), password, &stamp)?.map(|user| (user, home)))
+        // **The row, read in the organisation that was just resolved.** The
+        // password hash is on it, so this is the row the check below runs
+        // against — there is no second copy to disagree with. A `None` here
+        // is the account having gone between the two statements, and it falls
+        // into `password_opens`'s equal-time arm like a username that never
+        // existed.
+        let row = self.user_row_by_id(&who, &stamp).await?;
+
+        Ok(password_opens(row, password, &stamp)?.map(|user| (user, home)))
     }
 
     /// The organisation an account is **at home** in: the oldest of their
@@ -1869,8 +1980,12 @@ impl Accounts {
         //
         // Switched off since this token was last checked: the sessions went
         // then, but belt and braces.
+        // `stamp` decides the role as well as the organisation, and the two
+        // have to be the same answer: somebody acting in an organisation they
+        // are an ordinary member of must not be handed the `admin` they have
+        // next door, which every `me.role == "admin"` in `api/` would read.
         Ok(self
-            .user_row_by_id(&who)
+            .user_row_by_id(&who, &stamp)
             .await?
             .map(|row| user_from_row(row, &stamp))
             .filter(|u| !u.disabled)
@@ -2046,6 +2161,20 @@ fn password_opens(
 /// account belonged to; M3 takes it away because a person can be in several.
 /// What a caller actually wants back on the row is the organisation *they
 /// asked in*, which only they know. See [`User::viewed_in`].
+///
+/// **The role comes off the row, and every statement has to put it there.**
+/// M3b takes `users.role` away too, so `u.*` no longer carries one and
+/// [`role_in`] is what each query projects in its place — bound to the same
+/// organisation the caller is stamping the row with, so the two halves of
+/// "read in this organisation" cannot disagree.
+///
+/// `get::<Option<String>, _>` rather than `try_get`, and the difference is
+/// the point: a statement that **forgot** the projection panics here, loudly,
+/// in the test that runs it; a row whose person genuinely has no membership
+/// in that organisation reads as [`NO_ROLE`]. The `try_get(…).ok()` used for
+/// `email` and `disabled` above would have turned a forgotten projection into
+/// a silent `member` on every row — a mistake no test could fail on, which is
+/// the shape this programme keeps finding.
 fn user_from_row(r: sqlx::postgres::PgRow, viewed_in: &OrgId) -> User {
     User {
         id: UserId::from_stored(r.get::<String, _>("id")),
@@ -2053,7 +2182,9 @@ fn user_from_row(r: sqlx::postgres::PgRow, viewed_in: &OrgId) -> User {
         username: r.get("username"),
         slug: r.get("slug"),
         email: r.try_get("email").ok().flatten(),
-        role: r.get("role"),
+        role: r
+            .get::<Option<String>, _>("role")
+            .unwrap_or_else(|| NO_ROLE.to_string()),
         must_change_password: r.get("must_change_password"),
         disabled: r.try_get("disabled").unwrap_or(false),
         // `try_get`, like `disabled` above: not every statement in the crate
@@ -2093,6 +2224,45 @@ fn user_from_row(r: sqlx::postgres::PgRow, viewed_in: &OrgId) -> User {
 fn member_of(n: usize) -> String {
     format!("EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.org_id = ${n})")
 }
+
+/// `this account's role in the organisation bound to $n`, as a scalar
+/// subquery.
+///
+/// **The replacement for `u.role`**, which M3b takes away, and the companion
+/// to [`member_of`] — the same table, the same pair, the other column. It is
+/// aliased `AS role` at every call site so that [`user_from_row`] reads the
+/// same column name it always did.
+///
+/// **A fact about the pair, not about the person.** `users.role` was one
+/// scalar for an account, with nowhere to put the second answer when somebody
+/// administers one organisation and is an ordinary member of another. That is
+/// not a shape the old column could hold, which is why this is the ticket's
+/// one behaviour change rather than a mechanical substitution: the role a
+/// `User` comes back with is now the role **in the organisation it was read
+/// in**. See [`User::role`] and [`User::viewed_in`], which are now the same
+/// kind of field.
+///
+/// **It cannot fan out.** `memberships` is `primary key (user_id, org_id)`
+/// and this pins both, so it selects at most one row however many
+/// organisations somebody belongs to — which is what makes it safe as a
+/// scalar subquery in a projection, and what stops a second membership
+/// turning one `User` into two.
+///
+/// Null when there is no membership, which `user_from_row` reads as the
+/// least-privilege role. That is unreachable through any statement here that
+/// also carries [`member_of`] — the two select the same pair — and the
+/// handful that do not are the ones where the organisation was resolved in
+/// Rust first.
+fn role_in(n: usize) -> String {
+    format!("(SELECT m.role FROM memberships m WHERE m.user_id = u.id AND m.org_id = ${n})")
+}
+
+/// What a `User` carries when no membership says otherwise.
+///
+/// Least privilege, and a value the wire already has a meaning for: `role` is
+/// `admin` or `member`, both clients branch on `admin`, and an empty string
+/// would be a third value appearing on an API that has only ever sent two.
+const NO_ROLE: &str = "member";
 
 /// Whether a database error is the email index refusing a second copy.
 fn is_duplicate_email(e: &sqlx::Error) -> bool {
@@ -3550,19 +3720,28 @@ mod tests {
             "the session moved"
         );
 
-        // The two things a switch must not touch. `users.org_id` is where
-        // every query still resolves its organisation from until M3, so a
-        // switch that moved it would make the switcher live three tickets
-        // early — which is the one outcome M2 is written to avoid.
-        let still: String = sqlx::query_scalar("SELECT org_id FROM users WHERE id = $1")
-            .bind(user.id.as_str())
-            .fetch_one(&accounts.pool)
-            .await
-            .unwrap();
+        // The two things a switch must not touch. The first was
+        // `users.org_id` until M3b dropped it; the question it answered —
+        // which organisation is this person's, where nothing names one — is
+        // their **home** organisation, the oldest of their memberships, and
+        // `org::at_home` is what reads it. A switch moves what a *session* is
+        // looking at and must not move where the person lives, or signing in
+        // again would land them somewhere they never chose.
+        //
+        // Ordered the way `at_home` orders, so this is that answer and not a
+        // second opinion about it.
+        let still: String = sqlx::query_scalar(
+            "SELECT org_id FROM memberships WHERE user_id = $1
+              ORDER BY created_at, org_id LIMIT 1",
+        )
+        .bind(user.id.as_str())
+        .fetch_one(&accounts.pool.unguarded())
+        .await
+        .unwrap();
         assert_eq!(
             still,
             here.as_str(),
-            "users.org_id is M3's to move and must not have moved here"
+            "a switch moved where this person is at home, which is not its to move"
         );
         assert_eq!(
             accounts
@@ -4027,5 +4206,235 @@ mod tests {
                 .id,
             dana.id
         );
+    }
+    /// **The role a request acts with follows the organisation its session is
+    /// looking at.**
+    ///
+    /// The product decision M3b exists for, and the thing `users.role` could
+    /// not express: one scalar on an account has nowhere to put the second
+    /// answer when somebody administers one organisation and is an ordinary
+    /// member of another. [`role_in`] is what replaced it.
+    ///
+    /// **Asked through `session_holder`, which is the path that matters.**
+    /// That is what `auth::admit` calls on every authenticated request, and
+    /// what puts the `role` that every `me.role == "admin"` in `api/` reads
+    /// onto the `Principal`. A test that compared two `memberships` rows
+    /// would be asserting about the table; this asserts about the request.
+    ///
+    /// **The fixture is one where the two candidate behaviours disagree.**
+    /// The *same person*, the *same session token*, read twice, with only
+    /// the organisation the session is looking at moved between them — and
+    /// two different answers expected. A build that kept one role per
+    /// account answers the same thing twice and fails whichever half is not
+    /// its constant. The control below is that the two planted roles really
+    /// do differ.
+    #[tokio::test]
+    async fn a_role_is_per_organisation_and_follows_the_session() {
+        let (accounts, user, here, next_door) = in_two_organisations().await;
+
+        // The control. `create_first_admin` made them an administrator here;
+        // the fixture plants `member` next door.
+        let planted: Vec<(String, String)> = sqlx::query_as(
+            "SELECT org_id, role FROM memberships WHERE user_id = $1 ORDER BY org_id",
+        )
+        .bind(user.id.as_str())
+        .fetch_all(&accounts.pool.unguarded())
+        .await
+        .unwrap();
+        assert_eq!(planted.len(), 2, "two memberships is the premise");
+        assert_ne!(
+            planted[0].1, planted[1].1,
+            "the two roles have to differ, or 'the role follows the \
+             organisation' holds against a build that ignores the \
+             organisation: {planted:?}"
+        );
+
+        let token = accounts
+            .open_session(&user.id, Some(&here))
+            .await
+            .expect("a browser, signed in");
+
+        let (as_admin, looking_at) = accounts
+            .session_holder(&token)
+            .await
+            .unwrap()
+            .expect("the session admits them");
+        assert_eq!(looking_at.as_ref().map(|o| o.as_str()), Some(here.as_str()));
+        assert_eq!(
+            as_admin.role, "admin",
+            "looking at the organisation they run, they are its administrator"
+        );
+
+        // The same token, moved. Nothing about the account changed.
+        assert!(
+            accounts
+                .switch_session_org(&token, &next_door)
+                .await
+                .expect("switching"),
+            "the switch did not take"
+        );
+        let (as_member, looking_at) = accounts
+            .session_holder(&token)
+            .await
+            .unwrap()
+            .expect("still admitted");
+        assert_eq!(looking_at.as_ref().map(|o| o.as_str()), Some("org_second"));
+        assert_eq!(
+            as_member.role, "member",
+            "looking at the organisation they are an ordinary member of, \
+             they are an ordinary member. An `admin` here is somebody \
+             carrying the administrative interface of one company into \
+             another"
+        );
+
+        // One account, not two. The role is the only thing that moved.
+        assert_eq!(as_admin.id, as_member.id);
+        assert_eq!(as_admin.username, as_member.username);
+    }
+
+    /// **A promotion is written on the membership, so it is in one
+    /// organisation and not the other.**
+    ///
+    /// `set_role` was `UPDATE users SET role`, which was the same statement
+    /// whichever organisation asked it — one row, one answer, everywhere.
+    /// It writes `memberships` now.
+    ///
+    /// The second membership is planted as `admin` and this demotes them
+    /// **here**, so the control is sharp: a build still writing `users.role`
+    /// would leave one row holding one value and the assertion that the
+    /// organisation next door is untouched could not hold.
+    #[tokio::test]
+    async fn a_promotion_is_in_one_organisation_and_not_the_other() {
+        let (accounts, user, here, _next_door) = in_two_organisations().await;
+        let planting = accounts.pool.unguarded();
+        // `org_first` is minted, so the expectation below is built from the
+        // value rather than from a literal that happens to read well.
+        assert!(
+            here.as_str() < "org_second",
+            "the ORDER BY below assumes it"
+        );
+
+        // Give them `admin` next door as well, so that both rows hold the
+        // same value before the write and the assertion afterwards is about
+        // the write having been narrow.
+        sqlx::query("UPDATE memberships SET role = 'admin' WHERE user_id = $1")
+            .bind(user.id.as_str())
+            .execute(&planting)
+            .await
+            .unwrap();
+
+        // Somebody else to be this organisation's other administrator, so
+        // the demotion below is not refused as the last one.
+        accounts
+            .create_user(&here, "ana", "ana@example.test", "admin")
+            .await
+            .expect("a second administrator here");
+
+        accounts
+            .set_role(&here, &user.id, "member")
+            .await
+            .expect("demoting them in the organisation they are read in");
+
+        let after: Vec<(String, String)> = sqlx::query_as(
+            "SELECT org_id, role FROM memberships WHERE user_id = $1 ORDER BY org_id",
+        )
+        .bind(user.id.as_str())
+        .fetch_all(&planting)
+        .await
+        .unwrap();
+        assert_eq!(
+            after,
+            vec![
+                (here.as_str().to_string(), "member".to_string()),
+                ("org_second".to_string(), "admin".to_string()),
+            ],
+            "a role change reached into the organisation next door. That is \
+             the failure `users.role` had by construction and the reason the \
+             column is gone"
+        );
+    }
+
+    /// **The last administrator of an organisation is counted in that
+    /// organisation.**
+    ///
+    /// `active_admins` asked `users.role = 'admin'` with a membership filter
+    /// beside it, which on an installation with one organisation was the same
+    /// question. It asks `memberships.role` now.
+    ///
+    /// **The fixture had to be rebuilt once, and the reason is worth
+    /// keeping.** It first planted one person — the only administrator here,
+    /// and an administrator next door too — on the theory that a count which
+    /// forgot to pin the organisation would see two. A mutation run said
+    /// MISSED. With one account there is one row to count either way, and
+    /// the organisation next door is invisible to this statement regardless:
+    /// `active_admins` runs through a handle keyed by `acting_in`, so the
+    /// `org_isolation` policy on `memberships` answers before any `WHERE`
+    /// clause does. **Counting across organisations is not something this
+    /// statement can do**, so a test claiming to prevent it was asserting
+    /// about a build that cannot exist.
+    ///
+    /// What is reachable, and what this pins, is the other half: **an
+    /// ordinary member is not an administrator**. Ana is a member here, so a
+    /// count asking "has a membership" rather than "has an administrator's
+    /// membership" sees two and lets the last administrator step down —
+    /// which leaves an organisation nobody can administer, and a locked room
+    /// is what this check exists to prevent.
+    #[tokio::test]
+    async fn the_last_administrator_is_the_last_one_here() {
+        let (accounts, user, here, _next_door) = in_two_organisations().await;
+        let planting = accounts.pool.unguarded();
+
+        sqlx::query(
+            "UPDATE memberships SET role = 'admin' WHERE user_id = $1 AND org_id = 'org_second'",
+        )
+        .bind(user.id.as_str())
+        .execute(&planting)
+        .await
+        .unwrap();
+
+        // **Somebody else here, and an ordinary member.** Without her there
+        // is one row to count however the count is written, and every
+        // candidate behaviour agrees — which is what a mutation run said
+        // about the first version of this test.
+        let (ana, _password) = accounts
+            .create_user(&here, "ana", "ana@example.test", "member")
+            .await
+            .expect("an ordinary member of this organisation");
+        let hers: String =
+            sqlx::query_scalar("SELECT role FROM memberships WHERE user_id = $1 AND org_id = $2")
+                .bind(ana.id.as_str())
+                .bind(here.as_str())
+                .fetch_one(&planting)
+                .await
+                .unwrap();
+        assert_eq!(
+            hers, "member",
+            "the second person has to be an ordinary member, or this counts \
+             two administrators for the right reason and proves nothing"
+        );
+
+        let refused = accounts
+            .set_role(&here, &user.id, "member")
+            .await
+            .expect_err(
+                "the only administrator of this organisation cannot be made a \
+                 member while everybody else here is an ordinary member",
+            );
+        assert!(
+            refused.to_string().contains("only administrator"),
+            "refused by the wrong thing: {refused}"
+        );
+
+        // And the positive control: promote Ana, and the same call goes
+        // through. Without this the test would pass against a build that
+        // refused every demotion.
+        accounts
+            .set_role(&here, &ana.id, "admin")
+            .await
+            .expect("promoting the other member here");
+        accounts
+            .set_role(&here, &user.id, "member")
+            .await
+            .expect("with somebody else to administer it, they may step down");
     }
 }

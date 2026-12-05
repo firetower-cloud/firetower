@@ -2908,9 +2908,9 @@ mod tests {
         sqlx::query(
             "INSERT INTO agent_accounts (id, user_id, org_id, kind, name, mode, credential_key,
                                          state, path)
-             SELECT $1, u.id, u.org_id, 'ClaudeCode', 'Work', 'Subscription', $3, 'connected',
+             SELECT $1, u.id, m.org_id, 'ClaudeCode', 'Work', 'Subscription', $3, 'connected',
                     ('u.admin.work_' || substr($1, 1, 8))::ltree
-               FROM users u WHERE u.id = $2",
+               FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id = $2",
         )
         .bind(&id)
         .bind(admin.as_str())
@@ -3414,9 +3414,10 @@ mod tests {
         let id = "acct_for_the_take_back";
         sqlx::query(
             "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) \
-             SELECT $1,u.id,u.org_id,'ClaudeCode','Mine','Subscription',$1,'pending', \
+             SELECT $1,u.id,m.org_id,'ClaudeCode','Mine','Subscription',$1,'pending', \
                     ('u.' || p.slug || '.mine')::ltree \
-               FROM users u JOIN principals p ON p.id = u.id WHERE u.id=$2",
+               FROM users u JOIN principals p ON p.id = u.id \
+               JOIN memberships m ON m.user_id = u.id WHERE u.id=$2",
         )
         .bind(id)
         .bind(admin.as_str())

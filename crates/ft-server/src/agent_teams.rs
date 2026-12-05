@@ -236,6 +236,22 @@ fn slug_of(name: &str, id: &str) -> String {
 /// Character for character what `roles::shareable` computes for a profile.
 /// Kept local for the reason that one is: it is three lines, and a shared one
 /// would be one more thing to find.
+///
+/// **"Administers the organisation" is a membership from M3b on**, not
+/// `users.role`. The column was one scalar for an account, so it said
+/// *administers anything*; the membership says which organisation, which is
+/// the question this predicate was always asking.
+///
+/// **No organisation is bound and none is needed**, which is the same answer
+/// the `users` form had and worth restating now the table has changed.
+/// `memberships` carries the `org_isolation` policy every org-bearing table
+/// does, and every caller here runs through a handle keyed by
+/// `AppState::acting_in`, so this `EXISTS` can only ever see the organisation
+/// the request resolved. `users` used to provide exactly that, through its
+/// own policy; `memberships` provides it through the policy it keeps after
+/// M3b drops the one on `users`. Binding an id would be a second copy of a
+/// fact the connection already carries, and the five call sites' bind indices
+/// to keep in step with it.
 fn shareable(alias: &str, person: usize) -> String {
     let admin = Level::Admin.rank();
     format!(
@@ -246,7 +262,8 @@ fn shareable(alias: &str, person: usize) -> String {
                       WHERE da.user_id = ${person} AND da.rank >= {admin} \
                         AND {alias}.path <@ ('d.' || dd.slug)::ltree) \
           OR (subpath({alias}.path, 0, 1) = 'd'::ltree \
-              AND EXISTS (SELECT 1 FROM users uu WHERE uu.id = ${person} AND uu.role = 'admin')))"
+              AND EXISTS (SELECT 1 FROM memberships mm \
+                           WHERE mm.user_id = ${person} AND mm.role = 'admin')))"
     )
 }
 

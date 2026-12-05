@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 38] = [
+const THE_PROGRAMME: [i64; 41] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -492,6 +492,96 @@ const THE_PROGRAMME: [i64; 38] = [
     // rather than a fresh one.
     20261212120000, // auth_policy                   the ways, and the row
     20261212120100, // email_proven                  the fact M4 will read
+    // ── M3b: the single-organisation columns go ─────────────────────────
+    //
+    // The contract half of the expand/contract M1, M2 and M3a performed.
+    // Three files, and the order between them is mandatory rather than
+    // tidy — each one removes a dependency the next would otherwise refuse
+    // on, and the refusal is the *good* outcome, so none of them is allowed
+    // to reach for `cascade` to get past it.
+    //
+    // **Can they refuse?** Yes, one way each, and it is the same way: the
+    // `lock_timeout` running out thirty times over. All three take `ACCESS
+    // EXCLUSIVE` — on `users`, on the `directory_access` view, and on
+    // `users` again — so each is wrapped in the two-second-and-retry shape
+    // `20261208120000` established, and each raises with a message naming
+    // what was not changed. There is no gate, no count, and no constraint
+    // validated against existing rows in any of them: nothing an
+    // installation's *data* can make untrue. What they wait for is other
+    // people's transactions, which is the only thing a `DROP` on a live
+    // table ever waits for.
+    //
+    // **What do they lock, and for how long?** Measured on 17.11 against a
+    // populated schema with a reader and a writer running against `users`
+    // throughout, at a million users and at a thousand:
+    //
+    //   * `20261213120000` — `ACCESS EXCLUSIVE` on `users`. 3.8 ms at a
+    //     thousand users, 20.5 ms at a million. `DROP TRIGGER` takes the full
+    //     lock where `CREATE TRIGGER` takes `ShareRowExclusive`, which is the
+    //     asymmetry `20261208120100` measured and said would need this;
+    //   * `20261213120100` — `ACCESS EXCLUSIVE` on the **view**, which holds
+    //     no rows, and `AccessShare` on the five relations under it. 7.5 ms /
+    //     25.8 ms, which is the longest single window in the release. The
+    //     `lock_timeout` here is for the *queue*: a waiting `ACCESS
+    //     EXCLUSIVE` makes every later reader of the view queue behind it;
+    //   * `20261213120200` — `ACCESS EXCLUSIVE` on `users`, and briefly on
+    //     `organizations` and `principals` while the two foreign keys
+    //     involving `org_id` are dropped with it. 7.3 ms / 15.8 ms.
+    //
+    // **18.6 ms for the release at a thousand users and 62.1 ms at a
+    // million**, under a concurrent reader and writer, with the longest
+    // single window 25.8 ms. Nothing is rewritten — `relfilenode` and
+    // `pg_total_relation_size` are unchanged across the whole release, 198 MB
+    // before and after at a million rows — so no statement here reads a row.
+    //
+    // **The figures do grow with the row count, and the first draft of this
+    // comment said they would not.** That was the natural guess for a
+    // catalogue write and it is wrong: a thousand-fold more rows costs two to
+    // six times the time, in catalogue work and the invalidation that follows
+    // it rather than in a scan. The numbers above replaced invented ones
+    // after the measurement, which is the only reason this paragraph exists.
+    //
+    // What a concurrent reader of `users` actually saw at worst was 7.5 ms,
+    // against a 2.4 ms baseline with nothing migrating; a concurrent writer
+    // saw 27.9 ms against a **45.3 ms** baseline, so the writes this release
+    // delayed were inside the jitter the table already has.
+    //
+    // **`20261213120200` is the one that holds a table while it waits**,
+    // because dropping a foreign key locks both sides of it and there is no
+    // form of the statement that does not. That is `20261205130210`'s
+    // 28.4-second failure in miniature, and it is answered the only way it
+    // can be: not by splitting it — the dependency *is* the constraint — but
+    // by bounding it, so the worst window is one two-second attempt rather
+    // than one upgrade.
+    //
+    // **May they share a transaction?** Each with itself, and **not with
+    // each other**, which here is a correctness claim and not a lock one:
+    //
+    //   * the trigger must go before the columns it reads, or `new.org_id`
+    //     names a column that is not there and it refuses *every write to
+    //     `users`* on an installation mid-upgrade;
+    //   * the view must stop reading `users.org_id` before the column is
+    //     dropped, or the drop refuses — and the only way past that refusal
+    //     is `cascade`, which would silently drop the view and leave every
+    //     directory read in the product selecting from nothing.
+    //
+    // One table per file holds as well: no transaction here takes `ACCESS
+    // EXCLUSIVE` on one table while waiting for a lock on another, except
+    // the foreign keys described above.
+    //
+    // **And what does an installation that takes them see?** Nothing, which
+    // is the acceptance criterion in the owner's words. Nobody is signed out
+    // — `user_sessions` is untouched and `current_org_id` is what M2
+    // backfilled it with — and nobody's role changes, because every
+    // membership was written from the `users` row it mirrors.
+    // `an_upgrade_leaves_everybody_signed_in_with_the_role_they_had` is that
+    // driven through `auth::admit` over an upgraded schema from rows seeded
+    // before the migrations, and
+    // `the_everyone_team_still_reaches_everybody` is the same shape for the
+    // view.
+    20261213120000, // the_mirror_comes_down         the trigger, and its function
+    20261213120100, // everyone_is_the_memberships   the view stops reading the column
+    20261213120200, // users_carry_no_organisation   org_id and role go
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -566,6 +656,34 @@ async fn and_then_the_upgrade(pool: &sqlx::PgPool) {
              installation that cannot take this release — there is nobody at the keyboard \
              during an upgrade to read a hint and act on it",
     );
+}
+
+/// The last of M1's three files.
+///
+/// Everything at or below this version is the installation with `memberships`
+/// mirroring `users.org_id` and `users.role`, and both columns still the
+/// truth. [`and_then_m1`] is how a test asks for exactly that.
+const M1_ENDS_AT: i64 = 20261208120200;
+
+/// **M1's half of the upgrade, and no further.**
+///
+/// Not a convenience. M1's claims are about a state this schema *passed
+/// through*: a membership kept in step with two columns on `users` by a
+/// trigger, while those columns were still what the product read. M3b removes
+/// the columns and the trigger, so a test that made those claims after
+/// [`and_then_the_upgrade`] would be comparing against columns that are not
+/// there — and there are only two ways out of that, deleting the assertion or
+/// pointing it at something weaker. Both lose the claim.
+///
+/// Running the prefix keeps every assertion exactly as it was written,
+/// against the schema it was written about, where it can still fail. The
+/// tests that use it say in their own words why they stop here, and the ones
+/// that are about the whole upgrade still run the whole upgrade.
+async fn and_then_m1(pool: &sqlx::PgPool) {
+    some_of_the_set(|v| v <= M1_ENDS_AT)
+        .run(pool)
+        .await
+        .expect("everything up to and including M1's backfill");
 }
 
 /// One organisation's worth of an installation that has been used.
@@ -1399,10 +1517,21 @@ async fn an_upgrade_leaves_every_session_in_the_organisation_it_was_already_in()
     // Each one in its *own* organisation, not whichever the pass reached
     // first. A backfill that set every row to one organisation would pass
     // both assertions above.
+    //
+    // Asked of `memberships` rather than `users.org_id`, which M3b drops:
+    // this test runs the *whole* upgrade on purpose — the claim is that a
+    // session survives all of it — so the comparison has to be against
+    // something that is still there afterwards. It is the same rows.
+    // `20261210120030`'s backfill read `users.org_id` and
+    // `20261208120200`'s wrote `memberships` from the same column, so a
+    // session filed anywhere but its own person's organisation fails here
+    // exactly as it did before.
     let crossed = count(
         &pool,
-        "SELECT count(*) FROM user_sessions s JOIN users u ON u.id = s.user_id
-          WHERE s.current_org_id IS DISTINCT FROM u.org_id",
+        "SELECT count(*) FROM user_sessions s
+          WHERE NOT EXISTS (SELECT 1 FROM memberships m
+                             WHERE m.user_id = s.user_id
+                               AND m.org_id = s.current_org_id)",
     )
     .await;
     assert_eq!(
@@ -1827,6 +1956,33 @@ async fn release_2_takes_a_row_that_arrives_while_it_is_running() {
 ///
 /// `git cat-file -e firetower-v0.69.0:migrations/server/<file>` is how to ask
 /// the question for a single file before touching it.
+///
+/// ── and twenty of them were on the wrong list ──────────────────────────
+///
+/// **M3b found this test protecting 24 files and letting 20 through.**
+/// Everything from `20261205140000` to `20261212120100` sat in
+/// [`UNPUBLISHED`] — "not shipped, still editable" — and every one of them is
+/// in a tag: v0.71.0 through v0.75.0, five releases' worth. Anybody could
+/// have reflowed a comment in `20261208120100_memberships_mirrored.sql` and
+/// this test would have stayed green while every installation on v0.71.0
+/// refused to start on its next upgrade.
+///
+/// **Nothing was wrong when each was written.** A migration goes on
+/// `UNPUBLISHED` the day it is merged, because that is true then, and it is
+/// moved across when a release carries it — by somebody who remembers. Five
+/// releases went out and nobody did, which is what a list maintained by hand
+/// beside a thing that happens automatically eventually does. The paragraph
+/// above saying "every one of them is listed" was written when it was true
+/// and was not re-checked after.
+///
+/// All twenty were verified byte-identical to the tag that first carried
+/// them before being pinned here, so this is a dead check turned back on and
+/// not a new claim. **What would make it permanent is deriving the list from
+/// the tags instead of writing it down** — `git tag --contains` per file, in
+/// this test — which is a ticket rather than a line, because it needs the
+/// tags to be fetched in CI and they are not today. Until then the two lists
+/// still have to add up, which is what catches a *new* migration; what it
+/// cannot catch is a release going out.
 #[test]
 fn a_published_migration_is_never_edited() {
     /// Version, the release that published it, and the SHA-384 it had there.
@@ -1939,16 +2095,135 @@ fn a_published_migration_is_never_edited() {
             "9095dacaed750232bb63bfeaf23946d28b201a03ea7042b5915d62cb15b1e477\
              22da366603615e6b8ccd490b6e606d7c",
         ),
+        (
+            20261205140000,
+            "firetower-v0.72.0",
+            "6030edc4d0ba27534bba03f701d64cb1267f8e7ac8bc3dffebe4b9a1af87fef9\
+             608f287ef754c62682b22f073203c537",
+        ),
+        (
+            20261205150000,
+            "firetower-v0.72.0",
+            "b1c91e9b7c371c03c41d802623f0f1c96fa863b687fd9f691b57093f25a27766\
+             fbe95448a9d4dee1a72b73d147d175f5",
+        ),
+        (
+            20261205160000,
+            "firetower-v0.72.0",
+            "e89aeaa3278d91611839b926ef753608a4c9fdbe8436c160220dfbb16538ae00\
+             50ea5a85de717ab7147a062f525fd0d8",
+        ),
+        (
+            20261205170000,
+            "firetower-v0.72.0",
+            "a52bdebe633bb7db9c7b1b0160510c8be48e7f2f66990882b96432ff398700f8\
+             4a13d8c041b5668c2b99d45a69e56bcc",
+        ),
+        (
+            20261205180000,
+            "firetower-v0.72.0",
+            "a5878e1c4c7da25b21c82385d25d74a849de42f3fa4770a8ddabfecc8bbbe74e\
+             352ec7a6719a61bba70afcc77bd5311b",
+        ),
+        (
+            20261207120000,
+            "firetower-v0.71.0",
+            "fb5bb895eb387ee7ab5008abdbf3717d20e148ac2aed6979f6ed526dab945bc5\
+             d3f49fd6823ef4e90367c3ef7c88a57a",
+        ),
+        (
+            20261208120000,
+            "firetower-v0.71.0",
+            "1f3a6fee024c7d5c00c5e5125af8c2769e8581a9a2261d220394413043c70b12\
+             648ba4dde904e09abc6a7738f46e73cb",
+        ),
+        (
+            20261208120100,
+            "firetower-v0.71.0",
+            "32192bd463ee8f7fb5d6287a76e5155b9a99cf32e60bf8ea7cb0ee7431a64131\
+             470f23f4cf59c46aafe6581fef5d6067",
+        ),
+        (
+            20261208120200,
+            "firetower-v0.71.0",
+            "1e132e627a95f69959d6542f5152351022be2742228a901aa4bd9c995df14e76\
+             8b61c998ecfbd1fef45dbe762a69815f",
+        ),
+        (
+            20261209120000,
+            "firetower-v0.73.0",
+            "4c131cb9f7e27502ac26a0ef1e35f03748745c8bd99086e65626922a7bd796d7\
+             720bff1431322b1a9c2e8c7d581a27cf",
+        ),
+        (
+            20261209120100,
+            "firetower-v0.73.0",
+            "6d66fa9c347a85a5a8297e9c22240381c94073959c12b4e27d6d37103ffc7391\
+             def6c4e500da010367f0052125623116",
+        ),
+        (
+            20261210120000,
+            "firetower-v0.74.0",
+            "ca652b0833b264752fbe12dbfd0272ba2e79f2a4b07809820f06e47b0ae56c74\
+             6b475f5f402b5a28a0490ad57f1185a8",
+        ),
+        (
+            20261210120030,
+            "firetower-v0.74.0",
+            "6b3fe1512056b252771022fef5e7f2548515f28dd915620dbc52818df7271c16\
+             bde0b02a49d90f3a1a963c95b25557ac",
+        ),
+        (
+            20261210120100,
+            "firetower-v0.74.0",
+            "22a0b9f059a245bdab78e9d65a7c4e2cacefdb7440e73b811676b0e243aa2ecd\
+             34a1ecad820af5cae284ba25e52ce948",
+        ),
+        (
+            20261210120200,
+            "firetower-v0.74.0",
+            "70612ae6e2452eea7f7c4b2fe300e958ee0d2f1697bfb5a5f5816bb88a1c5fad\
+             8af2838010448977f9522c70ec22b651",
+        ),
+        (
+            20261210120300,
+            "firetower-v0.74.0",
+            "567a5d6bf5e33a4c4778d00651af1a275ec7d1a238ae1c140aea5263b0aebbaf\
+             2012eab016a32d1a99c5d39e1478339c",
+        ),
+        (
+            20261210120400,
+            "firetower-v0.74.0",
+            "3887c195d4e871a46fd8b6a2705fb558d602480608cba5b4cc7c865aebfbfaec\
+             a265091d1bf18309f68910110e5001a0",
+        ),
+        (
+            20261211120000,
+            "firetower-v0.75.0",
+            "936d5ef28fa23409dd73da944d68f1855a40546a767b960e113e092ccfddb047\
+             5e94d45bebb618d9b0972de7db02c998",
+        ),
+        (
+            20261212120000,
+            "firetower-v0.75.0",
+            "2c1686bd88e842ec03641df034efaab1373e346e7699b9df7d7000bf5e5bbdf0\
+             612062dbce10b5384e4c9ebc683ec73d",
+        ),
+        (
+            20261212120100,
+            "firetower-v0.75.0",
+            "db02f19d8967539a77ddb047b213e05b6a533bfdaacbfd2ba6478a3b718f756f\
+             564aa3fc224963753781d5c9785fab2f",
+        ),
     ];
 
     /// The programme's migrations that have **not** shipped, and so are still
-    /// editable.
+    /// editable — **each with the version that was current when it was
+    /// written.**
     ///
     /// Explicit, rather than "whatever is not in `PUBLISHED`". Two lists that
     /// have to add up to [`THE_PROGRAMME`] means a new migration cannot join
-    /// the set without somebody deciding which of the two it is on, and a
-    /// release going out is one version moving from here to there with its
-    /// digest beside it.
+    /// the set without somebody deciding which of the two it is on.
     ///
     /// **This replaces `PUBLISHED.len() == THE_PROGRAMME.len() - 3`, which was
     /// wrong within a day of being written.** The three it meant were the M1
@@ -1957,33 +2232,70 @@ fn a_published_migration_is_never_edited() {
     /// having lost a pin. A count cannot say *which* files it expects to be
     /// unpinned, so it cannot tell "nobody pinned the new release" from
     /// "somebody added a migration".
-    const UNPUBLISHED: &[i64] = &[
-        20261205140000, // workspace_limit_policy
-        20261205150000, // user_limit_default
-        20261205160000, // one_governing_policy
-        20261205170000, // policy_revision
-        20261205180000, // switch_reason
-        20261207120000, // connectors_org
-        20261208120000, // memberships
-        20261208120100, // memberships_mirrored
-        20261208120200, // memberships_backfill
-        20261209120000, // mail_settings
-        20261209120100, // mail_proven
-        20261210120000, // user_sessions_current_org
-        20261210120030, // sessions_remember_where_they_were
-        20261210120100, // identity_is_already_a_persons
-        20261210120200, // users_by_username
-        20261210120300, // users_by_email_global
-        20261210120400, // a_username_is_a_persons
-        20261211120000, // the_installation_has_an_identity
-        20261212120000, // auth_policy
-        20261212120100, // email_proven
+    ///
+    /// ── and the version beside each one is what makes this self-correcting
+    ///
+    /// **A hand-maintained list of what has shipped drifts, and it drifted.**
+    /// M3b found twenty files here that were in five tags. Nobody was
+    /// careless: a migration goes on this list the day it is merged, because
+    /// that is true then, and it is moved across when a release carries it —
+    /// by somebody who remembers. Five releases went out and nobody did.
+    ///
+    /// So the entry records the version it was written against, and the
+    /// assertion below is that **`version.txt` has not moved past it**.
+    /// `release-please` bumps `version.txt` in the release pull request, and
+    /// the tag is cut from that commit — so the moment this list goes stale
+    /// is the moment that pull request's CI turns red, naming the files and
+    /// what to do with them. The person merging a release is the person who
+    /// pins it, which is the only arrangement where the two cannot drift
+    /// apart.
+    ///
+    /// **Why not derive it from the tags, which is the honest source.**
+    /// Because the test cannot see them. `actions/checkout` defaults to a
+    /// depth-one clone with no tags, and `backend-ci.yml` — the job that runs
+    /// this — takes that default. A test shelling out to `git tag` there
+    /// finds nothing, and has two options: fail every pull request, or treat
+    /// "no tags" as "nothing published" and pass. The second is this exact
+    /// defect rebuilt with more machinery, and it is the shape this programme
+    /// keeps producing. A CI step with `fetch-depth: 0` *could* check the
+    /// list against the real tags and would be strictly better than this;
+    /// `contract.yml` already checks out that way, so there is somewhere to
+    /// put it. It is written up in M3b's pull request as the follow-up rather
+    /// than done here, because a check that runs in one job on one platform
+    /// is its own trap and deserves its own ticket.
+    const UNPUBLISHED: &[(i64, &str)] = &[
+        (20261213120000, "0.76.0"), // the_mirror_comes_down
+        (20261213120100, "0.76.0"), // everyone_is_the_memberships
+        (20261213120200, "0.76.0"), // users_carry_no_organisation
     ];
+
+    // **The ratchet.** `version.txt` is what `release-please` bumps, and it
+    // is the released version — `0.76.0` beside the tag `firetower-v0.76.0`.
+    // An entry above claiming an older one is a file that has since shipped
+    // and is no longer editable, whatever this list says.
+    let released = include_str!("../../../version.txt").trim();
+    let stale: Vec<String> = UNPUBLISHED
+        .iter()
+        .filter(|(_, written_against)| *written_against != released)
+        .map(|(v, written_against)| format!("{v} (written against {written_against})"))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "version.txt says {released} and these migrations are still listed as \
+         unpublished against an older version:\n{stale:#?}\n\n\
+         A release has gone out since they were written, so they are frozen \
+         now — an installation has applied them and records their checksum. \
+         Move each to PUBLISHED with `shasum -a 384 \
+         migrations/server/<file>` and the tag that carries it, before \
+         anything edits them. If one genuinely has not shipped, it is because \
+         it landed after the release commit: update the version beside it and \
+         say so."
+    );
 
     let mut accounted: Vec<i64> = PUBLISHED
         .iter()
         .map(|(v, _, _)| *v)
-        .chain(UNPUBLISHED.iter().copied())
+        .chain(UNPUBLISHED.iter().map(|(v, _)| *v))
         .collect();
     accounted.sort_unstable();
     let before = accounted.len();
@@ -2103,6 +2415,15 @@ async fn two_organisations_of_people(pool: &sqlx::PgPool) {
 /// 3. the **role** is theirs, not the column's default;
 /// 4. and the `users` row is **unchanged**, which is what makes this expand
 ///    rather than a migration.
+///
+/// **Stops at M1, and M3b is why.** Every assertion below compares
+/// `memberships` against `users.org_id` and `users.role`, which is the only
+/// way to show the backfill read the right thing rather than a constant —
+/// and `20261213120200_users_carry_no_organisation.sql` drops both columns.
+/// So this runs M1's prefix, where the comparison is possible and the claim
+/// is the one M1 made. [`the_memberships_m1_wrote_survive_the_columns_they_
+/// came_from`] is the other half: the same rows, after the whole upgrade,
+/// which is what M3b has to leave behind.
 #[tokio::test]
 async fn every_existing_user_gets_the_membership_they_already_had() {
     let pool = before_the_programme().await;
@@ -2132,7 +2453,7 @@ async fn every_existing_user_gets_the_membership_they_already_had() {
          installation from before M1"
     );
 
-    and_then_the_upgrade(&pool).await;
+    and_then_m1(&pool).await;
 
     // 1. One row each, counted both ways round. The first catches a backfill
     //    that missed somebody; the second catches one that wrote twice.
@@ -2272,15 +2593,25 @@ async fn a_second_organisation_is_a_second_row_and_not_a_conflict() {
          is an ordinary member of the other"
     );
 
-    // And his account did not move. Nothing about him being in two
-    // organisations changes which one he was created in, because that is what
-    // every existing call site still resolves from.
-    let still: String = sqlx::query_scalar("SELECT org_id FROM users WHERE id = $1")
-        .bind(kevin)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(still, "org_one");
+    // And his **home** organisation did not move. `users.org_id` was where
+    // this was asked until M3b dropped it; the question it was asking —
+    // which organisation is this person's, where nothing names one — is
+    // `org::at_home`, the oldest of their memberships. Being invited into a
+    // second organisation must not change it, or somebody signing in would
+    // land somewhere they did not expect on the day a colleague added them
+    // to something.
+    //
+    // Ordered exactly as `org::at_home` orders, so this is that function's
+    // answer and not a second opinion about it.
+    let home: String = sqlx::query_scalar(
+        "SELECT org_id FROM memberships WHERE user_id = $1
+          ORDER BY created_at, org_id LIMIT 1",
+    )
+    .bind(kevin)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(home, "org_one");
 
     // The same pair twice is still refused.
     let refused = sqlx::query(
@@ -2361,8 +2692,11 @@ async fn the_trigger_closes_the_window_and_the_backfill_drains_it() {
          nobody else does"
     );
 
-    // And the backfill drains the set that is now closed.
-    and_then_the_upgrade(&pool).await;
+    // And the backfill drains the set that is now closed. M1's prefix, not
+    // the whole upgrade: the comparison below is against `users.org_id` and
+    // `users.role`, which M3b drops, and the claim this test makes is about
+    // the two mechanisms M1 shipped.
+    and_then_m1(&pool).await;
     assert_eq!(
         count(
             &pool,
@@ -2395,11 +2729,25 @@ async fn the_trigger_closes_the_window_and_the_backfill_drains_it() {
 /// Each of these is a write the product actually does, through SQL rather
 /// than through `Accounts`, because the point is that no call site has to
 /// remember.
+///
+/// **This whole test is about a mechanism M3b removes, so it runs M1's
+/// prefix.** The trigger exists to keep two copies of one fact in step for
+/// the length of the expand phase; `20261213120000_the_mirror_comes_down.sql`
+/// takes it away because there is only one copy left. Asserting it against
+/// the finished upgrade would be asserting that a deleted trigger still
+/// fires, which is not a weaker version of this claim but the opposite of
+/// it — and the claim is still worth holding, because an installation taking
+/// this release applies M1 before it applies M3b and everything here has to
+/// have been true on the way through.
+///
+/// [`the_product_writes_the_membership_the_trigger_used_to`] is what replaces
+/// it on the far side: the same fact kept true, by `Accounts` rather than by
+/// the database.
 #[tokio::test]
 async fn a_membership_keeps_up_with_the_user_row_it_mirrors() {
     let pool = before_the_programme().await;
     two_organisations_of_people(&pool).await;
-    and_then_the_upgrade(&pool).await;
+    and_then_m1(&pool).await;
 
     // Somebody created after the upgrade.
     also_here(&pool, "org_two", "newcomer", "member").await;
@@ -2539,19 +2887,23 @@ async fn memberships_has_the_keys_it_was_designed_with() {
         assert_eq!(nullable, "NO", "memberships.{name} has to be required");
         assert!(
             default.is_none(),
-            "memberships.{name} has a default ({default:?}). `users.role` defaults \
+            "memberships.{name} has a default ({default:?}). `users.role` defaulted \
              to 'admin' because the first administrator predates there being any \
-             other kind of person; defaulting a permission here would be quiet in \
+             other kind of person — and M3b dropped that column rather than \
+             carrying the default here; defaulting a permission would be quiet in \
              the wrong direction"
         );
     }
     assert_eq!(columns.len(), 3);
 
-    // Deliberately **no** composite foreign key to `principals`. `users` has
-    // one — `users_org_matches_principal` — and it is exactly what makes
-    // identity per-organisation today. A membership has to be able to name an
-    // organisation the person has no principal in, because that is what being
-    // invited to a second organisation is.
+    // Deliberately **no** composite foreign key to `principals`. `users` had
+    // one — `users_org_matches_principal`, `(id, org_id) references
+    // principals(id, org_id)` — and it was exactly what made identity
+    // per-organisation. It went with `users.org_id` in
+    // `20261213120200_users_carry_no_organisation.sql`, which is the same
+    // argument arriving at the table it was holding back: a membership has to
+    // be able to name an organisation the person has no principal in, because
+    // that is what being invited to a second organisation is.
     let constraints: Vec<String> = sqlx::query_scalar(
         "SELECT conname::text FROM pg_constraint
           WHERE conrelid = 'memberships'::regclass AND contype = 'f'
@@ -2577,5 +2929,709 @@ async fn memberships_has_the_keys_it_was_designed_with() {
         "a foreign key to principals would pin a membership to the one \
          organisation the person's identity lives in, which is the constraint \
          this table exists to get out from under"
+    );
+}
+
+// ── M3b: the single-organisation columns go ─────────────────────────────
+//
+// The contract half. `users.org_id` and `users.role` are dropped, the trigger
+// that mirrored them into `memberships` comes down, and `directory_access`
+// stops reaching an organisation through the column.
+//
+// **Every test below seeds its rows before the migrations run.** That is not
+// a style: a test that created people and sessions on the upgraded schema
+// would be testing `create_user` and `open_session`, both of which write a
+// membership and an organisation on purpose, and could not fail however this
+// release was written. It is the same shape
+// `an_upgrade_leaves_every_session_in_the_organisation_it_was_already_in`
+// uses and for the same reason.
+
+/// **The acceptance test, in the owner's words: "a user who upgrades does not
+/// have any issue or see any major difference. It should just work."**
+///
+/// Two things could go wrong on an installation taking this release and both
+/// are silent:
+///
+/// 1. **everybody is signed out.** The organisation a request acts in is
+///    resolved from `user_sessions.current_org_id` and checked against
+///    `memberships`; if this release disturbed either, every browser open at
+///    the moment of the upgrade resolves nothing and can read nothing;
+/// 2. **everybody's role changes.** `users.role` is gone and `memberships.role`
+///    answers instead. A build that lost the lookup, or defaulted it, would
+///    hand an administrator a member's interface or — far worse — the other
+///    way round.
+///
+/// **The fixture is one where the two candidate behaviours disagree**, which
+/// is the rule this programme wrote after a `/bootstrap` assertion was placed
+/// in the one fixture where they coincide. Both sessions belong to people in
+/// the *same* organisation and the two have **different roles**: an
+/// administrator and an ordinary member. A build that hard-coded `admin`
+/// passes for one and fails on the other; a build that hard-coded `member`,
+/// or lost the projection and fell back to [`NO_ROLE`](crate::accounts), does
+/// the same in the other direction. There is no constant that passes this.
+///
+/// **Four controls**, because every assertion here is a positive one:
+///
+/// 1. `users.role` genuinely exists and holds *two different values* before
+///    the migrations run, asked of the data rather than assumed. Without it,
+///    "they kept their role" is a claim about a column that might have said
+///    the same thing for everybody;
+/// 2. `user_sessions.current_org_id` does not exist on the schema the
+///    sessions are planted into, asked of the catalogue. That is what makes
+///    "planted before the upgrade" a fact rather than a claim about the order
+///    of two function calls;
+/// 3. the sessions are the ones that were planted — the row count is held
+///    across the upgrade, so nothing opened one during it;
+/// 4. `users.role` and `users.org_id` are **gone** afterwards, asked of the
+///    catalogue. Without this the roles read below could be coming off the
+///    column this release was supposed to remove, and the test would pass
+///    against a build that changed nothing at all.
+#[tokio::test]
+async fn an_upgrade_leaves_everybody_signed_in_with_the_role_they_had() {
+    /// The administrator's browser, left open.
+    const ADMIN_TOKEN: &str = "a-token-an-administrator-was-holding";
+    /// And an ordinary member's, in the same organisation.
+    const MEMBER_TOKEN: &str = "a-token-an-ordinary-member-was-holding";
+
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+
+    // Control 1. Two people here, with two different roles, read off the
+    // column that is about to be dropped.
+    let before: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, role FROM users WHERE id IN ('org_one_p', 'org_one_deputy') ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("the roles this installation holds");
+    assert_eq!(
+        before,
+        vec![
+            ("org_one_deputy".to_string(), "member".to_string()),
+            ("org_one_p".to_string(), "admin".to_string()),
+        ],
+        "the two people this test is about have to hold *different* roles \
+         before the upgrade, or a build that answers one constant for \
+         everybody passes"
+    );
+
+    // Control 2. The column M3a resolves from does not exist yet, so these
+    // sessions are unambiguously older than the migration that adds it — and
+    // older still than the release that drops `users.org_id`.
+    let column: Option<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'user_sessions' AND column_name = 'current_org_id'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        column.is_none(),
+        "`user_sessions.current_org_id` already exists, so the sessions below \
+         are not being planted before the migrations and this test cannot fail"
+    );
+
+    // Their two browsers. `an_installation_in_use` plants one per organisation
+    // with a token nobody knows; these are rows this test can present.
+    sqlx::query("DELETE FROM user_sessions")
+        .execute(&pool)
+        .await
+        .expect("clearing the seed's own sessions");
+    for (token, who) in [(ADMIN_TOKEN, "org_one_p"), (MEMBER_TOKEN, "org_one_deputy")] {
+        sqlx::query(
+            "INSERT INTO user_sessions (token_hash, user_id, expires_at)
+             VALUES ($1, $2, now() + interval '30 days')",
+        )
+        .bind(crate::accounts::fingerprint(token))
+        .bind(who)
+        .execute(&pool)
+        .await
+        .unwrap_or_else(|e| panic!("a browser {who} left open: {e}"));
+    }
+
+    and_then_the_upgrade(&pool).await;
+
+    // Control 3.
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM user_sessions").await,
+        2,
+        "the sessions open before the upgrade are not the sessions being \
+         asked about afterwards"
+    );
+
+    // Control 4. The columns are gone, so every role read below came from
+    // `memberships` and this test is not passing against a build that did
+    // nothing.
+    let left: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns
+          WHERE table_schema = current_schema() AND table_name = 'users'
+            AND column_name IN ('org_id', 'role')
+          ORDER BY column_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        left.is_empty(),
+        "users still carries {left:?}, so this release did not do its job and \
+         every assertion below could be reading the old column"
+    );
+
+    // The product, over the schema that was just upgraded.
+    let db = crate::db::Db::adopt(pool.clone());
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+    let gate = crate::auth::Gate {
+        policy: crate::auth::Policy::signing_in(),
+        accounts: accounts.clone(),
+    };
+
+    for (token, who, role) in [
+        (ADMIN_TOKEN, "kevin", "admin"),
+        (MEMBER_TOKEN, "deputy", "member"),
+    ] {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {token}").parse().expect("a header value"),
+        );
+        let principal = crate::auth::admit(
+            &gate,
+            &headers,
+            None,
+            std::net::IpAddr::from([203, 0, 113, 9]),
+        )
+        .await
+        .expect("the gate answered")
+        .unwrap_or_else(|| {
+            panic!(
+                "{who}'s session was open before the upgrade and does not admit \
+                 them after it. That is somebody signed out by an upgrade, which \
+                 is the largest available violation of \"it should just work\""
+            )
+        });
+
+        assert_eq!(
+            principal.org.as_ref().map(|o| o.as_str()),
+            Some("org_one"),
+            "{who}'s request resolved no organisation, or the wrong one. A \
+             `None` here is somebody signed in who can read nothing"
+        );
+        let user = principal.user.as_ref().expect("a person behind the token");
+        assert_eq!(user.username, who, "and it is still them");
+        assert_eq!(
+            user.role, role,
+            "{who} was {role} before the upgrade and is {} after it. The role \
+             moved from users.role to memberships.role in this release and the \
+             value has to move with it",
+            user.role
+        );
+    }
+
+    // **Signed in is not the claim; still seeing their work is.** Read
+    // through the organisation the *request* resolved, which is the path
+    // every handler takes.
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {ADMIN_TOKEN}")
+            .parse()
+            .expect("a header value"),
+    );
+    let principal = crate::auth::admit(
+        &gate,
+        &headers,
+        None,
+        std::net::IpAddr::from([203, 0, 113, 9]),
+    )
+    .await
+    .expect("the gate answered")
+    .expect("the administrator is admitted");
+    let acting = crate::api::access::acting_in(&principal)
+        .expect("a request with an organisation to act in");
+    let theirs = db
+        .as_org(acting.clone())
+        .sessions("org_one_p")
+        .await
+        .expect("the agents they had running");
+    assert!(
+        theirs.iter().any(|s| s.title == "Weighing the log"),
+        "the agent this person had running before the upgrade is not in what \
+         they can see afterwards: {:?}",
+        theirs.iter().map(|s| &s.title).collect::<Vec<_>>()
+    );
+
+    // And the member list the request resolves is this organisation's, with
+    // both roles on it — the same fact the loop above read one row at a time,
+    // asked through the endpoint an administrator actually uses.
+    let people = accounts
+        .users_of(acting)
+        .await
+        .expect("who is in this organisation");
+    let mut seen: Vec<(String, String)> = people
+        .iter()
+        .map(|u| (u.username.clone(), u.role.clone()))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![
+            ("deputy".to_string(), "member".to_string()),
+            ("kevin".to_string(), "admin".to_string()),
+        ],
+        "the people screen does not show the roles this installation had \
+         before the upgrade"
+    );
+}
+
+/// **The team that is everybody still reaches everybody, across the upgrade.**
+///
+/// `directory_access` is how sixty-odd call sites answer "may this person
+/// reach this directory", and its third arm — the everyone-team — found its
+/// people with `join users u on u.org_id = t.org_id`.
+/// `20261213120100_everyone_is_the_memberships.sql` rewrites that arm to join
+/// `memberships`, because the column it read is dropped one file later.
+///
+/// **This is not "the migration applied".** A `create or replace view` that
+/// got the join wrong still succeeds, and what it breaks is who can see what
+/// — which surfaces months later as a permissions oddity nobody can place.
+/// So the assertion is about what the view *answers*, compared against what
+/// it answered before, over rows seeded on the pre-programme schema.
+///
+/// **Three controls:**
+///
+/// 1. the "before" is non-empty. Two sets that are both empty are equal, and
+///    a view returning nothing would pass a bare comparison;
+/// 2. the before is read while `users.org_id` still exists, so it is genuinely
+///    the old arm's answer and not the new one asked twice;
+/// 3. a person who reaches the directory **only** through the everyone-team
+///    is in it. Without them the comparison would hold with the third arm
+///    deleted entirely, because the other two arms would answer identically.
+#[tokio::test]
+async fn the_everyone_team_still_reaches_everybody() {
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+
+    // A shared directory in each organisation, and the team that is
+    // everybody granted on it. Written as statements because `Access` is on
+    // the far side of the migrations.
+    for sql in [
+        "INSERT INTO principals (id, org_id, kind, slug, name) \
+         VALUES ($1 || '_everyone', $1, 'team', 'everyone', 'Everyone')",
+        "INSERT INTO teams (id, org_id, name, everyone) \
+         VALUES ($1 || '_everyone', $1, 'Everyone', true)",
+        "INSERT INTO directories (id, org_id, name, slug) \
+         VALUES ($1 || '_d', $1, 'Shared', $1 || '_shared')",
+        "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+         VALUES ($1 || '_d', 'team', $1 || '_everyone', 'writer')",
+    ] {
+        for org in ["org_one", "org_two"] {
+            sqlx::query(sql)
+                .bind(org)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("seeding {org}: {sql}\n{e}"));
+        }
+    }
+
+    /// Everything the view says, as comparable rows.
+    async fn reached(pool: &sqlx::PgPool) -> Vec<(String, String, String)> {
+        sqlx::query_as(
+            "SELECT directory_id, user_id, level FROM directory_access
+              ORDER BY directory_id, user_id",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("reading directory_access")
+    }
+
+    // Control 2: the old arm is what answers this, because the column it
+    // reads is still here.
+    let has_column: Option<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'users' AND column_name = 'org_id'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        has_column.is_some(),
+        "`users.org_id` is already gone, so the 'before' below is the new \
+         arm's answer and this test is comparing a thing with itself"
+    );
+
+    let before = reached(&pool).await;
+
+    // Control 1 and 3. Four people, two organisations, and every one of them
+    // reaches their own organisation's directory **only** through the
+    // everyone-team — there is no person grant and no team membership in this
+    // fixture, so deleting the third arm would empty this entirely.
+    assert_eq!(
+        before.len(),
+        4,
+        "each of the four seeded people should reach their own \
+         organisation's shared directory through the team that is \
+         everybody: {before:#?}"
+    );
+    assert!(
+        before
+            .iter()
+            .any(|(d, u, _)| d == "org_one_d" && u == "org_one_deputy"),
+        "the ordinary member who reaches it only through the everyone-team is \
+         not in the 'before', so this test would pass with that arm deleted: \
+         {before:#?}"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    assert_eq!(
+        reached(&pool).await,
+        before,
+        "`directory_access` answers differently after the upgrade. The \
+         everyone-team arm now joins `memberships` instead of reading \
+         `users.org_id`, and on an installation where every person has \
+         exactly one membership naming what that column said, the two are \
+         the same set of people"
+    );
+}
+
+/// **A person in two organisations is reached by both everyone-teams, and
+/// only once by each.**
+///
+/// The behaviour change the rewritten arm introduces, and the duplicate it
+/// could have introduced with it, in one test. Under the old arm the
+/// everyone-team of whichever organisation their `users.org_id` named reached
+/// them and the other did not — so being invited into a second organisation
+/// would have left somebody invisible to the one thing that means *everybody
+/// here*. Nothing can be in that state today; invitations are the next
+/// ticket, and this is the assertion that says the view is ready for them.
+///
+/// **The duplicate half is the one worth the test.** Swapping a one-row-per-
+/// person column for a one-row-per-person-per-organisation table is exactly
+/// how a join starts fanning out, and `directory_access` groups by
+/// `(directory_id, user_id)` — which would *hide* a duplicate rather than
+/// show it. So this counts the arm's own output, before the aggregation,
+/// where a fan-out is visible.
+#[tokio::test]
+async fn a_person_in_two_organisations_is_reached_by_both_and_counted_once() {
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+    for sql in [
+        "INSERT INTO principals (id, org_id, kind, slug, name) \
+         VALUES ($1 || '_everyone', $1, 'team', 'everyone', 'Everyone')",
+        "INSERT INTO teams (id, org_id, name, everyone) \
+         VALUES ($1 || '_everyone', $1, 'Everyone', true)",
+        "INSERT INTO directories (id, org_id, name, slug) \
+         VALUES ($1 || '_d', $1, 'Shared', $1 || '_shared')",
+        "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+         VALUES ($1 || '_d', 'team', $1 || '_everyone', 'writer')",
+    ] {
+        for org in ["org_one", "org_two"] {
+            sqlx::query(sql).bind(org).execute(&pool).await.unwrap();
+        }
+    }
+    and_then_the_upgrade(&pool).await;
+
+    // Kevin is org_one's. Now org_two has him too — one person, two
+    // memberships, which is what this whole programme is for.
+    sqlx::query(
+        "INSERT INTO memberships (user_id, org_id, role) VALUES ('org_one_p', 'org_two', 'member')",
+    )
+    .execute(&pool)
+    .await
+    .expect("a second membership");
+
+    let his: Vec<String> = sqlx::query_scalar(
+        "SELECT directory_id FROM directory_access WHERE user_id = 'org_one_p' ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        his,
+        vec!["org_one_d".to_string(), "org_two_d".to_string()],
+        "somebody in two organisations is reached by the everyone-team of \
+         each. Under `users.org_id` only one of them could ever reach him, \
+         because the column had room for one answer"
+    );
+
+    // And the arm produces one row per pair, not one per membership. Asked
+    // **before** the view's `group by`, which would collapse a duplicate and
+    // make this pass against a join that fans out.
+    let fanned: i64 = count(
+        &pool,
+        "SELECT count(*) FROM (
+             SELECT g.directory_id, mm.user_id
+               FROM grants g
+               JOIN teams t ON t.id = g.subject_id AND t.everyone
+               JOIN memberships mm ON mm.org_id = t.org_id
+              WHERE g.subject_kind = 'team'
+              GROUP BY 1, 2 HAVING count(*) > 1
+         ) duplicated",
+    )
+    .await;
+    assert_eq!(
+        fanned, 0,
+        "the everyone-team arm returned a (directory, person) pair more than \
+         once. `memberships` is `primary key (user_id, org_id)` and the join \
+         pins the organisation, so it cannot — unless the join lost that pin"
+    );
+}
+
+/// **The memberships M1 wrote survive the columns they were built from.**
+///
+/// The other half of
+/// [`every_existing_user_gets_the_membership_they_already_had`], which stops
+/// at M1 because its assertions compare against two columns this release
+/// drops. This one runs the whole upgrade and asks the question that is left:
+/// are the rows still there, saying what they said.
+///
+/// **The values are captured before the migrations run**, off `users`, and
+/// compared to `memberships` afterwards. A test that read `memberships` both
+/// times would be comparing the table with itself and could not fail.
+#[tokio::test]
+async fn the_memberships_m1_wrote_survive_the_columns_they_came_from() {
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+
+    // What the installation held, off the columns that are about to go.
+    let before: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT id, org_id, role FROM users ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("the people this installation has");
+    assert_eq!(before.len(), 4, "the seed plants four people");
+    assert!(
+        before.iter().any(|(_, _, role)| role == "member")
+            && before.iter().any(|(_, _, role)| role == "admin"),
+        "both roles have to be represented, or a build that answers one \
+         constant passes"
+    );
+    assert!(
+        before
+            .iter()
+            .map(|(_, org, _)| org)
+            .collect::<Vec<_>>()
+            .len()
+            > 1,
+        "and both organisations"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    let after: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT user_id, org_id, role FROM memberships ORDER BY user_id")
+            .fetch_all(&pool)
+            .await
+            .expect("the memberships that are left");
+    assert_eq!(
+        after, before,
+        "every person's organisation and role has to be exactly what their \
+         `users` row said before the upgrade. This is the whole of what M3b \
+         promises an installation: the column moved, the value did not"
+    );
+}
+
+/// **With the trigger gone, the product writes the membership itself.**
+///
+/// `20261208120100`'s trigger existed so that a membership appeared for every
+/// write to `users`, including the raw ones the test suite is full of.
+/// `20261213120000_the_mirror_comes_down.sql` removes it, which moves the job
+/// to the two statements in `accounts.rs` that make a person. If either
+/// forgot, the account would exist and resolve to no organisation — somebody
+/// who signs in successfully and can see nothing, which is the failure the
+/// trigger's own file says is worse than a refusal.
+///
+/// **The control is that the trigger is really gone**, asked of the
+/// catalogue. Without it this would pass on a build where the trigger was
+/// still doing the work and neither statement had been written.
+#[tokio::test]
+async fn the_product_writes_the_membership_the_trigger_used_to() {
+    // `open_for_test`, not `open_for_test_owned`: the second one calls
+    // `create_first_admin` for you, and this test is about what that call
+    // writes.
+    let db = crate::db::Db::open_for_test()
+        .await
+        .expect("a test database");
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+
+    // The control.
+    let triggers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+          WHERE c.relname = 'users' AND c.relnamespace = current_schema()::regnamespace
+            AND NOT t.tgisinternal",
+    )
+    .fetch_one(&db.pool().unguarded())
+    .await
+    .expect("asking the catalogue");
+    assert_eq!(
+        triggers, 0,
+        "`users` still carries a trigger, so the memberships below may be \
+         the database's work rather than the product's and this proves nothing"
+    );
+
+    // First boot. `create_first_admin` writes the organisation, the account
+    // and — from this release — the membership.
+    let admin = accounts
+        .create_first_admin("kevin", "a-password")
+        .await
+        .expect("the first administrator");
+    let org = crate::org::of_installation(db.pool())
+        .await
+        .expect("the installation's organisation");
+
+    let his: Vec<(String, String)> =
+        sqlx::query_as("SELECT org_id, role FROM memberships WHERE user_id = $1")
+            .bind(admin.id.as_str())
+            .fetch_all(&db.pool().unguarded())
+            .await
+            .unwrap();
+    assert_eq!(
+        his,
+        vec![(org.as_str().to_string(), "admin".to_string())],
+        "the first administrator has no membership, or the wrong one. \
+         Without it they sign in and can see nothing"
+    );
+
+    // And somebody they add. The role is the one they chose, not a default.
+    let (ana, _password) = accounts
+        .create_user(&org, "ana", "ana@example.test", "member")
+        .await
+        .expect("somebody invited");
+    let hers: Vec<(String, String)> =
+        sqlx::query_as("SELECT org_id, role FROM memberships WHERE user_id = $1")
+            .bind(ana.id.as_str())
+            .fetch_all(&db.pool().unguarded())
+            .await
+            .unwrap();
+    assert_eq!(
+        hers,
+        vec![(org.as_str().to_string(), "member".to_string())],
+        "a person created after this release has no membership, or was \
+         written in as an administrator"
+    );
+
+    // And the role that comes back on the row is the membership's, read in
+    // the organisation it was asked in.
+    assert_eq!(ana.role, "member");
+    assert_eq!(admin.role, "admin");
+}
+
+/// **`users` left the row-level-security perimeter, and `memberships` holds
+/// it.**
+///
+/// `20261213120200_users_carry_no_organisation.sql` drops `users.org_id`,
+/// which takes its `org_isolation` policy with it, and **disables row-level
+/// security on the table** — the step that must not be left out, because RLS
+/// enabled with no policy denies every row to `firetower_tenant` and nobody
+/// could sign in.
+///
+/// Asked of the catalogue rather than of the migration's text, for the reason
+/// `memberships_has_the_keys_it_was_designed_with` is: the two have already
+/// disagreed once in this programme.
+#[tokio::test]
+async fn users_left_the_perimeter_and_memberships_holds_it() {
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+    and_then_the_upgrade(&pool).await;
+
+    let (rls, policies): (bool, i64) = sqlx::query_as(
+        "SELECT c.relrowsecurity,
+                (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid)
+           FROM pg_class c
+          WHERE c.relname = 'users' AND c.relnamespace = current_schema()::regnamespace",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("asking the catalogue about users");
+    assert_eq!(
+        policies, 0,
+        "`users` still carries a policy on a column that is gone"
+    );
+    assert!(
+        !rls,
+        "row-level security is still enabled on `users` and there is no \
+         policy left on it. That denies every row to `firetower_tenant`, \
+         which is every signed-in request — an upgrade that reports success \
+         and locks everybody out"
+    );
+
+    // And the table that took the question over is inside the perimeter.
+    let (rls, policies): (bool, i64) = sqlx::query_as(
+        "SELECT c.relrowsecurity,
+                (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid)
+           FROM pg_class c
+          WHERE c.relname = 'memberships' AND c.relnamespace = current_schema()::regnamespace",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("asking the catalogue about memberships");
+    assert!(
+        rls && policies == 1,
+        "`memberships` is what answers 'which organisation is this person \
+         in' now that `users` does not, so it has to be the table under \
+         policy: row-level security is {rls} with {policies} policy(ies)"
+    );
+
+    // The trigger and its function are both gone, in that order, which is
+    // what `20261208120100` asked for.
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = current_schema() AND p.proname = 'ft_mirror_membership'"
+        )
+        .await,
+        0,
+        "`ft_mirror_membership` outlived the trigger that called it"
+    );
+}
+
+/// **No migration in this programme drops a dependent object by `cascade`.**
+///
+/// PostgreSQL refuses to drop a column something depends on, and names what:
+/// a policy, a trigger, a view. **That refusal is the good outcome** — it is
+/// loud, and an unattended upgrade that stops on it is an installation that
+/// has not silently lost anything. `cascade` turns it into a success that
+/// takes the dependent object with it, and this release had one of exactly
+/// that shape available: `drop column org_id cascade` on `users` would have
+/// dropped `directory_access`, the view every directory read in the product
+/// selects from, and reported success.
+///
+/// So each dependency gets a statement of its own, in a file of its own
+/// where the lock demands it, and the `drop column` is left able to refuse.
+///
+/// A ratchet rather than a claim about one file: it is cheap, it reads the
+/// migrations on disk, and it is the thing that would have gone wrong.
+#[test]
+fn nothing_in_this_release_drops_a_dependent_object_by_cascade() {
+    let mut offenders = Vec::new();
+    for m in sqlx::migrate!("../../migrations/server").iter() {
+        // Comments are stripped first: this file and the migrations it
+        // checks both *discuss* `cascade`, at length, and a check that
+        // matched prose would fire on the paragraph explaining why it must
+        // not be used.
+        let code: String = m
+            .sql
+            .lines()
+            .map(|l| l.split("--").next().unwrap_or("").to_lowercase())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for statement in code.split(';') {
+            let words: Vec<&str> = statement.split_whitespace().collect();
+            let drops = words.windows(2).any(|w| w == ["drop", "column"])
+                || words.windows(2).any(|w| w == ["drop", "view"])
+                || words.windows(2).any(|w| w == ["drop", "table"]);
+            if drops && words.contains(&"cascade") {
+                offenders.push(format!("{}: {}", m.version, statement.trim()));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "a migration drops something with `cascade`, which turns PostgreSQL's \
+         refusal — the loud, safe outcome — into a success that silently takes \
+         the dependent object with it:\n{offenders:#?}"
     );
 }

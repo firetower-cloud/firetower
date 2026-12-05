@@ -1862,7 +1862,7 @@ mod tests {
     }
 
     pub(super) async fn account(db: &Db, owner: &str, id: &str, label: &str) {
-        sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) SELECT $1,u.id,u.org_id,'ClaudeCode',$3,'Subscription',$1,'pending',('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree FROM users u WHERE u.id=$2")
+        sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) SELECT $1,u.id,m.org_id,'ClaudeCode',$3,'Subscription',$1,'pending',('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id=$2")
             .bind(id).bind(owner).bind(label).execute(db.pool()).await.unwrap();
         ticked_everywhere(db, owner).await;
     }
@@ -2130,8 +2130,8 @@ mod tests {
                                                    '[^a-z0-9]+', '_', 'g')))::ltree \
                FROM principals u WHERE u.id = a.user_id; \
              ALTER TABLE agent_accounts ADD COLUMN org_id text; \
-             UPDATE agent_accounts a SET org_id = u.org_id \
-               FROM users u WHERE u.id = a.user_id; \
+             UPDATE agent_accounts a SET org_id = m.org_id \
+               FROM memberships m WHERE m.user_id = a.user_id; \
              ALTER TABLE agent_accounts ALTER COLUMN org_id SET NOT NULL; \
              ALTER TABLE agent_account_limits   ADD COLUMN org_id text NOT NULL; \
              ALTER TABLE agent_account_switches ADD COLUMN org_id text NOT NULL; \
@@ -2374,7 +2374,7 @@ mod switching_tests {
             ("kimi", "KimiCode"),
             ("cursor", "CursorAgent"),
         ] {
-            sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,enabled,path) SELECT $1,u.id,u.org_id,$3,$1,'Subscription',$1,'connected',true,('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree FROM users u WHERE u.id=$2")
+            sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,enabled,path) SELECT $1,u.id,m.org_id,$3,$1,'Subscription',$1,'connected',true,('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id=$2")
                 .bind(id).bind(&owner).bind(kind).execute(db.pool()).await.unwrap();
         }
         // Kimi reports a real percentage and still cannot be switched to. Both

@@ -222,7 +222,14 @@ users {
         );
     }
 
-    rows { "users" => 3, "principals" => 4 }
+    // `memberships` rather than `users`, because `World::audit` counts
+    // `WHERE org_id = $1` and M3b took that column off `users`. The three
+    // people this surface plants next door still exist; what says they are
+    // *next door* is a membership now, which is the row the audit has to
+    // find. Everything asserted below is unchanged — `surfaces.rs` runs with
+    // the policies off and is about the `WHERE` clauses in the queries, which
+    // all go through `accounts::member_of` and did before this release too.
+    rows { "memberships" => 3, "principals" => 4 }
 
     refuses(w) {
         // **The sign-in paths.** Without the filter a header naming `admin`

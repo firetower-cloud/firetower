@@ -216,29 +216,6 @@ pub(super) const EXCUSED: &[Excused] = &[
                  is reached by a version id. Nothing asserts it.",
     },
     Excused {
-        table: "memberships",
-        why: Why::Elsewhere,
-        reason: "Which organisations a person belongs to, and their role in \
-                 each. Covered by \
-                 `upgrade::every_existing_user_gets_the_membership_they_already_had`, \
-                 which seeds two organisations and shows each person filed \
-                 under their own rather than under the installation's, and by \
-                 `upgrade::a_second_organisation_is_a_second_row_and_not_a_conflict`, \
-                 which puts one person in two. \
-                 \
-                 **Be exact about what that is and is not.** Those prove the \
-                 table keeps two organisations' rows apart. They do not prove \
-                 a query filters, because there is no query: M1 is the expand \
-                 half of an expand/contract change and nothing in the product \
-                 reads this table yet. So there is no missing `WHERE org_id` \
-                 to find — the `org_isolation` policy is on it, which \
-                 `rls::every_org_bearing_table_is_under_a_policy` checks, and \
-                 that is the whole of the surface today. **M2 is where it \
-                 earns a block in `surfaces.rs`**: the first read of it is the \
-                 organisation switcher, and that read is the thing worth a \
-                 negative assertion.",
-    },
-    Excused {
         table: "owed_teardowns",
         why: Why::Unproven,
         reason: "A workspace a machine still owes a teardown for, written \
@@ -401,14 +378,29 @@ pub(super) const INHERITED: &[Inherited] = &[
     },
     Inherited {
         table: "git_identities",
-        parent: "users",
-        hops: 1,
+        parent: "principals",
+        hops: 2,
         holds: "The name and email a person's commits are authored with, per \
                 git host.",
         reached: Reached::ByParentId,
         note: "Every statement in `db.rs` is `WHERE user_id = $1 AND provider \
-               = $2`. A person belongs to one organisation, so the id carries \
-               it.",
+               = $2`. \
+               \
+               **The route moved in M3b and the sentence it used to carry was \
+               retired with it.** It said *a person belongs to one \
+               organisation, so the id carries it* — which stopped being true \
+               the moment `memberships` could hold two rows, and \
+               `20261213120200_users_carry_no_organisation.sql` dropped the \
+               column it rested on. The foreign-key route is now \
+               `git_identities → users → principals`, and `principals` is \
+               where a person's *identity* is filed. \
+               \
+               What the row actually is has not changed and is the reason \
+               this is still all right: a git author name is a fact about a \
+               **person**, not about an organisation. Somebody in two \
+               organisations commits under one name. An `org_id` here would \
+               be a column asking a question the row has no second answer \
+               for.",
     },
     Inherited {
         table: "grants",
@@ -535,8 +527,8 @@ pub(super) const INHERITED: &[Inherited] = &[
     },
     Inherited {
         table: "update_runs",
-        parent: "users",
-        hops: 1,
+        parent: "principals",
+        hops: 2,
         holds: "One upgrade of the control plane — from and to version, what \
                 it targeted, how it went.",
         reached: Reached::Deployment,
@@ -548,8 +540,8 @@ pub(super) const INHERITED: &[Inherited] = &[
     },
     Inherited {
         table: "update_steps",
-        parent: "users",
-        hops: 2,
+        parent: "principals",
+        hops: 3,
         holds: "One step of an upgrade and the tail of its log.",
         reached: Reached::Deployment,
         note: "`WHERE run_id = $1` throughout, and follows `update_runs` for \
@@ -557,8 +549,8 @@ pub(super) const INHERITED: &[Inherited] = &[
     },
     Inherited {
         table: "user_sessions",
-        parent: "users",
-        hops: 1,
+        parent: "principals",
+        hops: 2,
         holds: "A signed-in browser session — the hash of its token, when it \
                 expires, and which organisation it is looking at.",
         reached: Reached::ByOwnKey,
@@ -573,6 +565,48 @@ pub(super) const INHERITED: &[Inherited] = &[
                request is for, so holding it to one already set would mean \
                the answer could never be read. The sweep that deletes expired \
                rows is deployment-wide and carries its reason.",
+    },
+    Inherited {
+        table: "users",
+        parent: "principals",
+        hops: 1,
+        holds: "Somebody who can sign in: their username, address, password \
+                hash, and whether they have been switched off.",
+        reached: Reached::ByOwnKey,
+        note: "**This table joined this list in M3b, and it is the largest \
+               single change this inventory has recorded.** It carried \
+               `org_id` and the `org_isolation` policy until \
+               `20261213120200_users_carry_no_organisation.sql` dropped both. \
+               An account is the installation's now; **which organisations a \
+               person is in** is `memberships`, which does carry `org_id`, \
+               does keep its policy, and is planted in by the `users` surface \
+               in `surfaces.rs`. The fact did not stop being covered — it \
+               moved to the table that holds it. \
+               \
+               **What that costs, stated rather than skipped.** The database \
+               no longer backstops a careless `SELECT ... FROM users` with no \
+               filter. What answers instead is `accounts::member_of`, the \
+               `EXISTS (SELECT 1 FROM memberships …)` every read in \
+               `accounts.rs` carries — a `WHERE` clause, which is the layer \
+               `docs/org-scoping.md` says cannot be the only one. The \
+               mitigation is that the subquery is against a table that *is* \
+               under policy, so on the guarded path it can only ever see the \
+               organisation the connection is set to: the filter and the \
+               backstop are still two layers, one hop further out. \
+               \
+               **And it is what sign-in requires.** `users_by_username` is \
+               unique across the installation and \
+               `accounts::authenticate_person` matches on it naming no \
+               organisation, because signing in names a person. With the \
+               policy still on, somebody whose only membership is in a second \
+               organisation could not sign in at all — which is the next \
+               ticket's whole subject. \
+               \
+               The route above is `users.id references principals(id)`, which \
+               is where a person's identity is filed and still carries one \
+               organisation. That is a fact about the *principal*, not about \
+               which organisations the person belongs to, and it is the thing \
+               invitations will have to look at next.",
     },
 ];
 
