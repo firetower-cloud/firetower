@@ -222,6 +222,25 @@ ever sees either (D8) — the `repo` scope already grants full administration of
 repository hooks, so no new scope is asked for and no address is ever copied.
 The secret is generated per hook and independent of every other.
 
+### Registration happens on activation, and that is the only seam
+
+Not on create. The prototype draws `Create and turn on` and "Setting up on
+GitHub." as one act, which is true for a person and false for an agent, and the
+seam has to be the same for both.
+
+D15 says an agent may propose a trigger and only a person activates it. D8 says
+the hook is created with the owner's token. Registering at create time breaks
+both at once: an agent's proposal would cause a write of access to github.com,
+on somebody else's token, before any person had approved it. So **the hook is
+registered when a trigger is first turned on**, whoever turns it on, and
+deleted when it is turned off or deleted.
+
+Three consequences:
+
+- A trigger that exists and has never been turned on has no hook and is not listening. That is a correct resting state, not a failure — the switch being off is the whole of it, and it carries no tag.
+- `Setting up on GitHub.` → `Listening.` / `Not listening.` follow the turn-on. Better than the prototype had it: the proof arrives when the thing starts listening rather than when the row is written.
+- A person's `Create and turn on` is create-then-activate through that one seam. One registration path, two acts behind one button.
+
 The hook is bound to the repository identity the trigger config names, and the
 receiver checks the delivery's repository against it: a secret that verifies
 proves the sender holds that hook's secret, not that the payload describes that
@@ -278,6 +297,22 @@ from references only — number, repository, base sha, author login, url — and
 agent that wants the title fetches it from GitHub itself, where it arrives as
 data it went and got rather than as part of its brief.
 
+**The list is exactly those five, and the prototype breaks it.** Its preview
+reads `Read #4821 "Narrow the worker's retry window" by @ana, merged into main
+from ana/retry-window` — which interpolates a pull request title into somebody
+else's instructions, the precise thing D14 exists to prevent. It is stale and
+it is a security defect rather than a copy one. Two exclusions are worth
+stating because both look harmless:
+
+- **`title` and `body` are out.** Free text, authored by anyone who can open a request.
+- **The head branch name is out too**, which is the subtle half. The decisions record names the three things an attacker controls as "open a pull request, comment on a public repository or **name a branch**", so `ana/retry-window` is attacker-chosen text exactly as the title is. The prototype offers a `branch` chip and that chip cannot exist.
+
+The **base** branch stays, and is a different thing: `into main` comes from the
+trigger's own config, which the person typed. And `author login` is safe for a
+reason worth knowing — GitHub constrains a login to alphanumerics and hyphens,
+so it cannot carry prose, which is why it survived onto a list the title did
+not.
+
 The prototype offers two framings for this and recommends shipping both: chips
 the person places in their own prompt, and the fixed labelled block underneath
 for what they did not name. Pass one ships both, because D14 requires the fixed
@@ -314,6 +349,18 @@ place.
 proof — a real moment GitHub spoke — where `Yes` is an assertion, and the same
 assertion whether the last proof was four minutes or four months old. A column
 of `Yes` stops being read within a week.
+
+**Only two row tags survive pass one: `Not listening` and `Paused`.** The
+prototype draws three more — `Signed out of GitHub`, `GitHub turned it off`,
+`Repository gone` — and nothing in pass one can set any of them, because each
+needs the periodic health read that is T8. They are not drawn. A tag describing
+a failure the system cannot detect is worse than a missing tag: it reads as
+coverage that does not exist.
+
+For the same reason, `Check again` is kept but has nothing periodic behind it.
+**Pass one's health story is entirely manual** — somebody has to press it —
+and that is the single most important fact for anyone deciding whether to leave
+a trigger switched on unattended.
 
 **The destination is not renamed.** The prototype flags this as the one thing
 it could not settle and names the cost: the rename reaches `propose_schedule`,
