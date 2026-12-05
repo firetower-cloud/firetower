@@ -136,6 +136,15 @@ secret; the secret itself is in the vault. Because registration happens on
 first activation, a trigger can exist with no row here, and that is a correct
 resting state rather than a missing row.
 
+**`trigger_deliveries` stores the derived key, the delivery id, the outcome and
+a timestamp. It does not store the payload.** Not even "for debugging", which
+is the obvious thing to reach for and which nothing else here forbids. A
+payload carries branch names, pull request titles, author logins and repository
+metadata, and the decisions record already settled what keeping it would make
+us: "discarding plaintext after receiving it is retention, not
+confidentiality." That was written to reject a relay. It applies to us
+unchanged the moment we keep a column it would fit in.
+
 Neither goes on `schedule_triggers` as nullable columns. The header being
 matched says why in its own words: "four nullable columns for a kind this row
 does not have is how a table stops being readable."
@@ -244,12 +253,19 @@ ratchet; leaving it stale would be.
 
 ### What the handler does, in order
 
-1. **Cap the body before buffering.** `DefaultBodyLimit::max(BIGGEST_BODY)` — 128 MiB — is layered on the whole app for base64 attachments, and merging the receiver there inherits it: five times GitHub's own 25 MB ceiling, on the one route anybody on the internet can post to. The hooks router carries its own tighter `DefaultBodyLimit`, and it is the inner layer, so it wins for these routes. No decompression — a `Content-Encoding` the receiver did not ask for is refused rather than inflated.
+1. **Cap the body.** `DefaultBodyLimit::max(BIGGEST_BODY)` — 128 MiB — is layered on the whole app for base64 attachments, and merging the receiver there inherits it: five times GitHub's own 25 MB ceiling, on the one route anybody on the internet can post to. The hooks router carries its own tighter `DefaultBodyLimit`. The route-local limit **does** win — the outer layer sets a request extension and the inner one replaces it, which was verified against the pinned axum source rather than assumed. No decompression: a `Content-Encoding` the receiver did not ask for is refused rather than inflated, and refused before the body is read.
+
+   **What that limit does not do**, stated because an earlier draft of this document claimed it did: it bounds the bytes a supported extractor will collect. It does not reject before any bytes arrive, and it does not bound a slow upload. With no rate limiter in front of the route in pass one, a trickled body and a flood of genuine-looking requests are both unmitigated. The decisions record already concedes the shape of this — a relay "loses to a tunnel with a rate limiter in front" — and pass one has neither. It is acceptable only because pass one is for dogfooding on Firetower itself, and it is the first thing to fix if that stops being true.
 2. **Find the hook id from the path and look up the trigger.** A hook id the receiver does not recognise is **refused** (D9). GitHub never auto-disables a hook for failing, so an orphan posts forever, and refusing is what makes a best-effort delete safe rather than merely tidy.
+
+   This lookup happens before verification and has to, because the secret needed to verify is on the row being looked up. Two consequences. **The refusal must not be an enumeration oracle**: an unknown hook id and a known hook id with a bad signature return one generic refusal, with nothing in the status or body that distinguishes them. And **constant-time comparison of the HMAC does not equalise the lookup that preceded it** — a database and vault read for a known id takes longer than a miss, so nothing here may be described as timing-safe on the strength of the comparison alone. Security of this route rests on the secret, never on a hook id being hard to guess.
 3. **Verify the HMAC over the raw bytes, in constant time.** Before parsing. The bytes that were signed, not a re-serialisation of a parsed value.
-4. **Parse the verified body.** Event kind, idempotency key and freshness all from inside it.
-5. **Claim, work, and only then record the delivery as seen.** **Mark a delivery seen only after the work commits.** Doing it first turns a transient failure into permanent loss that logs as successful deduplication — the worst available failure, because it is invisible and reads as correct.
-6. **Answer 2xx inside ten seconds**, and never work in the request. GitHub's timeout is ten seconds and it never retries.
+4. **Parse the verified body.** Event kind, idempotency key and freshness all from inside it. Check the payload's repository id against the trigger's configured one: a signature proves the sender holds that hook's secret, not that the payload describes that hook's repository.
+5. **Admit atomically.** Two simultaneous deliveries carrying *different* signed keys — two merges landing together — both read `schedule_runs_live`, both see no live run, and both launch. That index is a non-unique read index and answering a question with it is not a claim. The same-key replay case is closed by the unique index T1 builds; **this case is not, and it is a different bug.**
+
+   It matters more in pass one than it would later, because D11 names serialisation as one of the four things already bounding a trigger — and pass one has no spend cap, no loop bound and no queue. If serialisation is a read rather than a claim, pass one has *no* bound at all, which is not what it says about itself. So admission is one conditional statement that both writes the run row and proves no live run of that schedule exists, in the shape the schedules migration already describes for the teardown claim: "the same shape as the claim and the approval. Winning it is what gives one sweep the right to delete; losing it means somebody is working, and that is not a race, it is an answer."
+6. **Work, and only then record the delivery as seen.** **Mark a delivery seen only after the work commits.** Doing it first turns a transient failure into permanent loss that logs as successful deduplication — the worst available failure, because it is invisible and reads as correct.
+7. **Answer 2xx inside ten seconds**, and never work in the request. GitHub's timeout is ten seconds and it never retries.
 
 **Proves, against a running stack rather than on paper** — this is the ticket
 the user named specifically, and the spike's three findings all came from doing
@@ -312,6 +328,41 @@ Triggers are deleted with their owner (D23 — the user's own call). No successo
 is offered, and the consequence is named rather than mitigated: a team's
 release trigger dies when one person leaves, and the next merge does nothing.
 
+### Offboarding can make a hook permanently undeletable, and pass two cannot fix it
+
+The ordering is real and it is the worst thing found in this design:
+
+1. Offboarding deletes the owner's secrets — `accounts::delete_user_in`, inside the transaction `api/users.rs::offboard_user` commits.
+2. The same cascade takes their schedules and triggers, because `schedules.owner_id` is `on delete cascade`.
+3. It commits.
+4. Deleting the hook now needs a credential **and** a registration record, and neither exists.
+
+Reading the token into memory before committing only narrows the window; a
+crash after commit, a GitHub request that fails, or a token revoked during
+offboarding all land in the same place. And the reconciliation sweep that is
+T9's job **cannot repair this by existing**: if the hook row cascaded away with
+everything else, there is no inventory left to sweep and no token left to sweep
+with. A hook nobody holds a credential for is removable only by another
+repository administrator, by hand, on github.com.
+
+So pass one owes two things even though the sweep is pass two's:
+
+- **Delete the hook before the transaction, while the token is still alive.** The best-effort delete moves ahead of the destruction rather than after it.
+- **When that fails, leave a tombstone the cascade does not take** — the hook id, the repository identity and which person's hook it was — outside the owner's cascade, so pass two's sweep has an inventory and a person can be told exactly what to remove. This is the part that cannot be deferred, because it is the only thing that survives the deletion.
+
+The receiver refusing unknown hook ids is what keeps an orphan harmless in the
+meantime: it posts forever and is answered with a generic refusal forever. That
+is tolerable; a hook nobody can account for is not.
+
+### The secret and the hook id must never meet in a log
+
+Registration assembles the payload URL and the generated secret in one outbound
+request. Anything that logs that request, instruments its arguments, or
+captures decrypted vault data is a **single** compromise that yields both
+halves — not two independent discoveries. The request body, its headers and the
+secret are redacted at the point of construction, and no trace span, error
+message or metric label carries either.
+
 Hook creation can fail — a revoked token, no admin on the repository, GitHub's
 ceiling of 20 hooks per event per repository. Each reports inline and **creates
 no trigger**: prototype section 10 is explicit that "GitHub refused to create
@@ -363,10 +414,27 @@ stating because both look harmless:
 - **The head branch name is out too**, which is the subtle half. The decisions record names the three things an attacker controls as "open a pull request, comment on a public repository or **name a branch**", so `ana/retry-window` is attacker-chosen text exactly as the title is. The prototype offers a `branch` chip and that chip cannot exist.
 
 The **base** branch stays, and is a different thing: `into main` comes from the
-trigger's own config, which the person typed. And `author login` is safe for a
-reason worth knowing — GitHub constrains a login to alphanumerics and hyphens,
-so it cannot carry prose, which is why it survived onto a list the title did
-not.
+trigger's own config, which the person typed. So the rule is five
+*payload-derived* identifiers plus one value the person authored themselves —
+and the config's branch must never become the excuse for inserting the
+payload's.
+
+### Each of the five needs a defined provenance, not just a name
+
+"Use the url" is not a specification, and two of the five are wrong in the
+obvious reading:
+
+- **Repository** — the **configured** numeric id and its validated canonical name, never the payload's text. Specifically **never `head.repo.full_name`**, which on a fork-origin request names the contributor's own fork. Compare the payload's repository id against the configured one and refuse a mismatch.
+- **Url** — constructed from a fixed `https://github.com`, the validated target repository and the pull request number. Not interpolated from a payload field called `url`. A repository owner influences the path of their own canonical URL through naming and renaming, so "it is a GitHub URL" is not the same as "it is a string we chose the shape of".
+- **Number** — parsed as a positive integer, not copied as text.
+- **Base sha** — validated as a commit identifier.
+- **Author login** — bounded identifier data, which is a reduction in surface rather than a proof of safety. **And my stated reason for it was wrong**: GitHub logins are not merely alphanumerics and hyphens — `dependabot[bot]` is a real login with brackets in it. The conclusion survives, because a login still cannot carry newlines or prose, but it is bounded-and-validated that makes it safe, not a charset I misremembered.
+
+Fixed labels, bounded values, explicit encoding. And fetching the title later
+keeps it out of the opening brief without eliminating prompt injection
+downstream — an agent that goes and gets a title is holding attacker text
+either way, which is the trade D14 makes knowingly rather than a risk it
+removes.
 
 The prototype offers two framings for this and recommends shipping both: chips
 the person places in their own prompt, and the fixed labelled block underneath
