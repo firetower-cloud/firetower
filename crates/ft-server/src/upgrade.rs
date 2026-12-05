@@ -2315,6 +2315,7 @@ fn a_published_migration_is_never_edited() {
         (20261213120100, "0.77.0"), // everyone_is_the_memberships
         (20261213120200, "0.77.0"), // users_carry_no_organisation
         (20261214120000, "0.77.0"), // cost_from_provider
+        (20261214120100, "0.77.0"), // pi_connections
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it

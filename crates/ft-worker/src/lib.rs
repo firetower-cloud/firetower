@@ -99,6 +99,7 @@ pub mod first_run;
 pub mod git;
 pub mod history;
 pub mod hooks;
+pub mod keyserver;
 pub mod kimi;
 pub mod path;
 pub mod pi;
@@ -173,6 +174,20 @@ pub struct Worker {
     /// because that order is somebody typing. So it is a queue per session —
     /// the loop never waits, and within a session nothing overtakes anything.
     sending: Mutex<HashMap<String, mpsc::Sender<Sending>>>,
+    /// The provider key of every session whose harness asks for one by
+    /// running a command.
+    ///
+    /// **Held here and nowhere lower, because the environment is a command
+    /// line.** A variable handed to a session is in tmux's `argv` twice and
+    /// in `ps` for the life of the pane — see [`keyserver`]. Keeping the key
+    /// in this process means the only thing that travels is the path of a
+    /// script that asks for it.
+    ///
+    /// Alive for as long as the session: pi runs its key command **per
+    /// provider request**, so a socket that closed after the first answer
+    /// would break the second turn. Dropped when the session is stopped or
+    /// destroyed, which takes its socket and its script with it.
+    keys: Mutex<HashMap<String, keyserver::Keys>>,
 }
 
 /// One frame on its way to a session's agent.
@@ -352,6 +367,7 @@ impl Worker {
             git: GitRoot::new(&root),
             attached: Mutex::new(HashMap::new()),
             watching: Mutex::new(HashMap::new()),
+            keys: Mutex::new(HashMap::new()),
             sending: Mutex::new(HashMap::new()),
             tunnels: std::sync::Arc::new(tunnel::Tunnels::new()),
             root,
@@ -838,6 +854,10 @@ impl Worker {
                 // worktree.
                 self.tunnels.close_session(&session_id).await;
                 self.attached.lock().await.remove(session_id.as_str());
+                // The key goes with the session, which takes its socket and
+                // the script that reaches it. Nothing of this session's
+                // credential is left on the machine.
+                self.keys.lock().await.remove(session_id.as_str());
                 self.attached
                     .lock()
                     .await
@@ -2636,6 +2656,7 @@ You are in the directory that holds them, not inside one of them.              P
             ));
         }
 
+        self.arrange_key(&id, spec.agent, &mut env).await?;
         prepare_agent_home(
             &path,
             &id,
@@ -2810,6 +2831,7 @@ You are in the directory that holds them, not inside one of them.              P
             ));
         }
 
+        self.arrange_key(&id, spec.agent, &mut env).await?;
         prepare_agent_home(
             &path,
             &id,
@@ -3244,6 +3266,10 @@ You are in the directory that holds them, not inside one of them.              P
                 // The workspace and the branch stay; only the agent goes. What
                 // it produced is still there to look at, commit, or push.
                 self.attached.lock().await.remove(session_id.as_str());
+                // The key does not stay either. Starting again sends a fresh
+                // one, so a stopped session holding a live socket would be a
+                // credential nobody is using and nothing is watching.
+                self.keys.lock().await.remove(session_id.as_str());
                 Tmux::for_session(session_id.as_str()).kill().await?;
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
                 while agentd::AgentClient::connect(session_id.as_str())
@@ -4377,6 +4403,19 @@ async fn prepare_agent_home(
     if agent == ft_core::Agent::CursorAgent {
         cursor::prepare_home(&home).await?;
     }
+    write_connection(&home, agent, env).await?;
+    // What this agent would otherwise stop and ask, answered in its own
+    // directory rather than in somebody's `$HOME` — see [`ft_core::Settles`].
+    // Best effort, like the other one: a question in the pane is a worse
+    // session, and refusing to launch over it would not be better.
+    if let Some(first_run) = agent
+        .first_run(&path.to_string_lossy())
+        .filter(|f| f.within == ft_core::Settles::InTheAgentsHome)
+    {
+        if let Err(e) = crate::first_run::settle(&home, &first_run).await {
+            tracing::warn!("{}: {e:#}", agent.label());
+        }
+    }
     env.retain(|(k, _)| k != variable);
     env.push((variable.to_string(), home.display().to_string()));
     env.extend(
@@ -4399,6 +4438,60 @@ async fn prepare_agent_home(
         ]);
     }
     Ok(())
+}
+
+impl Worker {
+    /// Take this session's provider key out of its environment and serve it
+    /// instead.
+    ///
+    /// **Out of the environment whatever happens**, for a harness that can
+    /// run a command to get it. A session's variables are in tmux's command
+    /// line twice and in `ps` for the life of the pane, so a key left there
+    /// would be readable by anything on the machine — including whatever the
+    /// agent in that workspace decides to run. What goes back in is the path
+    /// of a script, which is not a secret.
+    ///
+    /// Replaces whatever the session had before: a relaunch carries a fresh
+    /// key, and a session that no longer has one should not keep answering
+    /// with the one it used to have.
+    async fn arrange_key(
+        &self,
+        id: &SessionId,
+        agent: ft_core::Agent,
+        env: &mut Vec<(String, String)>,
+    ) -> Result<()> {
+        if !agent.key_through_a_command() {
+            return Ok(());
+        }
+        let Some(variable) = agent.api_key_var() else {
+            return Ok(());
+        };
+        let mut secret = None;
+        env.retain(|(key, value)| {
+            if key == variable {
+                secret = Some(value.clone());
+                return false;
+            }
+            // Nothing else may name the script either. This is read by the
+            // harness to find out how to ask for a credential, so a repository
+            // variable of the same name would be a repository choosing what
+            // runs with this session's key.
+            key != ft_core::connections::KEY_COMMAND_ENV
+        });
+
+        let mut keys = self.keys.lock().await;
+        let Some(secret) = secret else {
+            keys.remove(id.as_str());
+            return Ok(());
+        };
+        let helper = std::env::current_exe().context("finding this binary's own path")?;
+        let serving = keyserver::Keys::start(secret, &helper)
+            .await
+            .context("serving this session's provider key")?;
+        env.extend(serving.env());
+        keys.insert(id.as_str().to_string(), serving);
+        Ok(())
+    }
 }
 
 /// Put this session's persona where its supervisor will look for it.
@@ -4439,6 +4532,44 @@ async fn write_persona(workspace: &std::path::Path, id: &SessionId, persona: &st
     }
 
     Ok(())
+}
+
+/// Write the harness's own provider configuration, for a session that has a
+/// connection.
+///
+/// **Here rather than on the control plane**, which is the thing #652 does not
+/// say. The file names a command to run for the key, and that command's path
+/// is on this machine; and a custom endpoint's models are read from the
+/// endpoint, which the worker can reach and the control plane often cannot.
+/// What the control plane states is the connection itself, in the session's
+/// environment — see [`ft_core::connections`].
+///
+/// Nothing is written for a session with no connection. pi then falls back to
+/// whatever provider variable the host itself carries, which is how it ran
+/// before there were connections and is still the right answer for a machine
+/// somebody set up by hand.
+async fn write_connection(
+    home: &std::path::Path,
+    agent: ft_core::Agent,
+    env: &[(String, String)],
+) -> Result<()> {
+    if agent != ft_core::Agent::Pi {
+        return Ok(());
+    }
+    let stated = env
+        .iter()
+        .find(|(k, _)| k == ft_core::connections::CONNECTION_ENV)
+        .map(|(_, v)| v.as_str());
+    let Some(stated) = stated else {
+        return Ok(());
+    };
+    // A connection we cannot read is not a connection we can half-write. pi
+    // would start on the host's own key and spend somebody else's budget
+    // without anything saying the connection had been dropped.
+    let connection: ft_core::connections::Connection = serde_json::from_str(stated)
+        .context("reading the connection this session was started with")?;
+    let models = serde_json::to_string_pretty(&connection.models_json())?;
+    write_agent_home(home, &[("models.json".to_string(), models)]).await
 }
 
 async fn write_agent_home(home: &std::path::Path, files: &[(String, String)]) -> Result<()> {
@@ -7133,6 +7264,212 @@ mod tests {
             summaries[0].summary.commits,
             Some(0),
             "nothing committed yet, counted from nothing rather than refused"
+        );
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+    use ft_core::connections::{Connection, Model};
+
+    fn stated(connection: &Connection) -> (String, String) {
+        (
+            ft_core::connections::CONNECTION_ENV.to_string(),
+            serde_json::to_string(connection).unwrap(),
+        )
+    }
+
+    /// The whole of what the worker writes for a key against a provider pi
+    /// ships with: a key command, and nothing that would replace pi's own
+    /// catalogue or its prices.
+    #[tokio::test]
+    async fn a_connection_becomes_the_file_pi_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = SessionId::new();
+        let mut env = vec![stated(&Connection {
+            provider: "openrouter".into(),
+            name: "Personal OpenRouter".into(),
+            base_url: None,
+            models: Vec::new(),
+        })];
+        prepare_agent_home(dir.path(), &id, ft_core::Agent::Pi, &[], &mut env, false)
+            .await
+            .unwrap();
+
+        let home = agentd::dir_for(dir.path()).join(format!("agent-home-{}", id.as_str()));
+        let written: serde_json::Value = serde_json::from_str(
+            &tokio::fs::read_to_string(home.join("models.json"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            written["providers"]["openrouter"]["apiKey"],
+            "!$FIRETOWER_PI_KEY_COMMAND"
+        );
+        assert!(written["providers"]["openrouter"].get("models").is_none());
+
+        // **The key is not in it, and neither is anything else durable.** The
+        // file names a command; what that command answers is in the worker's
+        // memory.
+        let raw = tokio::fs::read_to_string(home.join("models.json"))
+            .await
+            .unwrap();
+        assert!(!raw.contains("sk-"), "{raw}");
+
+        // And the directory it points pi at is this session's own.
+        let home_var = env
+            .iter()
+            .find(|(k, _)| k == "PI_CODING_AGENT_DIR")
+            .map(|(_, v)| v.clone())
+            .expect("pi is told where its directory is");
+        assert_eq!(home_var, home.display().to_string());
+    }
+
+    /// A custom endpoint carries the models it was asked for, priced at
+    /// nothing — and the first-run answer lands in pi's own directory rather
+    /// than in somebody's `$HOME`.
+    #[tokio::test]
+    async fn a_custom_endpoint_carries_its_own_models_and_its_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = SessionId::new();
+        let mut env = vec![stated(&Connection {
+            provider: "venice".into(),
+            name: "Venice".into(),
+            base_url: Some("https://api.venice.ai/api/v1".into()),
+            models: vec![Model {
+                id: "venice-uncensored".into(),
+                name: "venice-uncensored".into(),
+            }],
+        })];
+        prepare_agent_home(dir.path(), &id, ft_core::Agent::Pi, &[], &mut env, false)
+            .await
+            .unwrap();
+
+        let home = agentd::dir_for(dir.path()).join(format!("agent-home-{}", id.as_str()));
+        let written: serde_json::Value = serde_json::from_str(
+            &tokio::fs::read_to_string(home.join("models.json"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let provider = &written["providers"]["venice"];
+        assert_eq!(provider["baseUrl"], "https://api.venice.ai/api/v1");
+        assert_eq!(provider["models"][0]["id"], "venice-uncensored");
+        // Zeroes, because a model entry must carry a cost and nobody priced
+        // this one. Never read back as free — see `docs/pi.md`.
+        assert_eq!(provider["models"][0]["cost"]["input"], 0);
+
+        let settings: serde_json::Value = serde_json::from_str(
+            &tokio::fs::read_to_string(home.join("settings.json"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(settings["enableAnalytics"], false);
+    }
+
+    /// A session with no connection gets no file. pi then runs on whatever the
+    /// host itself carries, which is how it ran before connections existed.
+    #[tokio::test]
+    async fn no_connection_writes_no_provider_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = SessionId::new();
+        let mut env = vec![];
+        prepare_agent_home(dir.path(), &id, ft_core::Agent::Pi, &[], &mut env, false)
+            .await
+            .unwrap();
+        let home = agentd::dir_for(dir.path()).join(format!("agent-home-{}", id.as_str()));
+        assert!(!home.join("models.json").exists());
+    }
+
+    /// **The key never reaches the session's environment**, which is a tmux
+    /// command line and therefore `ps`. What goes in its place is the path of
+    /// a script, and the script answers with the key however many times it is
+    /// run — pi asks per provider request.
+    #[tokio::test]
+    async fn the_key_is_taken_out_of_the_environment_and_served_instead() {
+        let root = tempfile::tempdir().unwrap();
+        let worker = Worker::open(root.path()).await.unwrap();
+        let id = SessionId::new();
+        let mut env = vec![
+            (
+                "PI_PROVIDER_KEY".to_string(),
+                "sk-not-a-real-key".to_string(),
+            ),
+            // A repository may not name the command either: that would be a
+            // repository choosing what runs with this session's key.
+            (
+                "FIRETOWER_PI_KEY_COMMAND".to_string(),
+                "/tmp/theirs".to_string(),
+            ),
+        ];
+        worker
+            .arrange_key(&id, ft_core::Agent::Pi, &mut env)
+            .await
+            .unwrap();
+
+        assert!(
+            !env.iter().any(|(_, v)| v.contains("sk-not-a-real-key")),
+            "the key is still in the session's environment: {env:?}"
+        );
+        let command = env
+            .iter()
+            .find(|(k, _)| k == "FIRETOWER_PI_KEY_COMMAND")
+            .map(|(_, v)| v.clone())
+            .expect("pi is told how to ask for the key");
+        assert_ne!(command, "/tmp/theirs");
+
+        // A script, executable, naming the socket rather than the key.
+        //
+        // Run rather than executed here: `current_exe()` under a test is the
+        // test binary, so running the script would hand `pi-key` to libtest
+        // as a filter. What the script does once it reaches the socket is
+        // covered end to end against a stub helper in `keyserver::tests`.
+        let script = tokio::fs::read_to_string(&command).await.unwrap();
+        assert!(script.starts_with("#!/bin/sh"), "{script}");
+        assert!(script.contains(" pi-key "), "{script}");
+        assert!(!script.contains("sk-not-a-real-key"), "{script}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = tokio::fs::metadata(&command)
+                .await
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "the key command is readable by others");
+        }
+
+        // And the socket it names answers, every time, because pi asks per
+        // provider request rather than once.
+        let socket = script
+            .rsplit_once(" '")
+            .map(|(_, rest)| rest.trim_end().trim_end_matches('\'').to_string())
+            .expect("the script names a socket");
+        for _ in 0..3 {
+            assert_eq!(
+                keyserver::respond_as_helper(&socket).await.unwrap(),
+                "sk-not-a-real-key"
+            );
+        }
+    }
+
+    /// A harness that reads its key from a variable keeps reading it from a
+    /// variable. Nothing here is a general change to how credentials travel.
+    #[tokio::test]
+    async fn a_harness_that_reads_a_variable_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let worker = Worker::open(root.path()).await.unwrap();
+        let mut env = vec![("ANTHROPIC_API_KEY".to_string(), "sk-ant".to_string())];
+        worker
+            .arrange_key(&SessionId::new(), ft_core::Agent::ClaudeCode, &mut env)
+            .await
+            .unwrap();
+        assert_eq!(
+            env,
+            vec![("ANTHROPIC_API_KEY".to_string(), "sk-ant".to_string())]
         );
     }
 }

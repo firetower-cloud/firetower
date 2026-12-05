@@ -12,6 +12,7 @@ use utoipa::ToSchema;
 
 pub mod acp;
 pub mod codex;
+pub mod connections;
 pub mod controls;
 pub mod dotenv;
 pub mod grants;
@@ -1610,16 +1611,22 @@ impl Agent {
         match self {
             Agent::ClaudeCode => Some("ANTHROPIC_API_KEY"),
             Agent::Codex => Some("OPENAI_API_KEY"),
-            // **One provider, on purpose, and only for now.** pi is the one
+            // **One name, and deliberately not a provider's own.** pi is the
             // harness whose models span providers rather than one plan, and it
             // reads each provider's key from that provider's own variable —
-            // `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, and thirty more. This
-            // method answers with one name, so until a connection carries
-            // *which* provider it is for, that name has to be chosen here.
-            // OpenRouter is the choice because one key there reaches every
-            // model pi can run, which is the nearest thing to the right answer
-            // a single name can be.
-            Agent::Pi => Some("OPENROUTER_API_KEY"),
+            // `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, and thirty more. A
+            // connection now carries *which* provider it is for
+            // ([`crate::connections::Connection`]), so this name no longer has
+            // to encode one, and naming a provider's variable here would be
+            // worse than neutral: pi would read the key straight out of the
+            // environment and the connection's own configuration would never
+            // be consulted.
+            //
+            // It stays a single fixed name on purpose. Two other places refuse
+            // a repository variable that would shadow this one, and a name
+            // that varied per connection would have to be threaded through
+            // both.
+            Agent::Pi => Some("PI_PROVIDER_KEY"),
             Agent::KimiCode | Agent::CursorAgent | Agent::Shell => None,
         }
     }
@@ -1645,6 +1652,7 @@ impl Agent {
         match self {
             Agent::ClaudeCode => Some(FirstRun {
                 file: ".claude.json",
+                within: Settles::InTheAccountsHome,
                 answers: vec![
                     // Skips the theme picker and the "select login method"
                     // screen — the one that reads as a rejected token.
@@ -1661,17 +1669,24 @@ impl Agent {
                     ),
                 ],
             }),
+            // pi's experimental first-run setup is the one thing it would stop
+            // and ask, and its only question is whether to share analytics.
+            // v1.8.0 already defaults `enableAnalytics` to false, so this is
+            // belt and braces rather than a fix — written down so that a
+            // release which changes the default cannot change what a Firetower
+            // session shares, and so the setup never appears at all.
+            //
+            // `InTheAgentsHome` is load-bearing: pi reads `settings.json`
+            // under `PI_CODING_AGENT_DIR`, and the same file in `$HOME` is
+            // somebody's dotfiles.
+            Agent::Pi => Some(FirstRun {
+                file: "settings.json",
+                within: Settles::InTheAgentsHome,
+                answers: vec![(vec!["enableAnalytics".into()], false)],
+            }),
             // Not because they don't have one, but because nobody has worked
             // out what it wants. An unanswered first run costs a keypress.
-            //
-            // pi is a different "no": it has nothing to answer here. RPC mode
-            // cannot draw a first-run screen or a trust prompt at all, and the
-            // one setting that would be worth writing — `enableAnalytics` —
-            // already defaults to false. And this is applied relative to
-            // `$HOME` rather than to the agent's own directory, so a file named
-            // here would land beside somebody's dotfiles instead of under
-            // `PI_CODING_AGENT_DIR`.
-            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi | Agent::Shell => None,
+            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Shell => None,
         }
     }
 
@@ -1793,6 +1808,33 @@ impl Agent {
         std::time::Duration::from_secs(seconds)
     }
 
+    /// Whether this one will *run a command* to get its key rather than read
+    /// one out of its environment.
+    ///
+    /// **The environment is a command line.** A session's variables reach its
+    /// pane as `tmux new-session … -e K=V … env 'K=V' …`, so a key handed over
+    /// that way is in `argv` twice and in `ps` for the life of the session,
+    /// readable by anything on the machine — including whatever the agent in
+    /// that workspace decides to run. Every harness here but one reads its key
+    /// from a variable and there is nowhere else to put it.
+    ///
+    /// pi is the exception: `models.json` takes `apiKey: "!command"` and reads
+    /// the command's standard output. So its key stops at the worker daemon
+    /// and what travels is the path of a script — see `ft_worker::keyserver`.
+    ///
+    /// Exhaustive, because the wrong answer here is a key in `ps` and nothing
+    /// that says so.
+    pub fn key_through_a_command(&self) -> bool {
+        match self {
+            Agent::Pi => true,
+            Agent::ClaudeCode
+            | Agent::Codex
+            | Agent::KimiCode
+            | Agent::CursorAgent
+            | Agent::Shell => false,
+        }
+    }
+
     /// Whether this one needs a directory of its own even when there is no
     /// credential to put in it.
     ///
@@ -1827,12 +1869,30 @@ impl Agent {
 ///
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FirstRun {
-    /// Relative to the home directory of whoever runs the agent.
+    /// Relative to [`FirstRun::within`].
     pub file: &'static str,
     /// Each answer is the path of keys to walk and the value at the end of it.
-    /// Everything asked so far is a yes, hence `bool`; widen it when something
-    /// needs otherwise.
+    /// Everything asked so far is a yes or a no, hence `bool`; widen it when
+    /// something needs otherwise.
     pub answers: Vec<(Vec<String>, bool)>,
+    /// Which directory [`FirstRun::file`] is inside.
+    pub within: Settles,
+}
+
+/// Where an agent's first-run answers go.
+///
+/// **This used to be assumed and the assumption was `$HOME`.** It is right for
+/// Claude Code, which has no directory of its own here, and wrong for every
+/// agent that does: a file named for pi would have landed beside somebody's
+/// dotfiles instead of under `PI_CODING_AGENT_DIR`, where pi reads it — and
+/// nothing would have said so, because an answered question that was never
+/// asked looks exactly like one that was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settles {
+    /// The home directory of whoever runs the agent.
+    InTheAccountsHome,
+    /// The per-session directory [`Agent::home_var`] points at.
+    InTheAgentsHome,
 }
 
 /// A repository Firetower can cut worktrees from.

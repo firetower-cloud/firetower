@@ -30,10 +30,26 @@ the whole feature.
   `credential_file` or `credential_bundle`, `home_var`, `api_key_var`,
   `token_setup`, `auth_status_command`, `first_run`, `hooks`, `hooks_file`,
   `opening`, `launch_headless`.
-- **Watch the `matches!` ones.** `needs_credential`, `signs_in_with_a_code` and
-  `credential_bundle` are written as `matches!(self, ...)` rather than an
-  exhaustive `match`, so a new variant compiles and quietly gets the wrong
-  answer. The compiler will not help. Grep for them.
+- **Sweep the wildcards, do not grep for three method names.** This section
+  used to name `needs_credential`, `signs_in_with_a_code` and
+  `credential_bundle` and say to grep for them. People did, and then four
+  different readers found eight more sites one at a time, and a sweep for pi
+  found eleven. The advice was followed and was not enough.
+
+  What to do instead: find **every `matches!` on `Agent`, every `_ =>` arm in a
+  match on `Agent` or `AgentMode`, and every `if` that lists agents by name**,
+  and **make each one exhaustive rather than adding an arm beside the
+  wildcard.** Six of the eleven are exhaustive now, so a sixth harness pays for
+  five rather than for eleven. An exhaustive match is the only version of this
+  rule that a compiler enforces for the next person.
+
+  The two worth knowing about, because they are what a silent default costs:
+  `normalise.rs`'s `_ => Reader::Claude(…)` handed a new harness Claude Code's
+  stream-json parser, so every transcript item, turn boundary and usage figure
+  was read by the wrong reader and nothing failed; and `entry.rs`'s
+  `if matches!(kind, KimiCode | CursorAgent)` launched a new harness with no
+  bridge process at all — no handshake, no journal, no turn boundary. Neither
+  is one of the three method names.
 - The agents list the clients read is built from `Agent::all()` in
   `ft-server/src/api/agents.rs`. If a new agent does not appear in a client,
   check which build the *control plane* is running before looking anywhere
@@ -111,6 +127,15 @@ remember to prepare.
   nothing else matters.
 - `write_agent_home` writes `0600` files into a `0700` directory, allows nested
   relative paths, and refuses anything absolute or climbing out.
+- **Do not put a secret in the session's environment.** A session's variables
+  reach its pane as `tmux new-session … -e K=V … env 'K=V' …`, so every one of
+  them is in `argv` **twice** and in `ps` for the life of the session —
+  readable by anything on the machine, including whatever the agent in that
+  workspace decides to run. There was nowhere else to put a key until pi, whose
+  `models.json` takes `apiKey: "!command"`: its key stops at the worker daemon,
+  is served from memory over a 0700 socket, and what travels is the path of a
+  script. See `ft_worker::keyserver`, and `Agent::key_through_a_command` for
+  which harnesses can be handed a key that way.
 
 ## The transport
 

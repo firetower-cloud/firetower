@@ -766,6 +766,8 @@ async fn credential_on(
         crate::providers::AuthMode,
         crate::providers::KindInfo,
         ft_core::controls::Control,
+        ft_core::connections::Model,
+        ft_core::connections::Kind,
         ft_core::controls::Choice,
         ft_core::controls::ControlKind,
         ft_core::controls::Preferred,
@@ -931,6 +933,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(repos::probe_repo))
         .routes(routes!(accounts::list_accounts, accounts::create_account))
         .routes(routes!(accounts::update_account))
+        .routes(routes!(accounts::test_account))
         .routes(routes!(accounts::session_account))
         .routes(routes!(accounts::switch_account))
         // Deprecated and inert — see `accounts::get_fallback`. Routed so an

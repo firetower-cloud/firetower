@@ -6,9 +6,17 @@
  * OpenAPI spec version: 0
  */
 import type { Limit } from './limit';
+import type { Model } from './model';
 import type { ResourcePath } from './resourcePath';
 
 export interface Account {
+  /**
+     * Where to reach that provider, when it is not where the harness would
+     * look. Required for a provider the harness has never heard of, which is
+     * what makes a custom endpoint a custom endpoint.
+     * @nullable
+     */
+  baseUrl?: string | null;
   /**
      * Whether this engine can ever raise a limit signal.
      *
@@ -32,6 +40,17 @@ export interface Account {
   kind: string;
   limits: Limit[];
   mode: string;
+  /**
+     * What a custom endpoint said it serves, when it was connected or last
+     * tested.
+     *
+     * Absent for a provider the harness ships with — it brings its own
+     * catalogue and its own prices, and a copy here would be a second list to
+     * go stale. An empty list is an endpoint that was asked and offered
+     * nothing, which is a different thing from never having been asked.
+     * @nullable
+     */
+  models?: Model[] | null;
   name: string;
   /**
      * What to call the owner, so a list can say whose an account is.
@@ -50,6 +69,15 @@ export interface Account {
      * all.
      */
   path: ResourcePath;
+  /**
+     * Which provider this connection is for, in pi's own spelling.
+     *
+     * Only pi has one. Every other harness authenticates as one account
+     * against one provider, so the column would say the same thing its `kind`
+     * already does.
+     * @nullable
+     */
+  provider?: string | null;
   revision: number;
   state: string;
   /**

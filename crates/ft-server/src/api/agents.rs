@@ -53,10 +53,40 @@ pub(super) async fn agent_env(
         &format!("starting {session} with {}", kind.label()),
     )
     .await?;
-    Ok(carried
+    let mut env: Vec<(String, String)> = carried
         .into_iter()
         .map(|(name, secret)| (name, secret.0))
-        .collect())
+        .collect();
+    if let Some(connection) = agent_connection(&state.db, session, owner).await? {
+        env.push((
+            ft_core::connections::CONNECTION_ENV.to_string(),
+            serde_json::to_string(&connection)
+                .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?,
+        ));
+    }
+    Ok(env)
+}
+
+/// What this session is connected *to*, as against what opens it.
+///
+/// **Not a credential**, which is why it is beside `agent_credential` rather
+/// than inside it: a provider name and a base URL are configuration, the vault
+/// is never opened for them, and they are wanted for a connection in every
+/// mode rather than only a subscription. The credential half of the same
+/// account travels as a variable the worker takes back out of the environment
+/// before the harness is started.
+///
+/// Carried in the session's environment, like
+/// [`ft_core::PREFERRED_ENV`] and for the same reason: the worker already
+/// inherits it, so there is no launch frame to version.
+pub(super) async fn agent_connection(
+    db: &crate::db::Db,
+    session: &SessionId,
+    owner: &str,
+) -> Result<Option<ft_core::connections::Connection>, ApiError> {
+    Ok(super::accounts::selected(db, owner, session)
+        .await?
+        .and_then(|account| account.connection()))
 }
 
 /// The variable this account's agent authenticates with, and its value.
@@ -249,6 +279,15 @@ pub struct AgentView {
     /// which machine is behind it. `None` means nobody has asked yet, or the
     /// publisher could not be reached — neither of which is "up to date".
     pub latest_version: Option<String>,
+    /// Which providers a connection for this agent can name.
+    ///
+    /// Empty for an agent that authenticates against one provider, which is
+    /// every one of them but pi. The list is the harness's own — see
+    /// [`ft_core::connections::PROVIDERS`] — and a connection is not limited
+    /// to it: anything else is a custom endpoint and needs a base URL.
+    pub providers: Vec<ft_core::connections::Provider>,
+    /// Whether a connection for this agent can name where to reach a provider.
+    pub takes_a_base_url: bool,
     pub hosts: Vec<AgentOnHost>,
 }
 
@@ -443,6 +482,18 @@ pub(super) async fn list_agents(
             token_command: kind.token_setup().map(|(cmd, _)| cmd.to_string()),
             signs_in_with_a_code: kind.signs_in_with_a_code(),
             latest_version: latest_version.clone(),
+            // pi's own list, and only pi's: every other harness authenticates
+            // against one provider, so offering it a choice would be offering
+            // it a choice of one.
+            providers: match kind {
+                Agent::Pi => ft_core::connections::providers(),
+                Agent::ClaudeCode
+                | Agent::Codex
+                | Agent::KimiCode
+                | Agent::CursorAgent
+                | Agent::Shell => Vec::new(),
+            },
+            takes_a_base_url: kind == Agent::Pi,
             hosts: hosts
                 .iter()
                 .map(|h| {

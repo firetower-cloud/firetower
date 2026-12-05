@@ -1,0 +1,61 @@
+/**
+ * What a connection is, and every word the screens say about one.
+ *
+ * In one module rather than spread through the components, so the whole set
+ * can be read and replaced at once. Every string here comes from the approved
+ * prototype and is used verbatim.
+ *
+ * The kind is derived from the provider and the base URL together, the same
+ * way `ft_core::connections::Kind::of` derives it — a provider the harness
+ * ships with is a key, the same provider somewhere else is a gateway, and one
+ * it has never heard of is a custom endpoint. Derived in both places rather
+ * than sent, because it is a reading of two fields and a third field saying
+ * the same thing is a third field that can disagree.
+ */
+import type { Account, AgentView } from "~/api/generated/model";
+
+export type Kind = "subscription" | "API key" | "gateway" | "custom endpoint";
+
+export function kindOf(agent: AgentView | undefined, account: Pick<Account, "provider" | "baseUrl" | "mode">): Kind {
+  if (!account.provider) return account.mode === "ApiKey" ? "API key" : "subscription";
+  const known = (agent?.providers ?? []).some((p) => p.id === account.provider);
+  if (!known) return "custom endpoint";
+  return account.baseUrl ? "gateway" : "API key";
+}
+
+/** Whether this connection can report what a turn cost. */
+export function priced(kind: Kind): boolean {
+  return kind !== "custom endpoint";
+}
+
+/**
+ * The line under a connection's name.
+ *
+ * An unpriced endpoint says so. A connection that has never been asked what it
+ * serves says nothing rather than claiming zero models.
+ */
+export function connectionNote(agent: AgentView | undefined, account: Account): string {
+  const kind = kindOf(agent, account);
+  if (!priced(kind)) return UNPRICED_ROW;
+  if (account.models) return modelsOnAKey(account.models.length);
+  return kind;
+}
+
+export const UNPRICED_ROW = "unpriced — tokens only";
+
+export function modelsOnAKey(n: number): string {
+  return `${n} models on a key`;
+}
+
+export function noProviderMatched(term: string): string {
+  return `No provider matched “${term}”. Add it by URL.`;
+}
+
+export const CONNECTION = "Connection";
+export const CONNECTIONS = "Connections";
+export const ADD_A_CONNECTION = "Add a connection";
+export const USE_A_CUSTOM_ENDPOINT = "Use a custom endpoint";
+export const BASE_URL = "Base URL";
+export const SERVED_BY = "Served by";
+export const ONLY_HARNESS_WITH_A_BASE_URL = "the only harness that takes a base URL";
+export const TEST = "Test";

@@ -9,6 +9,7 @@ import * as zod from 'zod';
 
 
 export const ListAccountsResponseItem = zod.object({
+  "baseUrl": zod.string().nullish().describe('Where to reach that provider, when it is not where the harness would\nlook. Required for a provider the harness has never heard of, which is\nwhat makes a custom endpoint a custom endpoint.'),
   "canReportLimits": zod.boolean().describe('Whether this engine can ever raise a limit signal.\n\n**Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it.'),
   "credentialSet": zod.boolean(),
   "enabled": zod.boolean(),
@@ -24,9 +25,14 @@ export const ListAccountsResponseItem = zod.object({
   "usedPercent": zod.number().nullish()
 })),
   "mode": zod.string(),
+  "models": zod.array(zod.object({
+  "id": zod.string(),
+  "name": zod.string().describe('What to call it. The id again, when the endpoint gave no other name.')
+}).describe('One model a connection offers.\n\nOnly an id and a name, because that is all an OpenAI-compatible `/models`\nanswer is required to carry and all pi needs to offer it in a picker.')).nullish().describe('What a custom endpoint said it serves, when it was connected or last\ntested.\n\nAbsent for a provider the harness ships with — it brings its own\ncatalogue and its own prices, and a copy here would be a second list to\ngo stale. An empty list is an endpoint that was asked and offered\nnothing, which is a different thing from never having been asked.'),
   "name": zod.string(),
   "ownerName": zod.string().nullish().describe('What to call the owner, so a list can say whose an account is.'),
   "path": zod.string().describe('Where it is filed, and therefore who may pick it.\n\nA `ResourcePath`, like every other kind sends — **not** the `String` that\nused to be here. `a.path::text` is the text of an `ltree`, so it comes\nback dotted (`d.backend.mine`), and a client that splits a path on `/`\nto read its root found one part, matched neither `u` nor `d`, and fell\nthrough to printing a bare `d/`. Every agent account showed the same\nwrong directory whoever owned it, because the path was never read at\nall.'),
+  "provider": zod.string().nullish().describe('Which provider this connection is for, in pi\'s own spelling.\n\nOnly pi has one. Every other harness authenticates as one account\nagainst one provider, so the column would say the same thing its `kind`\nalready does.'),
   "revision": zod.int(),
   "state": zod.string(),
   "switchable": zod.boolean().describe('Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make.')
@@ -34,13 +40,16 @@ export const ListAccountsResponseItem = zod.object({
 export const ListAccountsResponse = zod.array(ListAccountsResponseItem)
 
 export const CreateAccountBody = zod.object({
+  "baseUrl": zod.string().nullish().describe('Where to reach it, when that is not where the harness would look.\nRequired for a provider the harness does not ship with.'),
   "kind": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Pi', 'Shell']).describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "mode": zod.enum(['Subscription', 'ApiKey', 'NotNeeded']).describe('How an agent proves who it is.'),
   "name": zod.string(),
+  "provider": zod.string().nullish().describe('Which provider the key is for, for the harness whose models span\nproviders. Ignored by every other kind, which has one.'),
   "secret": zod.string().nullish()
 })
 
 export const CreateAccountResponse = zod.object({
+  "baseUrl": zod.string().nullish().describe('Where to reach that provider, when it is not where the harness would\nlook. Required for a provider the harness has never heard of, which is\nwhat makes a custom endpoint a custom endpoint.'),
   "canReportLimits": zod.boolean().describe('Whether this engine can ever raise a limit signal.\n\n**Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it.'),
   "credentialSet": zod.boolean(),
   "enabled": zod.boolean(),
@@ -56,9 +65,14 @@ export const CreateAccountResponse = zod.object({
   "usedPercent": zod.number().nullish()
 })),
   "mode": zod.string(),
+  "models": zod.array(zod.object({
+  "id": zod.string(),
+  "name": zod.string().describe('What to call it. The id again, when the endpoint gave no other name.')
+}).describe('One model a connection offers.\n\nOnly an id and a name, because that is all an OpenAI-compatible `/models`\nanswer is required to carry and all pi needs to offer it in a picker.')).nullish().describe('What a custom endpoint said it serves, when it was connected or last\ntested.\n\nAbsent for a provider the harness ships with — it brings its own\ncatalogue and its own prices, and a copy here would be a second list to\ngo stale. An empty list is an endpoint that was asked and offered\nnothing, which is a different thing from never having been asked.'),
   "name": zod.string(),
   "ownerName": zod.string().nullish().describe('What to call the owner, so a list can say whose an account is.'),
   "path": zod.string().describe('Where it is filed, and therefore who may pick it.\n\nA `ResourcePath`, like every other kind sends — **not** the `String` that\nused to be here. `a.path::text` is the text of an `ltree`, so it comes\nback dotted (`d.backend.mine`), and a client that splits a path on `/`\nto read its root found one part, matched neither `u` nor `d`, and fell\nthrough to printing a bare `d/`. Every agent account showed the same\nwrong directory whoever owned it, because the path was never read at\nall.'),
+  "provider": zod.string().nullish().describe('Which provider this connection is for, in pi\'s own spelling.\n\nOnly pi has one. Every other harness authenticates as one account\nagainst one provider, so the column would say the same thing its `kind`\nalready does.'),
   "revision": zod.int(),
   "state": zod.string(),
   "switchable": zod.boolean().describe('Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make.')
@@ -76,6 +90,7 @@ export const UpdateAccountBody = zod.object({
 })
 
 export const UpdateAccountResponse = zod.object({
+  "baseUrl": zod.string().nullish().describe('Where to reach that provider, when it is not where the harness would\nlook. Required for a provider the harness has never heard of, which is\nwhat makes a custom endpoint a custom endpoint.'),
   "canReportLimits": zod.boolean().describe('Whether this engine can ever raise a limit signal.\n\n**Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it.'),
   "credentialSet": zod.boolean(),
   "enabled": zod.boolean(),
@@ -91,9 +106,59 @@ export const UpdateAccountResponse = zod.object({
   "usedPercent": zod.number().nullish()
 })),
   "mode": zod.string(),
+  "models": zod.array(zod.object({
+  "id": zod.string(),
+  "name": zod.string().describe('What to call it. The id again, when the endpoint gave no other name.')
+}).describe('One model a connection offers.\n\nOnly an id and a name, because that is all an OpenAI-compatible `/models`\nanswer is required to carry and all pi needs to offer it in a picker.')).nullish().describe('What a custom endpoint said it serves, when it was connected or last\ntested.\n\nAbsent for a provider the harness ships with — it brings its own\ncatalogue and its own prices, and a copy here would be a second list to\ngo stale. An empty list is an endpoint that was asked and offered\nnothing, which is a different thing from never having been asked.'),
   "name": zod.string(),
   "ownerName": zod.string().nullish().describe('What to call the owner, so a list can say whose an account is.'),
   "path": zod.string().describe('Where it is filed, and therefore who may pick it.\n\nA `ResourcePath`, like every other kind sends — **not** the `String` that\nused to be here. `a.path::text` is the text of an `ltree`, so it comes\nback dotted (`d.backend.mine`), and a client that splits a path on `/`\nto read its root found one part, matched neither `u` nor `d`, and fell\nthrough to printing a bare `d/`. Every agent account showed the same\nwrong directory whoever owned it, because the path was never read at\nall.'),
+  "provider": zod.string().nullish().describe('Which provider this connection is for, in pi\'s own spelling.\n\nOnly pi has one. Every other harness authenticates as one account\nagainst one provider, so the column would say the same thing its `kind`\nalready does.'),
+  "revision": zod.int(),
+  "state": zod.string(),
+  "switchable": zod.boolean().describe('Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make.')
+})
+
+/**
+ * The model list is read once, when a connection is made, so that starting a
+ * session never waits on somebody else's server. That leaves one question —
+ * *is it still right* — and this is where a person asks it. Venice's own
+ * documentation says to read `/models` at runtime because its models churn,
+ * which is exactly the case this exists for.
+ *
+ * Theirs to run, like every other mutation here: a grant to *use* a
+ * connection is not a grant to re-read it.
+ * @summary Ask a connection's endpoint what it serves now, and write down the answer.
+ */
+export const TestAccountParams = zod.object({
+  "id": zod.string()
+})
+
+export const TestAccountResponse = zod.object({
+  "baseUrl": zod.string().nullish().describe('Where to reach that provider, when it is not where the harness would\nlook. Required for a provider the harness has never heard of, which is\nwhat makes a custom endpoint a custom endpoint.'),
+  "canReportLimits": zod.boolean().describe('Whether this engine can ever raise a limit signal.\n\n**Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it.'),
+  "credentialSet": zod.boolean(),
+  "enabled": zod.boolean(),
+  "id": zod.string(),
+  "identity": zod.string().nullish(),
+  "isDefault": zod.boolean(),
+  "kind": zod.string(),
+  "limits": zod.array(zod.object({
+  "observedAt": zod.iso.datetime({"offset":true}).describe('When this was last heard, which is the only thing that makes the rest of\nit readable.\n\nA limit is **observed, not authoritative**: it is recorded from what an\nagent volunteered mid-session, so headroom on a subscription nothing has\nrun on for a week is a week old. A percentage without its age buys worse\ndecisions than no percentage at all. Both queries already selected the\ncolumn and threw it away.'),
+  "resetsAt": zod.int().nullish(),
+  "scope": zod.string(),
+  "status": zod.string(),
+  "usedPercent": zod.number().nullish()
+})),
+  "mode": zod.string(),
+  "models": zod.array(zod.object({
+  "id": zod.string(),
+  "name": zod.string().describe('What to call it. The id again, when the endpoint gave no other name.')
+}).describe('One model a connection offers.\n\nOnly an id and a name, because that is all an OpenAI-compatible `/models`\nanswer is required to carry and all pi needs to offer it in a picker.')).nullish().describe('What a custom endpoint said it serves, when it was connected or last\ntested.\n\nAbsent for a provider the harness ships with — it brings its own\ncatalogue and its own prices, and a copy here would be a second list to\ngo stale. An empty list is an endpoint that was asked and offered\nnothing, which is a different thing from never having been asked.'),
+  "name": zod.string(),
+  "ownerName": zod.string().nullish().describe('What to call the owner, so a list can say whose an account is.'),
+  "path": zod.string().describe('Where it is filed, and therefore who may pick it.\n\nA `ResourcePath`, like every other kind sends — **not** the `String` that\nused to be here. `a.path::text` is the text of an `ltree`, so it comes\nback dotted (`d.backend.mine`), and a client that splits a path on `/`\nto read its root found one part, matched neither `u` nor `d`, and fell\nthrough to printing a bare `d/`. Every agent account showed the same\nwrong directory whoever owned it, because the path was never read at\nall.'),
+  "provider": zod.string().nullish().describe('Which provider this connection is for, in pi\'s own spelling.\n\nOnly pi has one. Every other harness authenticates as one account\nagainst one provider, so the column would say the same thing its `kind`\nalready does.'),
   "revision": zod.int(),
   "state": zod.string(),
   "switchable": zod.boolean().describe('Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make.')
@@ -105,6 +170,7 @@ export const SessionAccountParams = zod.object({
 
 export const SessionAccountResponse = zod.object({
   "account": zod.union([zod.null(),zod.object({
+  "baseUrl": zod.string().nullish().describe('Where to reach that provider, when it is not where the harness would\nlook. Required for a provider the harness has never heard of, which is\nwhat makes a custom endpoint a custom endpoint.'),
   "canReportLimits": zod.boolean().describe('Whether this engine can ever raise a limit signal.\n\n**Permanent, and not "no reading yet".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it.'),
   "credentialSet": zod.boolean(),
   "enabled": zod.boolean(),
@@ -120,9 +186,14 @@ export const SessionAccountResponse = zod.object({
   "usedPercent": zod.number().nullish()
 })),
   "mode": zod.string(),
+  "models": zod.array(zod.object({
+  "id": zod.string(),
+  "name": zod.string().describe('What to call it. The id again, when the endpoint gave no other name.')
+}).describe('One model a connection offers.\n\nOnly an id and a name, because that is all an OpenAI-compatible `/models`\nanswer is required to carry and all pi needs to offer it in a picker.')).nullish().describe('What a custom endpoint said it serves, when it was connected or last\ntested.\n\nAbsent for a provider the harness ships with — it brings its own\ncatalogue and its own prices, and a copy here would be a second list to\ngo stale. An empty list is an endpoint that was asked and offered\nnothing, which is a different thing from never having been asked.'),
   "name": zod.string(),
   "ownerName": zod.string().nullish().describe('What to call the owner, so a list can say whose an account is.'),
   "path": zod.string().describe('Where it is filed, and therefore who may pick it.\n\nA `ResourcePath`, like every other kind sends — **not** the `String` that\nused to be here. `a.path::text` is the text of an `ltree`, so it comes\nback dotted (`d.backend.mine`), and a client that splits a path on `/`\nto read its root found one part, matched neither `u` nor `d`, and fell\nthrough to printing a bare `d/`. Every agent account showed the same\nwrong directory whoever owned it, because the path was never read at\nall.'),
+  "provider": zod.string().nullish().describe('Which provider this connection is for, in pi\'s own spelling.\n\nOnly pi has one. Every other harness authenticates as one account\nagainst one provider, so the column would say the same thing its `kind`\nalready does.'),
   "revision": zod.int(),
   "state": zod.string(),
   "switchable": zod.boolean().describe('Whether a switch may land here: blocked right now, or on an engine\nthat cannot report, and it is neither.\n\n**One predicate, computed here.** It is what the `Not switched to`\ngroup is drawn from, and a client re-deriving it from `status` and\n`kind` is the client/server drift this feature exists to end —\n`exhausted()` counting a full window as spent, and the desk offering a\nswitch the server would never make.')

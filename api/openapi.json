@@ -229,6 +229,38 @@
         }
       }
     },
+    "/api/v1/agent-accounts/{id}/test": {
+      "post": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Ask a connection's endpoint what it serves now, and write down the answer.",
+        "description": "The model list is read once, when a connection is made, so that starting a\nsession never waits on somebody else's server. That leaves one question —\n*is it still right* — and this is where a person asks it. Venice's own\ndocumentation says to read `/models` at runtime because its models churn,\nwhich is exactly the case this exists for.\n\nTheirs to run, like every other mutation here: a grant to *use* a\nconnection is not a grant to re-read it.",
+        "operationId": "test_account",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent-teams": {
       "get": {
         "tags": [
@@ -11424,6 +11456,13 @@
           "switchable"
         ],
         "properties": {
+          "baseUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to reach that provider, when it is not where the harness would\nlook. Required for a provider the harness has never heard of, which is\nwhat makes a custom endpoint a custom endpoint."
+          },
           "canReportLimits": {
             "type": "boolean",
             "description": "Whether this engine can ever raise a limit signal.\n\n**Permanent, and not \"no reading yet\".** Kimi Code and Cursor Agent go\nthrough a reader that emits no limit event and a poll that is\nhard-coded to `allowed`, so neither can ever reach `blocked` whatever\nits percentages say. Kimi still returns real `limits` — the poll is\nreal and deleting the figure would throw away the only information\nthere is; what the figure cannot do is become a refusal.\n\nSent so a client can tell *cannot* from *has not yet*, which are two\ndifferent sentences to put under a plan with no bar on it."
@@ -11458,6 +11497,16 @@
           "mode": {
             "type": "string"
           },
+          "models": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Model"
+            },
+            "description": "What a custom endpoint said it serves, when it was connected or last\ntested.\n\nAbsent for a provider the harness ships with — it brings its own\ncatalogue and its own prices, and a copy here would be a second list to\ngo stale. An empty list is an endpoint that was asked and offered\nnothing, which is a different thing from never having been asked."
+          },
           "name": {
             "type": "string"
           },
@@ -11471,6 +11520,13 @@
           "path": {
             "$ref": "#/components/schemas/ResourcePath",
             "description": "Where it is filed, and therefore who may pick it.\n\nA `ResourcePath`, like every other kind sends — **not** the `String` that\nused to be here. `a.path::text` is the text of an `ltree`, so it comes\nback dotted (`d.backend.mine`), and a client that splits a path on `/`\nto read its root found one part, matched neither `u` nor `d`, and fell\nthrough to printing a bare `d/`. Every agent account showed the same\nwrong directory whoever owned it, because the path was never read at\nall."
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which provider this connection is for, in pi's own spelling.\n\nOnly pi has one. Every other harness authenticates as one account\nagainst one provider, so the column would say the same thing its `kind`\nalready does."
           },
           "revision": {
             "type": "integer",
@@ -11753,6 +11809,8 @@
           "needsCredential",
           "supported",
           "signsInWithACode",
+          "providers",
+          "takesABaseUrl",
           "hosts"
         ],
         "properties": {
@@ -11797,6 +11855,13 @@
             "type": "boolean",
             "description": "True when nothing needs configuring, which is only the plain shell."
           },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Provider"
+            },
+            "description": "Which providers a connection for this agent can name.\n\nEmpty for an agent that authenticates against one provider, which is\nevery one of them but pi. The list is the harness's own — see\n[`ft_core::connections::PROVIDERS`] — and a connection is not limited\nto it: anything else is a custom endpoint and needs a base URL."
+          },
           "signsInWithACode": {
             "type": "boolean",
             "description": "Whether this one uses a worker-mediated browser sign-in, with or without a short code.\n\nSeparate from `supported`: a credential is worth having before there is\na driver to spend it, and it is the half that needs a person."
@@ -11804,6 +11869,10 @@
           "supported": {
             "type": "boolean",
             "description": "Whether Firetower can actually run this one.\n\nAn agent Firetower has no driver for is still listed — it is installed\non your hosts and you can see that it is — but a session cannot be\nstarted on it, and a row that does not say so is a row that lets\nsomebody find out the hard way."
+          },
+          "takesABaseUrl": {
+            "type": "boolean",
+            "description": "Whether a connection for this agent can name where to reach a provider."
           },
           "tokenCommand": {
             "type": [
@@ -13529,6 +13598,13 @@
           "mode"
         ],
         "properties": {
+          "baseUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to reach it, when that is not where the harness would look.\nRequired for a provider the harness does not ship with."
+          },
           "kind": {
             "$ref": "#/components/schemas/Agent"
           },
@@ -13537,6 +13613,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which provider the key is for, for the harness whose models span\nproviders. Ignored by every other kind, which has one."
           },
           "secret": {
             "type": [
@@ -15578,6 +15661,16 @@
           }
         }
       },
+      "Kind": {
+        "type": "string",
+        "description": "What kind of connection this is, which is a reading of the row rather than\na column on it.\n\nDerived from the provider and the base URL together: a provider pi already\nknows is a key; the same provider somewhere else is a gateway; a provider\npi has never heard of is a custom endpoint, and needs a URL to be anything\nat all.",
+        "enum": [
+          "subscription",
+          "apiKey",
+          "gateway",
+          "customEndpoint"
+        ]
+      },
       "KindInfo": {
         "type": "object",
         "description": "What can be added, for the kind picker on the add screen.",
@@ -16163,6 +16256,23 @@
           "manual",
           "ask"
         ]
+      },
+      "Model": {
+        "type": "object",
+        "description": "One model a connection offers.\n\nOnly an id and a name, because that is all an OpenAI-compatible `/models`\nanswer is required to carry and all pi needs to offer it in a picker.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "What to call it. The id again, when the endpoint gave no other name."
+          }
+        }
       },
       "ModelUsage": {
         "type": "object",
@@ -18557,6 +18667,22 @@
           "who": {
             "type": "string",
             "description": "The person, or the profile the agent was running as."
+          }
+        }
+      },
+      "Provider": {
+        "type": "object",
+        "description": "A provider somebody can connect a key to.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },

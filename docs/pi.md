@@ -102,6 +102,91 @@ Two things worth knowing about the money:
   intact, because every total on the usage page sums that column and a zero
   there claims the turn cost nothing.
 
+## Connections
+
+pi is the only harness whose models span providers rather than one plan, so an
+account here names **which** provider a key is for and, optionally, where to
+reach it. The pair is the whole of what kind of connection it is: a provider pi
+ships with and no URL is an **API key**; the same provider somewhere else is a
+**gateway**; a provider pi has never heard of is a **custom endpoint**, and is
+nothing without a URL. pi's own sign-ins are a later phase.
+
+### The key is never in the environment, and never on disk
+
+`models.json` takes `apiKey: "!command"` — pi runs a command and reads its
+standard output. So the key stops at the worker daemon: it is taken out of the
+session's environment before tmux is asked for anything, held in memory, and
+served over a 0700 socket by a one-line script whose path is what travels. See
+`ft_worker::keyserver`, and the rule in
+[`adding-an-agent.md`](adding-an-agent.md#keep-the-credential-and-travel-it)
+about why a session's environment is the wrong place for a secret.
+
+Two things measured against v1.8.0 rather than read:
+
+- **The command runs per provider request**, not once per process. pi's
+  `providers.md` says the output is cached for the process lifetime, and that
+  paragraph is about `auth.json`, which is a different file. So the socket lives
+  as long as the session — a bridge that closed after the first answer would
+  work for one turn — and taking a key away stops the **next request** rather
+  than the next session.
+- **The command string is interpolated for `$NAME` and then split as POSIX
+  shell words.** `"!$FIRETOWER_PI_KEY_COMMAND"` is how the file names a script
+  without the control plane knowing anything about the worker's filesystem, and
+  `'a quoted path'` arrives as one argument. Anything written into one of these
+  is shell input; the one path Firetower writes is quoted the way
+  `askpass::quoted` quotes it.
+
+### `models.json` is written on the worker
+
+The control plane states the connection in the session's environment, the same
+channel `FIRETOWER_AGENT_SETTINGS` uses. The worker turns it into
+`models.json`, because two of the three things in that file are only knowable
+there: the key command's path, and what a custom endpoint serves.
+
+### A custom endpoint brings its own models, and no prices
+
+**pi lists nothing for a provider it has never heard of.** Verified against
+v1.8.0: a custom provider with `baseUrl` and `api` but no `models` reports zero
+models to `get_available_models`, and pi does not read the endpoint's `/models`
+itself. So "connect Venice by URL and see its models listed" cannot come from
+the harness — Firetower reads `GET <base>/models` when the connection is made,
+and again whenever somebody tests it, and writes the list into `models.json`.
+That is not a catalogue kept here: it is the endpoint's own answer, which is
+what Venice's documentation says to read because its models churn.
+
+A model entry must carry a cost and nobody has priced these, so the figures are
+zeroes — and a zero is not a price. The row says `unpriced — tokens only` and a
+turn on it shows tokens and no money, ever.
+
+An endpoint that answers with an empty list is a connection with no models.
+That is the finding, and nothing is invented to fill it.
+
+### Asking an endpoint is a request to a URL a stranger chose
+
+The fetch is server-side request forgery if it is not fenced, and
+`ft_server::endpoint` is the fence: HTTPS on port 443, no credentials in the
+URL, no query string, no redirects, no ambient proxy, every IANA
+special-purpose range refused in both families, and the request pinned to an
+address that was checked so the name cannot answer differently the second time.
+`FIRETOWER_ALLOW_LOOPBACK_ENDPOINTS` relaxes it to loopback over plain HTTP for
+local development and widens nothing else.
+
+**It is made from the control plane, and that is the weakest part of this.** A
+worker is the machine that has to reach the endpoint at turn time and is often
+the only one that can — a self-hosted endpoint on a private network is refused
+here and works perfectly well there. Moving it needs a worker message, which is
+a `PROTOCOL_VERSION` bump.
+
+### Two connections at once
+
+`agent_accounts` refuses a duplicate with `unique(user_id, kind, fingerprint)`,
+and the fingerprint used to be a digest of the credential alone. That is right
+for a harness where one token is one account and wrong here: the same key
+against a provider and against a regional endpoint are two connections somebody
+has a reason to hold. pi digests the **provider, the base URL and the
+credential** together, so those coexist and connecting the same key to the same
+place twice is still refused.
+
 ## Resuming a session
 
 A later connection reopens the session by its file, with `switch_session`.
@@ -137,11 +222,6 @@ refusal is not a window, which is the distinction that field asks about.
 - **Approvals.** pi does not ask before a tool call by default. Routing one to a
   person goes through an extension's blocking `tool_call` hook and the
   `extension_ui_request` / `extension_ui_response` subprotocol.
-- **Connections.** A key reaches pi through the provider's own environment
-  variable today, and `Agent::api_key_var` answers with one name —
-  `OPENROUTER_API_KEY` — because pi is the only harness whose models span
-  providers rather than one plan. Per-connection providers, gateways, custom
-  base URLs and `apiKey: "!command"` are a separate change.
 - **Skills, MCP and prompt templates.** pi reads `~/.pi/agent/mcp.json` in the
   `mcpServers` shape Firetower already writes, which is where the agent
   directory points, so a connector needs no new machinery. Skills are

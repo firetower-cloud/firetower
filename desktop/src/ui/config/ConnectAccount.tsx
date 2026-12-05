@@ -10,6 +10,14 @@
  *
  * Opened with an existing `account` it reconnects that one instead — the same
  * steps, against the row that is already there.
+ *
+ * **A third way in, for the harness whose models span providers.** pi's
+ * connection is a key *for a provider*, optionally *at a URL*, so it asks two
+ * questions the others have no use for. Which provider turns the same key into
+ * an API key, a gateway or a custom endpoint — see `connections.ts`. A
+ * provider and a base URL are set when the connection is made and not
+ * afterwards: changing where somebody's key is sent is a decision about the
+ * credential, not about the row.
  */
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -21,6 +29,7 @@ import { getListAgentsQueryKey, useSignAgentIn } from "~/api/generated/agents/ag
 import { getListAccountsQueryKey, useCreateAccount, useListAccounts, useUpdateAccount } from "~/api/generated/accounts/accounts";
 import { why } from "~/data";
 import { DeviceCode } from "~/ui/config/bits";
+import { BASE_URL, SERVED_BY, USE_A_CUSTOM_ENDPOINT, noProviderMatched } from "~/ui/config/connections";
 
 export function ConnectAccount({
   agent,
@@ -47,6 +56,18 @@ export function ConnectAccount({
   const device = agent.signsInWithACode;
   const reconnecting = !!account;
 
+  /* pi, and nothing else: the list is empty for a harness that authenticates
+     against one provider. */
+  const connects = agent.providers.length > 0;
+  const [search, setSearch] = useState("");
+  const [provider, setProvider] = useState(account?.provider ?? "");
+  const [baseUrl, setBaseUrl] = useState(account?.baseUrl ?? "");
+  const [custom, setCustom] = useState(!!account?.provider && !agent.providers.some((p) => p.id === account.provider));
+  const matching = agent.providers.filter((p) => p.name.toLowerCase().includes(search.trim().toLowerCase()) || p.id.includes(search.trim().toLowerCase()));
+  /* A custom endpoint is nothing without an address, so the button that saves
+     it stays off until there is one. */
+  const connectionReady = !connects || reconnecting || (!!provider.trim() && (!custom || !!baseUrl.trim()));
+
   /* Poll while a code is out: the row's revision moves past the one we
      started from once the provider confirms it, and its state says so when
      it does not. */
@@ -66,7 +87,15 @@ export function ConnectAccount({
       if (account) {
         row = await update.mutateAsync({ id: account.id, data: { name: name.trim(), ...(device ? {} : { secret }) } });
       } else {
-        row = await create.mutateAsync({ data: { kind: agent.kind, name: name.trim(), mode: "Subscription" as never, secret: device ? null : secret } });
+        row = await create.mutateAsync({
+          data: {
+            kind: agent.kind,
+            name: name.trim(),
+            mode: (connects ? "ApiKey" : "Subscription") as never,
+            secret: device ? null : secret,
+            ...(connects ? { provider: provider.trim(), baseUrl: baseUrl.trim() || null } : {}),
+          },
+        });
       }
       setMade(row);
       await refresh();
@@ -105,9 +134,15 @@ export function ConnectAccount({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const title = ready ? "Account connected" : `${reconnecting ? "Reconnect" : "Connect"} a ${agent.label} account`;
+  const title = ready
+    ? connects
+      ? "Connection added"
+      : "Account connected"
+    : connects
+      ? `${reconnecting ? "Reconnect" : "Add"} a ${agent.label} connection`
+      : `${reconnecting ? "Reconnect" : "Connect"} a ${agent.label} account`;
   const hostHasIt = agent.hosts.some((h) => h.installed);
-  const canSave = !made && !!name.trim() && !create.isPending && !update.isPending && (device ? hostHasIt : !!secret.trim());
+  const canSave = !made && !!name.trim() && connectionReady && !create.isPending && !update.isPending && (device ? hostHasIt : !!secret.trim());
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-scrim pt-[10vh] backdrop-blur-[3px]" onMouseDown={onClose}>
@@ -120,11 +155,43 @@ export function ConnectAccount({
 
         <div className="space-y-4 px-5 py-4">
           <label className="block">
-            <span className="text-ui text-dim">Account name <span className="text-meta text-mute">— what you'll recognise when switching</span></span>
+            <span className="text-ui text-dim">{connects ? "Connection name" : "Account name"} <span className="text-meta text-mute">— what you'll recognise when switching</span></span>
             <input autoFocus value={name} onChange={(e) => setName(e.target.value)} disabled={!!made && !ready} placeholder="Personal Claude, Work, Client Acme…" maxLength={80} className="mt-1.5 w-full rounded-lg border border-line bg-ground px-3 py-2 text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none disabled:text-dim" />
           </label>
 
-          {!made && !device && agent.tokenCommand && (
+          {!made && connects && !reconnecting && (
+            <div className="space-y-2.5">
+              <span className="text-ui text-dim">{SERVED_BY}</span>
+              {!custom ? (
+                <>
+                  <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="OpenRouter, Anthropic, Groq…" className="w-full rounded-lg border border-line bg-ground px-3 py-2 text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
+                  <div className="max-h-40 space-y-0.5 overflow-y-auto">
+                    {matching.map((p) => (
+                      <button key={p.id} onClick={() => setProvider(p.id)} className={`block w-full rounded-md px-2.5 py-1.5 text-left text-ui ${provider === p.id ? "bg-raise text-bone" : "text-dim hover:bg-raise hover:text-bone"}`}>{p.name}</button>
+                    ))}
+                    {matching.length === 0 && <p className="px-2.5 py-1.5 text-meta text-mute">{noProviderMatched(search.trim())}</p>}
+                  </div>
+                  <button onClick={() => { setCustom(true); setProvider(""); }} className="text-meta text-mute hover:text-bone">{USE_A_CUSTOM_ENDPOINT}</button>
+                </>
+              ) : (
+                <>
+                  <input value={provider} onChange={(e) => setProvider(e.target.value.toLowerCase())} placeholder="venice" className="w-full rounded-lg border border-line bg-ground px-3 py-2 text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
+                  <button onClick={() => { setCustom(false); setProvider(""); setBaseUrl(""); }} className="text-meta text-mute hover:text-bone">Pick a provider instead</button>
+                </>
+              )}
+              <label className="block">
+                <span className="text-ui text-dim">{BASE_URL}{!custom && <span className="text-meta text-mute"> — optional</span>}</span>
+                <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.venice.ai/api/v1" className="mt-1.5 w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
+              </label>
+              <input value={secret} onChange={(e) => setSecret(e.target.value)} type="password" placeholder="API key" className="w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
+            </div>
+          )}
+
+          {!made && connects && reconnecting && (
+            <input value={secret} onChange={(e) => setSecret(e.target.value)} type="password" placeholder="API key" className="w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
+          )}
+
+          {!made && !connects && !device && agent.tokenCommand && (
             <div className="space-y-2.5">
               <p className="text-ui text-dim">Sign in with the intended account on your own machine, then run:</p>
               <div className="flex items-center gap-2 rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone">

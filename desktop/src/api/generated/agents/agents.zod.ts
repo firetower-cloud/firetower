@@ -28,8 +28,13 @@ export const ListAgentsResponseItem = zod.object({
   "latestVersion": zod.string().nullish().describe('The newest version its publisher is serving, when the control plane has\nmanaged to ask.\n\nOne per kind rather than per host: what is published does not depend on\nwhich machine is behind it. `None` means nobody has asked yet, or the\npublisher could not be reached — neither of which is "up to date".'),
   "mode": zod.union([zod.null(),zod.enum(['Subscription', 'ApiKey', 'NotNeeded']).describe('`None` until someone configures it.')]).optional(),
   "needsCredential": zod.boolean().describe('True when nothing needs configuring, which is only the plain shell.'),
+  "providers": zod.array(zod.object({
+  "id": zod.string(),
+  "name": zod.string()
+}).describe('A provider somebody can connect a key to.')).describe('Which providers a connection for this agent can name.\n\nEmpty for an agent that authenticates against one provider, which is\nevery one of them but pi. The list is the harness\'s own — see\n[`ft_core::connections::PROVIDERS`] — and a connection is not limited\nto it: anything else is a custom endpoint and needs a base URL.'),
   "signsInWithACode": zod.boolean().describe('Whether this one uses a worker-mediated browser sign-in, with or without a short code.\n\nSeparate from `supported`: a credential is worth having before there is\na driver to spend it, and it is the half that needs a person.'),
   "supported": zod.boolean().describe('Whether Firetower can actually run this one.\n\nAn agent Firetower has no driver for is still listed — it is installed\non your hosts and you can see that it is — but a session cannot be\nstarted on it, and a row that does not say so is a row that lets\nsomebody find out the hard way.'),
+  "takesABaseUrl": zod.boolean().describe('Whether a connection for this agent can name where to reach a provider.'),
   "tokenCommand": zod.string().nullish().describe('What to run locally to get a token, when this agent works that way.')
 }).describe('One agent kind, its configuration, and where it\'s actually present.\n\nJoined here rather than left to the interface: the screen shows one row per\nkind, so it should cost one request.')
 export const ListAgentsResponse = zod.array(ListAgentsResponseItem)
@@ -59,8 +64,13 @@ export const CheckAgentsResponseItem = zod.object({
   "latestVersion": zod.string().nullish().describe('The newest version its publisher is serving, when the control plane has\nmanaged to ask.\n\nOne per kind rather than per host: what is published does not depend on\nwhich machine is behind it. `None` means nobody has asked yet, or the\npublisher could not be reached — neither of which is "up to date".'),
   "mode": zod.union([zod.null(),zod.enum(['Subscription', 'ApiKey', 'NotNeeded']).describe('`None` until someone configures it.')]).optional(),
   "needsCredential": zod.boolean().describe('True when nothing needs configuring, which is only the plain shell.'),
+  "providers": zod.array(zod.object({
+  "id": zod.string(),
+  "name": zod.string()
+}).describe('A provider somebody can connect a key to.')).describe('Which providers a connection for this agent can name.\n\nEmpty for an agent that authenticates against one provider, which is\nevery one of them but pi. The list is the harness\'s own — see\n[`ft_core::connections::PROVIDERS`] — and a connection is not limited\nto it: anything else is a custom endpoint and needs a base URL.'),
   "signsInWithACode": zod.boolean().describe('Whether this one uses a worker-mediated browser sign-in, with or without a short code.\n\nSeparate from `supported`: a credential is worth having before there is\na driver to spend it, and it is the half that needs a person.'),
   "supported": zod.boolean().describe('Whether Firetower can actually run this one.\n\nAn agent Firetower has no driver for is still listed — it is installed\non your hosts and you can see that it is — but a session cannot be\nstarted on it, and a row that does not say so is a row that lets\nsomebody find out the hard way.'),
+  "takesABaseUrl": zod.boolean().describe('Whether a connection for this agent can name where to reach a provider.'),
   "tokenCommand": zod.string().nullish().describe('What to run locally to get a token, when this agent works that way.')
 }).describe('One agent kind, its configuration, and where it\'s actually present.\n\nJoined here rather than left to the interface: the screen shows one row per\nkind, so it should cost one request.')
 export const CheckAgentsResponse = zod.array(CheckAgentsResponseItem)
@@ -154,8 +164,13 @@ export const InstallAgentResponseItem = zod.object({
   "latestVersion": zod.string().nullish().describe('The newest version its publisher is serving, when the control plane has\nmanaged to ask.\n\nOne per kind rather than per host: what is published does not depend on\nwhich machine is behind it. `None` means nobody has asked yet, or the\npublisher could not be reached — neither of which is "up to date".'),
   "mode": zod.union([zod.null(),zod.enum(['Subscription', 'ApiKey', 'NotNeeded']).describe('`None` until someone configures it.')]).optional(),
   "needsCredential": zod.boolean().describe('True when nothing needs configuring, which is only the plain shell.'),
+  "providers": zod.array(zod.object({
+  "id": zod.string(),
+  "name": zod.string()
+}).describe('A provider somebody can connect a key to.')).describe('Which providers a connection for this agent can name.\n\nEmpty for an agent that authenticates against one provider, which is\nevery one of them but pi. The list is the harness\'s own — see\n[`ft_core::connections::PROVIDERS`] — and a connection is not limited\nto it: anything else is a custom endpoint and needs a base URL.'),
   "signsInWithACode": zod.boolean().describe('Whether this one uses a worker-mediated browser sign-in, with or without a short code.\n\nSeparate from `supported`: a credential is worth having before there is\na driver to spend it, and it is the half that needs a person.'),
   "supported": zod.boolean().describe('Whether Firetower can actually run this one.\n\nAn agent Firetower has no driver for is still listed — it is installed\non your hosts and you can see that it is — but a session cannot be\nstarted on it, and a row that does not say so is a row that lets\nsomebody find out the hard way.'),
+  "takesABaseUrl": zod.boolean().describe('Whether a connection for this agent can name where to reach a provider.'),
   "tokenCommand": zod.string().nullish().describe('What to run locally to get a token, when this agent works that way.')
 }).describe('One agent kind, its configuration, and where it\'s actually present.\n\nJoined here rather than left to the interface: the screen shows one row per\nkind, so it should cost one request.')
 export const InstallAgentResponse = zod.array(InstallAgentResponseItem)
