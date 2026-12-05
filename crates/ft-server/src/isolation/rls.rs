@@ -799,7 +799,7 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "accounts.rs",
-        7,
+        9,
         "deployment_claimed, which has to agree with create_first_admin about \
          whether anybody exists anywhere; create_first_admin itself, which \
          writes the organisation a policy would hold it to; organization(), the \
@@ -824,7 +824,27 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          default when the row is inserted and backfilled once by \
          `20261211120000_the_installation_has_an_identity.sql`, so there is no \
          endpoint by which one organisation could move what the deployment is \
-         called out from under another",
+         called out from under another; and prove_email, which M4 added. \
+         That statement never needed the guard itself — `users` left the \
+         perimeter in M3b and it is a write keyed by a ULID — and what needs \
+         it off is `invitations::complete_for`, in the same transaction: an \
+         invitation waiting *next door* is in an organisation this \
+         connection is not set to, so the `org_isolation` policy on \
+         `invitations` would hide the row and the one on `memberships` would \
+         refuse the row that answers it. The question is the fourth shape — \
+         which organisations are waiting for this address — filtered by an \
+         address a sign-in code has just reached rather than by anything a \
+         caller typed, which is `memberships_of`'s argument with the proof \
+         in a different column. The two halves share one transaction because \
+         an address proven with the invitations left outstanding is somebody \
+         who has done everything asked of them and joined nothing, with \
+         nothing left to retry it; and the count inside delete_user_in that \
+         refuses to remove an account belonging to more than one \
+         organisation. That one is the fourth shape at its sharpest: on the \
+         guarded path the `org_isolation` policy on `memberships` would hold \
+         it to the acting organisation and answer 1 for everybody for ever, \
+         which is a check that cannot fail guarding the one operation in \
+         this product that cannot be undone",
     ),
     (
         "auth/policy.rs",
@@ -943,10 +963,28 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
 /// database part-way through an upgrade — and an assertion about what a
 /// migration wrote that was itself held to one organisation would be marking
 /// its own homework.
+///
+/// **`invitations/tests.rs` and `api/invitations/tests.rs` joined with M4**,
+/// and they are the shape the list already holds twice over. Both are whole
+/// files of `#[cfg(test)]` — declared `mod tests;` beside the module they
+/// belong to — so there is no line where product code stops and the scan
+/// would otherwise count every fixture as a query.
+///
+/// What they turn the guard off for is the same three things the entries
+/// above do, and each is a thing no request can do: planting a second
+/// organisation to be invited into; reading `memberships` back **unscoped**,
+/// so that "the membership landed" is answered outside the statement under
+/// test rather than by it; and moving an invitation's `expires_at` into the
+/// past, which nothing in the product does and which is the only way to ask
+/// what an offer that has run out is worth. `World::audit`'s reason applies
+/// to all three — a test about a filter that checks itself through the
+/// filter is marking its own homework.
 const FIXTURES: &[&str] = &[
     "api/execution_tests.rs",
+    "api/invitations/tests.rs",
     "db/pool.rs",
     "db/tx_overhead.rs",
+    "invitations/tests.rs",
     "isolation.rs",
     "isolation/resolution.rs",
     "isolation/rls.rs",

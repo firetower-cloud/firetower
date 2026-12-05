@@ -85,6 +85,11 @@ id_type!(
 );
 id_type!(RepoId, "r", "Identifies a connected repository.");
 id_type!(UserId, "u", "Identifies someone who can sign in.");
+id_type!(
+    InvitationId,
+    "inv",
+    "Identifies an invitation — a standing offer of membership to whoever proves they hold an address."
+);
 id_type!(OrgId, "o", "Identifies an organisation.");
 id_type!(TeamId, "t", "Identifies a team — a named group of people.");
 id_type!(

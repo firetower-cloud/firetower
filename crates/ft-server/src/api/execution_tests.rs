@@ -435,6 +435,7 @@ async fn frames_fixture() -> (
         .await
         .unwrap();
     let state = AppState {
+        invitations: crate::invitations::Invitations::new(db.pool().clone()),
         updates: crate::updates::Updates::new(db.pool().clone()),
         policy: crate::auth::Policy::open(),
         // Not read: these fixtures stand up components rather than a
@@ -568,6 +569,7 @@ async fn watched_fixture() -> (
         .await
         .unwrap();
     let state = AppState {
+        invitations: crate::invitations::Invitations::new(db.pool().clone()),
         updates: crate::updates::Updates::new(db.pool().clone()),
         policy: crate::auth::Policy::open(),
         // Not read: these fixtures stand up components rather than a

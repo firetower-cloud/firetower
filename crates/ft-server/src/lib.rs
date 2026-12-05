@@ -24,6 +24,7 @@ pub mod diagnose;
 pub mod fleet;
 pub mod forward;
 pub mod install;
+pub mod invitations;
 pub mod library;
 pub mod limits;
 /// Sending email: one SMTP transport, three layers of configuration, and the
@@ -86,6 +87,14 @@ pub struct AppState {
     pub pending: Arc<tokio::sync::RwLock<std::collections::HashMap<String, api::Pending>>>,
     /// Organisations, users, sessions and settings.
     pub accounts: accounts::Accounts,
+    /// Standing offers of membership, waiting on a proven address.
+    ///
+    /// Its own component rather than four more methods on [`AppState::accounts`]
+    /// because it owns a table, which is this crate's unit of ownership. The
+    /// one statement that turns an offer into a membership is reached from
+    /// `accounts::prove_email` as a free function, inside that transaction —
+    /// see `invitations::complete_for`.
+    pub invitations: invitations::Invitations,
     /// Every git host this Firetower can authorize against.
     ///
     /// Cached, because the answer is wanted per repository and per push and it
@@ -234,6 +243,7 @@ impl AppState {
             db: self.db.as_org(org.clone()),
             fleet: self.fleet.as_org(org),
             accounts: self.accounts.as_org(org),
+            invitations: self.invitations.as_org(org),
             access: self.access.as_org(org),
             skills: self.skills.as_org(org),
             roles: self.roles.as_org(org),
@@ -316,6 +326,7 @@ impl AppState {
             ("db", self.db.pool()),
             ("fleet", self.fleet.db().pool()),
             ("accounts", self.accounts.pool()),
+            ("invitations", self.invitations.pool()),
             ("access", self.access.pool()),
             ("skills", self.skills.pool()),
             ("roles", self.roles.pool()),
@@ -501,6 +512,7 @@ pub async fn run(config: Config) -> Result<()> {
         pending: Default::default(),
         renewals: Default::default(),
         accounts: accounts.clone(),
+        invitations: invitations::Invitations::new(db_pool.clone()),
         connections,
         access: access::Access::new(db_pool.clone()),
         skills: skills::Skills::new(db_pool.clone()),

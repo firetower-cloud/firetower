@@ -5333,6 +5333,7 @@ mod tests {
             .unwrap();
         let fleet = crate::fleet::Fleet::new(db.clone());
         let state = AppState {
+            invitations: crate::invitations::Invitations::new(db.pool().clone()),
             skills: crate::skills::Skills::new(db.pool().clone()),
             roles: crate::roles::Roles::new(db.pool().clone()),
             agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),

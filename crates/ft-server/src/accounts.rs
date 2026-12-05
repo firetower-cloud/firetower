@@ -252,6 +252,31 @@ impl Accounts {
         Ok(row.get::<bool, _>("present"))
     }
 
+    /// Whether this person is already in this organisation.
+    ///
+    /// Asked before an invitation is written, so that re-inviting somebody
+    /// who is already here is a sentence rather than a second row that can
+    /// never complete.
+    ///
+    /// On the guarded, scoped path, which is the ordinary one: `memberships`
+    /// carries `org_id` and its policy, the handle is keyed to the
+    /// organisation the request resolved, and the `WHERE` says the same
+    /// thing. No opt-out, because this is not a question about a person
+    /// across organisations — it is a question about *this* organisation,
+    /// asked by somebody acting in it.
+    pub async fn is_member(&self, org: &crate::org::Org, who: &UserId) -> Result<bool> {
+        let row = sqlx::query(
+            "SELECT EXISTS (SELECT 1 FROM memberships m \
+               WHERE m.user_id = $1 AND m.org_id = $2) AS present",
+        )
+        .bind(who.as_str())
+        .bind(org.as_str())
+        .fetch_one(self.acting_in(org).pool())
+        .await
+        .context("looking for a membership")?;
+        Ok(row.get::<bool, _>("present"))
+    }
+
     /// Whether anybody at all has claimed this deployment.
     ///
     /// **Deliberately not per organisation**, and [`Self::create_first_admin`]
@@ -591,19 +616,7 @@ impl Accounts {
             "a role is admin or member"
         );
 
-        // Shaped, not validated. Anything stricter rejects addresses that work
-        // — plus signs, dots, new top-level domains — and the only test that
-        // settles it is sending a message, which this installation may not yet
-        // be able to do.
-        let email = email.trim();
-        anyhow::ensure!(!email.is_empty(), "a person needs an email address");
-        anyhow::ensure!(email.chars().count() <= 254, "that address is too long");
-        anyhow::ensure!(
-            email.split_once('@').is_some_and(|(before, after)| {
-                !before.is_empty() && after.contains('.') && !after.starts_with('.')
-            }),
-            "that does not look like an email address"
-        );
+        let email = check_address(email)?;
         let password = temporary_password();
         let id = UserId::new();
 
@@ -708,15 +721,7 @@ impl Accounts {
     /// Guarded by organisation like every other write here keyed by id — see
     /// [`Self::set_role`] for why an unguessable id is not on its own enough.
     pub async fn set_email(&self, org: &crate::org::Org, id: &UserId, email: &str) -> Result<User> {
-        let email = email.trim();
-        anyhow::ensure!(!email.is_empty(), "a person needs an email address");
-        anyhow::ensure!(email.chars().count() <= 254, "that address is too long");
-        anyhow::ensure!(
-            email.split_once('@').is_some_and(|(before, after)| {
-                !before.is_empty() && after.contains('.') && !after.starts_with('.')
-            }),
-            "that does not look like an email address"
-        );
+        let email = check_address(email)?;
 
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         // **`email_proven_at = NULL` in the same statement, and this is the
@@ -784,17 +789,175 @@ impl Accounts {
     /// caller sent. The sign-in path has no organisation yet in any case: it
     /// names a person, and `authenticate_person` is argued at length for the
     /// same reason.
-    pub async fn prove_email(&self, id: &UserId, address: &str) -> Result<bool> {
+    pub async fn prove_email(&self, id: &UserId, address: &str) -> Result<Proven> {
+        // **Unguarded, and M4 is what made it so.** The statement below never
+        // needed the guard — `users` left the perimeter in M3b and this is a
+        // write keyed by a ULID — and what does need it off is
+        // `invitations::complete_for` in the same transaction: an invitation
+        // waiting next door is in an organisation this connection is not set
+        // to, so the `org_isolation` policy on `invitations` would hide it
+        // and the one on `memberships` would refuse the row that answers it.
+        // That is the fourth shape in `docs/org-scoping.md` — a question
+        // about a person, filtered here by an address a code has just
+        // reached — and `complete_for`'s own documentation argues it in full.
+        //
+        // **One transaction, because the two halves cannot be allowed to
+        // disagree.** An address proven with the invitations left outstanding
+        // is somebody who has done everything asked of them and joined
+        // nothing, and nothing would retry it: the proof is recorded, so the
+        // moment that triggers completion has gone. The reverse — a
+        // membership written against an address that did not prove — is the
+        // safety property this whole module exists for.
+        let plain = self.pool.unguarded();
+        let mut tx = plain.begin().await?;
         let done = sqlx::query(
             "UPDATE users SET email_proven_at = now() \
               WHERE id = $1 AND lower(email) = lower($2)",
         )
         .bind(id.as_str())
         .bind(address.trim())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .context("recording a proven address")?;
-        Ok(done.rows_affected() == 1)
+
+        // **Only when the address was actually proven.** `rows_affected` is
+        // zero when the address on the row is no longer the one the code went
+        // to, and an invitation must never complete on the strength of a
+        // proof that did not happen.
+        let joined = if done.rows_affected() == 1 {
+            crate::invitations::complete_for(&mut tx, id, address).await?
+        } else {
+            Vec::new()
+        };
+        tx.commit().await?;
+
+        Ok(Proven {
+            proven: done.rows_affected() == 1,
+            joined,
+        })
+    }
+
+    /// The account at this address, if there is one.
+    ///
+    /// **Not filtered by organisation, and there is none to filter by.**
+    /// `users` carries no `org_id` after M3b and `users_by_email` is unique
+    /// across the installation, so an address names at most one account on
+    /// this deployment — the same claim `authenticate_person` rests on, asked
+    /// of the other globally unique column.
+    ///
+    /// On the guarded path regardless: `users` has no policy for this to be
+    /// outside of, and the organisation the handle resolved is not used.
+    pub async fn account_at(&self, email: &str) -> Result<Option<crate::invitations::Account>> {
+        let row = sqlx::query(
+            "SELECT id, username, email_proven_at FROM users WHERE lower(email) = lower($1)",
+        )
+        .bind(email.trim())
+        .fetch_optional(&self.pool)
+        .await
+        .context("looking for an account at that address")?;
+        Ok(row.map(|r| crate::invitations::Account {
+            id: r.get::<String, _>("id"),
+            username: r.get("username"),
+            email_proven: r
+                .get::<Option<chrono::DateTime<chrono::Utc>>, _>("email_proven_at")
+                .is_some(),
+            made_now: false,
+            password: None,
+        }))
+    }
+
+    /// An account for somebody who has been invited, with **no membership**.
+    ///
+    /// [`Self::create_user`] with one statement left out, and that statement
+    /// is the whole point: an invitation may not grant membership until the
+    /// address is proven, so the account exists and belongs to nothing until
+    /// `invitations::complete_for` says otherwise. They can sign in; every
+    /// request is then refused at `api::access::acting_in` for want of an
+    /// organisation, which is the same state `api::auth::login` already logs
+    /// and the right one to be in while an offer is outstanding.
+    ///
+    /// **The principal is provisioned in the inviting organisation**, because
+    /// every path and access-control key in the product is built from
+    /// `principals.slug` and a person with no principal can be filed nowhere.
+    /// `20261208120000_memberships.sql` named this as the seam M4 has to
+    /// close and this is the half of it that is in reach:
+    /// `principals.id` is the primary key, so somebody who already has a
+    /// principal in another organisation cannot be given a second one, and
+    /// that is a schema change rather than a branch here. It is unreachable
+    /// on every installation that exists — a second organisation has no
+    /// supported creation path — and it is written up in the hand-back.
+    ///
+    /// **No password is emailed.** It is returned to the administrator who
+    /// invited them, said once, exactly as `POST /api/v1/users` returns one.
+    /// A credential in a mailbox is the secret link this design rejected,
+    /// wearing different clothes.
+    pub async fn create_invited_user(
+        &self,
+        org: &crate::org::Org,
+        email: &str,
+        role: &str,
+    ) -> Result<crate::invitations::Account> {
+        let email = check_address(email)?;
+        anyhow::ensure!(
+            matches!(role, "admin" | "member"),
+            "a role is admin or member"
+        );
+        let password = temporary_password();
+        let id = UserId::new();
+        let in_org = OrgId::from_stored(org.as_str().to_string());
+        let hash = hash_password(&password)?;
+
+        // One transaction per attempt, so a username collision rolls the
+        // principal back with it rather than leaving an identity filed under
+        // a slug no account uses. `provision_principal` numbers a colliding
+        // *slug* and cannot help with a colliding *username*, which is a
+        // different index on a different table.
+        for attempt in 0..20u32 {
+            let username = username_for(email, attempt);
+            let acting = self.acting_in(org);
+            let mut tx = acting.pool().begin().await?;
+            crate::access::Access::provision_principal(
+                tx.tx(),
+                &in_org,
+                id.as_str(),
+                crate::access::SubjectKind::Person,
+                &username,
+            )
+            .await?;
+            let done = sqlx::query(
+                "INSERT INTO users (id, username, email, password_hash, must_change_password)
+                 VALUES ($1, $2, $3, $4, TRUE)
+                 ON CONFLICT (username) DO NOTHING",
+            )
+            .bind(id.as_str())
+            .bind(&username)
+            .bind(email)
+            .bind(&hash)
+            .execute(&mut *tx)
+            .await;
+            let done = match done {
+                Err(e) if is_duplicate_email(&e) => bail!("{email} is already somebody's"),
+                other => other?,
+            };
+            if done.rows_affected() == 0 {
+                // Somebody else holds this username. Roll the principal back
+                // and try the next number.
+                tx.rollback().await?;
+                continue;
+            }
+            tx.commit().await?;
+            return Ok(crate::invitations::Account {
+                id: id.as_str().to_string(),
+                username,
+                // An administrator typed this address and nobody at it has
+                // done anything to show they can read it. `email_proven_at`
+                // has no default, so the row agrees.
+                email_proven: false,
+                made_now: true,
+                password: Some(password),
+            });
+        }
+        bail!("could not find a free username for {email}")
     }
 
     /// How many accounts here have no email address.
@@ -1043,6 +1206,55 @@ impl Accounts {
         if user.role == "admin" && !user.disabled && Self::active_admins(tx, org).await? <= 1 {
             bail!("{} is the only administrator", user.username);
         }
+
+        // **Refused while they are in more than one organisation, because
+        // the delete below cannot be narrowed to this one.** `users` is the
+        // row sixteen tables hang off by `on delete cascade` —
+        // `memberships`, `sessions`, `agent_accounts`, `artifacts`,
+        // `schedules`, `team_members`, `repos` and the rest, read off
+        // `pg_constraint` rather than counted by eye — and a foreign key has
+        // no `WHERE`. So an administrator of one organisation removing
+        // somebody who is also in another destroys that person's work in the
+        // other one, silently, from a screen that says nothing about it.
+        //
+        // The `member_of` check above is doing its job and cannot help here:
+        // it stops a stranger's id being enough, and the delete is still of
+        // the row the other organisation's rows hang off.
+        //
+        // **M4 is what made this reachable** — before invitations nobody
+        // could hold two memberships — so this fires on no installation that
+        // exists. It is fail-closed and not a fix: removing somebody from
+        // *one* organisation is deleting a `memberships` row, and that is a
+        // decision about what the *Remove* button has always meant rather
+        // than a branch here. `docs/offboarding.md` has the shape of it.
+        //
+        // **Unguarded, and it has to be.** This is the fourth shape in
+        // `docs/org-scoping.md` — a question about a *person* across
+        // organisations, filtered by an id the line above has just shown is
+        // a member here. On the guarded path the `org_isolation` policy on
+        // `memberships` would hold it to the acting organisation and the
+        // answer would be 1 for everybody for ever: a check that cannot
+        // fail, which is exactly what this programme keeps finding.
+        //
+        // Outside the caller's transaction for the same reason, so it is a
+        // read taken a moment earlier rather than one inside the lock. The
+        // race it leaves needs an invitation completing in that instant and
+        // costs no more than the behaviour this release already had.
+        let belongs_to: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM memberships WHERE user_id = $1")
+                .bind(id.as_str())
+                .fetch_one(&self.pool.unguarded())
+                .await
+                .context("counting which organisations somebody is in")?;
+        if belongs_to > 1 {
+            bail!(
+                "{} is in more than one organisation, and removing the account would take \
+                 them out of all of them. Nothing here removes somebody from one \
+                 organisation yet.",
+                user.username
+            );
+        }
+
         // Their grants go with them. `grants.subject_id` references
         // `principals(id)` rather than `users(id)`, and a principal is never
         // deleted — so nothing cascades here and a grant naming somebody who
@@ -2263,6 +2475,87 @@ fn role_in(n: usize) -> String {
 /// `admin` or `member`, both clients branch on `admin`, and an empty string
 /// would be a third value appearing on an API that has only ever sent two.
 const NO_ROLE: &str = "member";
+
+/// What proving an address did: whether it took, and what it completed.
+///
+/// Two answers rather than one because they are two facts, and the caller
+/// says something different about each. `proven` is false when the address on
+/// the account is no longer the one the code went to, which costs nobody
+/// their session; `joined` is the organisations an outstanding invitation
+/// has just made them a member of, which is the only moment in the product
+/// where a membership appears without an administrator pressing anything.
+#[derive(Debug, Default)]
+pub struct Proven {
+    pub proven: bool,
+    pub joined: Vec<crate::invitations::Joined>,
+}
+
+/// A username for somebody who was invited by address, on the `attempt`th
+/// try.
+///
+/// **The address itself, where it fits.** `users.username` allows `@` and
+/// `.` — `20260929120000_people_teams_and_paths.sql` says in as many words
+/// that usernames "may yet become email addresses" — and `users_by_username`
+/// and `users_by_email` are both unique across the installation, so using
+/// the address makes the two constraints coincide and there is normally no
+/// collision to number at all.
+///
+/// Numbering is still here, because the two indexes can disagree: somebody
+/// may have taken `kevin@example.com` as a username with a different address
+/// on their account.
+///
+/// Truncated to 64 characters, which is what `create_user` allows, with room
+/// left for the suffix so that numbering a long address cannot push it over.
+pub(crate) fn username_for(address: &str, attempt: u32) -> String {
+    let cleaned: String = address
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'))
+        .collect();
+    // Every address that reaches here has passed `check_address`, so it has
+    // a local part. `member` is for the one that filtered down to nothing —
+    // an address made entirely of characters a username may not hold.
+    let base = if cleaned.is_empty() {
+        "member".to_string()
+    } else {
+        cleaned
+    };
+    let suffix = if attempt == 0 {
+        String::new()
+    } else {
+        format!("_{}", attempt + 1)
+    };
+    let room = 64 - suffix.chars().count();
+    let base: String = base.chars().take(room).collect();
+    format!("{base}{suffix}")
+}
+
+/// An address, trimmed, or the sentence saying what is wrong with it.
+///
+/// **One copy of three sentences.** `create_user`, `set_email` and
+/// `invitations::Invitations::invite` all ask the same question of the same
+/// value, and three copies of a refusal is three places for the product's
+/// voice to drift. Customer-facing strings belong in one place per feature;
+/// these are the account path's, and they are here because this is where the
+/// column lives.
+///
+/// **Shaped, not validated.** Anything stricter rejects addresses that work
+/// — plus signs, dots, new top-level domains — and the only test that settles
+/// it is sending a message, which this installation may not yet be able to
+/// do.
+pub(crate) fn check_address(email: &str) -> Result<&str> {
+    let email = email.trim();
+    anyhow::ensure!(!email.is_empty(), "a person needs an email address");
+    anyhow::ensure!(email.chars().count() <= 254, "that address is too long");
+    anyhow::ensure!(
+        email.split_once('@').is_some_and(|(before, after)| {
+            !before.is_empty() && after.contains('.') && !after.starts_with('.')
+        }),
+        "that does not look like an email address"
+    );
+    Ok(email)
+}
 
 /// Whether a database error is the email index refusing a second copy.
 fn is_duplicate_email(e: &sqlx::Error) -> bool {

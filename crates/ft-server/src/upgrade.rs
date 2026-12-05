@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 41] = [
+const THE_PROGRAMME: [i64; 42] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -582,6 +582,49 @@ const THE_PROGRAMME: [i64; 41] = [
     20261213120000, // the_mirror_comes_down         the trigger, and its function
     20261213120100, // everyone_is_the_memberships   the view stops reading the column
     20261213120200, // users_carry_no_organisation   org_id and role go
+    // ── M4: somebody is invited to an organisation by address ───────────
+    //
+    // One file, and the first in the programme that an installation can see
+    // the effect of. It adds a table and nothing else: no existing table is
+    // altered, no column is added to one, no row anywhere is read or
+    // written. An installation that takes it and never calls the three new
+    // endpoints behaves exactly as it did before — there is no trigger, no
+    // default, no view and no constraint through which an empty table could
+    // reach anything.
+    //
+    // **Can it refuse?** One way: the `lock_timeout` running out thirty
+    // times over, which is `20261205130210`'s shape for its reason. There is
+    // no gate, no count, and no constraint validated against existing rows,
+    // so there is nothing an installation's *data* can make untrue — the
+    // table it creates is empty, so its three foreign keys validate nothing
+    // and its two index builds scan nothing. When it gives up, nothing has
+    // been applied and the next start of the control plane tries again.
+    //
+    // **What does it lock?** `ShareRowExclusive` on `organizations`, on
+    // `principals` and on `users`, for the three foreign keys, held to the
+    // commit. It conflicts with `RowExclusive`, so writes to those three
+    // wait; it does not conflict with `AccessShare`, so **no read anywhere
+    // waits**. Everything else it touches — the table, both indexes, the
+    // policy — is on a relation created in the same transaction, which no
+    // other session can see.
+    //
+    // Measured on PostgreSQL 17 against a fully migrated schema: **10 ms at
+    // a thousand users and 38 ms at a million**, three runs each. It grows
+    // with the row count even though it scans nothing, which is M3b's
+    // finding repeated — catalogue work and the invalidation after it. And
+    // against a writer holding `users` for six seconds it waited 5.02 s and
+    // then applied, with a `SELECT` on `users` one second into that wait
+    // returning in 3.1 ms.
+    //
+    // **May it share a transaction?** With itself, and it must: the indexes
+    // and the policy name the table the first statement creates. Nothing
+    // else in this release would want to.
+    //
+    // **It lands after `20261206120000_row_level_security.sql`, so it
+    // writes its own policy** — that migration chose its tables from the
+    // catalogue at the moment it ran. `20261208120000_memberships.sql` did
+    // the same, and the predicate is character-for-character the same one.
+    20261214120000, // invitations                  a standing offer of membership
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2267,6 +2310,7 @@ fn a_published_migration_is_never_edited() {
         (20261213120000, "0.77.0"), // the_mirror_comes_down
         (20261213120100, "0.77.0"), // everyone_is_the_memberships
         (20261213120200, "0.77.0"), // users_carry_no_organisation
+        (20261214120000, "0.77.0"), // invitations
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
@@ -3585,6 +3629,220 @@ async fn users_left_the_perimeter_and_memberships_holds_it() {
         .await,
         0,
         "`ft_mirror_membership` outlived the trigger that called it"
+    );
+}
+
+// ── M4: an invitation follows a proven address ──────────────────────────
+
+/// **An upgraded installation behaves identically until somebody invites.**
+///
+/// The owner's standing acceptance criterion, asked of the one release where
+/// it is a live question rather than a formality: M4 puts a statement on the
+/// **sign-in path** — `invitations::complete_for`, inside
+/// `accounts::prove_email` — and that path runs for everybody on every
+/// deployment that asks for a code. A defect there is not a feature that does
+/// not work, it is an upgrade that changes what signing in does.
+///
+/// So the shape is: an installation with history, upgraded, and then the
+/// whole of the sign-in path walked over it. Nothing moves. Then one
+/// invitation is written through the real component and the *same call* on
+/// the *same person* produces a membership.
+///
+/// **That second half is what makes the first half mean anything.** Every
+/// assertion before it would hold on a build where `complete_for` does
+/// nothing at all, or is never reached, or where the migration did not apply.
+/// The two halves differ by one row in `invitations` and nothing else.
+#[tokio::test]
+async fn an_upgraded_installation_is_unchanged_until_somebody_invites() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_in_use(&pool, "org_two", "ana").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // **Control 1.** The table does not exist yet, asked of the catalogue
+    // rather than assumed — so what is asserted below is the result of an
+    // upgrade and not of a fresh schema that always had it.
+    let table: Option<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.tables
+          WHERE table_schema = current_schema() AND table_name = 'invitations'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        table.is_none(),
+        "`invitations` already exists, so this installation is not older than \
+         the migration that adds it and this test cannot fail"
+    );
+
+    // An address and a password from before any of this, on the person the
+    // seed planted. The seed writes `'x'` as the hash, which hashes nothing.
+    const PASSWORD: &str = "the password they have always used";
+    sqlx::query(
+        "UPDATE users SET email = 'kevin@westlabs.com', password_hash = $1 WHERE id = 'org_one_p'",
+    )
+    .bind(crate::accounts::hash_password(PASSWORD).expect("hashing"))
+    .execute(&pool)
+    .await
+    .expect("an address and a password from before the upgrade");
+
+    let sessions_before: Vec<(String, String)> =
+        sqlx::query_as("SELECT token_hash, user_id FROM user_sessions ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("the browsers that were open");
+    assert_eq!(sessions_before.len(), 2, "two browsers, from the seed");
+
+    and_then_the_upgrade(&pool).await;
+
+    // Nothing was invented. An upgrade cannot know who anybody meant to
+    // invite, and a row here would be a membership waiting to happen.
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM invitations").await,
+        0,
+        "an upgrade must not write an invitation"
+    );
+
+    // Who is in what, read before the sign-in path is walked. This is the
+    // list every assertion below is about not changing.
+    let memberships = |pool: sqlx::PgPool| async move {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT user_id, org_id, role FROM memberships ORDER BY 1, 2",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("who is in what")
+    };
+    let before = memberships(pool.clone()).await;
+    assert_eq!(
+        before.len(),
+        2,
+        "the two people the seed planted are each in their own organisation, \
+         which is what M1's backfill wrote: {before:?}"
+    );
+
+    // Nobody was signed out.
+    let sessions_after: Vec<(String, String)> =
+        sqlx::query_as("SELECT token_hash, user_id FROM user_sessions ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("the browsers that are still open");
+    assert_eq!(sessions_before, sessions_after);
+
+    let db = crate::db::Db::adopt(pool.clone());
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+
+    // **The sign-in path, as the handlers walk it.** `api::auth::login` and
+    // `api::auth::answer_challenge` are these calls; what they add is an
+    // HTTP envelope and a failure counter.
+    let (user, home) = accounts
+        .authenticate_person("kevin", PASSWORD)
+        .await
+        .expect("the lookup ran")
+        .expect("the password that worked before the upgrade still works");
+    assert_eq!(user.username, "kevin");
+    assert_eq!(
+        home.as_ref().map(|o| o.as_str()),
+        Some("org_one"),
+        "and they are at home where they always were"
+    );
+
+    // **And the code coming back, which is the statement M4 adds.** On an
+    // installation nobody has invited anybody on, it has to change nothing.
+    let proof = accounts
+        .prove_email(&user.id, "kevin@westlabs.com")
+        .await
+        .expect("proving an address an upgrade left unproven");
+    assert!(
+        proof.proven,
+        "the address on the row is the one that proved"
+    );
+    assert!(
+        proof.joined.is_empty(),
+        "nobody has invited anybody on this installation, so proving an \
+         address must join nothing"
+    );
+    assert_eq!(
+        memberships(pool.clone()).await,
+        before,
+        "and who is in what is byte-for-byte what the upgrade left"
+    );
+
+    // ── until somebody invites ─────────────────────────────────────────
+    //
+    // The control, and the only difference between it and everything above.
+    // Ana is invited into the organisation she is not in, by its
+    // administrator, through the component the endpoint calls.
+    let invitations = crate::invitations::Invitations::new(db.pool().clone());
+    let org_one = crate::org::Org::resolved("org_one");
+    let ana = ft_core::UserId::from_stored("org_two_p".to_string());
+    let account = accounts
+        .account_at("ana@westlabs.com")
+        .await
+        .expect("looking for her account");
+    assert!(
+        account.is_none(),
+        "the seed gives her no address, so the one set below is the only one"
+    );
+    sqlx::query("UPDATE users SET email = 'ana@westlabs.com' WHERE id = 'org_two_p'")
+        .execute(&pool)
+        .await
+        .expect("an address for her");
+    let account = accounts
+        .account_at("ana@westlabs.com")
+        .await
+        .expect("looking for her account")
+        .expect("she has one");
+    assert!(!account.email_proven);
+
+    invitations
+        .invite(
+            &org_one,
+            "ana@westlabs.com",
+            "member",
+            &user.id,
+            &user.username,
+            &account,
+        )
+        .await
+        .expect("kevin invites her");
+
+    assert_eq!(
+        memberships(pool.clone()).await,
+        before,
+        "an invitation is not a membership — nothing has changed yet"
+    );
+
+    let hers = accounts
+        .prove_email(&ana, "ana@westlabs.com")
+        .await
+        .expect("she answers a code");
+    assert_eq!(
+        hers.joined.len(),
+        1,
+        "the same call that changed nothing above has to do something now, \
+         or every assertion in the first half is about a build where it \
+         never does"
+    );
+    assert_eq!(hers.joined[0].org.as_str(), "org_one");
+
+    let after = memberships(pool.clone()).await;
+    assert_eq!(
+        after.len(),
+        3,
+        "and she is in two organisations now: {after:?}"
+    );
+    assert!(
+        after.contains(&(
+            "org_two_p".to_string(),
+            "org_one".to_string(),
+            "member".to_string()
+        )),
+        "{after:?}"
+    );
+    assert!(
+        before.iter().all(|row| after.contains(row)),
+        "and nobody who was already somewhere lost it: {before:?} -> {after:?}"
     );
 }
 

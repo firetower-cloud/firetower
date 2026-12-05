@@ -1800,6 +1800,7 @@ mod tests {
         let org = org(db).await;
         let names = crate::preview::Names::from_vault(&vault, &org);
         AppState {
+            invitations: crate::invitations::Invitations::new(db.pool().clone()),
             updates: crate::updates::Updates::new(db.pool().clone()),
             policy: crate::auth::Policy::open(),
             // Not read: these fixtures stand up components rather than a
