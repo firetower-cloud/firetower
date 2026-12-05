@@ -13059,7 +13059,7 @@
           },
           "code": {
             "type": "string",
-            "description": "Eight digits. Spaces are trimmed, because the message groups them."
+            "description": "Eight digits. Whitespace anywhere in it is ignored, so a code pasted\nout of the message is accepted whatever came with it."
           }
         }
       },
