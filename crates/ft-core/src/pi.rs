@@ -101,9 +101,10 @@ pub const APPROVAL_READY_COMMAND: &str = "firetower-approve";
 /// How the gate is told which connection it is gating for.
 ///
 /// Set on pi's environment by the bridge that launches it, and read by
-/// `ft-approve.ts` at the moment a tool is called rather than when it loads —
-/// pi invokes an extension's default export again on a session switch, so an
-/// extension may hold nothing of its own.
+/// `ft-approve.ts` each time its default export runs — which pi does again on
+/// a session switch, so nothing the gate reads is carried across one. It
+/// cannot change under a running process: the bridge sets it once, at spawn,
+/// from the epoch it had just minted.
 pub const APPROVAL_ENV: &str = "FIRETOWER_PI_APPROVAL";
 
 /// What the gate is asking about.
