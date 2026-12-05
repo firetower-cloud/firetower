@@ -3,7 +3,7 @@
 # Merged with a merge commit, each commit you write lands on `main` and
 # release-please reads it there — it decides the next
 # version from these subjects and writes the changelogs out of them. The pull
-# request's *title* is read by nothing. A branch whose subjects are prose
+# request's *title* is read as well, under squash. A branch whose subjects are prose
 # therefore merges green, ships no release, and the work is invisible until
 # somebody restates it by hand: #265, #267 and #268 did exactly that, and took
 # an authorization fix, an API, a migration and a screen with them.
