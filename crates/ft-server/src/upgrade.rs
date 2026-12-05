@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 43] = [
+const THE_PROGRAMME: [i64; 44] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -636,6 +636,18 @@ const THE_PROGRAMME: [i64; 43] = [
     // installation that stopped between them would be an installation whose
     // run history has no index at all.
     20261215120000, // a_delivery_claims_its_schedule  serialisation is a claim
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `schedule_trigger_hooks`
+    // and on `orphaned_hooks`, for the length of two `add column`s with no
+    // default and no backfill — which is a catalogue write and not a table
+    // rewrite, so it is independent of the row count. Both tables are new in
+    // this release and hold single-digit rows on the installations that have
+    // any.
+    //
+    // **May it share a transaction?** Yes. Two unrelated columns, and an
+    // installation that stopped between them would have a registration that
+    // remembers its host and a tombstone that does not — which is the half
+    // of the pair that a person reads.
+    20261216120000, // a_hook_remembers_its_host  which GitHub, recorded rather than re-derived
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2323,6 +2335,7 @@ fn a_published_migration_is_never_edited() {
         (20261213120200, "0.77.0"), // users_carry_no_organisation
         (20261214120000, "0.77.0"), // the_claim_becomes_two_claims
         (20261215120000, "0.77.0"), // a_delivery_claims_its_schedule
+        (20261216120000, "0.77.0"), // a_hook_remembers_its_host
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it

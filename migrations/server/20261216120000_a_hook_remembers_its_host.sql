@@ -1,0 +1,70 @@
+-- A registration records **which** GitHub it was made on, because resolving
+-- that again later is not the same question.
+--
+-- `20261214120000_the_claim_becomes_two_claims.sql` gave a hook a repository
+-- id and the registration ticket resolved that id to a name through the
+-- owner's token. What neither recorded is the *connection* the resolution went
+-- through — and one Firetower holds as many git hosts as somebody adds, which
+-- for GitHub means github.com and any number of Enterprise Servers.
+--
+-- With nothing stored, every later question has to resolve the host again from
+-- the owner's authorizations, and the answer is allowed to have changed:
+-- somebody connects a second GitHub, or signs out of the first, and the
+-- re-resolution picks a different row. Three things then go wrong, and the
+-- first is the one that matters:
+--
+--   * **A deletion addresses the wrong host.** `DELETE /repos/{slug}/hooks/{id}`
+--     against an Enterprise Server for a hook that is on github.com is a 404,
+--     which this schema's own best-effort rule reads as success — so the hook
+--     is left posting forever and the tombstone that exists to account for it
+--     is never written.
+--   * **A repository id means different repositories on different hosts.** The
+--     id is only unique within one GitHub, so reading it back somewhere else
+--     resolves a repository nobody configured.
+--   * **A link in a prompt points at the wrong place**, which is the cosmetic
+--     one and the only one anybody would notice.
+--
+-- So the connection is bound at registration and read back rather than
+-- re-derived. `git_connections` carries no `org_id` — a registered OAuth
+-- application is the deployment's, which is why `isolation::inventory` records
+-- it among the tables that reach no organisation at all — so this is a
+-- reference to a deployment-wide row from an organisation-scoped one, the same
+-- shape `repos.connection_id` already is.
+--
+-- **`on delete set null` and not `cascade`.** Removing a git host must not
+-- delete the registrations made through it: the hook is still on that host,
+-- and a row here with a null connection is exactly the state a reconciliation
+-- sweep has to be able to see. Cascading would make removing a connection the
+-- quietest way to lose an inventory.
+alter table schedule_trigger_hooks
+    add column connection_id text references git_connections(id) on delete set null;
+
+-- **Nullable, for the rows written before this file.** A build that has
+-- already registered hooks has no answer for them, and inventing one would be
+-- asserting a host nobody recorded. A null means "resolve it the old way and
+-- know that you are guessing", which the reader can then say out loud.
+--
+-- No backfill for the same reason. There is no value to backfill *from*: the
+-- owner's authorizations today are not evidence about what was true when the
+-- hook was created, which is the whole defect this column closes.
+
+-- ── the tombstone needs it too, and more than the registration does ────
+--
+-- `orphaned_hooks` is read by a person removing a hook by hand. On a
+-- deployment with two GitHubs, a hook id and `owner/name` do not say which
+-- site to open — and the row is written at the moment the credential that
+-- could have answered is being destroyed, so there is no later opportunity to
+-- find out.
+--
+-- The host's **address** rather than its id, which is the opposite of the
+-- choice above and is right for the opposite reason: the registration is read
+-- by Firetower, which wants a key it can join on, and this is read by a
+-- person, who wants somewhere to go. A connection that has since been removed
+-- would take its id's meaning with it, and the address is the one thing about
+-- a git host that stays true after the row for it is gone — the same argument
+-- `owned_by` makes for storing a username rather than a user id.
+alter table orphaned_hooks add column host text;
+
+-- Nullable for the rows above's reason, and for one more: a hook orphaned by
+-- a registration whose `connection_id` is null has no address to copy, and a
+-- blank string would be a claim that it is on no host.
