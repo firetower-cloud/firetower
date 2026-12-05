@@ -166,10 +166,14 @@ pub async fn install(state: &Path, kind: Agent, version: Option<&str>) -> Result
     // What it says it is, from the binary itself, rather than what was asked
     // for: `latest` does not say what it resolved to, and a directory called
     // `latest` would be a lie the day after.
-    let version = version_of(&bin.join(kind.command()), kind.env())
-        .await
-        .or_else(|| version.map(str::to_string))
-        .unwrap_or_else(|| "unknown".to_string());
+    let version = version_of(
+        &bin.join(kind.command()),
+        kind.env(),
+        kind.probe_patience().max(INSTALL_PATIENCE),
+    )
+    .await
+    .or_else(|| version.map(str::to_string))
+    .unwrap_or_else(|| "unknown".to_string());
 
     let home = dir.join(&version);
     let _ = tokio::fs::remove_dir_all(&home).await;
@@ -659,7 +663,12 @@ async fn fetch_codex(bin: &Path, platform: &Platform, version: Option<&str>) -> 
     // `latest` requests either side of a release would fetch halves of
     // different ones. Only where the CLI would not say its version does this
     // fall back to asking for the newest.
-    let installed = version_of(&bin.join("codex"), Agent::Codex.env()).await;
+    let installed = version_of(
+        &bin.join("codex"),
+        Agent::Codex.env(),
+        Agent::Codex.probe_patience().max(INSTALL_PATIENCE),
+    )
+    .await;
     fetch_codex_binary(
         bin,
         target,
@@ -851,9 +860,22 @@ async fn executable(path: &Path) -> Result<()> {
 /// Claude Code says `2.1.0 (Claude Code)`; Codex says `codex-cli 0.154.0`. The
 /// first word that looks like a version is the answer for both, and for
 /// whatever either prints next year.
-async fn version_of(binary: &Path, env: &[(&str, &str)]) -> Option<String> {
+/// How long an install may wait for the binary it just unpacked to answer.
+///
+/// Longer than a probe's ordinary limit because this is the first time the
+/// file has ever been read, so nothing is in the page cache. An agent that
+/// needs longer still says so — see [`ft_core::Agent::probe_patience`] — and
+/// the greater of the two applies, so no agent's install gets *less* patience
+/// than it had before this was per agent.
+const INSTALL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn version_of(
+    binary: &Path,
+    env: &[(&str, &str)],
+    patience: std::time::Duration,
+) -> Option<String> {
     let output = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        patience,
         Command::new(binary)
             .arg("--version")
             .env(NO_SELF_UPDATE.0, NO_SELF_UPDATE.1)

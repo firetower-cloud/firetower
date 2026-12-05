@@ -1563,11 +1563,22 @@ impl Agent {
             // pi discovers skills from a user directory, a project one, the
             // `.agents/skills` locations and a repeatable `--skill`, so more
             // than one shape here would fit — and its own reference does not
-            // name the user directory's path. Not answered yet for that
-            // reason and one more: a skill that is written but never listed on
-            // the first turn is worse than one that was never offered, and
-            // only a live session settles which it is. Answered with the rest
-            // of the resource surface.
+            // name the user directory's path.
+            //
+            // **And answering it alone would land them half.** The directory
+            // would reach the model, and a skill it then opened would show in
+            // the transcript as an ordinary file read: the item's kind is
+            // decided from the tool's name when the call opens — `read`, so
+            // `ItemKind::FileRead` — and the `skill` key only arrives later,
+            // once the arguments have streamed. `PiNormaliser` already passes
+            // those through `normalise::skill_reached_for`, so the *name*
+            // would be there under a card that says somebody read a file.
+            // That is the shape `AcpNormaliser::is_a_skill` exists to fix, and
+            // it is worse than not offering skills at all, because it looks
+            // like it works.
+            //
+            // Both reasons point the same way, and the second is the one that
+            // makes deferring right rather than merely careful.
             Agent::Pi | Agent::Shell => None,
         }
     }
@@ -1579,11 +1590,18 @@ impl Agent {
     pub fn plugins_home(&self) -> Option<PluginsHome> {
         match self {
             Agent::ClaudeCode => Some(PluginsHome::AddedDirectory),
-            Agent::Codex | Agent::KimiCode | Agent::CursorAgent => Some(PluginsHome::Decomposed),
-            // See [`Agent::skills_home`]: pi reads `mcp.json` in the shape
-            // Firetower already writes, and connectors land with the rest of
-            // the resource surface rather than ahead of it.
-            Agent::Pi | Agent::Shell => None,
+            // pi has no plugin concept of its own, so a bundle is taken
+            // apart the way it is for the other three. Answered because
+            // **every engine that runs an agent has to name somewhere** —
+            // `every_engine_has_an_answer_for_where_a_plugin_goes` allows
+            // exactly one `None`, and it is the shell, which reads nothing.
+            // A location is not a feature, and declining to give one would
+            // weaken that guard for the next harness rather than keep this
+            // change small.
+            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi => {
+                Some(PluginsHome::Decomposed)
+            }
+            Agent::Shell => None,
         }
     }
 
@@ -1703,6 +1721,61 @@ impl Agent {
             Agent::ClaudeCode => Some(".claude/settings.json"),
             Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi | Agent::Shell => None,
         }
+    }
+
+    /// How long this agent may take to answer `--version`.
+    ///
+    /// **Every probe that asks whether an agent is there asks it this way**,
+    /// and until now they all allowed three seconds, which was generous:
+    /// `claude`, `codex` and `kimi` answer in hundredths. pi does not. It is a
+    /// 103 MB bun-compiled binary, and answering means paging all of it in —
+    /// measured at **22.4 s on a cold page cache and 0.3–3.5 s warm**, against
+    /// 0.02 s for `git --version` on the same machine in the same seconds.
+    /// Three seconds is therefore a limit pi fails at *warm*, under load, and
+    /// fails every time on a host that has just installed it.
+    ///
+    /// What that cost, before this existed: the Agents screen reporting pi
+    /// missing from the host it had just been put on, and a session refusing
+    /// to relaunch with "this environment is not ready". Which is Cursor
+    /// Agent's failure again — see `docs/adding-an-agent.md` — reached by a
+    /// different road.
+    ///
+    /// **Per agent rather than raised for everybody.** A longer limit
+    /// everywhere would make every host pay pi's cost on every probe of every
+    /// agent. And it is close to free where it is not needed: an agent that is
+    /// *missing* fails to spawn at once rather than waiting this out, so the
+    /// only thing a generous limit delays is a binary that is present and
+    /// hung — which no shorter limit tells apart from a cold start anyway.
+    ///
+    /// **Sized against the worst measured figure, not the median**, because the
+    /// median was never the problem: at three seconds, relaunching a pi session
+    /// on a real worker took *seven attempts* to get through. A roughly
+    /// one-in-seven success rate is worse than a hard failure — it cannot be
+    /// reproduced on demand, so it gets closed as flaky.
+    ///
+    /// The numbers it is sized against, so a later reader can tell a
+    /// regression from a slower host:
+    ///
+    /// * a real worker, 15 runs of `pi --version`: **0.7 s – 38 s**, seven over
+    ///   3 s, three over 10 s, cold start ≈ 19 s;
+    /// * a macOS laptop at load ≈ 115, 12 warm runs: 0.34 – 3.50 s, median
+    ///   ≈ 1.9 s; and **22.4 s on a cold page cache**, of which 0.5 s was
+    ///   user and system time — the rest is 103 MB being read off disk.
+    ///
+    /// Ninety seconds is about 2.4× the worst of those. The cold start is the
+    /// figure that matters: it is paid by the *first* probe on any host, which
+    /// is exactly when readiness is being asked, and it does not shrink on a
+    /// quiet machine.
+    pub fn probe_patience(&self) -> std::time::Duration {
+        let seconds = match self {
+            Agent::Pi => 90,
+            Agent::ClaudeCode
+            | Agent::Codex
+            | Agent::KimiCode
+            | Agent::CursorAgent
+            | Agent::Shell => 3,
+        };
+        std::time::Duration::from_secs(seconds)
     }
 
     /// Whether this one needs a directory of its own even when there is no
