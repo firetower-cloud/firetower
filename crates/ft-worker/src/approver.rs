@@ -118,6 +118,19 @@ pub const PAUSE_SCHEDULE: &str = "pause_schedule";
 /// would have done it by hand.
 pub const REQUEST_DELETION: &str = "request_deletion";
 
+/// Start a whole agent team as a child — **after the person in the
+/// conversation says yes to that team.**
+///
+/// Not a tool the agent names. It is what a `spawn` carrying `team` becomes,
+/// and it exists as a name at all because a card is titled with one. The
+/// agent asks for a team; this is the question that reaches the person.
+///
+/// **It asks every time.** Nothing here touches `settled` or writes an allow
+/// rule, so "always allow spawn" does not reach it and there is no way to
+/// make it stop asking. Starting a team starts an agent that can start
+/// several more on somebody's allowance, which is worth a card each time.
+pub const START_A_TEAM: &str = "start_a_team";
+
 /// What a delegation call is named on its way to the control plane.
 ///
 /// It travels the path a permission question takes — the socket, then the
@@ -157,7 +170,18 @@ message or schedule. \
 A question it has comes to you as a message; a command it needs permission \
 for goes to the person. There is no cap on how many you start or how many run \
 at once — dispatch what the work actually needs, and no more, since each one \
-costs tokens and a workspace.";
+costs tokens and a workspace. \
+`team` is the other way to hand work out, and it is not `role` with a wider \
+reach. `role` is one position under you. `team` is a whole agent team you are \
+not in: the child starts as that team's lead, and that lead can hand work to \
+everybody under it. Reach for `team` when the person names a team, or when the \
+work needs a shape nobody under you has — `list_teams` says what there is. \
+Pass one or the other, never both. Starting a team is put to the person every \
+time and waits for their answer, however many you have started before; a \
+refusal is their decision, so read what they said rather than trying again. \
+Only a session a person started can use `team`. If you are yourself a child, \
+say in your hand-back that the work needs that team and the session that \
+started you can start it — your own `role` reach is unaffected either way.";
 
 /// What `list_compute` answers, and — as much of the point — when not to ask.
 ///
@@ -445,6 +469,10 @@ async fn answer(
                                 "role": {
                                     "type": "string",
                                     "description": "A saved subagent to start, by name — e.g. \"reviewer\" or \"developer\" (what the person defines on the Agent profiles screen). It supplies the instructions, and it either commits to an engine, a machine and a placement or leaves any of them open. Where it commits to one, that is binding and your argument for that field is not used; where it leaves one open, `agent`, `machine` and `placement` are yours to answer. Naming a profile that does not exist is refused with the ones that do. Omit for an ad-hoc child.",
+                                },
+                                "team": {
+                                    "type": "string",
+                                    "description": "A whole agent team to hand this task to, by name — e.g. \"Product\". The child starts as that team's lead and can hand work on to everybody under it, so one call starts a team rather than one agent. Use this when the person names a team, or when the work needs a shape nobody under you has; use `role` for a single position under you, which is the ordinary case. The two cannot be combined. `list_teams` names the teams there are, and a name that does not resolve is refused with the ones that do. The person is asked before any team starts, every time, and the call waits for their answer. Only a session a person started can use this — a child is refused, and should say in its hand-back that the work needs the team.",
                                 },
                                 "placement": {
                                     "type": "string",
@@ -830,6 +858,21 @@ async fn answer(
                 .and_then(Value::as_str)
                 .unwrap_or(TOOL);
             let text = match name {
+                /* **A spawn that names a team is a question, not a
+                delegation.** Every other spawn hands work to a position
+                under this session, which the team it stands in already
+                authorised. A team is one this session is *not* in, and
+                nothing in the data can say yes to that — so it takes the
+                road `request_deletion` takes and reaches a person. */
+                //
+                // **Present and not null**, rather than a non-empty string:
+                // a `team` that came through as the wrong shape has to reach
+                // the leg that refuses it in words, not fall through to a
+                // plain spawn that starts one ad-hoc child and reports
+                // success. `null` is how an engine spells "not set".
+                SPAWN if arguments.get("team").is_some_and(|t| !t.is_null()) => {
+                    request_team_spawn(session_id, &id, &arguments).await
+                }
                 SPAWN | CHILDREN | UPDATE | PLAN | RENAME_WORKSPACE | CREATE_PROFILE
                 | UPDATE_PROFILE | LIST_PROFILES | GET_PROFILE | CREATE_TEAM | UPDATE_TEAM
                 | LIST_TEAMS | GET_TEAM | LIST_COMPUTE | CREATE_SKILL | UPDATE_SKILL
@@ -1013,6 +1056,75 @@ async fn request_deletion(session_id: &str, id: &Value, arguments: &Value) -> St
         &json!({ "ids": plan.get("ids").cloned().unwrap_or(json!([])) }),
     )
     .await
+}
+
+/// Ask about starting a whole team, then start it if the answer is yes.
+///
+/// Three legs, the same three `request_deletion` has and for the same reason —
+/// the middle one is the point:
+///
+/// 1. **`firetower:plan_team_spawn`** resolves the team name against the ones
+///    this session's owner can see, and works out what starting it would run.
+///    Every refusal surfaces here — a name that does not resolve, `team` with
+///    `role`, a team with no lead — rather than after a person has agreed to
+///    something that was going to fail.
+/// 2. **The question**, through the same path every permission prompt takes:
+///    no `firetower:` prefix, so the control plane puts it to a person instead
+///    of acting on it. One card, carrying what would start.
+/// 3. **`firetower:commit_team_spawn`**, with the ids the plan returned —
+///    never the name. Between the question and the answer somebody could
+///    rename or redraw a team, and what starts has to be what was approved.
+///
+/// **No "always".** `settled` is not read and `allow_from_now_on` is not
+/// called, so this asks on every call and a blanket allow on `spawn` does not
+/// reach it. The agent cannot skip leg 2, because leg 2 is what produces
+/// leg 3: there is no declared tool that commits.
+async fn request_team_spawn(session_id: &str, id: &Value, arguments: &Value) -> String {
+    let plan = delegate(session_id, "plan_team_spawn", id, arguments).await;
+    let Ok(plan) = serde_json::from_str::<Value>(&plan) else {
+        // `plan_team_spawn` answers in words when it refuses, and those words
+        // are the thing the agent needs to read.
+        return plan;
+    };
+
+    /* **What the card says**, and the person sees this and nothing else. The
+    blast radius first — which team, who leads it, how many agents it can run
+    — because that is what is being decided, and then the work being handed
+    over. A count on its own would not say that one agent starts and can
+    start the rest. */
+    let asked = json!({
+        "starting": plan.get("starting").cloned().unwrap_or(json!(null)),
+        "agents": plan.get("agents").cloned().unwrap_or(json!(null)),
+        "goal": arguments.get("goal").cloned().unwrap_or(json!(null)),
+        "reason": arguments.get("reason").cloned().unwrap_or(json!(null)),
+    });
+    let req = format!("{START_A_TEAM}-{}", id.to_string().trim_matches('"'));
+    let decision = match wait_for_a_decision(session_id, &req, START_A_TEAM, &asked).await {
+        Ok(d) => d,
+        Err(e) => return format!("Firetower could not ask anyone about this: {e:#}"),
+    };
+
+    if decision.get("behavior").and_then(Value::as_str) != Some("allow") {
+        let why = decision
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("They said no.");
+        return format!("The team was not started — {why}");
+    }
+
+    /* Approved. The ids are the plan's, so what starts is what was described
+    — and the fingerprint with them, because the ids alone cannot say that.
+    A team can be redrawn while its ids stay put, so the commit compares the
+    shape this card was raised for against the shape that is there now and
+    starts nothing if they differ. Carried rather than recomputed: the point
+    is what the person was shown, not what is true at commit. */
+    let mut input = arguments.clone();
+    if let Some(object) = input.as_object_mut() {
+        for key in ["teamId", "positionId", "fingerprint"] {
+            object.insert(key.into(), plan.get(key).cloned().unwrap_or(json!(null)));
+        }
+    }
+    delegate(session_id, "commit_team_spawn", id, &input).await
 }
 
 /// Carry a delegation call to the control plane, and bring its answer back.
@@ -1288,6 +1400,91 @@ mod tests {
         let text = response["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("Firetower"), "{text}");
         assert!(text.contains("spawn"), "{text}");
+    }
+
+    /// A `spawn` that names a team goes down the asking road, not the
+    /// delegating one.
+    ///
+    /// **The routing is the permission.** Every other spawn is handed straight
+    /// to the control plane, and if a team-spawn joined them it would start a
+    /// team nobody agreed to — so this asserts which leg it reached, by the
+    /// name in the failure. The session does not exist, so nothing can be
+    /// reached either way and the answer says which call was being made.
+    #[tokio::test]
+    async fn a_spawn_that_names_a_team_goes_through_the_asking_path() {
+        let plain = json!({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": { "name": SPAWN, "arguments": { "goal": "x", "role": "Writer" } },
+        });
+        let plain = answer(&plain, "s_no-such-session-at-all", nowhere(), &none())
+            .await
+            .unwrap();
+        let plain = plain["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(plain.contains("spawn"), "{plain}");
+        assert!(!plain.contains("plan_team_spawn"), "{plain}");
+
+        let as_team = json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": SPAWN, "arguments": { "goal": "x", "team": "Product" } },
+        });
+        let as_team = answer(&as_team, "s_no-such-session-at-all", nowhere(), &none())
+            .await
+            .unwrap();
+        let as_team = as_team["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            as_team.contains("plan_team_spawn"),
+            "a team-spawn is planned, asked about and only then committed — got {as_team}"
+        );
+
+        // A `team` of the wrong shape reaches the leg that refuses it in
+        // words rather than falling through to a plain spawn, which would
+        // start one ad-hoc child and report success.
+        let malformed = json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": { "name": SPAWN, "arguments": { "goal": "x", "team": 7 } },
+        });
+        let malformed = answer(&malformed, "s_no-such-session-at-all", nowhere(), &none())
+            .await
+            .unwrap();
+        let malformed = malformed["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(malformed.contains("plan_team_spawn"), "{malformed}");
+
+        // And an explicit null is how an engine spells "not set".
+        let unset = json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": { "name": SPAWN, "arguments": { "goal": "x", "team": null } },
+        });
+        let unset = answer(&unset, "s_no-such-session-at-all", nowhere(), &none())
+            .await
+            .unwrap();
+        let unset = unset["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!unset.contains("plan_team_spawn"), "{unset}");
+    }
+
+    /// The agent is told `team` exists, and told it is not `role`.
+    #[tokio::test]
+    async fn the_spawn_tool_offers_a_team_and_says_when_to_use_it() {
+        let request = json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/list" });
+        let response = answer(&request, "s_test", nowhere(), &none())
+            .await
+            .unwrap();
+        let tools = response["result"]["tools"].as_array().unwrap();
+        let spawn = tools.iter().find(|t| t["name"] == SPAWN).unwrap();
+        let team = spawn["inputSchema"]["properties"]["team"]["description"]
+            .as_str()
+            .expect("`team` is declared");
+        assert!(team.contains("`list_teams`"), "{team}");
+        assert!(team.contains("cannot be combined"), "{team}");
+        // `goal` is still the one thing a spawn cannot do without: naming a
+        // team does not make it optional.
+        assert_eq!(spawn["inputSchema"]["required"], json!(["goal"]));
+
+        let description = spawn["description"].as_str().unwrap();
+        assert!(description.contains("`list_teams`"), "{description}");
+        assert!(
+            description.contains("put to the person every time"),
+            "the agent is told it will be asked, so a pause is not a failure — got {description}"
+        );
     }
 
     #[tokio::test]

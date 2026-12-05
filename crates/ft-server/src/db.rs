@@ -4238,6 +4238,27 @@ impl Db {
         Ok(())
     }
 
+    /// Whether a schedule started this session, which is the same question as
+    /// **is anybody watching it**.
+    ///
+    /// A scheduled run is unattended by definition: its permission mode is set
+    /// to refuse rather than ask (`api::schedules::settings_for`), and the run
+    /// ends on a timer. So anything that has to put a question to a person has
+    /// to know, or it waits for somebody who never arrives.
+    ///
+    /// The reverse of `set_run_session`, and the direction
+    /// `schedule_runs_by_session` was indexed for — "which run is this
+    /// workspace from?", asked from a session rather than from a schedule.
+    pub async fn started_by_a_schedule(&self, session: &SessionId) -> Result<bool> {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM schedule_runs WHERE session_id = $1)",
+        )
+        .bind(session.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .context("reading whether a schedule started this session")
+    }
+
     /// A session exists and is running. Compare-and-set: zero rows means
     /// somebody else moved it on.
     pub async fn run_launched(

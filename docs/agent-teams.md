@@ -57,7 +57,7 @@ a lead's persona and a child's brief alike, and a child that leads anything is
 also told to wait for its own children before handing back.
 
 
-The children of the position the session occupies. Nothing else.
+The children of the position the session occupies. Nothing else, for `role`.
 
 `sessions.position_id` says where a session stands. A child is started standing
 on the position it was spawned into, which is how a team gets depth: the old
@@ -67,15 +67,34 @@ model could only ever be one level deep because a child had nowhere to stand.
 that is not under this position is not named in the prompt and is refused by
 name if the agent asks for it anyway.
 
+`spawn`'s **`team`** argument is the one thing beside that, and it is a second
+verb rather than a hole in this one. It names a whole team the session is not
+in and starts that team's lead; `reach_of` is not consulted and is not
+widened, so a session inside Platform can start Product and still cannot name
+anybody *inside* Product. Nothing in the data can authorise that, so a person
+does, on a card, every time.
+
+**Only a top-level session may.** A child is refused, and so is a scheduled
+run: a team bounded by `MAX_DEPTH` and `MAX_POSITIONS` stops being bounded as
+soon as teams can start teams, and a scheduled run has nobody to answer the
+card. Neither changes what a child may `spawn` inside its own team. And what
+the person agrees to is pinned by `profile_fingerprint`, the same hash a
+schedule pins a team with, because a team redrawn between the card and the
+answer keeps its position ids — see
+[delegation.md](delegation.md#handing-the-whole-task-to-a-team).
+
 Three refusals are their own sentences rather than "no subagent called that":
 
 * **Naming your own lead** — it is who you report to, not somebody you can hand
   work to.
 * **Naming yourself** — a position cannot hand work to itself.
-* **A session with no position** — it does the work itself, and the refusal
-  names the teams its owner can see, each with its lead, so the agent can say
-  which one would have done the work. With none to name it says where to make
-  one instead. A team whose lead sits on a profile that owner cannot see is
+* **A session with no position** — `role` reaches nobody, and the refusal
+  names the teams its owner can see, each with its lead, and points at `team`
+  as the way to hand the whole task to one. That last part matters: this is
+  the sentence a bare "Just an agent" session reads at the moment it wants to
+  delegate, so a refusal that sent it to the person instead would make `team`
+  invisible exactly where it is needed. With no teams to name it says where to
+  make one. A team whose lead sits on a profile that owner cannot see is
   listed by name alone rather than left out: a gap would under-report what
   they have.
 

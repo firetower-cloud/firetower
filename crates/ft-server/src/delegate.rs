@@ -89,7 +89,9 @@ pub async fn serve(state: AppState, mut requests: mpsc::Receiver<AgentRequest>) 
 /// exactly as the fleet does.
 pub(crate) async fn handle(state: &AppState, request: &AgentRequest) -> Result<String> {
     match request.tool.as_str() {
-        "spawn" => spawn(state, request).await,
+        "spawn" => spawn(state, request, None).await,
+        "plan_team_spawn" => plan_team_spawn(state, request).await,
+        "commit_team_spawn" => commit_team_spawn(state, request).await,
         "children" => children(state, request).await,
         "update" => update(state, request).await,
         "plan" => plan(state, request).await,
@@ -762,9 +764,15 @@ async fn teams_to_start(state: &AppState, owner: &str) -> String {
         // "you can see", not "there are": the list is what this owner can
         // reach, and saying otherwise would claim to speak for the whole
         // installation. The same words `list_teams` answers with.
+        /* **It points at the thing it can do.** This sentence used to end
+        "ask the person to start it", which was true while a session with no
+        position had no way to start one itself. `team` is that way, and this
+        refusal is exactly what a bare "Just an agent" session reads at the
+        moment it wants to hand work out — so a sentence that sends it to the
+        person makes the feature invisible at the only moment it is needed. */
         false => format!(
-            "Teams you can see: {}. A session joins a team when it starts, so name the one that \
-             fits and ask the person to start it.",
+            "Teams you can see: {}. To hand the whole task to one, call `spawn` again with \
+             `team`. A person is asked before any team starts.",
             named.join(", ")
         ),
     }
@@ -852,8 +860,23 @@ async fn reach_of(
     })
 }
 
+/// A team a child is being started as the lead of, and that team's lead
+/// position — resolved by [`plan_team_spawn`] and approved by a person.
+///
+/// `None` for an ordinary spawn, which is every call that names no `team`.
+type Launching = Option<(crate::agent_teams::AgentTeam, crate::agent_teams::Position)>;
+
 /// Start a child for the session that asked.
-async fn spawn(state: &AppState, request: &AgentRequest) -> Result<String> {
+///
+/// **Two ways in, one body.** A `role` names a position under this session,
+/// resolved against its reach. A `team` names a whole team this session is
+/// *not* in, and arrives here only through [`commit_team_spawn`] — after a
+/// person has said yes to starting it. Everything after the profile is
+/// resolved is the same code either way, which is the point of coming back
+/// through here: the engine, the machine, the subscription, the settings and
+/// the skills a team's lead profile pins are the ones it would get anywhere
+/// else, and a second way of starting a team would be a second set of rules.
+async fn spawn(state: &AppState, request: &AgentRequest, launching: Launching) -> Result<String> {
     let lead = state
         .db
         .session(&request.session_id)
@@ -893,64 +916,133 @@ async fn spawn(state: &AppState, request: &AgentRequest) -> Result<String> {
     let goal = text(&request.input, "goal")
         .context("spawn needs a `goal`: what the child should accomplish")?;
 
-    // Who this session may hand work to. One of two answers, and the first is
-    // the one this feature exists for.
-    let reach = reach_of(state, &lead, standing.as_ref(), manager.as_ref()).await?;
+    /* **`team` never reaches a plain spawn.** The worker turns a spawn that
+    names one into a plan, a card and a commit, which is what puts the person
+    in front of it — so a `team` arriving here is a worker from before that
+    path existed, and starting a team without asking is the one thing this
+    must not do. Refused rather than dropped: a discarded `team` would start
+    one ad-hoc child where a whole team was asked for, and say it worked. */
+    if launching.is_none() {
+        if let Some(named) = text(&request.input, "team") {
+            bail!(
+                "starting the \"{named}\" team has to be put to the person, and the Firetower \
+                 worker on this machine is too old to ask them. Hand the work to a position \
+                 under you with `role` instead, or ask the person to update the worker."
+            );
+        }
+    }
 
-    /* **The place a profile is resolved by name that costs most to get
-    wrong.** A read that picks the wrong one of two wastes a call; a spawn
-    that picks wrong starts work on the wrong profile and spends somebody's
-    allowance doing it.
+    let (position, role) = match &launching {
+        /* **A team launch does not read this session's reach at all**, and
+        must not: `team` is not a name inside the reach, it is a whole other
+        team handed over with a person's say-so. A session standing nowhere
+        has no reach, and `reach_of` would refuse it before the question was
+        reached.
 
-    Resolved against the *reach* rather than through `profile_named`,
-    because the reach is already exactly what this session may hand to and
-    resolving outside it would widen it. A name off the list is refused as
-    a name that was never defined, so a profile outside the team reads as
-    *does not exist* rather than *not allowed*. */
-    let taken = match text(&request.input, "role") {
-        Some(wanted) => {
-            let wanted = wanted.trim().to_string();
-            match picked(&reach, &wanted)? {
-                Some(found) => Some(found),
-                None => {
-                    /* **Naming your own lead gets its own sentence.** It
-                    would otherwise fall through to "no subagent called
-                    that", which tells an agent a profile does not exist
-                    when it plainly does — and the thing it is reaching for
-                    is the one agent it is already reporting to. */
-                    if let Some((team, here)) = &standing {
-                        if let Some(up) = here
-                            .parent
-                            .as_deref()
-                            .and_then(|p| team.positions.iter().find(|q| q.id == p))
-                        {
-                            if up.name.eq_ignore_ascii_case(&wanted) {
-                                bail!(
-                                    "\"{wanted}\" is the agent above you in {} — it is who you \
-                                     report to, not somebody you can hand work to. Finish your \
-                                     turn and it reads what you say.",
-                                    team.name
-                                );
+        What it does instead is start the child as **team B's lead** — B's
+        lead profile, standing on B's lead position. That is the line that
+        gives the child B's whole tree: its own `reach_of` then reads B's
+        lead's children, exactly as it would for a session a person started
+        on that team.
+
+        Nothing here widens what *this* session may reach. It gained the
+        ability to start B's lead and nothing else; B's individual members
+        are still not names it can pass as `role`. */
+        Some((team, here)) => {
+            // Said again here, not only in `plan_team_spawn`: this is the
+            // path that would otherwise quietly drop one of the two.
+            if text(&request.input, "role").is_some() {
+                bail!(
+                    "`role` and `team` ask for two different things, and this call asked for \
+                     both. `role` hands work to a position under you; `team` hands the whole \
+                     task to the {} team, which you are not in. Call again with one of them — \
+                     nothing was started.",
+                    team.name
+                );
+            }
+            // Scoped to the owner at Viewer, which is what a person starting
+            // that team gets: `create_session_as` resolves the lead's profile
+            // the same way and refuses the same case. A team can hold a
+            // position on a profile its owner cannot see.
+            let profile = state
+                .roles
+                .one(
+                    lead.owner.as_str(),
+                    &here.profile,
+                    crate::access::Level::Viewer,
+                )
+                .await?
+                .with_context(|| {
+                    format!(
+                        "the {} team is led by a profile you cannot start a workspace as, so \
+                         there is nobody to start it as. Nothing was started.",
+                        team.name
+                    )
+                })?;
+            (Some(here.clone()), Some(profile))
+        }
+        None => {
+            // Who this session may hand work to. One of two answers, and the
+            // first is the one this feature exists for.
+            let reach = reach_of(state, &lead, standing.as_ref(), manager.as_ref()).await?;
+
+            /* **The place a profile is resolved by name that costs most to
+            get wrong.** A read that picks the wrong one of two wastes a
+            call; a spawn that picks wrong starts work on the wrong profile
+            and spends somebody's allowance doing it.
+
+            Resolved against the *reach* rather than through `profile_named`,
+            because the reach is already exactly what this session may hand to
+            and resolving outside it would widen it. A name off the list is
+            refused as a name that was never defined, so a profile outside the
+            team reads as *does not exist* rather than *not allowed*. */
+            let taken = match text(&request.input, "role") {
+                Some(wanted) => {
+                    let wanted = wanted.trim().to_string();
+                    match picked(&reach, &wanted)? {
+                        Some(found) => Some(found),
+                        None => {
+                            /* **Naming your own lead gets its own sentence.**
+                            It would otherwise fall through to "no subagent
+                            called that", which tells an agent a profile does
+                            not exist when it plainly does — and the thing it
+                            is reaching for is the one agent it is already
+                            reporting to. */
+                            if let Some((team, here)) = &standing {
+                                if let Some(up) = here
+                                    .parent
+                                    .as_deref()
+                                    .and_then(|p| team.positions.iter().find(|q| q.id == p))
+                                {
+                                    if up.name.eq_ignore_ascii_case(&wanted) {
+                                        bail!(
+                                            "\"{wanted}\" is the agent above you in {} — it is \
+                                             who you report to, not somebody you can hand work \
+                                             to. Finish your turn and it reads what you say.",
+                                            team.name
+                                        );
+                                    }
+                                }
+                                if here.name.eq_ignore_ascii_case(&wanted) {
+                                    bail!(
+                                        "\"{wanted}\" is you. A position cannot hand work to \
+                                         itself — ask the person to put a second one under it \
+                                         in {}, if that is what is wanted.",
+                                        team.name
+                                    );
+                                }
                             }
-                        }
-                        if here.name.eq_ignore_ascii_case(&wanted) {
-                            bail!(
-                                "\"{wanted}\" is you. A position cannot hand work to itself — \
-                                 ask the person to put a second one under it in {}, if that is \
-                                 what is wanted.",
-                                team.name
-                            );
+                            bail!("no subagent called \"{wanted}\". {}", offering(&reach));
                         }
                     }
-                    bail!("no subagent called \"{wanted}\". {}", offering(&reach));
                 }
+                None => None,
+            };
+            match taken {
+                Some((position, role)) => (position, Some(role)),
+                None => (None, None),
             }
         }
-        None => None,
-    };
-    let (position, role) = match taken {
-        Some((position, role)) => (position, Some(role)),
-        None => (None, None),
     };
 
     // A role that pins a field enforces it — the lead's own argument does not
@@ -996,10 +1088,18 @@ async fn spawn(state: &AppState, request: &AgentRequest) -> Result<String> {
     }
     let name = text(&request.input, "name").or_else(|| role.as_ref().map(|r| r.name.clone()));
     let reason = text(&request.input, "reason").or_else(|| role.as_ref().map(|r| r.does.clone()));
+    /* **Which team the child's position belongs to**, which is not always
+    this session's. For an ordinary spawn it is the lead's own team, and the
+    position is one under the lead. For a team launch it is team B, and the
+    position is B's lead — so everything below that reads "the team" has to
+    read B's, or the child is told it leads nobody while its `reach_of`
+    quietly hands it B's whole first level. */
+    let under = launching.as_ref().or(standing.as_ref());
+
     /* What the child itself will lead. Read from the child's position, not
     the lead's — this is the line that makes a team as deep as it was
     drawn rather than one level. */
-    let reports = match (&position, &standing) {
+    let reports = match (&position, under) {
         (Some(position), Some((team, _))) => reports_of(state, team, position, false).await?,
         _ => String::new(),
     };
@@ -1264,7 +1364,7 @@ async fn spawn(state: &AppState, request: &AgentRequest) -> Result<String> {
     inherits the position it was spawned into, so depth is a property of the
     team that was drawn rather than a limit in the code — the old model could
     only ever be one level deep because a child had nowhere to stand. */
-    if let (Some(position), Some((team, _))) = (&position, &standing) {
+    if let (Some(position), Some((team, _))) = (&position, under) {
         state
             .db
             .set_position(&child.id, &team.id, &position.id)
@@ -1272,6 +1372,288 @@ async fn spawn(state: &AppState, request: &AgentRequest) -> Result<String> {
     }
 
     Ok(started(&child, shares))
+}
+
+// ── starting a whole team ──────────────────────────────────────────────
+//
+// **`role` hands work down; `team` hands it sideways.** A `role` is a
+// position under the one this session occupies, and resolving it against
+// anything wider would widen the reach — which is why `reach_of` is strict
+// and stays strict. A `team` is a team this session is *not* in, which no
+// position under it authorises and no rule in the data can: the only thing
+// that can say yes is a person.
+//
+// So it takes the road `request_deletion` takes, for the same reason and in
+// the same three legs: the control plane resolves and refuses, the worker
+// puts one card to the person, and on a yes it comes back here to start it.
+//
+// **And it asks every time.** `request_team_spawn` never touches the
+// worker's `settled` set and never writes an allow rule, so there is no
+// "always" for this and an existing blanket allow on `spawn` does not reach
+// it. That is deliberate: starting a team starts an agent that can start
+// several more, and spends real allowance doing it, so a card each time is
+// proportionate — unlike a card per file edit, which is a nuisance. It also
+// sidesteps a thing that cannot be expressed: an allow rule is a tool name
+// and nothing else, so "always allow spawn, but ask about teams" has no way
+// to be written down.
+//
+// Neither leg is a tool an agent can name. `plan_team_spawn` and
+// `commit_team_spawn` are delegations the worker sends; the MCP server
+// declares `spawn` and the agent passes `team` to it, and the worker is what
+// turns that into a question. The agent cannot skip the asking because the
+// asking is what produces the call that starts anything.
+
+/// Resolve the team a `spawn` named, and refuse here if it cannot be.
+///
+/// **Every refusal lives in this leg**, before anybody is asked — a name that
+/// does not resolve, a call that asked for `role` as well, a team with no
+/// lead. A person should never be shown a card for something that was going
+/// to fail anyway, and the words are what the agent needs to read.
+async fn plan_team_spawn(state: &AppState, request: &AgentRequest) -> Result<String> {
+    let session = state
+        .db
+        .session(&request.session_id)
+        .await?
+        .context("the session that asked no longer exists")?;
+    let owner = session.owner.as_str().to_string();
+
+    /* **Two different things to do, and this asked for both.** Refused
+    rather than resolved in some order: one says "a position under me" and
+    the other says "a whole team I am not in", and picking either for
+    somebody would start work they did not ask for. */
+    if text(&request.input, "role").is_some() {
+        bail!(
+            "`role` and `team` ask for two different things, and this call asked for both. \
+             `role` hands work to a position under you; `team` hands the whole task to a team \
+             you are not in, which the person has to agree to. Call again with one of them — \
+             nothing was started."
+        );
+    }
+
+    let wanted = text(&request.input, "team")
+        .context("say which team to start, in `team`. `list_teams` names the ones there are")?;
+
+    /* **A team is started at the top, and only at the top.** Checked before
+    the name is resolved, so a child is never handed the list of teams it
+    cannot start — `list_teams` refuses a child for the same reason.
+
+    The bound is the point. One team is bounded by `MAX_DEPTH` and
+    `MAX_POSITIONS`; teams that could start teams would chain past both, and
+    nothing in the model says how far. Relaxing this later adds something;
+    discovering it unbounded in production does not. */
+    if session.parent_id.is_some() {
+        bail!(
+            "a team is started at the top, and this session is a child. Teams that start teams \
+             have no bound on how many agents one task runs. Say in your hand-back that the \
+             work needs the \"{wanted}\" team, and the session that started you can start it. \
+             `role` still hands work to the positions under you."
+        );
+    }
+
+    /* **And only where somebody is there to agree.** A scheduled run is
+    top-level, so it is exactly the session that reaches this and then waits
+    for a card nobody will answer until the run times out. Refused here
+    instead, in the leg that refuses, so the run fails with a sentence rather
+    than burning its clock. */
+    if state.db.started_by_a_schedule(&session.id).await? {
+        bail!(
+            "a person has to agree before a team starts, and nobody is watching a scheduled \
+             run. Do the work with what you have, or say in your summary that it needs the \
+             \"{wanted}\" team. A schedule can name a team, and its runs start as that team's \
+             lead. `role` still hands work to the positions under you."
+        );
+    }
+
+    let (team, here) = the_team_to_start(state, &owner, &wanted).await?;
+
+    /* The profile the lead position sits on, resolved as the owner — which
+    is what a person starting that team from the composer gets, and the same
+    case `create_session_as` refuses for them. A team can hold a position on
+    a profile its owner cannot see; it is drawn redacted on the map, and
+    there is nothing to start it as. */
+    let Some(profile) = state
+        .roles
+        .one(&owner, &here.profile, crate::access::Level::Viewer)
+        .await?
+    else {
+        bail!(
+            "the {} team is led by a profile you cannot start a workspace as, so there is \
+             nobody to start it as. Nothing was started.",
+            team.name
+        );
+    };
+
+    let under = team.size().saturating_sub(1);
+    Ok(serde_json::json!({
+        "teamId": team.id,
+        "positionId": here.id,
+        /* **What the person is actually agreeing to**, hashed, so the commit
+        can tell whether it is still that.
+
+        The ids alone cannot. `AgentTeams::replace` keeps the lead's row and
+        swaps the profile it references — it says so itself — so a team
+        edited between the card and the answer resolves to the same
+        `positionId`, still parentless, on a profile nobody saw. The card's
+        count goes stale the same way, and so do the extra instructions the
+        child will be told.
+
+        `profile_fingerprint` is the mechanism that already answers this: a
+        schedule pins a team's whole shape at approval for exactly this
+        reason. One approval, one shape. */
+        "fingerprint": crate::api::schedules::profile_fingerprint(&profile, Some(&team)),
+        /* What the card says. Written on this side because this is the side
+        that knows the team's shape — and it says what will actually happen
+        rather than a number on its own: one agent starts, and that one can
+        hand work to the rest. That is the blast radius the person is being
+        asked about. */
+        "starting": format!("The {} team, led by {}", team.name, here.name),
+        "agents": match under {
+            0 => format!("{} starts now. Nothing else is in the team.", here.name),
+            1 => format!("{} starts now. It can hand work to 1 more in the team.", here.name),
+            n => format!("{} starts now. It can hand work to {n} more in the team.", here.name),
+        },
+    })
+    .to_string())
+}
+
+/// The one team of this name the owner can start, and the lead it starts as.
+///
+/// Resolved against the teams the **lead session's owner** can see at Viewer,
+/// which is the read `api::sessions::standing_for` makes when a person picks a
+/// team in the composer. A name off that list is refused with the names that
+/// are on it, the way `offering` refuses a `role`.
+async fn the_team_to_start(
+    state: &AppState,
+    owner: &str,
+    wanted: &str,
+) -> Result<(crate::agent_teams::AgentTeam, crate::agent_teams::Position)> {
+    let teams = state
+        .agent_teams
+        .visible(owner, crate::access::Level::Viewer)
+        .await?;
+    let found: Vec<&crate::agent_teams::AgentTeam> = teams
+        .iter()
+        .filter(|t| t.name.eq_ignore_ascii_case(wanted))
+        .collect();
+    let team = match found.len() {
+        1 => found[0].clone(),
+        // Two teams of one name is `d34336c8`'s rule again: neither of two,
+        // named, nothing started.
+        n if n > 1 => bail!(
+            "\"{wanted}\" is the name of more than one team you can reach, so it does not say \
+             which you mean — two people may each have one, and picking either would be a \
+             guess. Rename one, or ask the person which they meant. Nothing was started."
+        ),
+        _ => {
+            let names: Vec<&str> = teams.iter().map(|t| t.name.as_str()).collect();
+            bail!(
+                "no team called \"{wanted}\". {}",
+                match names.is_empty() {
+                    true => "There are no teams to start — `create_team` draws one, and a team \
+                             is a lead and the profiles under it."
+                        .to_string(),
+                    false => format!("Teams you can start: {}.", names.join(", ")),
+                }
+            )
+        }
+    };
+    let here = team.lead().cloned().with_context(|| {
+        format!(
+            "the {} team has no lead, so there is nobody to start it as. Nothing was started.",
+            team.name
+        )
+    })?;
+    Ok((team, here))
+}
+
+/// Start it, having been told somebody said yes.
+///
+/// **By id, never by name**, and then only if the team is still the one that
+/// was described. Between the question and the answer somebody could rename a
+/// team or redraw it, and what starts has to be what was approved — the same
+/// rule `commit_deletion` keeps, with one more check than it needs because a
+/// team can change shape while its ids stay put.
+async fn commit_team_spawn(state: &AppState, request: &AgentRequest) -> Result<String> {
+    let session = state
+        .db
+        .session(&request.session_id)
+        .await?
+        .context("the session that asked no longer exists")?;
+    let team_id = text(&request.input, "teamId").context("nothing to start")?;
+    let position_id = text(&request.input, "positionId").context("nothing to start")?;
+
+    let team = state
+        .agent_teams
+        .one(
+            session.owner.as_str(),
+            &team_id,
+            crate::access::Level::Viewer,
+        )
+        .await?
+        .context("that team is no longer one you can start. Nothing was started.")?;
+    let here = team
+        .positions
+        .iter()
+        .find(|p| p.id == position_id)
+        .cloned()
+        .context(
+            "that team no longer has the position it was going to start. Nothing was started.",
+        )?;
+    // And it is still the lead. A team redrawn in the meantime could have put
+    // another position above this one, and starting a middle of a tree as if
+    // it were the top is not what anybody agreed to.
+    if here.parent.is_some() {
+        bail!(
+            "the {} team has been redrawn since the person agreed to start it, and {} is no \
+             longer its lead. Ask again. Nothing was started.",
+            team.name,
+            here.name
+        );
+    }
+
+    /* **The shape the person agreed to, or nothing.**
+
+    The two checks above see what they can see, and a team can change in ways
+    neither of them can. `AgentTeams::replace` keeps the lead's row and swaps
+    the profile it references, so a lead replaced between the card and the
+    answer resolves to the same `positionId`, still parentless, and starts a
+    profile nobody was shown. The count on the card goes stale the same way —
+    "it can hand work to 2 more" is a number the person weighed — and so do
+    the extra instructions the child will be told.
+
+    `profile_fingerprint` covers all three in one hash, which is what it was
+    built for: a schedule pins a team's whole tree at approval so the team
+    cannot change under it. Reused rather than re-derived here, so a field
+    added to `Role` or `Position` later is covered in both places at once.
+
+    The two checks stay above it because they can say *what* changed. This is
+    the backstop for everything they cannot name. */
+    let Some(profile) = state
+        .roles
+        .one(
+            session.owner.as_str(),
+            &here.profile,
+            crate::access::Level::Viewer,
+        )
+        .await?
+    else {
+        bail!(
+            "the {} team is no longer led by a profile you can start a workspace as. Nothing \
+             was started.",
+            team.name
+        );
+    };
+    let agreed = text(&request.input, "fingerprint").context("nothing to start")?;
+    if crate::api::schedules::profile_fingerprint(&profile, Some(&team)) != agreed {
+        bail!(
+            "the {} team changed after the person agreed to start it, so what would start now \
+             is not what they were shown. Nothing was started. Ask again, and they will see the \
+             team as it is.",
+            team.name
+        );
+    }
+
+    spawn(state, request, Some((team, here))).await
 }
 
 /// Which position a name means, among the ones this session can reach.
@@ -6057,7 +6439,18 @@ mod tests {
         );
         assert!(refused.contains("Product (led by Boss)"), "{refused}");
         assert!(refused.contains("Teams you can see:"), "{refused}");
-        assert!(refused.contains("ask the person to start it"), "{refused}");
+        /* **It points at `team`, not at the person.** This is the sentence a
+        bare session reads at the moment it wants to delegate, so what it
+        names is the whole of what that session learns it can do. */
+        assert!(
+            refused.contains("call `spawn` again with `team`"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("A person is asked before any team starts"),
+            "{refused}"
+        );
+        assert!(!refused.contains("ask the person to start it"), "{refused}");
         // A team is named by its lead, not by everybody in it.
         assert!(!refused.contains("Writer"), "{refused}");
     }
@@ -6177,6 +6570,81 @@ mod tests {
         // Ana, who can see both, gets the lead named.
         let hers = teams_to_start(&state, ana.as_str()).await;
         assert!(hers.contains("Product (led by Boss)"), "{hers}");
+    }
+
+    /// Everything a team launch refuses, said before anybody is asked.
+    ///
+    /// **The plan leg is where refusals live.** A person should never be shown
+    /// a card for something that was going to fail, and the words are what the
+    /// agent reads and acts on — so they are asserted here rather than left to
+    /// whatever `commit_team_spawn` would have said after the fact.
+    #[tokio::test]
+    async fn a_team_a_session_cannot_start_is_refused_before_anybody_is_asked() {
+        let (state, db, admin) = library().await;
+        let (host, lead) = lead_for(&db, &admin).await;
+
+        let refusal = |input: Value| {
+            let state = state.clone();
+            let host = host.clone();
+            let lead = lead.clone();
+            async move {
+                handle(&state, &call(host, &lead, "plan_team_spawn", input))
+                    .await
+                    .expect_err("this call cannot start a team")
+                    .to_string()
+            }
+        };
+
+        for (name, does) in [("Boss", "Leads."), ("Writer", "Writes.")] {
+            handle(
+                &state,
+                &call(
+                    host.clone(),
+                    &lead,
+                    "create_profile",
+                    json!({ "name": name, "does": does }),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        handle(
+            &state,
+            &call(
+                host.clone(),
+                &lead,
+                "create_team",
+                json!({
+                    "name": "Product",
+                    "lead": "Boss",
+                    "members": [{ "profile": "Writer" }],
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+
+        /* **`team` and `role` are a contradiction, not a precedence.** One
+        says "a position under me" and the other "a whole team I am not in";
+        picking either for somebody would start work they did not ask for. */
+        let both = refusal(json!({ "goal": "x", "team": "Product", "role": "Writer" })).await;
+        assert!(both.contains("`role` and `team`"), "{both}");
+        assert!(both.contains("nothing was started"), "{both}");
+
+        // A name that does not resolve is refused with the ones that do —
+        // the way `offering` refuses a `role`.
+        let missing = refusal(json!({ "goal": "x", "team": "Growth" })).await;
+        assert!(missing.contains("no team called \"Growth\""), "{missing}");
+        assert!(
+            missing.contains("Teams you can start: Product"),
+            "{missing}"
+        );
+
+        // And a team is not a position: naming one of Product's members as
+        // the team is the same not-found, with Product offered instead.
+        let member = refusal(json!({ "goal": "x", "team": "Writer" })).await;
+        assert!(member.contains("no team called \"Writer\""), "{member}");
+        assert!(member.contains("Teams you can start: Product"), "{member}");
     }
 
     // ── asking is not doing ────────────────────────────────────────────
