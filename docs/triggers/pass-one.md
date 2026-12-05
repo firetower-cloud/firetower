@@ -639,3 +639,59 @@ what Firetower opens, and it is the clearest statement available of what "not
 shippable to users" means here. T10's branch validation — a trigger's watched
 ref may not be where its own runs push — is what closes it, and it is pass
 three. Anyone dogfooding this should read that sentence twice.
+
+---
+
+## Corrections, after T3
+
+Five things this document asserted that building the receiver disproved. They
+are corrected here rather than quietly diverged from, because the next two
+tickets and whoever reviews this read it as the specification.
+
+**The claim shape was wrong, and it is the one that mattered.** This document
+told T3 that admission should be "one conditional statement that both writes
+the run row and proves no live run exists", in the shape the schedules
+migration describes for its teardown claim. That shape does not transfer. **The
+teardown claim works because it is an `UPDATE`, which takes a row lock on a row
+that already exists. An `INSERT` has no row to lock**, so a `NOT EXISTS` inside
+it is a read in a statement's clothing and two concurrent inserts both pass it.
+
+A partial unique index is the only thing that closes it, which is what T3
+built: `where dedupe_key is not null and state in ('claimed','running')`. And
+it is narrow by construction rather than by care — T1's
+`num_nonnulls(fire_at, dedupe_key) = 1` makes "a cron row has no `dedupe_key`"
+a schema property, so the clock can never enter that index and keeps its
+graceful `skipped`. `launch::run_now` claims a live run with no serialisation
+check at all, so an index over *all* live rows would have started refusing
+manual runs.
+
+**"A mutated `X-GitHub-Event` dispatches nothing" is false, and asserting it
+would have been a defect.** On a genuine merge body a correct receiver acts on
+**the body** — that is the whole of D3. A receiver that dispatched nothing when
+the header disagreed would be cross-checking the header, which is exactly what
+D3 forbids. The honest pair of assertions is what T3 wrote: the body decides,
+and a header naming a merge over some other payload dispatches nothing.
+
+**"The body-size cap is enforced before buffering" contradicts this document's
+own next paragraph.** `DefaultBodyLimit` bounds what an extractor collects; it
+does not reject before bytes arrive. The paragraph that says so is right and
+the phrase was left over from an earlier draft. With no rate limiter in front
+of the route in pass one, a trickled body is unmitigated.
+
+**The ratchet ordinals were stale before this feature touched them.**
+`WITHOUT_AN_ORGANISATION` held nine at the merge base while its doc comment
+said "an eighth", and `org.rs` said "seven". With the receiver they are
+eleventh and ten. Keeping a count true is not loosening a ratchet; leaving it
+stale is how a reader learns to stop believing the prose.
+
+**The organisation join is defence in depth, not the primary control.**
+`schedules.org_id` references `organizations`, so a dangling id is unwritable
+and the join cannot fail while the foreign key holds. The reachable case is a
+blank, which the receiver refuses beside it. Worth having, worth not
+overstating.
+
+### Two numbers and one copy gap that pass one chose rather than inherited
+
+- **Freshness is one hour.** Nothing specified it; the decisions record left the bound's shape decided and its number open. T3 chose it.
+- **`ping` handling and the hook row write live in T3**, not T4, because the receiver is the only thing that can ever see a `ping` — so T4 would have had no way to write `listening_at`.
+- **Three states share one sentence.** A trigger that is off, one whose approval was cleared, and one on a superseded revision all show the sheet's `paused` line, because it is the only one that exists. That is a copy gap rather than a behaviour one, and it is worth a reviewer's eye.
