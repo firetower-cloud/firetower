@@ -48,6 +48,14 @@ impl Peer {
             )
             .unwrap();
         }
+        Self::with_workspace(scenario, workspace, preferred).await
+    }
+
+    async fn with_workspace(
+        scenario: &str,
+        workspace: tempfile::TempDir,
+        preferred: &ft_core::controls::Preferred,
+    ) -> Self {
         let mut command = tokio::process::Command::new("python3");
         command
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pi.py"))
@@ -97,6 +105,19 @@ impl Peer {
                 return seen;
             }
         }
+    }
+
+    /// A connection whose session file already says what nobody is asked
+    /// about any more — a bridge that has been restarted.
+    async fn start_remembering(scenario: &str, allowed: &[&str]) -> Self {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(workspace.path().join(".firetower")).unwrap();
+        std::fs::write(
+            workspace.path().join(".firetower/pi-test.json"),
+            serde_json::json!({ "session": null, "carry": null, "allowed": allowed }).to_string(),
+        )
+        .unwrap();
+        Self::with_workspace(scenario, workspace, &Default::default()).await
     }
 
     async fn send(&mut self, input: Input) {
@@ -919,4 +940,36 @@ async fn nothing_is_prompted_through_a_gate_that_could_not_be_proved() {
         .filter(|m| m["type"] == "prompt")
         .collect();
     assert!(asked.is_empty(), "a prompt went through anyway: {asked:?}");
+}
+
+/// And "always" survives the bridge restarting.
+///
+/// The in-memory half covers the connection that is running; this is the
+/// other half, which Claude Code gets from `.claude/settings.local.json`. pi
+/// has no settings file to write, so it is the session's own state file —
+/// already per-session, already what a restart reads.
+#[tokio::test]
+async fn what_somebody_stopped_being_asked_about_outlives_the_connection() {
+    let mut peer = Peer::start_remembering("approve", &["bash"]).await;
+    peer.ready().await;
+    peer.send(Input::Prompt { text: "go".into() }).await;
+
+    let records = peer.through_the_turn().await;
+    let ran: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Received { message } if message["type"] == "tool_execution_end" => {
+                Some(message["isError"].clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ran, vec![false], "the remembered rule was not honoured");
+    assert!(
+        !records.iter().any(
+            |r| matches!(r, Record::Received { message } if message["type"] == "extension_ui_request")
+        ),
+        "a rule this session already had was put to somebody again"
+    );
+    peer.finish().await;
 }
