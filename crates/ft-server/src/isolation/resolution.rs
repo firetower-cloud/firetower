@@ -175,6 +175,7 @@ impl Standing {
             crate::vault::crypto::RootKey::generate(),
         ));
         let state = crate::AppState {
+            invitations: crate::invitations::Invitations::new(db.pool().clone()),
             names: crate::preview::Names::from_vault(&vault, &here),
             updates: crate::updates::Updates::new(db.pool().clone()),
             policy: Policy::signing_in(),

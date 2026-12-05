@@ -105,6 +105,7 @@ use crate::access::Access;
 use crate::accounts::Accounts;
 use crate::agent_teams::AgentTeams;
 use crate::db::Db;
+use crate::invitations::Invitations;
 use crate::limits::Limits;
 use crate::org::Org;
 use crate::projects::Projects;
@@ -227,6 +228,10 @@ impl Tenant {
         }
     }
 
+    pub fn admin(&self) -> UserId {
+        UserId::from_stored(self.id("admin").to_string())
+    }
+
     pub fn deputy(&self) -> UserId {
         UserId::from_stored(self.id("deputy").to_string())
     }
@@ -253,6 +258,7 @@ pub(crate) struct World {
     /// from the queries and the derivations, not from running two of
     /// everything.
     pub accounts: Accounts,
+    pub invitations: Invitations,
     pub access: Access,
     pub skills: Skills,
     pub roles: Roles,
@@ -345,6 +351,7 @@ impl World {
         // layer is asked about, and it asks on the default path.
         let plain = db.pool().unguarded();
         let accounts = Accounts::new(plain.clone());
+        let invitations = Invitations::new(plain.clone());
         let access = Access::new(plain.clone());
         let skills = Skills::new(plain.clone());
         let roles = Roles::new(plain.clone());
@@ -372,6 +379,7 @@ impl World {
             a,
             b,
             accounts,
+            invitations,
             access,
             skills,
             roles,

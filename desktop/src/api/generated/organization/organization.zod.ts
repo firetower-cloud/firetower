@@ -9,6 +9,57 @@ import * as zod from 'zod';
 
 
 /**
+ * @summary Who this organisation is waiting for.
+ */
+export const ListInvitationsResponseItem = zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "email": zod.string().describe('The address, as it was typed. Matched case-insensitively everywhere.'),
+  "expiresAt": zod.iso.datetime({"offset":true}),
+  "id": zod.string().describe('Identifies an invitation — a standing offer of membership to whoever proves they hold an address.'),
+  "invitedBy": zod.string().nullish().describe('The username of whoever invited them, or null if that account has\nsince been removed.'),
+  "orgId": zod.string().describe('The organisation the membership will land in. The same field `User`\ncarries as `orgId`, and for the same reason: a record read in an\norganisation says which.'),
+  "role": zod.string().describe('`admin` or `member`, copied onto the membership when this completes.')
+}).describe('One outstanding offer of membership.\n\n**Accepted and withdrawn invitations are not this type.** Every read here\nfilters them out, so a value of this is something an administrator can\nstill act on. The history stays in the table for the audit and has no\nreader in this release.')
+export const ListInvitationsResponse = zod.array(ListInvitationsResponseItem)
+
+/**
+ * They become a member at the moment that address is proven, which on this
+ * build means signing in with an emailed code. If the address is already
+ * proven on an account here, the membership exists when this answers and
+ * there is nothing for them to do.
+ * @summary Invite somebody to this organisation by email address.
+ */
+export const InviteBody = zod.object({
+  "email": zod.string().describe('The address the membership will follow. Nothing else identifies the\nperson: an invitation is an offer to whoever proves they hold this.'),
+  "role": zod.string().describe('`admin` or `member`.')
+}).describe('Who to invite, and as what.')
+
+export const InviteResponse = zod.object({
+  "invitation": zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "email": zod.string().describe('The address, as it was typed. Matched case-insensitively everywhere.'),
+  "expiresAt": zod.iso.datetime({"offset":true}),
+  "id": zod.string().describe('Identifies an invitation — a standing offer of membership to whoever proves they hold an address.'),
+  "invitedBy": zod.string().nullish().describe('The username of whoever invited them, or null if that account has\nsince been removed.'),
+  "orgId": zod.string().describe('The organisation the membership will land in. The same field `User`\ncarries as `orgId`, and for the same reason: a record read in an\norganisation says which.'),
+  "role": zod.string().describe('`admin` or `member`, copied onto the membership when this completes.')
+}).describe('One outstanding offer of membership.\n\n**Accepted and withdrawn invitations are not this type.** Every read here\nfilters them out, so a value of this is something an administrator can\nstill act on. The history stays in the table for the audit and has no\nreader in this release.'),
+  "outcome": zod.enum(['joined', 'waiting', 'accountCreated']).describe('What writing it did: `joined`, `waiting`, or `accountCreated`.'),
+  "password": zod.string().nullish().describe('The temporary password of the account this created, said once and\nnever again.\n\nPresent only for `accountCreated`. Pass it to the person the way a\npassword from `POST /api/v1/users` is passed on; nothing emails it,\ndeliberately — a credential in a mailbox is the secret link this\ndesign rejected. `POST /api/v1/users/{id}/password` is how an account\nthat has lost it gets another.')
+}).describe('An invitation, and the account it is waiting on.')
+
+/**
+ * **One refusal for every way this can fail**, including an id belonging to
+ * another organisation — see [`copy::NOT_OUTSTANDING`].
+ * @summary Withdraw an invitation that has not completed.
+ */
+export const RevokeInvitationParams = zod.object({
+  "id": zod.string().describe('Invitation id')
+})
+
+export const RevokeInvitationResponse = zod.void()
+
+/**
  * @summary Rename the organisation.
  */
 export const RenameOrganizationBody = zod.object({

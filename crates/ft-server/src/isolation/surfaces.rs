@@ -308,6 +308,76 @@ users {
     }
 }
 
+// ── invitations ───────────────────────────────────────────────────────
+
+/// `invitations` — both organisations waiting for one address, and one
+/// address only the organisation next door is waiting for.
+///
+/// **The collision is the address**, and it is the sharpest one this table
+/// allows: `invitations_outstanding` is `(org_id, lower(email))`, so two
+/// organisations may both hold a live offer to the same person and `org_id`
+/// is the only column telling the two rows apart. That is also the state the
+/// whole feature exists to produce — somebody in two companies — so it is a
+/// shape production reaches rather than one invented for a test.
+///
+/// The second address exists for `surfaces.rs`'s second rule. An assertion
+/// aimed only at the collision can pass by luck when the filter is removed,
+/// because two rows match and which one comes back is the planner's choice;
+/// a row only the organisation next door has comes back every time.
+invitations {
+    plants(w) {
+        // Somebody this organisation is waiting for.
+        w.invitations
+            .invite(&w.a.org, SHARED_INVITEE, "member", &w.a.admin(), ADMIN, &waiting("u_waiting_here"))
+            .await
+            .expect("an invitation here");
+
+        // The same address, next door, at the other role — so a leak shows
+        // up as the wrong *answer* and not only as the wrong row.
+        let theirs = w.invitations
+            .invite(&w.b.org, SHARED_INVITEE, "admin", &w.b.admin(), ADMIN_NEXT_DOOR, &waiting("u_waiting_there"))
+            .await
+            .expect("an invitation next door");
+        w.b.plant("invitation", theirs.invitation.id.as_str());
+
+        // And one nobody here is waiting for.
+        let only = w.invitations
+            .invite(&w.b.org, NEXT_DOOR_INVITEE, "member", &w.b.admin(), ADMIN_NEXT_DOOR, &waiting("u_waiting_solo"))
+            .await
+            .expect("an invitation only next door has");
+        w.b.plant("invitation-solo", only.invitation.id.as_str());
+    }
+
+    rows { "invitations" => 2 }
+
+    refuses(w) {
+        w.none_of_theirs(
+            "invitations::outstanding",
+            w.invitations.outstanding(&w.a.org).await
+                .map(|all| all.into_iter().map(|i| i.id.as_str().to_string()).collect::<Vec<_>>()),
+            &[w.b.id("invitation"), w.b.id("invitation-solo")],
+        );
+
+        // **Withdrawing next door's.** An invitation id is unguessable, so
+        // this is not exploitable today; an id that leaks in a log or a
+        // support ticket must still not be enough to cancel somebody else's
+        // joiner. `revoke` answers `false` rather than raising, so this is
+        // `denied` and not `refused`.
+        let before = w.rows_next_door("invitations", "id || ':' || coalesce(revoked_at::text, '-')").await;
+        w.denied(
+            "invitations::revoke — an invitation next door",
+            w.invitations.revoke(
+                &w.a.org,
+                &ft_core::InvitationId::from_stored(w.b.id("invitation").to_string()),
+            ).await,
+        );
+        // Denied is not the same as untouched: the key carries `revoked_at`,
+        // so a write that reported nothing and still landed is caught here.
+        let after = w.rows_next_door("invitations", "id || ':' || coalesce(revoked_at::text, '-')").await;
+        w.none_of_theirs_destroyed("invitations::revoke", &before, &after);
+    }
+}
+
 // ── settings ──────────────────────────────────────────────────────────
 
 /// `org_settings` against `settings` — one is a tenant's and one is the
@@ -2157,6 +2227,35 @@ signing_keys {
 
 // ── what the blocks above reach for ───────────────────────────────────
 
+/// The address both organisations have an outstanding invitation for, so that
+/// `invitations_outstanding`'s `(org_id, lower(email))` is the only thing
+/// telling the two rows apart. See the `invitations` block.
+pub(super) const SHARED_INVITEE: &str = "joiner@both.test";
+/// And an address only the organisation next door is waiting for.
+pub(super) const NEXT_DOOR_INVITEE: &str = "joiner@next-door.test";
+
+/// An account that exists and has not proven its address.
+///
+/// `Invitations::invite` takes what the caller found for the address rather
+/// than looking it up, so that `api::invitations` can make the account and
+/// keep the password it mints. Here it is built directly: what these blocks
+/// are about is the `WHERE org_id = $1` in four statements, and an account
+/// row would add nothing to that.
+///
+/// **Unproven on purpose.** A proven address completes the invitation in the
+/// same transaction, and a completed invitation is not outstanding — so a
+/// fixture that proved one would leave every assertion below asking about an
+/// empty table, which is the failure `World::audit` exists to catch.
+fn waiting(id: &str) -> crate::invitations::Account {
+    crate::invitations::Account {
+        id: id.to_string(),
+        username: id.to_string(),
+        email_proven: false,
+        made_now: false,
+        password: None,
+    }
+}
+
 /// A username only the organisation next door has.
 pub(super) const SOLO: &str = "solo";
 /// A settings key, a secret name and a skill name only it has.
@@ -2295,9 +2394,9 @@ mod coverage {
             "every surface registers its rows, even when there are none"
         );
         assert!(
-            COVERED.len() >= 19,
-            "nineteen surfaces were declared when `connectors` gained an \
-             organisation and {} are declared now. Lower is a surface that \
+            COVERED.len() >= 20,
+            "twenty surfaces were declared when `invitations` landed and {} \
+             are declared now. Lower is a surface that \
              stopped running — if that is deliberate, say which in the pull \
              request body and move this number. It was ten when this suite \
              landed; six arrived with the organisation going into \
@@ -2306,9 +2405,11 @@ mod coverage {
              `filed_within`, and the three routes into the predicate that are \
              not the path. The seventeenth is `offboarding`, the only one here \
              that asserts about survival, the eighteenth is `repositories`, \
-             which is outside that predicate entirely, and the nineteenth is \
+             which is outside that predicate entirely, the nineteenth is \
              `connectors`, where what collided was the name a credential is \
-             filed under rather than a row",
+             filed under rather than a row, and the twentieth is \
+             `invitations`, where two organisations may hold a live offer to \
+             one address",
             COVERED.len()
         );
     }

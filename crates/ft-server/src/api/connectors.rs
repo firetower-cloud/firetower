@@ -1365,6 +1365,7 @@ mod tests {
         ));
         let org = db.scoped().await.unwrap().org().clone();
         AppState {
+            invitations: crate::invitations::Invitations::new(db.pool().clone()),
             names: crate::preview::Names::from_vault(&vault, &org),
             updates: crate::updates::Updates::new(db.pool().clone()),
             policy: crate::auth::Policy::open(),

@@ -766,6 +766,45 @@ impl SignIn {
         said
     }
 
+    /// Whether anybody could prove they hold an email address here.
+    ///
+    /// **What an invitation needs before it is offered.** Membership follows
+    /// a proven address (`crate::invitations`), so on a deployment where
+    /// nothing can reach `users.email_proven_at` every invitation would wait
+    /// for ever with nothing to say so. `api::invitations::invite` asks this
+    /// first and points at creating the account directly instead.
+    ///
+    /// **Asked of what the door actually offers, not of what is permitted.**
+    /// [`SignIn::ways`] is the administrator's decision and can include a
+    /// sequence this deployment cannot finish; [`SignIn::modes`] is what
+    /// somebody can walk, including the fallback that fires when nothing
+    /// standing is completable. It is the second that decides whether
+    /// anybody ever proves anything, and reading the first would offer
+    /// invitations on a deployment whose relay stopped answering — the state
+    /// `password_way` already falls back out of, loudly.
+    ///
+    /// Expressed over [`Way::proves_email`] rather than naming
+    /// `password+code`, for that function's reason: Google is a way that
+    /// proves an address too, and the day it is implemented this answers
+    /// correctly without being touched.
+    ///
+    /// **And `completable` as well as offered, which is not belt and
+    /// braces.** [`SignIn::ways_offered`] has a last-resort branch: when
+    /// nothing the operator permits can be finished either, it returns the
+    /// permitted ways anyway rather than an empty list, because an empty
+    /// list makes a client guess and `/bootstrap` exists to stop that. So a
+    /// deployment with `FIRETOWER_AUTH_METHODS=password+code` and no relay
+    /// is offered `password+code` by a door nobody can walk through — and
+    /// without this clause invitations would be written on the one
+    /// deployment where literally nobody can sign in.
+    pub async fn can_prove_an_address(&self, there: &Reachable) -> bool {
+        self.ways_offered(there)
+            .await
+            .into_iter()
+            .filter_map(Way::parse)
+            .any(|w| w.proves_email() && w.completable(there))
+    }
+
     /// The ways half of [`SignIn::modes`], without the proxy or the fallback.
     async fn ways_offered(&self, there: &Reachable) -> Vec<&'static str> {
         if self.policy.is_disabled() {

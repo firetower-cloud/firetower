@@ -1536,6 +1536,36 @@ impl Access {
         slug.ok_or_else(|| anyhow::anyhow!("{person} is not somebody here"))
     }
 
+    /// Whether this person is filed in this organisation.
+    ///
+    /// **The question M4 has to ask before it writes an invitation.**
+    /// `principals.id` is a primary key and `users_id_is_a_principal` ties it
+    /// to `users.id`, so a person has exactly one principal and it is in one
+    /// organisation. Everything that decides what somebody may see is built
+    /// from that row — [`filed_where`]'s first clause pins every candidate to
+    /// `(SELECT me.org_id FROM principals me WHERE me.id = $person)`, their
+    /// personal root is `u.<their slug>`, and `users_of` joins it — so a
+    /// membership of an organisation they have no principal in is a row that
+    /// says they belong and nothing that lets them act.
+    ///
+    /// `invitations::tests::a_membership_without_a_principal_is_an_organisation_you_cannot_use`
+    /// is that measured rather than argued, and
+    /// `api::invitations::invite` is the caller that refuses on it.
+    ///
+    /// On the ordinary guarded path: `principals` carries `org_id` and its
+    /// policy, the handle is keyed to the organisation the request resolved,
+    /// and the `WHERE` says the same thing.
+    pub async fn is_filed_in(&self, org: &crate::org::Org, id: &str) -> Result<bool> {
+        let found: Option<(i32,)> =
+            sqlx::query_as("SELECT 1 FROM principals WHERE id = $1 AND org_id = $2")
+                .bind(id)
+                .bind(org.as_str())
+                .fetch_optional(self.acting_in(org).pool())
+                .await
+                .context("looking for somebody's identity here")?;
+        Ok(found.is_some())
+    }
+
     /// Write the identity a person or a team is known by, forever.
     ///
     /// **This runs before the `users` or `teams` row**, because both reference
