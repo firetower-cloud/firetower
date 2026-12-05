@@ -111,6 +111,56 @@ silently. A config keyed on `owner/name` makes a rename look like the
 repository was deleted. The display name is carried too, and is the thing a
 rename updates.
 
+### Two further tables, and why neither folds into an existing one
+
+**`trigger_deliveries`** — one row per delivery GitHub made. This is what the
+what-arrived screen reads, and it is not the run history: the prototype counts
+214 deliveries against 10 runs, with filters for `All` / `Started` /
+`Nothing started`.
+
+It cannot be folded into `schedule_runs`, and the reason is the sharp one: a
+**redelivery** carries the same derived key as the delivery that already ran,
+so writing it as a run row would collide with the unique index T1 is building.
+The prototype has a row for exactly that case — `Nothing started. Already
+handled at 14:40.` — and says that without it "pressing Send it again looks
+like it did nothing". A duplicate that cannot be recorded is a duplicate the
+screen cannot explain.
+
+So the two carry two different questions, and both are needed:
+`schedule_runs.dedupe_key` is **the claim**, which is why D6 puts it on the runs
+table, and `trigger_deliveries` is **the record of what arrived**.
+
+**`schedule_trigger_hooks`** — the registration, one row per trigger that has
+one. GitHub's numeric hook id, the listening proof, and a handle for the
+secret; the secret itself is in the vault. Because registration happens on
+first activation, a trigger can exist with no row here, and that is a correct
+resting state rather than a missing row.
+
+Neither goes on `schedule_triggers` as nullable columns. The header being
+matched says why in its own words: "four nullable columns for a kind this row
+does not have is how a table stops being readable."
+
+### What a migration and a table cost besides themselves
+
+Both are enforced, and the suite goes red rather than warning:
+
+- A migration version ≥ `20261201121000` must be in `THE_PROGRAMME` at `upgrade.rs:51` **and** in `UNPUBLISHED` at `upgrade.rs:2266` against the current `version.txt`.
+- Every new table must be in exactly one of `EXCUSED` / `INHERITED` / `UNREACHED` in `isolation/inventory.rs`, or `a_table_is_in_exactly_one_inventory` fails. The classification is a statement about reachability, not a formality.
+- A table carrying `org_id` has an RLS policy planted on it automatically from the catalogue by `20261206120000_row_level_security.sql`.
+
+### Tolerant at the boundary, exhaustive in logic
+
+Deserialising a `kind` out of the database must tolerate an unknown one, or a
+downgrade reading rows written by a newer version strands somebody.
+`providers.rs` is the precedent — an unknown `git_connections.kind` is skipped
+with a log line rather than refused — and `schedules::paused_reason`
+(`schedules/mod.rs:723-736`) already does it. `kind_name` and `trigger_of` do
+not, and that gap is worth closing.
+
+Matches that make a decision stay exhaustive. That is what makes the next host
+kind cheap to add correctly, and it is where a catch-all hides a missing
+decision instead of a missing row.
+
 **Do not widen the RLS gap.** Schedules are the one documented gap in the
 schema; the deployment-wide sweep that fires every organisation's schedules is
 named in `20261206120000_row_level_security.sql` as a reason it stands. Pass
@@ -282,10 +332,15 @@ before the vault, as cron does.** A trigger is a durable authorization and the
 world moves under it.
 
 **Do not inherit `schedules/launch.rs`'s use of the installation
-organisation.** It is a known defect, named in the scope contract as one of two
-things not to copy, and a launch path that resolves the installation's
-organisation rather than the owner's is wrong in a way that works perfectly in
-a single-organisation test.
+organisation.** It is at `schedules/launch.rs:385` and `:612`, and it is
+already written up as owed work in `isolation/inventory.rs:236-248`. A launch
+path that resolves the installation's organisation rather than the owner's is
+wrong in a way that works perfectly in a single-organisation test.
+
+Write one `org_of_schedule(state, &schedule)` and route the trigger path
+through it. One helper now is cheaper than three call sites later, and it gives
+the owed cron fix somewhere to land — but fixing the two cron call sites is not
+this ticket. Leave them, and say in the hand-back that the seam now exists.
 
 **The prompt carries identifiers, not prose** (D14). This is the injection
 control and it is a shape rather than a warning. A pull request title is
@@ -324,7 +379,45 @@ moment it appears, with escaping rules somebody has to learn.
 
 `Trigger` is cron-shaped: `cadence`, `timezone`, `expr`, `reads` and
 `next_fires` are all non-optional, which is only true of a cron. It becomes a
-tagged union, and that is a **breaking change to both generated clients** (D7).
+tagged union (D7).
+
+### D7 calls this a breaking change. The repository forbids one, and both can be true
+
+This is the one place the decision record is contradicted by code, so it is
+recorded rather than quietly worked around.
+
+`.github/workflows/contract.yml` runs an `additive` job over
+`.github/scripts/additive-only.mjs`, which diffs `api/openapi.json` against the
+**merge base** and fails on a removed response field — *"the response field is
+gone. A client reading it gets undefined."* There is no allowlist, no override
+flag and no `continue-on-error`. A contract-breaking change cannot land here at
+all, so T2 as D7 describes it would simply not merge.
+
+It does not have to. `fields()` flattens across `oneOf` / `anyOf` / `allOf` on
+the same prefix, so **a tagged union whose `cron` arm still carries every field
+at its current path reports every one of those paths as present**: `cadence`,
+`timezone`, `expr`, `reads`, `nextFires`, `nextFireAt`, `id`, `enabled`. The
+union is survivable; dropping or renaming a field *inside the cron arm* is not.
+
+So the shape is: **additive at the contract, with the cron arm frozen.** Add
+nothing to the cron arm's requirements, take nothing away, and put every new
+field on the `github` arm.
+
+### It is still breaking for TypeScript, and that is the actual work
+
+The contract gate passing is not the clients compiling. A discriminated union
+means `trigger.cadence` no longer type-checks without narrowing on `kind`
+first, and both clients read that field today. `contract.yml` and `mobile.yml`
+each run `pnpm tsc --noEmit`.
+
+**T2 must leave desktop *and* mobile typechecking.** Mobile is in scope for
+that and only that: `mobile/app/schedules.tsx`,
+`mobile/app/schedule/[id].tsx`, `mobile/src/ui/schedules.tsx` and
+`mobile/src/ui/ScheduleDetail.tsx` read the regenerated type and will stop
+compiling. Narrowing them is T2's job. Mobile's trigger *UI* is T11 and stays
+out — a phone shows nothing new in pass one, it just has to build.
+
+Regenerate, run both typechecks, and let what fails tell you the real surface.
 It lands with T6 or ahead of it.
 
 The desktop deliberately left the trigger-kind cell out, calling it a deferral
@@ -393,10 +486,14 @@ is a collision that costs more than the wall clock it saves.
 ## What pass one cannot prove here, and what that means
 
 The receiver, the dedupe, the freshness bound and the launch are provable
-locally and are proven that way — the spike did exactly this with eight
-containers and a control plane publishing no ports, and locally-minted signed
-deliveries are indistinguishable from GitHub's to everything downstream of the
-signature check.
+locally and are proven that way — locally-minted signed deliveries are
+indistinguishable from GitHub's to everything downstream of the signature
+check.
+
+One correction to the decision record while reading it: its "eight containers"
+is the *spike's* throwaway stack, not this repository's. Here `compose.yaml` is
+two services and `deploy/firetower.yml` is four. Nobody should go looking for
+eight.
 
 **Hook registration against real github.com is not provable from here**, and
 neither is the full loop. GitHub refuses `localhost` and `127.0.0.1` as payload
