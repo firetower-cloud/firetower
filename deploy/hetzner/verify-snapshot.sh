@@ -218,7 +218,12 @@ printf '\npasswordless sudo: '; sudo -n true && echo yes || echo NO
 printf 'docker: '; docker ps >/dev/null 2>&1 && echo "usable without sudo" || echo "NOT usable"
 printf '\nagents pre-baked:\n'; find ~/.firetower/worker/agents -mindepth 2 -maxdepth 2 -type d 2>/dev/null
 printf '\nworker binary baked in? '; [ -e ~/.firetower/worker/bin/firetower-worker ] && echo "YES — it should not be" || echo "no, correct"
-printf '\ndisk:\n'; df -h / | awk 'NR==2'; du -sh ~/.firetower/worker/agents 2>/dev/null
+printf '\nthe manifest the image carries:\n'; sed -n '1,8p' /etc/firetower-image.json
+printf '\ndisk:\n'; df -h / | awk 'NR==2'
+printf 'what the big parts cost:\n'
+sudo du -sh /usr/local/go /usr/lib/node_modules /usr/bin/gh /var/lib/docker /usr/bin/dockerd ~/.firetower/worker/agents 2>/dev/null
+printf '\ntoolchains on the account PATH:\n'
+for t in go node npm pnpm gh docker git tmux; do printf '  %-7s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
 printf '\nauthorized_keys holds only what was injected:\n'; wc -l < ~/.ssh/authorized_keys
 FACTS
             step "3. install/worker.sh, unattended"

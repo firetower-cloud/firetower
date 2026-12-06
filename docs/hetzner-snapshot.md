@@ -50,6 +50,23 @@ not Docker."* That is the contract for a machine somebody owns. A machine we
 provision needs more, because the agent on it works unattended.
 
 * **The six contract tools**, so `worker.sh --skip-packages` has nothing to do.
+* **Toolchains an agent would otherwise install itself** — Go, Node.js with
+  npm and pnpm, and the GitHub CLI. Not on the machine contract, and
+  deliberately here: the contract describes a machine somebody owns, where
+  what is missing is their business. On a machine we rent, the first thing an
+  agent does with a bare image is spend minutes installing exactly these.
+
+  **Each from its own publisher, never from Ubuntu's archive**, because a
+  stale toolchain is the reason people install their own: 24.04 ships Go 1.22
+  and Node 18, both of which an agent would replace immediately. Go comes as
+  the official tarball from `dl.google.com` with its published SHA-256
+  checked — it is the one thing on the image that does not arrive through apt
+  and a repository key, so it is the one thing checked by hand. Node comes
+  from NodeSource, the apt distribution nodejs.org points Debian and Ubuntu
+  at, pinned to the current LTS major rather than the newest release. pnpm
+  comes from the npm registry at bake time rather than through Corepack,
+  which would otherwise download it on first use — which is the forty seconds
+  this image exists to remove. `gh` comes from GitHub's own apt repository.
 * **Docker**, from Docker's own repository rather than Ubuntu's `docker.io`.
   Sessions can run Docker if the machine has it, and a session that wants a
   dev database wants it. The `firetower` account is in the `docker` group, so
@@ -64,13 +81,11 @@ provision needs more, because the agent on it works unattended.
   `vm.swappiness` is 10 — this is insurance against a build spike becoming an
   OOM, not somewhere to run from.
 
-  **It costs RAM-sized disk**, and disk is the binding constraint on these
-  machines: measured on an 8 GB restore, the image goes from 2.6 GB used to
-  9.8 GB, nearly all of it the 7.6 GiB swapfile. On the shapes we sell that is
-  5% of a 640 GB disk and 5% of a 160 GB one, so it is affordable — but if
-  disk ever gets tight, capping swap at 8 GiB would absorb the same spike for
-  a quarter of the space on the largest shape. One line in
-  `/usr/local/sbin/firetower-swap`.
+  **Capped at 8 GiB**, because swap costs RAM-sized *disk* and disk is the
+  binding constraint. Uncapped, a 32 GB shape spent 32 GB of its 640 on swap
+  it would never fill. The cap does nothing on the small shapes, where RAM is
+  the smaller number: a `cx23` with 4 GB of RAM gets 4 GiB of swap, not 8.
+  `FT_SWAP_CAP_MB` moves it.
 
 **The `firetower-worker` binary is deliberately not on the image.** It is
 version-coupled to the control plane, so baking one pins a version that
@@ -130,6 +145,21 @@ reaching root is not a risk they do not already have through the agent
 account's passwordless sudo — and removing it would mean a bug in that unit
 leaves a machine nobody can reach.
 
+### Go has to be where the worker looks
+
+The worker does not use sshd's `PATH`. It asks the account's login shell and
+then adds the places package managers put things — `/opt/homebrew/bin`,
+`/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin` (see
+`crates/ft-worker/src/path.rs`). **`/usr/local/go/bin` is not on that list**,
+so a Go installed the way `go.dev` says is invisible to every readiness check
+and every session.
+
+So the bake does both halves: `/etc/profile.d/firetower-path.sh` for a person
+who ssh's in, and symlinks for `go` and `gofmt` into `/usr/local/bin` for the
+worker, which finds those whatever the account's shell is configured to do.
+Anything added later that installs outside `/usr/local/bin` needs the same
+treatment.
+
 ### Connect as the agent account, never as root
 
 A Hetzner server created with `user_data` alone — no `ssh_keys` resources —
@@ -150,6 +180,110 @@ ecosystem an agent will `apt-get install` from targets it today. The gain from
 26.04 is a longer support tail, which matters less than it looks when the
 image is rebuilt on a schedule anyway. Revisit when 26.04.1 has been out for
 a few months.
+
+## The manifest: the image says what it contains
+
+The create screen has to tell a customer what the machine comes with, the way
+DigitalOcean and Google Cloud name an image and list its contents. The line
+it used before this existed — *"Node, Rust, Python, Docker"* — was written
+before the image was, and was partly untrue.
+
+So **the image says what it contains, rather than a screen claiming it.**
+Every version is read out of the installed tool by asking it, as the account
+agents run as, through a login shell — which is as close as this can get to
+what a session will actually see. Nothing in it is a literal somebody has to
+remember to update, and a tool that answers nothing **fails the bake** rather
+than producing a manifest that quietly omits it.
+
+Two copies, and they are not the same document:
+
+* **`/etc/firetower-image.json`, baked into the image.** Describes the
+  contents. It cannot name its own snapshot, because the snapshot does not
+  exist until after the disk is sealed. Beside `/etc/os-release`, which is the
+  precedent for a machine describing itself at a known path.
+* **`image-<snapshot-id>.json`, written by `build-snapshot.sh`** next to
+  wherever you ran it (`--manifest-out` moves it). The same document plus a
+  `snapshot` object naming the id, the size and the smallest disk it will
+  restore onto. **This is the one to put in the catalogue.**
+
+Abridged from the build of snapshot `465486950` — **the shape is the
+contract, the values are one build's** and move every time it is rebuilt:
+
+```json
+{
+  "schema": 1,
+  "built_at": "2026-12-06T10:06:09Z",
+  "base_image": "ubuntu-24.04",
+  "account": "firetower",
+  "os": {
+    "name": "Ubuntu 24.04.5 LTS",
+    "id": "ubuntu",
+    "version": "24.04",
+    "kernel": "6.8.0-155-generic",
+    "arch": "x86_64"
+  },
+  "tools": [
+    { "name": "Git",            "command": "git",            "version": "2.43.0"   },
+    { "name": "tmux",           "command": "tmux",           "version": "3.4"      },
+    { "name": "curl",           "command": "curl",           "version": "8.5.0"    },
+    { "name": "tar",            "command": "tar",            "version": "1.35"     },
+    { "name": "Bash",           "command": "bash",           "version": "5.2.21"   },
+    { "name": "Python",         "command": "python3",         "version": "3.12.3"   },
+    { "name": "OpenSSH server", "command": "sshd",           "version": "9.6p1"    },
+    { "name": "Docker",         "command": "docker",         "version": "29.10.1"  },
+    { "name": "Docker Compose", "command": "docker compose", "version": "5.8.1"    },
+    { "name": "Node.js",        "command": "node",           "version": "26.14.0"  },
+    { "name": "npm",            "command": "npm",            "version": "11.21.3"  },
+    { "name": "pnpm",           "command": "pnpm",           "version": "12.26.0"  },
+    { "name": "Go",             "command": "go",             "version": "1.27.4"   },
+    { "name": "GitHub CLI",     "command": "gh",             "version": "2.106.1"  }
+  ],
+  "agents": [
+    { "id": "claude-code", "version": "2.1.337" },
+    { "id": "codex",       "version": "0.174.0" }
+  ],
+  "swap": { "sized_to": "RAM", "cap_mib": 8192, "swappiness": 10 },
+  "sudo": { "account": "firetower", "passwordless": true },
+  "worker_baked": false,
+
+  "snapshot": {
+    "id": 465486950,
+    "description": "firetower-cloud 20261206-100338 (ubuntu-24.04, cx23, agents:claude-code,codex)",
+    "architecture": "x86",
+    "image_size_gb": 1.4602681318359374,
+    "restores_onto_disk_gb_min": 40,
+    "created": "2026-12-06T10:06:29Z",
+    "os_flavor": "ubuntu",
+    "os_version": "24.04",
+    "built_on_server": "firetower-snapshot-build-20261206-100338"
+  }
+}
+```
+
+**There is no Rust on this image**, and the create screen's old line claimed
+it. Python and Node are there and Docker is there; Rust is not, and the
+manifest is what should be believed. Adding it is a `rustup` and about a
+gigabyte with one toolchain — worth asking for deliberately rather than
+inferring from old copy.
+
+Notes for whoever renders it:
+
+* `tools[].name` is a display string and is the only thing a create screen
+  needs, with `version`. `command` is there for a readiness check that wants
+  to re-ask.
+* **`agents[].id` is an identifier, not a label** — it is the worker's own
+  directory name for the agent kind. Map it through `Agent` for a display
+  name rather than title-casing it here, so the two never disagree.
+* `restores_onto_disk_gb_min` is the constraint that decides which shapes an
+  image can be sold on: Hetzner restores a snapshot only onto a disk at least
+  as large as the one it was built on.
+* `schema` is there so this can change. Bump it if a field changes meaning;
+  adding a field is not a bump.
+* `worker_baked` is `false` and is meant to stay that way — see above for why
+  `firetower-worker` is deliberately absent.
+
+The `snapshot` object is the only part `build-snapshot.sh` adds, and the only
+part read from Hetzner rather than from the machine.
 
 ## What the snapshot must never share between two machines
 
@@ -177,12 +311,19 @@ Rebuild immediately when:
 
 * an agent publishes something the fleet needs, or a baked build is found
   broken;
+* Node or Go ships a new LTS or stable the fleet should be on — `FT_NODE_MAJOR`
+  and `FT_GO_VERSION` pin either if you need to hold one back;
 * Ubuntu ships a kernel or OpenSSH security update — the image carries the
   packages as of its build date and nothing upgrades them before a customer
   gets it;
 * `install/worker.sh` changes what it expects of a machine.
 
-After every rebuild, run `verify-snapshot.sh` and read four things:
+After every rebuild, read the manifest — `build-snapshot.sh` prints it — and
+check the versions moved in the direction you expected. A toolchain that
+did not move is a publisher endpoint that changed shape, not a quiet
+success.
+
+Then run `verify-snapshot.sh` and read four things:
 
 * **The two host-key fingerprints differ.** If they match, the image is not
   safe to sell and the script fails rather than reports.
@@ -192,6 +333,14 @@ After every rebuild, run `verify-snapshot.sh` and read four things:
   finishes clean** and `--skip-packages` has nothing to report.
 * **Create-to-worker-hello**, against the last build. That number drifting
   upward is how you find out an agent got bigger or a fetch got slower.
+
+  A bigger image costs boot time, and the toolchains were not free:
+  create-to-ssh-ready went from 28–38s (mean ~33) to **35–53s (mean ~43)**
+  when the image grew from 1.23 GB to 1.46 GB. That is the trade, and it is
+  still the right one — the time it buys back is the part the control plane
+  waits on synchronously. On a bare image `worker.sh` spends ~44s fetching
+  the worker and one agent; here it takes **10s**, and the other agents are
+  already on disk for every later `agents add` rather than just the first.
 
 Then retire the previous snapshot — `--retire-old` does it as part of a build
 — so there is one current image and the storage bill stays one image's worth.
@@ -204,8 +353,11 @@ re-measure them: that needs a signed-in model subscription and a real session,
 which is a different job. What it does give is the Linux overhead to subtract,
 measured on restored machines:
 
-* the image itself is **2.6 GB** of disk, of which **744 MB** is the two agent
-  binaries (claude-code 409 MB, codex 335 MB);
+* the image itself is **3.3 GB** of disk. Measured on a restored machine:
+  the agents are **744 MB** (claude-code 409, codex 335), Go **283 MB**,
+  `/usr/lib/node_modules` **81 MB** (npm and pnpm), `gh` **40 MB**, `dockerd`
+  **107 MB**. Adding the toolchains took the image from 2.6 GB to 3.3 GB and
+  the snapshot from 1.23 GB to 1.46 GB;
 * the first-boot swapfile takes another **RAM-sized** slice.
 
 Put together, on the shapes we sell:

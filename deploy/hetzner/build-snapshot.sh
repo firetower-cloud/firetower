@@ -24,6 +24,8 @@
 #   --account NAME       the account agents run as  (default: firetower)
 #   --agent NAME         pre-fetch this agent; repeatable
 #                        (default: claude-code and codex)
+#   --manifest-out PATH  where to write the manifest of what the image holds
+#                        (default: ./image-<snapshot-id>.json)
 #   --retire-old         delete older snapshots this script made
 #   --keep               leave the server running, do not snapshot (debugging)
 #   --clean              delete leftovers from a previous run, then stop
@@ -41,6 +43,7 @@ AGENTS=""
 RETIRE_OLD=0
 KEEP=0
 CLEAN_ONLY=0
+MANIFEST_OUT=""
 
 HERE="$(unset CDPATH; cd -- "$(dirname -- "$0")" && pwd)"
 
@@ -56,10 +59,11 @@ while [ $# -gt 0 ]; do
         --image)       [ $# -ge 2 ] || die "--image needs a name"; IMAGE="$2"; shift 2 ;;
         --account)     [ $# -ge 2 ] || die "--account needs a name"; ACCOUNT="$2"; shift 2 ;;
         --agent)       [ $# -ge 2 ] || die "--agent needs a name"; AGENTS="$AGENTS $2"; shift 2 ;;
+        --manifest-out) [ $# -ge 2 ] || die "--manifest-out needs a path"; MANIFEST_OUT="$2"; shift 2 ;;
         --retire-old)  RETIRE_OLD=1; shift ;;
         --keep)        KEEP=1; shift ;;
         --clean)       CLEAN_ONLY=1; shift ;;
-        -h|--help)     sed -n '2,32p' "$0"; exit 0 ;;
+        -h|--help)     sed -n '2,34p' "$0"; exit 0 ;;
         *)             die "unknown option: $1" ;;
     esac
 done
@@ -249,7 +253,8 @@ step "baking"
 # Piped rather than copied: scp is one more thing to go wrong, and the script
 # is small. bake.sh gets no token — it has no business with Hetzner's API.
 $SSH "root@$SERVER_IP" \
-    "FT_ACCOUNT='$ACCOUNT' FT_AGENTS='$AGENTS' sh -s" < "$HERE/bake.sh" \
+    "FT_ACCOUNT='$ACCOUNT' FT_AGENTS='$AGENTS' FT_BASE_IMAGE='$IMAGE' sh -s" \
+    < "$HERE/bake.sh" \
     || die "the bake failed; re-run, or use --keep to look at the machine"
 
 step "what the baked machine costs on disk"
@@ -264,6 +269,19 @@ du -sh /home/*/.firetower/worker/agents/* 2>/dev/null
 printf '\nmemory on the build shape:\n'
 free -m | awk 'NR==1||NR==2'
 DISK
+
+# ── the manifest, off the machine ────────────────────────────────────
+#
+# Fetched rather than reconstructed here: bake.sh generated it by asking the
+# installed tools, and anything this script worked out for itself would be a
+# second opinion that could disagree.
+step "the manifest"
+MANIFEST_JSON="$WORK/manifest.json"
+$SSH "root@$SERVER_IP" "cat /etc/firetower-image.json" > "$MANIFEST_JSON" \
+    || die "the image has no /etc/firetower-image.json; the bake did not finish"
+jq -e '.schema == 1 and (.tools | length) > 0' "$MANIFEST_JSON" >/dev/null \
+    || die "the manifest the image carries is not the shape this script expects"
+jq -r '"  \(.os.name), \(.tools | length) tools, \(.agents | length) agents"' "$MANIFEST_JSON"
 
 if [ "$KEEP" -eq 1 ]; then
     step "--keep: not sealing, not snapshotting"
@@ -313,11 +331,41 @@ while [ "$i" -lt 200 ]; do
 done
 [ "$s" = available ] || die "the snapshot did not become available"
 
-checked GET "/images/$IMAGE_ID" | jq -r '
+IMAGE_JSON="$(checked GET "/images/$IMAGE_ID")"
+printf '%s' "$IMAGE_JSON" | jq -r '
   .image | "  size on disk   \(.image_size // "?") GB
   built from     disk \(.disk_size) GB
   architecture   \(.architecture)
   description    \(.description)"'
+
+# ── the manifest, emitted beside the snapshot ────────────────────────
+#
+# Two copies, and they are not the same document. The one baked into the image
+# describes the image's contents and cannot name its own snapshot, because the
+# snapshot does not exist until after the disk is sealed. This one adds the
+# identity: which snapshot, how big, what it will restore onto. Whoever puts a
+# shape in the catalogue wants this one.
+#
+# No location field: a snapshot is not tied to one — it restores anywhere in
+# the project — so there is nothing here to put in it.
+[ -n "$MANIFEST_OUT" ] || MANIFEST_OUT="image-$IMAGE_ID.json"
+jq --argjson img "$(printf '%s' "$IMAGE_JSON" | jq '.image')" '
+    . + {
+      snapshot: {
+        id: $img.id,
+        description: $img.description,
+        architecture: $img.architecture,
+        image_size_gb: $img.image_size,
+        restores_onto_disk_gb_min: $img.disk_size,
+        created: $img.created,
+        os_flavor: $img.os_flavor,
+        os_version: $img.os_version,
+        built_on_server: $img.created_from.name
+      }
+    }' "$MANIFEST_JSON" > "$MANIFEST_OUT"
+say ""
+say "Manifest: $MANIFEST_OUT"
+cat "$MANIFEST_OUT"
 
 if [ "$RETIRE_OLD" -eq 1 ]; then
     step "retiring older snapshots"

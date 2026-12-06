@@ -207,6 +207,53 @@ Europe was withdrawn on 2025-12-31 and still carries that deprecation.
 `sin` carries the modern line at about 1.6x `hel1`: `cpx32` $57.99, `cpx42`
 $109.99, `cpx62` $202.99.
 
+## A server's location moved to the top level
+
+A server object now carries `location` directly and `datacenter` is `null`.
+Read off a live machine in `hel1`:
+
+```json
+{ "id": 179231695, "location": { "name": "hel1" }, "datacenter": null }
+```
+
+Anything reading `datacenter.location.name` gets `null` and fails to parse a
+server that was **created successfully** — so the server exists, is billing,
+and the code that made it never learned its id. That happened: a server was
+lost this way, and the label was the only thing that could find the orphan.
+
+Two things follow, and they are cheap:
+
+* **Label everything at creation**, in the same request that creates it.
+  `build-snapshot.sh` and `verify-snapshot.sh` both do, and both find their
+  own leftovers by label selector before they do anything else — which is
+  also what makes them safe to re-run. A label is the only handle that
+  survives a parse failure.
+* **Read `location` at the top level.** None of the scripts here read either
+  field off a server, so they do not have the bug; the two places they touch
+  `.location` are on `/server_types`, which is a different object with a
+  different shape.
+
+## A healthy server can report an `unavailable` image
+
+Retiring a snapshot does not touch the machines already built from it — the
+disk is the server's own from the moment it is created. But the server object
+keeps a reference to the image it came from, and that reference goes stale:
+
+```json
+{
+  "id": 179231695,
+  "status": "running",
+  "image": { "id": 465261292, "status": "unavailable",
+             "deleted": "2026-12-06T10:06:53Z" }
+}
+```
+
+A running, healthy, paid-for machine whose `image.status` is `unavailable`.
+Anything that reads `server.image.status` to decide whether a machine is well
+will mark the whole fleet sick the first time the image is rebuilt — and the
+image is meant to be rebuilt monthly. **Read `server.status`.** The `image`
+object on a server is history, not health.
+
 ## Re-checking this
 
 Nothing here is stable. Stock moves, and `available` may start meaning
