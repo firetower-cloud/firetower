@@ -386,6 +386,30 @@ inside it never scrolls — while reporting a perfectly healthy `overflow: auto`
 Every flex column between the window and a scroll container needs `min-h-0`.
 Two were missing and the file viewer simply would not scroll.
 
+## A menu is positioned by `Pop`, never by a constant
+
+`src/ui/Pop.tsx` reads the gap between the trigger and the window edge at
+render, opens on whichever side has more of it, and caps the card at exactly
+that. Use it for anything that opens over the page.
+
+A hand-rolled `absolute bottom-full` with a `max-h` is the alternative, and it
+has now failed four times in the same way. The last one capped the run
+picker's model pane at `min(26rem,60vh)` — 416px on an 800px window — and the
+pane wanted 387, so the cap never fired: the card hung off a trigger 358px
+down the page and rendered at `top: -35`. The rows past the edge could not be
+reached, and `overflow-y-auto` had nothing to scroll because nothing had been
+taken away from it. A smaller constant does not fix that; it changes which
+window it breaks on.
+
+Two rules fall out of it. **The height is the room, not a guess** — which is
+`Pop`'s `Spot.room`, and why a long list inside needs `min-h-0` to give way to
+it. And **a pane of panes is keyed by its pane**, because `Pop` measures once
+and the front pane's height is the wrong input for deciding where a list of
+369 models goes.
+
+`scripts/pane.mjs` measures it in a browser at two window sizes, which is the
+only thing that settled it.
+
 ## Ways into a file
 
 Four, because wanting the file under discussion is the commonest thing anybody

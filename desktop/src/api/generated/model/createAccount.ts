@@ -9,9 +9,21 @@ import type { Agent } from './agent.ts';
 import type { AgentMode } from './agentMode.ts';
 
 export interface CreateAccount {
+  /**
+     * Where to reach it, when that is not where the harness would look.
+     * Required for a provider the harness does not ship with.
+     * @nullable
+     */
+  baseUrl?: string | null;
   kind: Agent;
   mode: AgentMode;
   name: string;
+  /**
+     * Which provider the key is for, for the harness whose models span
+     * providers. Ignored by every other kind, which has one.
+     * @nullable
+     */
+  provider?: string | null;
   /** @nullable */
   secret?: string | null;
 }

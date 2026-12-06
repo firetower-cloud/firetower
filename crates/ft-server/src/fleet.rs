@@ -262,7 +262,15 @@ impl Progress {
             // layer down, and has since it was written.
             opening_prompt: match agent {
                 ft_core::Agent::Codex if !prompt.trim().is_empty() => Some(prompt),
-                _ => None,
+                // Exhaustive rather than a wildcard. A harness added here and
+                // not considered would get Codex's rule by omission, which is
+                // a blank message bubble from somebody who typed nothing.
+                ft_core::Agent::Codex
+                | ft_core::Agent::ClaudeCode
+                | ft_core::Agent::KimiCode
+                | ft_core::Agent::CursorAgent
+                | ft_core::Agent::Pi
+                | ft_core::Agent::Shell => None,
             },
             settings: ft_core::codex::Settings::default(),
             preferred: ft_core::controls::Preferred::default(),

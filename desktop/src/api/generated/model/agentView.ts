@@ -8,6 +8,7 @@
 import type { Agent } from './agent.ts';
 import type { AgentMode } from './agentMode.ts';
 import type { AgentOnHost } from './agentOnHost.ts';
+import type { Provider } from './provider.ts';
 
 /**
  * One agent kind, its configuration, and where it's actually present.
@@ -39,6 +40,15 @@ export interface AgentView {
   /** True when nothing needs configuring, which is only the plain shell. */
   needsCredential: boolean;
   /**
+     * Which providers a connection for this agent can name.
+     *
+     * Empty for an agent that authenticates against one provider, which is
+     * every one of them but pi. The list is the harness's own — see
+     * [`ft_core::connections::PROVIDERS`] — and a connection is not limited
+     * to it: anything else is a custom endpoint and needs a base URL.
+     */
+  providers: Provider[];
+  /**
      * Whether this one uses a worker-mediated browser sign-in, with or without a short code.
      *
      * Separate from `supported`: a credential is worth having before there is
@@ -54,6 +64,8 @@ export interface AgentView {
      * somebody find out the hard way.
      */
   supported: boolean;
+  /** Whether a connection for this agent can name where to reach a provider. */
+  takesABaseUrl: boolean;
   /**
      * What to run locally to get a token, when this agent works that way.
      * @nullable

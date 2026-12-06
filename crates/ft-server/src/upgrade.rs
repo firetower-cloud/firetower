@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 43] = [
+const THE_PROGRAMME: [i64; 44] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -672,6 +672,22 @@ const THE_PROGRAMME: [i64; 43] = [
     // it depends on nothing, and it cannot hold a lock on one table while
     // waiting for another because it only ever names one.
     20261214120100, // cost_from_provider            billed or estimated, beside the amount
+    // `pi_connections` — provider, base URL and the endpoint's models.
+    //
+    // **The same three questions, and one of them has a different answer.**
+    // Three `ADD COLUMN`, all nullable and none with a default, so like the
+    // one above it is a catalogue write with no row touched and nothing an
+    // installation's data can make untrue. It cannot refuse on its contents.
+    //
+    // What differs is **what is behind the lock**. `consumption_events` is
+    // read by one page; `agent_accounts` is read on the session-start path —
+    // `accounts::selected` and `agent_credential` ask it every time anything
+    // launches. So the reasoning above for *not* taking the
+    // `lock_timeout`-and-retry shape inverts here, and this one takes it:
+    // a queued `ACCESS EXCLUSIVE` holds every launch on the installation
+    // behind it for as long as it waits, which is the case that comment says
+    // would want the loop.
+    20261214120200, // pi_connections                provider, base URL, models
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2359,6 +2375,7 @@ fn a_published_migration_is_never_edited() {
         (20261213120200, "0.77.0"), // users_carry_no_organisation
         (20261214120000, "0.77.0"), // invitations
         (20261214120100, "0.77.0"), // cost_from_provider
+        (20261214120200, "0.77.0"), // pi_connections
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it

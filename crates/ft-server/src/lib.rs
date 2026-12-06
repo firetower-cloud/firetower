@@ -21,6 +21,7 @@ pub mod connectors;
 pub mod db;
 pub mod delegate;
 pub mod diagnose;
+pub mod endpoint;
 pub mod fleet;
 pub mod forward;
 pub mod install;
