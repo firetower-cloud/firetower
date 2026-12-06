@@ -45,7 +45,7 @@ describe("creating one from the sheet", () => {
        that has described a particular thing is not the same promise. */
     expect(approveSchedule).toHaveBeenCalledWith("sch_1", { revision: 1 });
     expect(made.on).toBe(true);
-    expect(made.schedule.active).toBe(true);
+    expect(made.schedule?.active).toBe(true);
   });
 
   /* **Not a flag on the create call.** Activation is a second, explicit act
@@ -81,7 +81,7 @@ describe("creating one from the sheet", () => {
     const made = await createAndTurnOn(req);
 
     expect(made.on).toBe(false);
-    expect(made.schedule.id).toBe("sch_1");
+    expect(made.schedule?.id).toBe("sch_1");
     expect(made.on === false && made.why).toMatch(/did not answer/);
   });
 });

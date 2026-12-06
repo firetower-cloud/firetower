@@ -25,7 +25,17 @@
  * the only thing that says whether somebody's machines are filling.
  */
 import { useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, MoreHorizontal, Pencil, ShieldAlert, Square, TriangleAlert } from "lucide-react";
+import {
+  ArrowUpRight,
+  CircleSlash2,
+  ExternalLink,
+  MoreHorizontal,
+  Pencil,
+  Radio,
+  ShieldAlert,
+  Square,
+  TriangleAlert,
+} from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon, IconButton } from "~/components/ui";
 import { WhereTo } from "~/ui/config/bits";
@@ -33,21 +43,36 @@ import { navigate } from "~/shims/next-navigation";
 import { useConfirm } from "~/ui/Confirm";
 import { ContextMenu, useMenu, type MenuItem } from "~/ui/ContextMenu";
 import {
+  checkHook,
   deleteSchedule,
   getListSchedulesQueryKey,
   pauseSchedule,
   resumeSchedule,
   approveSchedule,
   useOneSchedule,
+  useScheduleDeliveries,
   useScheduleRuns,
 } from "~/api/generated/schedules/schedules";
 import { destroySession, sessionWork } from "~/api/generated/sessions/sessions";
 import { useRepos } from "~/data";
-import type { Schedule, ScheduleRun } from "~/api/generated/model";
+import type { Schedule, ScheduleRun, TriggerDelivery } from "~/api/generated/model";
 import { BackToSchedules, RunNowButton, saysWhen } from "./SchedulesPage";
 import { NewSchedule } from "./NewSchedule";
 import { PickOne } from "~/ui/menus";
-import { RunMark, clockOf, fires, inFlight, keptWhy, ran, runLine, stillMoving, took } from "./view";
+import {
+  RunMark,
+  clockOf,
+  fires,
+  inFlight,
+  keptWhy,
+  ran,
+  runLine,
+  stillMoving,
+  took,
+  watchingOf,
+  type Watching,
+} from "./view";
+import * as COPY from "./copy";
 import { pauseSays, stoppedByFiretower } from "./words";
 
 /**
@@ -162,6 +187,10 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
   /* The clock, where this schedule's cause is one. A zone, an expression and
      three next fire times are the cron arm's and a merge has none of them. */
   const clock = clockOf(trigger);
+  /* And the repository, where the cause is a merge. Everything below that
+     differs between the two kinds asks one of these two rather than reading
+     `kind` again. */
+  const watching = watchingOf(trigger);
   const norepo = !it.repoId;
   /* Nothing is deleted automatically when the switch is off, and also when
      there is no repository to tell a clean run from a dirty one. Both keep
@@ -176,9 +205,17 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
     onDelete: async () => {
       const sure = await confirm({
         title: `Delete ${it.name}?`,
-        body: live
-          ? "The schedule stops. Its run history is deleted and cannot be recovered. One run is in progress — it will finish and its workspace stays. To stop it, close this and use Stop the run."
-          : "The schedule stops. Its run history is deleted and cannot be recovered. Workspaces from past runs are not affected.",
+        /* **A trigger's body names the hook.** Deleting writes to a third
+           party under this person's own account, which is worth stating
+           before a destructive press — and it is best effort (D9), so the
+           sentence says what is removed rather than promising it lands.
+           Only where there is a registration to remove. */
+        body:
+          watching && watching.hook
+            ? COPY.deleteBody(watching.repo.name)
+            : live
+              ? "The schedule stops. Its run history is deleted and cannot be recovered. One run is in progress — it will finish and its workspace stays. To stop it, close this and use Stop the run."
+              : "The schedule stops. Its run history is deleted and cannot be recovered. Workspaces from past runs are not affected.",
         action: "Delete it",
         tone: "danger",
       });
@@ -197,8 +234,10 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
         <div className="s-head">
           <div>
             <h1>{it.name}</h1>
-            <p className="sub">
-              {saysWhen(it)}.
+            {/* **The trigger's own sentence, the server's**, then what the
+                host has or has not said. A clock's line is unchanged. */}
+            <p className="sub" data-testid={watching ? "trg-page-reads" : undefined}>
+              {watching ? watching.says : `${saysWhen(it)}.`}
               {it.active ? "" : stoppedByFiretower(it) ? " Stopped by Firetower." : " Paused."}
             </p>
           </div>
@@ -236,6 +275,20 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
                 <Icon of={Square} size={14} />
                 Stop the run
               </button>
+            ) : watching ? (
+              /* **`Run now` is not offered on a GitHub trigger**, and it is
+                 absent rather than disabled. On a clock it replays the spec at
+                 a fire time; a trigger has no event, so there is no delivery
+                 to compose a block of identifiers from — and inventing them is
+                 what D14 exists to forbid. Offering it would mean fabricating
+                 the facts or sending an empty block, and a disabled control is
+                 a promise that pressing it would do the thing. Replaying a
+                 delivery that actually happened is the real answer to this
+                 want, and it is a later pass.
+
+                 **Stopping a run is still offered**, above: a triggered run is
+                 a session exactly as a scheduled one is. */
+              null
             ) : (
               <RunNowButton schedule={it} onDone={refresh} />
             )}
@@ -279,6 +332,13 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
           </div>
         )}
 
+        {/* **The three listening states, and the two controls beside
+            them.** `Check again` has nothing periodic behind it in pass one,
+            which makes it the whole of the health story — and `Delete
+            trigger` is beside it because `GitHub does not have this hook.` has
+            to have a way out in the same place it is said. */}
+        {watching && <Listening schedule={it} watching={watching} onGone={refresh} />}
+
         {said && (
           <div className="s-conseq" data-tone="amber">
             <Icon of={ShieldAlert} size={16} />
@@ -313,6 +373,9 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
               </p>
             </div>
 
+            {watching ? (
+              <WhatArrived schedule={it} />
+            ) : (
             <div className="s-blk">
               <h2 className="s-h3">
                 Run history <span className="n">{it.runsTotal}</span>
@@ -344,9 +407,35 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
                 </WhereTo>
               )}
             </div>
+            )}
           </div>
 
           <aside>
+            {/* **`On GitHub`, not `Trigger`** — which would collide with the
+                destination's own name — and it mirrors the list's section
+                heading so the same two words name the same thing in both
+                places. */}
+            {watching && (
+              <Facts
+                title={COPY.FACTS_GITHUB}
+                rows={[
+                  [COPY.FACTS_REPO, watching.repo.name, true],
+                  [COPY.FACTS_BASE, watching.base ?? COPY.BASE_ANY, true],
+                  /* **A timestamp, not an assertion** (D17), and an em dash
+                     for a trigger nothing has ever spoken to. It keeps
+                     ticking while paused, because a pause writes nothing to
+                     github.com — the hook stays registered and Firetower is
+                     the one ignoring what it delivers. */
+                  [
+                    COPY.FACTS_HEARD,
+                    watching.hook?.listeningAt ? ran(watching.hook.listeningAt) : "—",
+                  ],
+                  /* Whose sign-in registered the hook. One Firetower holds
+                     one token per person per host, so this is the owner. */
+                  [COPY.FACTS_WHO, it.made.byAgent ? it.made.who : "You", true],
+                ]}
+              />
+            )}
             <Facts
               title="Environment"
               rows={[
@@ -391,6 +480,30 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
                 with an ellipsis, which is right for *First available* and
                 wrong for five sentences — all five truncated, at every
                 width, with no tooltip to recover them. */}
+            {/* **Four facts about a merge starting nothing, which had
+                nowhere else to live.** Every one of them is a thing somebody
+                finds out afterwards otherwise, and the second is the most
+                load-bearing sentence in the pass: there is no queue and no
+                redelivery reader, so a merge that lands while Firetower is
+                not running leaves no history row at all. */}
+            {watching && (
+              <div className="facts-card s-stack" data-testid="trg-facts-nothing">
+                <h3>{COPY.FACTS_NOTHING}</h3>
+                <dl>
+                  <dt>{COPY.FACTS_BUSY_K}</dt>
+                  <dd>{COPY.FACTS_BUSY_V}</dd>
+                  <dt>{COPY.FACTS_DOWN_K}</dt>
+                  <dd>{COPY.FACTS_DOWN_V}</dd>
+                  <dt>{COPY.FACTS_DISK_K}</dt>
+                  <dd>{COPY.FACTS_DISK_V}</dd>
+                  {/* Widened from *If this trigger is paused*, so it covers a
+                      trigger waiting for approval as well as one somebody
+                      switched off. Both lose merges the same way. */}
+                  <dt>{COPY.FACTS_PAUSED_K}</dt>
+                  <dd>{COPY.FACTS_PAUSED_V}</dd>
+                </dl>
+              </div>
+            )}
             <div className="facts-card s-stack">
               <h3>When a run cannot finish</h3>
               <dl>
@@ -401,20 +514,43 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
                   After 15 minutes it stops waiting. The workspace stays open and the question is
                   kept, so you can still answer it.
                 </dd>
-                <dt>If a run is missed</dt>
-                <dd>
-                  A run whose time passes while Firetower is down is recorded as missed. It is never
-                  run late.
-                </dd>
+                {/* **A trigger has no occurrence to miss**, so the row is
+                    dropped rather than reworded: it describes a clock, and
+                    the merge equivalent is `If Firetower is not running`
+                    above. */}
+                {!watching && (
+                  <>
+                    <dt>If a run is missed</dt>
+                    <dd>
+                      A run whose time passes while Firetower is down is recorded as missed. It is
+                      never run late.
+                    </dd>
+                  </>
+                )}
                 <dt>If a run overruns</dt>
+                {/* The shipped sentence adds that the next run is skipped,
+                    which for a trigger is the irrecoverable case and has its
+                    own row above. */}
                 <dd>
-                  It is never stopped. The next run is skipped, and a second overrun pauses
-                  the schedule.
+                  {watching ? (
+                    COPY.FACTS_OVERRUN_V
+                  ) : (
+                    <>
+                      It is never stopped. The next run is skipped, and a second overrun pauses the
+                      schedule.
+                    </>
+                  )}
                 </dd>
                 <dt>If a machine is low on disk</dt>
                 <dd>
-                  The run is refused and nothing starts. It does not count as a failure, so this
-                  never pauses the schedule.
+                  {watching ? (
+                    COPY.FACTS_DISK_V
+                  ) : (
+                    <>
+                      The run is refused and nothing starts. It does not count as a failure, so this
+                      never pauses the schedule.
+                    </>
+                  )}
                 </dd>
               </dl>
             </div>
@@ -529,6 +665,332 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
         <NewSchedule from={null} copyOf={it} onClose={() => setCopying(false)} />
       )}
     </div>
+  );
+}
+
+/**
+ * The three listening states, and the two controls that belong beside them.
+ *
+ * **Listening is proven, not asserted** (D12's companion). GitHub sends a
+ * delivery the moment a hook is created, and with nothing polling behind the
+ * webhook it is the only thing that will ever say a trigger is alive — so a
+ * registration with no proof is `Not listening.` and a trigger that has never
+ * been turned on is neither, because it has no hook at all. Collapsing those
+ * into one grey row is the failure the states exist to prevent.
+ *
+ * **`Check again` is the whole of pass one's health story, and somebody has
+ * to press it.** Nothing periodic reads the hook — that is a later ticket —
+ * so a hook an organisation disabled, or a repository administrator removed
+ * by hand, becomes visible only here. That is the single most important thing
+ * for anyone deciding whether to leave a trigger switched on unattended.
+ *
+ * **No address, in any state.** Not the payload URL, not the secret. Nobody
+ * ever sees either: the scope Firetower already asks for grants full
+ * administration of repository hooks, so there is nothing for a person to
+ * copy anywhere, and a field here would be the one honest-looking escape
+ * hatch the design exists to avoid.
+ */
+function Listening({
+  schedule,
+  watching,
+  onGone,
+}: {
+  schedule: Schedule;
+  watching: Watching;
+  onGone: () => void;
+}) {
+  const confirm = useConfirm();
+  /* `null` is "not asked since this page opened", which is the ordinary
+     state. `false` is GitHub answering that it does not have the hook. */
+  const [found, setFound] = useState<boolean | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+
+  /* **A paused trigger does not read as a dead one.** Its hook stays
+     registered and GitHub goes on delivering — a pause writes nothing to
+     github.com, which is what lets a phone do it — so what the page says is
+     that somebody switched it off, not that nothing is listening. */
+  const says = !schedule.active
+    ? COPY.PAUSED_FULL_STOP
+    : found === false
+      ? COPY.STATE_NO_HOOK
+      : !watching.hook
+        ? COPY.STATE_SETUP
+        : watching.hook.listeningAt
+          ? COPY.STATE_LISTENING
+          : COPY.STATE_NOT_LISTENING;
+
+  const testid = !schedule.active
+    ? undefined
+    : found === false
+      ? "trg-state-nohook"
+      : !watching.hook
+        ? "trg-state-setup"
+        : watching.hook.listeningAt
+          ? "trg-state-listening"
+          : "trg-state-notlistening";
+
+  return (
+    <div className="s-conseq" data-tone={found === false ? "brick" : "neutral"}>
+      <Icon of={found === false ? TriangleAlert : Radio} size={16} />
+      <div>
+        <p data-testid={testid}>
+          <b>{says}</b>
+        </p>
+        {/* The prototype's own least favourite string. It survives because
+            pass one still cannot show the difference between a hook GitHub
+            refused and one it created and never used. */}
+        {says === COPY.STATE_NOT_LISTENING && (
+          <p data-testid="trg-state-notlistening-why">{COPY.STATE_NOT_LISTENING_WHY}</p>
+        )}
+        {refused && <p>{refused}</p>}
+        <div className="acts mt-2">
+          {watching.hook && (
+            <button
+              className="btn plain"
+              data-testid="trg-act-checkagain"
+              disabled={asking}
+              onClick={async () => {
+                setAsking(true);
+                setRefused(null);
+                try {
+                  setFound((await checkHook(schedule.id)).found);
+                } catch (e) {
+                  /* The server's own sentence, which is the copy sheet's
+                     trigger-page variant of whichever refusal this is. */
+                  setFound(null);
+                  setRefused(e instanceof Error ? e.message : COPY.ERR_WRITE);
+                } finally {
+                  setAsking(false);
+                }
+              }}
+            >
+              {COPY.CHECK_AGAIN}
+            </button>
+          )}
+          <button
+            className="btn plain"
+            data-testid="trg-act-delete"
+            onClick={async () => {
+              const sure = await confirm({
+                title: `Delete ${schedule.name}?`,
+                body: watching.hook
+                  ? COPY.deleteBody(watching.repo.name)
+                  : "The schedule stops. Its run history is deleted and cannot be recovered. Workspaces from past runs are not affected, and a run in progress carries on — to stop that, use Stop the run first.",
+                action: "Delete schedule",
+                tone: "danger",
+              });
+              if (!sure) return;
+              await deleteSchedule(schedule.id);
+              onGone();
+              navigate("/schedules");
+            }}
+          >
+            {COPY.DELETE_TRIGGER}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Every delivery GitHub made, and what each one started.
+ *
+ * **Not the run history, and that is the point.** A redelivery carries the
+ * same derived key as the delivery that already ran, so it could not be a run
+ * row at all — the claim's unique index would refuse it — and a duplicate
+ * that cannot be recorded is a duplicate the screen cannot explain. One
+ * repository counts hundreds of these against a handful of runs.
+ *
+ * **The outcome is read through the run, never off the delivery.** A delivery
+ * that was admitted says `started` whatever became of the run, so a run the
+ * capacity gate refused has a delivery row claiming it started. The run is
+ * the only honest answer to "and what did it do".
+ *
+ * **A row is a number and a sentence, and there is no title.** The record of
+ * what arrived holds the derived key, the host's delivery id, the outcome and
+ * a timestamp, and nothing else — no payload, and no sentence composed out of
+ * one. Rendering a title would mean storing one, and storing it is what was
+ * decided against: discarding plaintext after receiving it is retention
+ * rather than confidentiality. So the reference is handed over and anyone who
+ * wants the prose follows it to GitHub, which is the discipline the prompt
+ * applies to an agent, applied to a person.
+ */
+function WhatArrived({ schedule }: { schedule: Schedule }) {
+  const [only, setOnly] = useState<"all" | "started" | "nothing">("all");
+  /* A cursor, and a stack of where each page began — the same shape the run
+     history uses, and for the same reason. `receivedAt` is not unique within
+     a trigger, so the cursor carries the row's id as a tie-break. */
+  const [older, setOlder] = useState<{ before: string; beforeId: string }[]>([]);
+  const at = older[older.length - 1];
+  const page = useScheduleDeliveries(schedule.id, {
+    limit: 10,
+    only,
+    before: at?.before,
+    beforeId: at?.beforeId,
+  });
+  const rows = useMemo(() => page.data?.deliveries ?? [], [page.data]);
+  const total = page.data?.total ?? 0;
+
+  return (
+    <div className="s-blk">
+      <h2 className="s-h3" data-testid="trg-hist-title">
+        {COPY.HISTORY_TITLE} <span className="n">{total}</span>
+      </h2>
+      {/* **Three filters, and `Started` is one word of the receiver's own
+          vocabulary.** Everything else is `Nothing started`, which is what
+          makes an outcome a later build writes fall on the right side rather
+          than disappearing from both. The filter is applied by the server, so
+          the count below is the count of what is being paged. */}
+      <div className="mt-2">
+        <span className="seg2" role="group" aria-label={COPY.HISTORY_TITLE}>
+          {(
+            [
+              ["all", COPY.FILTER_ALL, "trg-hist-all"],
+              ["started", COPY.FILTER_STARTED, "trg-hist-started"],
+              ["nothing", COPY.FILTER_NOTHING, "trg-hist-nothing"],
+            ] as const
+          ).map(([id, says, testid]) => (
+            <button
+              key={id}
+              aria-pressed={only === id}
+              data-testid={testid}
+              onClick={() => {
+                setOnly(id);
+                setOlder([]);
+              }}
+            >
+              {says}
+            </button>
+          ))}
+        </span>
+      </div>
+      {rows.length === 0 ? (
+        <p className="s-foot-note">Nothing has arrived yet.</p>
+      ) : (
+        <>
+          <div className="colhead">
+            <span className="w-4" />
+            <span className="flex-1" data-testid="trg-hist-col-did">
+              {COPY.COL_DID}
+            </span>
+            <span className="w-[132px]" data-testid="trg-hist-col-when">
+              {COPY.COL_ARRIVED}
+            </span>
+            <span className="w-[80px]" data-testid="trg-hist-col-took">
+              {COPY.COL_TOOK}
+            </span>
+            <span className="w-5" />
+          </div>
+          <div className="s-runs">
+            {rows.map((d) => (
+              <Arrived key={d.id} delivery={d} />
+            ))}
+          </div>
+          {/* A pager only where there is something to page, as the run
+              history does. */}
+          {(rows.length === 10 || older.length > 0) && (
+            <div className="s-pager">
+              <button
+                className="btn plain"
+                disabled={older.length === 0}
+                onClick={() => setOlder((seen) => seen.slice(0, -1))}
+              >
+                Newer
+              </button>
+              <button
+                className="btn plain"
+                data-testid="trg-hist-older"
+                disabled={rows.length < 10}
+                onClick={() =>
+                  setOlder((seen) => {
+                    const last = rows[rows.length - 1];
+                    return last ? [...seen, { before: last.receivedAt, beforeId: last.id }] : seen;
+                  })
+                }
+              >
+                {COPY.OLDER}
+              </button>
+            </div>
+          )}
+          <p className="s-foot-note" data-testid="trg-hist-count">
+            {COPY.countOf(rows.length, total)}
+          </p>
+        </>
+      )}
+      {/* The schedule's own version of this says the next run will be
+          attempted at its usual time, which is false for a trigger: each
+          merge that was refused is gone. */}
+      {rows.some((d) => d.run?.errorCode === "NoCapacity") && (
+        <WhereTo className="mt-[22px]">
+          <span data-testid="trg-nocapacity">{COPY.NO_CAPACITY}</span>
+        </WhereTo>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One delivery, as a row.
+ *
+ * **The lead column is a number and a link, and never a title.** See
+ * [`WhatArrived`] for why. The number is drawn in mono: at this size five
+ * characters in the slot that used to hold a name read as a name that failed
+ * to load, where mono reads as a reference you can follow — which is what it
+ * now is.
+ *
+ * **A declined row opens the request on GitHub**, because there is no run to
+ * open. That completes the number's job rather than leaving it decorative.
+ */
+function Arrived({ delivery }: { delivery: TriggerDelivery }) {
+  const run = delivery.run;
+  const workspace = run?.workspaceKept && run.sessionId ? run.sessionId : null;
+  /* The run's sentence where there is a run — a delivery that was admitted
+     says `started` whatever became of it — and the delivery's own where
+     nothing started. */
+  const says = run ? runLine(run) : (delivery.detail ?? "");
+
+  return (
+    <button
+      className="s-run"
+      data-gone={!workspace && !delivery.url}
+      title={says}
+      onClick={() => {
+        if (workspace) return navigate(`/sessions/${workspace}`);
+        if (delivery.url) window.open(delivery.url, "_blank", "noopener,noreferrer");
+      }}
+    >
+      <span className="g">
+        {run ? (
+          <RunMark run={run} />
+        ) : (
+          <Icon
+            of={CircleSlash2}
+            size={14}
+            className="text-[var(--color-mute)]"
+            aria-label="no agent started"
+          />
+        )}
+      </span>
+      {/* **Two lines, not an ellipsis.** Two of these sentences are kept
+          deliberately long and the end of each is the clause that makes it
+          true — `and this merge will not be picked up later`. Truncated, the
+          row reads as a sentence about a cron occurrence, where missing one
+          costs nothing because the next is coming; for a merge that is false,
+          and false in the exact way the `skipped` vocabulary exists to make
+          legible. A row that truncates it is worse than a row with no
+          sentence at all, because it reads as fine. */}
+      <span className="flex-1">
+        {delivery.number ? <span className="mono">#{delivery.number}</span> : null}{" "}
+        {says}
+      </span>
+      <span className="w-[132px] tabular-nums">{ran(delivery.receivedAt)}</span>
+      <span className="w-[80px] tabular-nums">{run ? took(run) : "—"}</span>
+      <span className="w-5">
+        {workspace ? <Icon of={ArrowUpRight} size={14} /> : delivery.url ? <Icon of={ExternalLink} size={14} /> : null}
+      </span>
+    </button>
   );
 }
 

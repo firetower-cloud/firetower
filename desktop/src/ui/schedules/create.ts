@@ -37,19 +37,30 @@
 import {
   approveSchedule,
   createSchedule,
+  deleteSchedule,
   updateSchedule,
 } from "~/api/generated/schedules/schedules";
 import type { NewSchedule, Schedule } from "~/api/generated/model";
+import { ApiError } from "~/client/http";
+import * as COPY from "./copy";
 
-/** What happened, so the sheet can say the true thing either way. */
+/**
+ * What happened, so the sheet can say the true thing either way.
+ *
+ * `refused` is the third case and belongs to a GitHub cause: the draft was
+ * discarded, so the sentence to show is the create sheet's — the one ending
+ * `Nothing was created.` — and there is no schedule left to name.
+ */
 export type Made =
   | { on: true; schedule: Schedule }
-  | { on: false; schedule: Schedule; why: string };
+  | { on: false; schedule: Schedule; why: string }
+  | { on: false; schedule: null; why: string };
 
-export async function createAndTurnOn(req: NewSchedule): Promise<Made> {
+export async function createAndTurnOn(req: NewSchedule, watching = false): Promise<Made> {
   /* Inactive, whoever asked. A refusal here — a cadence under the floor, a
-     repository that is not theirs — is the caller's to report, so it is not
-     caught. */
+     repository that is not theirs, a repository GitHub will not identify — is
+     the caller's to report, so it is not caught. Everything refused at that
+     point really has created nothing. */
   const schedule = await createSchedule(req);
 
   try {
@@ -59,6 +70,24 @@ export async function createAndTurnOn(req: NewSchedule): Promise<Made> {
       schedule: await approveSchedule(schedule.id, { revision: schedule.revision }),
     };
   } catch (e) {
+    /* **A GitHub trigger that could not be registered is discarded**, and
+       that is what makes the sheet's sentence true.
+       
+       Prototype section 10 is explicit that "GitHub refused to create the
+       hook" and "GitHub created it and never used it" are different states,
+       and that the first never produces a trigger at all. Registration is the
+       turn-on, which is the only seam, so a `Create and turn on` that gets
+       that far has already written a draft — and only this, the client that
+       made it, can throw it away. A clock keeps its draft: it is a row in the
+       library one switch away, which is the safe direction and the state an
+       agent's proposal arrives in anyway.
+       
+       Best effort. A discard that itself fails leaves a row that is off and
+       unapproved, which `Waiting for you` now shows. */
+    if (watching) {
+      await deleteSchedule(schedule.id).catch(() => {});
+      return { on: false, schedule: null, why: refusalOf(e, req) };
+    }
     return {
       on: false,
       schedule,
@@ -68,6 +97,41 @@ export async function createAndTurnOn(req: NewSchedule): Promise<Made> {
           : "it was written down but could not be turned on",
     };
   }
+}
+
+/**
+ * Which of the create sheet's sentences a refused registration is.
+ *
+ * **Chosen by code, never by reading the server's prose.** The server answers
+ * the trigger page's variant of each — true where a row exists and somebody
+ * is looking at it — and the sheet's variants are the same sentences with
+ * `Nothing was created.` in them, which only this side can say honestly. A
+ * substring match on the server's wording would work until somebody reworded
+ * it, which is the mistake `ConnectorNeedsClient` already exists to avoid.
+ *
+ * Anything unrecognised falls through to what the server said, because that
+ * is itself a sentence from the sheet — one sentence too few is better than
+ * one that is wrong.
+ */
+function refusalOf(e: unknown, req: NewSchedule): string {
+  const repo = req.github?.repo ?? "";
+  if (e instanceof ApiError) {
+    switch (e.code) {
+      case "ProviderNotConnected":
+        return COPY.ERR_SIGNIN;
+      case "RepoAccessDenied":
+        return COPY.errAdmin(repo);
+      case "HookLimitReached":
+        return COPY.errHookLimit(repo);
+      case "NotFound":
+        return COPY.errNoRepo(repo);
+      case "ActionFailed":
+        return COPY.ERR_NO_GITHUB;
+      case "Internal":
+        return COPY.ERR_WRITE;
+    }
+  }
+  return e instanceof Error ? e.message : COPY.ERR_WRITE;
 }
 
 /**
@@ -85,11 +149,7 @@ export async function createAndTurnOn(req: NewSchedule): Promise<Made> {
  * a proposal nobody has approved, or a schedule somebody paused, is left as
  * they left it and the switch is still theirs to press.
  */
-export async function saveEdits(
-  id: string,
-  req: NewSchedule,
-  wasOn: boolean,
-): Promise<Made> {
+export async function saveEdits(id: string, req: NewSchedule, wasOn: boolean): Promise<Made> {
   const schedule = await updateSchedule(id, req);
   if (!wasOn) {
     return { on: false, schedule, why: "it was switched off before you edited it" };
@@ -101,6 +161,16 @@ export async function saveEdits(
       schedule: await approveSchedule(id, { revision: schedule.revision }),
     };
   } catch (e) {
+    /* **An edit is never discarded**, however the re-registration goes, and
+       that is the difference from a create. The row existed before this and
+       the change is saved; what failed is the turn-on. Deleting somebody's
+       trigger because GitHub would not answer would destroy the thing they
+       were editing.
+
+       So the sheet's `Nothing was created.` variants are wrong here and the
+       trigger page's are right — which is what the server already answers,
+       so this passes it through. The row is off and unapproved, which
+       `Waiting for you` shows. */
     return {
       on: false,
       schedule,

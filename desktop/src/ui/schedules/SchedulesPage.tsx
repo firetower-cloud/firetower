@@ -16,7 +16,7 @@
  * start from one.
  */
 import { useMemo, useState } from "react";
-import { ArrowLeft, Clock, MoreHorizontal, Play, Plus } from "lucide-react";
+import { ArrowLeft, Clock, GitPullRequest, MoreHorizontal, Play, Plus } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon, IconButton } from "~/components/ui";
 import { Section } from "~/ui/config/bits";
@@ -34,11 +34,12 @@ import {
   runScheduleNow,
 } from "~/api/generated/schedules/schedules";
 import type { Schedule } from "~/api/generated/model";
-import { EXAMPLES, type Example } from "./examples";
+import { EXAMPLES, watched, type Example } from "./examples";
 import { NewSchedule } from "./NewSchedule";
 import { ScheduleDetail } from "./ScheduleDetail";
 import { Review } from "./Review";
-import { RunMark, nextRun, ran, runLine, took } from "./view";
+import { RunMark, nextRun, ran, runLine, took, watchingOf, type Watching } from "./view";
+import * as COPY from "./copy";
 import { offWord, pauseTag, stoppedByFiretower } from "./words";
 
 export function SchedulesPage({ open, runs }: { open?: string | null; runs?: boolean }) {
@@ -80,18 +81,42 @@ function Library({
   schedules: Schedule[];
   onNew: (from: Example | null) => void;
 }) {
-  /* **Waiting for you**: a proposal nobody has looked at, and a schedule
-     Firetower stopped. Both want a decision, which is the whole of what this
-     section means — it is not "anything unusual". */
-  const waiting = schedules.filter((s) => (s.made.byAgent && !s.approvedAt) || stoppedByFiretower(s));
-  const mine = schedules.filter((s) => !waiting.includes(s));
+  /* **Waiting for you**: anything nobody has approved, and anything Firetower
+     stopped. Both want a decision, which is the whole of what this section
+     means — it is not "anything unusual".
+
+     **It used to filter on `made.byAgent && !approvedAt`, and that hid the
+     case this feature creates.** An edit clears the approval, so a trigger
+     somebody made *themselves* and then edited fell outside this section —
+     while its hook stayed registered, GitHub went on delivering, and every
+     merge was declined with nothing on screen saying a person was needed.
+     The history row says it; the place somebody actually looks did not.
+
+     The filter is shared with clock schedules and is fixed for both, which is
+     deliberate: an edit clearing the approval with nothing on screen saying
+     so is the same defect for a clock as for an event, and duplicating the
+     filter to keep a known hole open on the cron side would be worse.
+     Nothing breaks — something hidden becomes visible. */
+  const waiting = schedules.filter((s) => !s.approvedAt || stoppedByFiretower(s));
+  const rest = schedules.filter((s) => !waiting.includes(s));
+  /* One list, two sections (D16). A trigger is a second kind on an object
+     that exists, not a parallel feature — so these are two tables under one
+     heading rather than two destinations. */
+  const onGithub = rest.filter((s) => watchingOf(s.triggers[0]));
+  const onAClock = rest.filter((s) => !watchingOf(s.triggers[0]));
   const proposals = waiting.filter((s) => s.made.byAgent && !s.approvedAt).length;
 
   return (
     <div className="scroll-slim h-full overflow-y-auto">
       <Section
         title="Schedules"
-        note="Run an agent on a schedule. Each run starts a new workspace and follows the prompt you set."
+        /* **Not renamed, and that is a ruling rather than an oversight.** The
+           rename reaches `propose_schedule`, `list_schedules`,
+           `pause_schedule`, the MCP surface and every sentence in the product
+           that says schedule — a second product-wide breaking change, and not
+           in this pass. The awkwardness is real and is flagged for a reviewer
+           rather than fixed. */
+        note={COPY.PAGE_NOTE}
         action={
           <button className="btn primary" onClick={() => onNew(null)}>
             <Icon of={Plus} size={16} />
@@ -121,9 +146,47 @@ function Library({
                     </p>
                   </div>
                 )}
-                <ColumnHeads />
+                {/* **Two sets of heads, because one set cannot say `Next
+                    run` over a GitHub row.** The page already uses this shape
+                    — `Waiting for you` and the sections below each call
+                    `ColumnHeads` — so a waiting section holding both kinds
+                    draws a table each rather than one table that lies about
+                    half its rows. */}
+                {waiting.some((s) => watchingOf(s.triggers[0])) && (
+                  <>
+                    <ColumnHeads watching />
+                    <div className="lrows">
+                      {waiting
+                        .filter((s) => watchingOf(s.triggers[0]))
+                        .map((s) => (
+                          <Row key={s.id} schedule={s} />
+                        ))}
+                    </div>
+                  </>
+                )}
+                {waiting.some((s) => !watchingOf(s.triggers[0])) && (
+                  <>
+                    <ColumnHeads />
+                    <div className="lrows">
+                      {waiting
+                        .filter((s) => !watchingOf(s.triggers[0]))
+                        .map((s) => (
+                          <Row key={s.id} schedule={s} />
+                        ))}
+                    </div>
+                  </>
+                )}
+              </section>
+            )}
+
+            {onGithub.length > 0 && (
+              <section className="lsec">
+                <h2 data-testid="trg-sec-github">
+                  {COPY.SECTION_GITHUB} <span className="n">{onGithub.length}</span>
+                </h2>
+                <ColumnHeads watching />
                 <div className="lrows">
-                  {waiting.map((s) => (
+                  {onGithub.map((s) => (
                     <Row key={s.id} schedule={s} />
                   ))}
                 </div>
@@ -131,12 +194,12 @@ function Library({
             )}
 
             <section className="lsec">
-              <h2>
-                Your schedules <span className="n">{mine.length}</span>
+              <h2 data-testid="trg-sec-clock">
+                {COPY.SECTION_CLOCK} <span className="n">{onAClock.length}</span>
               </h2>
               <ColumnHeads />
               <div className="lrows">
-                {mine.map((s) => (
+                {onAClock.map((s) => (
                   <Row key={s.id} schedule={s} />
                 ))}
               </div>
@@ -155,14 +218,30 @@ function Library({
  *
  * Once per table, and both tables get one: an unlabelled second time cell is
  * the thing this is fixing.
+ *
+ * **`watching` is the GitHub table, and its first column is `Last heard`**
+ * (D17) — never `Listening`. A timestamp is proof, a real moment GitHub
+ * spoke, where `Yes` is an assertion, and it is the same assertion whether
+ * the last proof was four minutes or four months old. A column of `Yes` stops
+ * being read within a week.
+ *
+ * Two heads for one column — `Schedule` and `Trigger` — which is part of the
+ * awkwardness the unrenamed destination buys, and is flagged rather than
+ * fixed.
  */
-function ColumnHeads() {
+function ColumnHeads({ watching }: { watching?: boolean }) {
   return (
     <div className="colhead">
       <span className="w-4" />
-      <span className="flex-1">Schedule</span>
-      <span className="w-[132px]">Next run</span>
-      <span className="w-[108px]">Last run</span>
+      <span className="flex-1" data-testid={watching ? "trg-col-name" : undefined}>
+        {watching ? COPY.COL_TRIGGER : "Schedule"}
+      </span>
+      <span className="w-[132px]" data-testid={watching ? "trg-col-heard" : undefined}>
+        {watching ? COPY.COL_HEARD : "Next run"}
+      </span>
+      <span className="w-[108px]" data-testid={watching ? "trg-col-lastrun" : undefined}>
+        {watching ? COPY.COL_LAST_RUN : "Last run"}
+      </span>
       <span className="w-[76px]" />
     </div>
   );
@@ -174,6 +253,7 @@ function Row({ schedule }: { schedule: Schedule }) {
   const confirm = useConfirm();
   const tag = pauseTag(schedule);
   const trigger = schedule.triggers[0];
+  const watching = watchingOf(trigger);
 
   const refresh = () => client.invalidateQueries({ queryKey: getListSchedulesQueryKey() });
 
@@ -186,17 +266,30 @@ function Row({ schedule }: { schedule: Schedule }) {
 
   const items: MenuItem[] = [
     { label: schedule.active ? "Pause future runs" : "Turn it on", onPick: flip },
-    {
-      label: "Run now",
-      /* It leaves the clock where it is, and the run is marked `manual` — so
-         three presses that each ask something cannot pause a schedule that
-         has never failed on its own clock. */
-      disabled: !schedule.approvedAt,
-      onPick: async () => {
-        await runScheduleNow(schedule.id);
-        await refresh();
-      },
-    },
+    /* **`Run now` is not offered on a GitHub trigger.** On a clock it replays
+       the spec at a fire time; a trigger has no event, so there is no
+       delivery to compose a block of identifiers from — and inventing them is
+       precisely what D14 forbids. Offering it would mean fabricating the
+       facts or sending an empty block. The real answer to this want is
+       replaying a delivery that actually happened, which is a later pass.
+
+       Absent rather than disabled: a disabled control is a promise that
+       pressing it would do the thing, and nothing here ever will. */
+    ...(watching
+      ? []
+      : [
+          {
+            label: "Run now",
+            /* It leaves the clock where it is, and the run is marked
+               `manual` — so three presses that each ask something cannot
+               pause a schedule that has never failed on its own clock. */
+            disabled: !schedule.approvedAt,
+            onPick: async () => {
+              await runScheduleNow(schedule.id);
+              await refresh();
+            },
+          } satisfies MenuItem,
+        ]),
     "-",
     {
       label: "Delete",
@@ -205,8 +298,17 @@ function Row({ schedule }: { schedule: Schedule }) {
         const sure = await confirm({
           title: `Delete ${schedule.name}?`,
           /* Says what stops, what is deleted, and what carries on. The run in
-             flight is the fact somebody would otherwise discover afterwards. */
-          body: "The schedule stops. Its run history is deleted and cannot be recovered. Workspaces from past runs are not affected, and a run in progress carries on — to stop that, use Stop the run first.",
+             flight is the fact somebody would otherwise discover afterwards.
+
+             **A trigger's body names the hook**, because deleting writes to a
+             third party under this person's own account and that is worth
+             stating before a destructive press. Only where there is one: a
+             trigger that has never been turned on has no hook to remove, and
+             the shipped sentence is already true of it. */
+          body:
+            watching && watching.hook
+              ? COPY.deleteBody(watching.repo.name)
+              : "The schedule stops. Its run history is deleted and cannot be recovered. Workspaces from past runs are not affected, and a run in progress carries on — to stop that, use Stop the run first.",
           action: "Delete schedule",
           tone: "danger",
         });
@@ -236,11 +338,43 @@ function Row({ schedule }: { schedule: Schedule }) {
             honest layout, and the tag is free to say why — which is what
             somebody needs, because the remedy differs. */}
         {tag && <span className="s-tag">{tag}</span>}
+        {/* **Two row tags, and only two.** The prototype draws three more —
+            `Signed out of GitHub`, `GitHub turned it off`, `Repository gone` —
+            and nothing in pass one can set any of them, because each needs
+            the periodic health read that is a later ticket. A tag describing
+            a failure the system cannot detect is worse than a missing tag: it
+            reads as coverage that does not exist.
+
+            `Paused` is here and not on a clock row because a clock row's
+            *Next run* column already says it and this table's first column is
+            `Last heard` — which keeps ticking while paused, since the hook
+            stays registered and GitHub goes on delivering. A paused trigger
+            must not read as a dead one. */}
+        {watching && pausedByHand(schedule) && (
+          <span className="s-tag" data-testid="trg-tag-paused">
+            {COPY.TAG_PAUSED}
+          </span>
+        )}
+        {watching && notListening(watching) && (
+          <span className="s-tag" data-testid="trg-tag-notlistening">
+            {COPY.TAG_NOT_LISTENING}
+          </span>
+        )}
         {schedule.made.byAgent && !schedule.approvedAt && (
           <span className="s-tag">Proposed by an agent</span>
         )}
-        <span className="w-[132px] tabular-nums">
-          {schedule.active ? nextRun(trigger) : offWord(schedule)}
+        {/* **A timestamp, not an assertion** (D17). An em dash for a trigger
+            that has never been turned on: it has no hook, nothing has ever
+            spoken to it, and that is a correct resting state rather than a
+            failure. */}
+        <span className="w-[132px] tabular-nums" data-testid={watching ? "trg-row-heard" : undefined}>
+          {watching
+            ? watching.hook?.listeningAt
+              ? ran(watching.hook.listeningAt)
+              : "—"
+            : schedule.active
+              ? nextRun(trigger)
+              : offWord(schedule)}
         </span>
         <span className="w-[108px] tabular-nums">
           {schedule.lastRun ? ran(schedule.lastRun.fireAt) : "—"}
@@ -272,6 +406,29 @@ function Row({ schedule }: { schedule: Schedule }) {
 }
 
 /**
+ * Whether a person switched this off, as opposed to Firetower stopping it or
+ * nobody having turned it on yet.
+ *
+ * Three off states and one tag between them: `Firetower stopped it` is
+ * [`pauseTag`]'s, a trigger nobody has approved carries none at all, and this
+ * is the third.
+ */
+function pausedByHand(schedule: Schedule): boolean {
+  return !schedule.active && !!schedule.approvedAt && !schedule.pausedReason;
+}
+
+/**
+ * Whether a hook exists and the host has never come back.
+ *
+ * **Only with a registration.** A trigger that has never been turned on has
+ * no hook, so there is nothing that has failed to speak, and `Not listening`
+ * must not appear on it — the switch being off is the whole of that state.
+ */
+function notListening(watching: Watching): boolean {
+  return !!watching.hook && !watching.hook.listeningAt;
+}
+
+/**
  * What a row says under the name, in the server's words.
  *
  * **The zone belongs to a clock and nothing else.** `reads` is written by the
@@ -295,13 +452,19 @@ function Examples({ first, onPick }: { first?: boolean; onPick: (e: Example) => 
       {/* Nothing under the heading the first time: the cards say what they
           are. Once there are schedules, one line on what picking one does. */}
       {!first && (
-        <p className="note">Each is a prompt and a cadence. Starting from one opens the sheet with it filled in.</p>
+        <p className="note" data-testid="sch-eg-note">
+          {COPY.EXAMPLES_NOTE}
+        </p>
       )}
       <div className="s-egs">
         {EXAMPLES.map((e) => (
           <button className="s-eg" key={e.name} onClick={() => onPick(e)}>
+            {/* The glyph says which kind of cause this is, which is the one
+                thing the card's own words do not: `Every Monday at 07:00` and
+                `When a pull request is merged into main` read as two kinds of
+                sentence, and the mark says so before either is read. */}
             <span className="ic">
-              <Icon of={Clock} size={16} />
+              <Icon of={watched(e) ? GitPullRequest : Clock} size={16} />
             </span>
             <b>{e.name}</b>
             <s>{e.says}</s>

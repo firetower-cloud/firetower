@@ -32,6 +32,7 @@ import {
   ChevronDown,
   Diamond,
   FolderGit2,
+  GitPullRequest,
   Server,
   ServerOff,
   TriangleAlert,
@@ -53,7 +54,12 @@ import { useAccounts, useAgentTeams, useAgents, useHosts, useRepos, useSkills } 
 import { navigate } from "~/shims/next-navigation";
 import { useListRoles } from "~/api/generated/roles/roles";
 import { useAgentControls } from "~/api/generated/agents/agents";
-import { getListSchedulesQueryKey, readCadence } from "~/api/generated/schedules/schedules";
+import {
+  getListSchedulesQueryKey,
+  readCadence,
+  useTriggerReachability,
+} from "~/api/generated/schedules/schedules";
+import { useRepoBranches } from "~/api/generated/repos/repos";
 import { createAndTurnOn, saveEdits } from "./create";
 import { unattendedValue } from "./controls";
 import type {
@@ -65,8 +71,9 @@ import type {
   Schedule,
   Weekday,
 } from "~/api/generated/model";
-import type { Example } from "./examples";
-import { clockOf, fires } from "./view";
+import { watched, type Example } from "./examples";
+import { clockOf, fires, watchingOf } from "./view";
+import * as COPY from "./copy";
 
 /** The five. Custom is last, and it is the only one that takes an expression. */
 const CADENCES: { kind: Cadence["kind"]; label: string; note?: string }[] = [
@@ -249,11 +256,46 @@ export function NewSchedule({
   );
   const selectedSkills = skillIds ?? defaultSkillIds;
 
+  /* ── what starts it ──────────────────────────────────────────────────
+     **One cause, and the sheet asks which.** A schedule has exactly one
+     trigger, and the two kinds need different controls below — a clock needs
+     a cadence and a zone, a repository needs a repository and a branch. The
+     prototype drew a gallery of six event cards because it was a destination
+     of its own; pass one puts both kinds in the list that already exists, so
+     the choice has to be made here and the sheet does not draw a control for
+     it. This is the smallest one that reads as a statement. */
+  const watching = watchingOf(like?.triggers[0]);
+  const [cause, setCause] = useState<"clock" | "github">(
+    watching || (from && watched(from)) ? "github" : "clock",
+  );
+  const onGithub = cause === "github";
+
+  /* **Where this Firetower answers, and whether a host could post to it.**
+     Read on the way in rather than at Create: by Create somebody has written
+     a prompt, chosen a repository and picked a machine, and a dead end met
+     then is a dead end met too late. */
+  const reach = useTriggerReachability({ query: { staleTime: 60_000 } });
+  const unreachable = reach.data ? !reach.data.reachable : false;
+
+  /* The repository Firetower watches. **Distinct from the composer's chip
+     above**, which decides what a run checks out — the two default to the
+     same thing and may legitimately diverge, because a release trigger can
+     watch the product repository and do its work in the docs one. */
+  const [watchRepoId, setWatchRepoId] = useState<string>(
+    () => like?.repos[0]?.id ?? "",
+  );
+  /* `""` is every branch. Absent rather than a wildcard: a pattern is a
+     language the moment it appears. */
+  const [watchBase, setWatchBase] = useState<string>(
+    () => watching?.base ?? (from && watched(from) ? from.watch.base : "main"),
+  );
+
   /* The cadence this opens on: the one it already has when this is an edit,
      the example's when one was picked, and weekdays otherwise. One name for
      all three so each control below reads one thing. */
   const clock = clockOf(like?.triggers[0]);
-  const was: Cadence | undefined = clock?.cadence ?? from?.cadence;
+  const was: Cadence | undefined =
+    clock?.cadence ?? (from && !watched(from) ? from.cadence : undefined);
   const [kindOf, setKind] = useState<Cadence["kind"]>(was?.kind ?? "weekdays");
   const [at, setAt] = useState(("at" in (was ?? {}) ? (was as { at: string }).at : "") || "08:30");
   const [day, setDay] = useState<Weekday>(
@@ -321,12 +363,34 @@ export function NewSchedule({
    * which is why the refusal appears under the control that caused it rather
    * than on submit.
    */
+  /* The watched repository, by the id a picker sends and the slug a sheet
+     draws. Defaulted to the first thing this schedule checks out, which is
+     the obvious kindness and costs nothing. */
+  const watchRepo = repos.find((r) => r.id === watchRepoId) ?? repos.find((r) => r.id === checkouts[0]?.id);
+  const branches = useRepoBranches(watchRepo?.id ?? "", {
+    query: { enabled: onGithub && !!watchRepo },
+  });
+
   const [reads, setReads] = useState<CadenceAnswer | null>(null);
   useEffect(() => {
     let dropped = false;
     const ask = setTimeout(async () => {
       try {
-        const answer = await readCadence({ cadence, timezone: zone });
+        /* **The server reads back both kinds**, for the same reason it
+           compiles the cron: the row, the page and this line are one
+           sentence, so there is one author for it and this sheet is not a
+           second one free to disagree. */
+        const answer = await readCadence(
+          onGithub
+            ? {
+                github: {
+                  repo: watchRepo?.slug ?? "",
+                  base: watchBase || undefined,
+                  event: "pullRequestMerged",
+                },
+              }
+            : { cadence, timezone: zone },
+        );
         if (!dropped) {
           setReads(answer);
           setRefused(null);
@@ -342,7 +406,7 @@ export function NewSchedule({
       dropped = true;
       clearTimeout(ask);
     };
-  }, [cadence, zone]);
+  }, [cadence, zone, onGithub, watchRepo?.slug, watchBase]);
 
   const norepo = checkouts.length === 0;
   const tooOften = !!refused;
@@ -368,8 +432,19 @@ export function NewSchedule({
         repoIds: checkouts.map((c) => c.id),
         hostId: host?.id,
         base: base || undefined,
-        cadence,
-        timezone: zone,
+        /* **Exactly one cause, and this is where the sheet says which.** The
+           API refuses both and refuses neither, so sending a stale cadence
+           beside a repository is the one thing that would convert a trigger
+           into a clock without anybody asking. */
+        ...(onGithub
+          ? {
+              github: {
+                repo: watchRepo?.slug ?? "",
+                base: watchBase || undefined,
+                event: "pullRequestMerged" as const,
+              },
+            }
+          : { cadence, timezone: zone }),
         profile: teamId ? undefined : profileId || undefined,
         team: teamId || undefined,
         agent: kind,
@@ -392,12 +467,20 @@ export function NewSchedule({
       };
       const made = editing
         ? await saveEdits(editing.id, body, editing.active)
-        : await createAndTurnOn(body);
+        : await createAndTurnOn(body, onGithub);
       await client.invalidateQueries({ queryKey: getListSchedulesQueryKey() });
       /* **Only when it should have ended up on.** An edit to a schedule that
          was already switched off leaves it off, which is not news — it is
          where the person left it. */
       if (!made.on && (!editing || editing.active)) {
+        /* **A discarded draft says only the sheet's own sentence**, because
+           there is nothing left to name and the sentence already ends
+           `Nothing was created.` Anything else would be describing a row that
+           does not exist. */
+        if (!made.schedule) {
+          setRefused(made.why);
+          return;
+        }
         /* It exists and it is off. Said here rather than closing on a
            half-done thing: the row is in the library one switch away, and
            somebody who was told nothing would be waiting for a run that is
@@ -577,27 +660,42 @@ export function NewSchedule({
           </div>
 
           <div className="fld">
-            <label>Schedule</label>
+            {/* `Schedule` for a clock and `When` for a repository, which is
+                what the copy sheet asks for: the cadence block is replaced
+                rather than relabelled. */}
+            <label data-testid={onGithub ? "trg-fld-when" : undefined}>
+              {onGithub ? COPY.FIELD_WHEN : "Schedule"}
+            </label>
             <div className="s-trig">
-              {/* **The trigger kind is not drawn, for now.** A cell reading
-                  *On a clock* stated the one fact this row could not get
-                  wrong: there is one kind of trigger, so it told nobody
-                  anything and took the first slot in the row to do it.
+              {/* **The trigger kind is drawn now, and it is the second kind
+                  that earns it.** A cell reading *On a clock* once stated the
+                  one fact a row could not get wrong, so it told nobody
+                  anything; the deferral said it would come back with the
+                  second kind, and the argument for its shape still holds — a
+                  control that states a fact rather than a one-item dropdown
+                  that reads as disabled.
 
-                  A deferral rather than a reversal. `schedule_triggers.kind`
-                  stays, the discriminator stays, and the data model is as
-                  ready for a webhook or an API trigger as it was — read the
-                  absence of this cell as "one kind today", not as a schema
-                  nobody uses. The cell comes back with the second kind, and
-                  the argument for its shape is still the right one: a cell
-                  that states a fact, not a one-item dropdown that reads as
-                  disabled, and not a list of triggers we have not built. */}
+                  The two labels are the list's own section headings, which is
+                  deliberate: the same two words name the same two things in
+                  both places. */}
+              <PickOne
+                label={COPY.FIELD_WHEN}
+                value={cause}
+                options={[
+                  { value: "clock", label: COPY.SECTION_CLOCK },
+                  { value: "github", label: COPY.SECTION_GITHUB },
+                ]}
+                onPick={(v) => setCause(v as "clock" | "github")}
+                width={220}
+              />
               {/* **The product's pill, not a native select.** Seven of these
                   were `<select>`s — the one control that cannot be made to
                   match anything around it, which is why they leapt out of a
                   row where everything else is ours. `PickOne` draws the same
                   pill and opens the same menu every other picker in the app
                   opens, through `Pop`, so nothing clips it. */}
+              {!onGithub && (
+              <>
               <PickOne
                 label="How often"
                 value={kindOf}
@@ -696,9 +794,102 @@ export function NewSchedule({
                 noun="zone"
                 width={320}
               />
+              </>
+              )}
             </div>
 
-            {refused ? (
+            {/* ── the GitHub half ─────────────────────────────────────────
+                **Replaced by the dead end where GitHub cannot reach this
+                Firetower**, rather than drawn with a disabled Create under
+                it: a trigger made here would be a row that never fires, and
+                a form behind a dead end is a form that promises otherwise. */}
+            {onGithub &&
+              (unreachable ? (
+                <DeadEnd address={reach.data?.address ?? ""} />
+              ) : (
+                <div className="s-adv">
+                  {/* **A card that states the event, not a one-item
+                      dropdown.** There is one event pass one can create, and
+                      a menu holding one reads as a control that is broken.
+                      The other five the prototype drew are cut — `push` and
+                      `workflow_run` need their own verification and their own
+                      filters, and the events anybody can author are out until
+                      there is an authorisation model for untrusted
+                      authors. */}
+                  <div className="s-arow">
+                    <span className="s-al">
+                      <b data-testid="trg-ev-merged">{COPY.EVENT_MERGED}</b>
+                      <s data-testid="trg-ev-merged-sub">{COPY.EVENT_MERGED_SUB}</s>
+                    </span>
+                    <span className="s-av">
+                      <Icon of={GitPullRequest} size={16} />
+                    </span>
+                  </div>
+
+                  {/* **Which repository Firetower watches**, which is a
+                      different question from which one a run checks out —
+                      the chip above answers that one. They default to the
+                      same thing and may diverge, because a release trigger
+                      can watch the product repository and do its work in the
+                      docs one, so the two are labelled for which is which
+                      rather than collapsed into one. */}
+                  <div className="s-arow">
+                    <span className="s-al">
+                      <b data-testid="trg-fld-repo">{COPY.FIELD_REPO}</b>
+                      <s>{COPY.FIELD_REPO_TIP}</s>
+                    </span>
+                    <span className="s-av">
+                      <PickOne
+                        label={COPY.FIELD_REPO}
+                        title={COPY.FIELD_REPO_TIP}
+                        value={watchRepo?.id ?? ""}
+                        options={repos.map((r) => ({ value: r.id, label: r.slug }))}
+                        onPick={setWatchRepoId}
+                        search
+                        noun="repository"
+                        width={340}
+                      />
+                    </span>
+                  </div>
+
+                  {/* **The base branch, which belongs to the event rather
+                      than to a filter.** The prototype drew it as one row of
+                      a filter block; filters are a later pass, and this is
+                      part of what the event means. `Any branch` is first and
+                      is an absence rather than a wildcard. */}
+                  <div className="s-arow">
+                    <span className="s-al">
+                      <b data-testid="trg-fld-base">{COPY.FIELD_BASE}</b>
+                    </span>
+                    <span className="s-av">
+                      <PickOne
+                        label={COPY.FIELD_BASE}
+                        value={watchBase}
+                        options={[
+                          { value: "", label: COPY.BASE_ANY },
+                          ...(branches.data?.branches ?? []).map((b) => ({ value: b, label: b })),
+                          /* The repository's own default, where no branch
+                             list has arrived yet — a repository can be
+                             connected before any worker has read it. */
+                          ...(branches.data || !watchBase
+                            ? []
+                            : [{ value: watchBase, label: watchBase }]),
+                        ]}
+                        onPick={setWatchBase}
+                        search
+                        noun="branch"
+                        width={320}
+                      />
+                    </span>
+                  </div>
+                </div>
+              ))}
+
+            {/* **Nothing to read back behind a dead end.** The sentence
+                describes a trigger that cannot be made, and drawing it under
+                the reason it cannot would read as a form that is nearly
+                there. */}
+            {onGithub && unreachable ? null : refused ? (
               /* **Brick, with a triangle — and deliberately not how a disk
                  refusal is drawn.** This one is correctable where you are
                  standing: the thing to change is six inches above the
@@ -708,14 +899,17 @@ export function NewSchedule({
                 <div>{refused}</div>
               </div>
             ) : (
-              <p className="s-reads">
+              /* **No next three runs and no zone note for a repository.** A
+                 merge is not an occurrence, so there is no next one to name,
+                 and nothing here invents one. */
+              <p className="s-reads" data-testid={onGithub ? "trg-reads" : undefined}>
                 {reads?.reads ?? "…"}
-                {reads && reads.nextFires.length > 0 && (
+                {!onGithub && reads && reads.nextFires.length > 0 && (
                   <span className="s-fires">
                     Next three runs: {reads.nextFires.map(fires).join(", ")}.
                   </span>
                 )}
-                {here && here !== zone && (
+                {!onGithub && here && here !== zone && (
                   <span className="s-fires" style={{ color: "var(--color-amber)" }}>
                     This computer is set to {here}. The schedule keeps {zone}, so it runs at that
                     zone&rsquo;s time rather than yours.
@@ -818,24 +1012,46 @@ export function NewSchedule({
             {team
               ? `Up to ${team.positions.length} agent${team.positions.length === 1 ? "" : "s"} a run, with nobody watching. `
               : ""}
+            {/* **Nothing for a repository, which the copy sheet marks
+                absent.** `It stays switched off until you turn it on` is
+                false here — `Create and turn on` registers the hook — and
+                `An agent can propose a schedule for you to approve` explains
+                a feature nobody asked about. */}
             {all.length === 0
               ? "No machine to run on yet."
-              : editing
-                ? editing.active
-                  ? "Saving this approves what it says now."
-                  : "It stays switched off until you turn it on."
-                : "An agent can propose a schedule for you to approve."}
+              : onGithub
+                ? ""
+                : editing
+                  ? editing.active
+                    ? "Saving this approves what it says now."
+                    : "It stays switched off until you turn it on."
+                  : "An agent can propose a schedule for you to approve."}
           </span>
           <button className="btn quiet" onClick={onClose}>
             Cancel
           </button>
           <button
             className="btn primary"
-            disabled={saving || tooOften || !name.trim() || !prompt.trim() || !host}
+            data-testid={onGithub && !editing ? "trg-sheet-create" : undefined}
+            /* **Nothing to press behind a dead end**, and nothing to press
+               without a repository to watch: both are states where Create
+               would write a row that can never fire. */
+            disabled={
+              saving ||
+              tooOften ||
+              !name.trim() ||
+              !prompt.trim() ||
+              !host ||
+              (onGithub && (unreachable || !watchRepo))
+            }
             title={host ? undefined : "Pick a machine for it to run on"}
             onClick={save}
           >
-            {editing ? "Save changes" : "Create schedule"}
+            {editing
+              ? "Save changes"
+              : onGithub
+                ? COPY.CREATE_AND_TURN_ON
+                : "Create schedule"}
           </button>
         </div>
       </div>
@@ -938,6 +1154,51 @@ export function NewSchedule({
           </div>
         </Pop>
       )}
+    </div>
+  );
+}
+
+/**
+ * **A dead end, drawn as one.**
+ *
+ * No `Try anyway`, no `Advanced`, no form behind it. A trigger created here
+ * would be a row that never fires, so there is nothing to offer and
+ * pretending otherwise is the failure this replaces.
+ *
+ * It is met on the way in rather than at Create, because by Create somebody
+ * has written a prompt, chosen a repository and picked a machine.
+ *
+ * **No webhook address, here least of all.** Showing it with a Copy button is
+ * the one honest-looking escape hatch and reintroduces exactly what the
+ * design exists to avoid: if GitHub cannot reach this Firetower, pasting an
+ * address somewhere does not make it reachable. What is named is the address
+ * this process *answers on*, which is the thing a person would have to change.
+ *
+ * **One second line, not three.** The sheet writes three — a loopback
+ * address, a name that does not resolve from outside, a certificate signed by
+ * your own authority — and only the first is knowable from here. The other
+ * two are questions GitHub is the authority on, so pass one cannot tell them
+ * apart from a working install, and drawing a sentence nothing can produce is
+ * what cut three row tags.
+ */
+function DeadEnd({ address }: { address: string }) {
+  return (
+    <div className="s-refuse" data-testid="trg-dead">
+      <Icon of={TriangleAlert} size={16} />
+      <div>
+        <p data-testid="trg-dead-head">
+          <b>{COPY.DEAD_HEAD}</b>
+        </p>
+        <p data-testid="trg-dead-localhost">{COPY.deadLocalhost(address)}</p>
+        <p data-testid="trg-dead-clock">{COPY.DEAD_CLOCK}</p>
+        <button
+          className="btn plain mt-2"
+          data-testid="trg-dead-act"
+          onClick={() => navigate("/configuration/server")}
+        >
+          {COPY.DEAD_ACTION}
+        </button>
+      </div>
     </div>
   );
 }

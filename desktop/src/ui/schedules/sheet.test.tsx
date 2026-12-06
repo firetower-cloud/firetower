@@ -332,18 +332,27 @@ describe("the cadence row's pickers", () => {
   });
 
   /**
-   * **And no cell naming the trigger kind.** There is one kind, so *On a
-   * clock* stated the only fact the row could not get wrong, in the first
-   * slot. A deferral: the schema keeps `kind` and the cell comes back with
-   * the second kind of trigger.
+   * **The cell naming the trigger kind is back, and the second kind is what
+   * earned it.**
+   *
+   * It was removed as a deferral rather than a reversal: with one kind, *On a
+   * clock* stated the only fact the row could not get wrong and took the
+   * first slot to do it, and the note said the cell would come back with the
+   * second kind. There are two now, and it is a control rather than a
+   * statement — which was the whole of the objection. A one-item dropdown
+   * reads as disabled; a two-item one is a choice.
+   *
+   * The two labels are the list's own section headings, so the same two words
+   * name the same two things in both places.
    */
   it("opens with a control rather than a statement", () => {
     const html = sheet();
-    expect(html).not.toContain("On a clock");
     expect(html).not.toContain("s-kind");
-    // The row's first child is the cadence pill, so nothing is left holding
-    // the slot the statement had.
+    // A control, not a cell: it is the pill every other picker here is.
+    expect(html).toContain('aria-label="When"');
+    // And it is the row's first child, ahead of the cadence it governs.
     const row = html.slice(html.indexOf('class="s-trig"'));
+    expect(row.indexOf('aria-label="When"')).toBeLessThan(row.indexOf('aria-label="How often"'));
     expect(row.indexOf('aria-label="How often"')).toBeLessThan(row.indexOf('aria-label="Time zone"'));
   });
 
