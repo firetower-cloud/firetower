@@ -27,12 +27,30 @@ runs on neither platform and does not reach for them.
 
 ## It is slow to say what it is
 
-**`pi` is 103 MB and `pi --version` is not a cheap question.** Answering means
-paging the whole binary in. Measured on a real worker, 15 runs: **0.7 s to
-38 s**, seven over three seconds, cold start around 19 s. On a macOS laptop at
-load 115: 0.34–3.50 s warm, and **22.4 s on a cold page cache**, of which 0.5 s
-was user and system time. `git --version` on the same machine in the same
-minute was 0.02 s.
+**`pi` is 103 MB and `pi --version` is not a cheap question — and the reason is
+not what it looks like.** The release is an ad-hoc signed Mach-O
+(`Signature=adhoc`, `linker-signed`, no Developer ID; `spctl --assess` rejects
+it) whose code directory holds **25,107 page hashes**. The first execution of a
+given inode has all of them validated before the process runs, and the result
+is then cached against the vnode — so the cost lands on a freshly installed
+copy, and again after a reboot, and never on the run after.
+
+| | wall | our CPU |
+|---|---|---|
+| real worker, loaded | 21.5 s | 0.3 s |
+| laptop at load 115 | 22.4 s | 0.49 s |
+| the same laptop idle | 5.6 s | 0.21 s |
+| second run, same inode | 0.38 s | — |
+
+A real worker over 15 runs gave **0.7 s to 38 s**, seven over three seconds.
+`git --version` on the same machine in the same minute was 0.02 s.
+
+That ratio is the whole finding. Twenty seconds of wall clock against half a
+second of our own CPU is not this process reading a file — it is the kernel and
+`syspolicyd` doing it elsewhere, which also means its size is set by how busy
+the host is, not by the binary. Reading those numbers as "paging 103 MB in" is
+the natural guess and it is wrong; it was written here and in two code comments
+before the CPU figure settled it.
 
 Three probes ask that question — the Agents screen's, the readiness check that
 gates a relaunch, and the launch guard — and all three allowed three seconds,
@@ -56,6 +74,13 @@ reports absent and still blocks a launch. The distinction is
 `agents::NoAnswer`, and the rule is `agents::settle`, in one place because the
 three probes have to agree. What it gives up: an installed binary that is
 *hung* reports its recorded version rather than absent.
+
+**The install is the one place this cannot be absorbed**, because it reads the
+version out of the binary to name the directory the agent lands in. At ten
+seconds that read timed out on every macOS install, and the fallback named the
+directory from whatever had been *asked for* — or `unknown` when nothing had.
+`runtime::INSTALL_PATIENCE` is 60 s, which fits inside the control plane's
+300 s `INSTALL_TIMEOUT` and leaves the rest for the fetch.
 
 **And a user-visible property of pi rather than a defect:** the first session on
 a host, and the first probe after a reboot, feel slow in a way no other harness

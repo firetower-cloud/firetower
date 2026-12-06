@@ -1728,11 +1728,19 @@ impl Agent {
     /// **Every probe that asks whether an agent is there asks it this way**,
     /// and until now they all allowed three seconds, which was generous:
     /// `claude`, `codex` and `kimi` answer in hundredths. pi does not. It is a
-    /// 103 MB bun-compiled binary, and answering means paging all of it in —
-    /// measured at **22.4 s on a cold page cache and 0.3–3.5 s warm**, against
-    /// 0.02 s for `git --version` on the same machine in the same seconds.
-    /// Three seconds is therefore a limit pi fails at *warm*, under load, and
-    /// fails every time on a host that has just installed it.
+    /// 103 MB bun-compiled binary, ad-hoc signed, with **25,107 page hashes**
+    /// in its code directory — and the first execution of a given inode has
+    /// all of them validated before it runs. Measured at **22.4 s against
+    /// 0.49 s of CPU** on a machine at load 115, and **5.6 s against 0.21 s**
+    /// on the same machine idle: the wait is the kernel and `syspolicyd`
+    /// rather than this process, so its size is set by what else the host is
+    /// doing. Warm, once validated, it is 0.3–3.5 s. `git --version` on the
+    /// same machine in the same seconds was 0.02 s.
+    ///
+    /// Three seconds is therefore a limit pi fails at *warm* under load, and
+    /// fails outright whenever the validation has not been done: a host that
+    /// has just installed it, or any host since its last reboot, because that
+    /// cache does not survive one.
     ///
     /// What that cost, before this existed: the Agents screen reporting pi
     /// missing from the host it had just been put on, and a session refusing
@@ -1759,8 +1767,11 @@ impl Agent {
     /// * a real worker, 15 runs of `pi --version`: **0.7 s – 38 s**, seven over
     ///   3 s, three over 10 s, cold start ≈ 19 s;
     /// * a macOS laptop at load ≈ 115, 12 warm runs: 0.34 – 3.50 s, median
-    ///   ≈ 1.9 s; and **22.4 s on a cold page cache**, of which 0.5 s was
-    ///   user and system time — the rest is 103 MB being read off disk.
+    ///   ≈ 1.9 s; and **22.4 s on a first execution**, of which 0.5 s was user
+    ///   and system time — 5.6 s for the same first execution with the machine
+    ///   idle. An earlier reading of that figure called it 103 MB being read
+    ///   off disk; the CPU ratio says otherwise, and the signature validation
+    ///   above is what it actually is.
     ///
     /// **It cannot simply be sized past the worst case, and that is the point
     /// worth carrying.** The control plane bounds both of these probes at
@@ -1774,13 +1785,18 @@ impl Agent {
     /// replaced.
     ///
     /// Twenty seconds is therefore what fits: inside the invariant, with room
-    /// for the round trip and for the other four agents, and enough for the
-    /// 22.4 s cold start to *usually* land. It is **not** enough for the 38 s
-    /// a loaded worker produced, and no number here could be. That case is
-    /// closed instead by not needing the answer — `agents::probe` and
-    /// `readiness::check` fall back to the version recorded when Firetower
-    /// installed the agent, which cannot time out. A timeout here stopped
-    /// being a verdict and became a slow path.
+    /// for the round trip and for the other four agents. It is **not** enough
+    /// for a first execution, and no number under thirty could be — the
+    /// validation alone is 21.5–22.4 s. That case is closed by not needing the
+    /// answer: `agents::probe` and `readiness::check` fall back to the version
+    /// recorded when Firetower installed the agent, which cannot time out. A
+    /// timeout here stopped being a verdict and became a slow path, which is
+    /// what makes the first probe after a reboot a slow success rather than a
+    /// host reported as missing an agent it is running.
+    ///
+    /// The **install** has no such ceiling and must not fall back, because it
+    /// reads the version to name the directory — see
+    /// `ft_worker::runtime::INSTALL_PATIENCE`.
     pub fn probe_patience(&self) -> std::time::Duration {
         let seconds = match self {
             Agent::Pi => 20,
