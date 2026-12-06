@@ -4403,7 +4403,6 @@ async fn prepare_agent_home(
     if agent == ft_core::Agent::CursorAgent {
         cursor::prepare_home(&home).await?;
     }
-    write_connection(&home, agent, env).await?;
     // What this agent would otherwise stop and ask, answered in its own
     // directory rather than in somebody's `$HOME` — see [`ft_core::Settles`].
     // Best effort, like the other one: a question in the pane is a worse
@@ -4532,44 +4531,6 @@ async fn write_persona(workspace: &std::path::Path, id: &SessionId, persona: &st
     }
 
     Ok(())
-}
-
-/// Write the harness's own provider configuration, for a session that has a
-/// connection.
-///
-/// **Here rather than on the control plane**, which is the thing #652 does not
-/// say. The file names a command to run for the key, and that command's path
-/// is on this machine; and a custom endpoint's models are read from the
-/// endpoint, which the worker can reach and the control plane often cannot.
-/// What the control plane states is the connection itself, in the session's
-/// environment — see [`ft_core::connections`].
-///
-/// Nothing is written for a session with no connection. pi then falls back to
-/// whatever provider variable the host itself carries, which is how it ran
-/// before there were connections and is still the right answer for a machine
-/// somebody set up by hand.
-async fn write_connection(
-    home: &std::path::Path,
-    agent: ft_core::Agent,
-    env: &[(String, String)],
-) -> Result<()> {
-    if agent != ft_core::Agent::Pi {
-        return Ok(());
-    }
-    let stated = env
-        .iter()
-        .find(|(k, _)| k == ft_core::connections::CONNECTION_ENV)
-        .map(|(_, v)| v.as_str());
-    let Some(stated) = stated else {
-        return Ok(());
-    };
-    // A connection we cannot read is not a connection we can half-write. pi
-    // would start on the host's own key and spend somebody else's budget
-    // without anything saying the connection had been dropped.
-    let connection: ft_core::connections::Connection = serde_json::from_str(stated)
-        .context("reading the connection this session was started with")?;
-    let models = serde_json::to_string_pretty(&connection.models_json())?;
-    write_agent_home(home, &[("models.json".to_string(), models)]).await
 }
 
 async fn write_agent_home(home: &std::path::Path, files: &[(String, String)]) -> Result<()> {
@@ -7273,10 +7234,16 @@ mod connection_tests {
     use super::*;
     use ft_core::connections::{Connection, Model};
 
-    fn stated(connection: &Connection) -> (String, String) {
+    /// What the control plane sends: the file, in the start frame.
+    ///
+    /// **Not a variable.** A session's environment reaches tmux's command line
+    /// twice, and one OpenRouter key's model list is 28.5 kB — so this used to
+    /// stop any pi session from starting at all. `ft_server::api::agents`
+    /// composes `models.json` and the worker writes what it is given.
+    fn sent(connection: &Connection) -> (String, String) {
         (
-            ft_core::connections::CONNECTION_ENV.to_string(),
-            serde_json::to_string(connection).unwrap(),
+            "models.json".to_string(),
+            serde_json::to_string_pretty(&connection.models_json()).unwrap(),
         )
     }
 
@@ -7287,13 +7254,14 @@ mod connection_tests {
     async fn a_connection_becomes_the_file_pi_reads() {
         let dir = tempfile::tempdir().unwrap();
         let id = SessionId::new();
-        let mut env = vec![stated(&Connection {
+        let files = [sent(&Connection {
             provider: "openrouter".into(),
             name: "Personal OpenRouter".into(),
             base_url: None,
             models: Vec::new(),
         })];
-        prepare_agent_home(dir.path(), &id, ft_core::Agent::Pi, &[], &mut env, false)
+        let mut env = vec![];
+        prepare_agent_home(dir.path(), &id, ft_core::Agent::Pi, &files, &mut env, false)
             .await
             .unwrap();
 
@@ -7334,7 +7302,7 @@ mod connection_tests {
     async fn a_custom_endpoint_carries_its_own_models_and_its_settings() {
         let dir = tempfile::tempdir().unwrap();
         let id = SessionId::new();
-        let mut env = vec![stated(&Connection {
+        let files = [sent(&Connection {
             provider: "venice".into(),
             name: "Venice".into(),
             base_url: Some("https://api.venice.ai/api/v1".into()),
@@ -7343,7 +7311,8 @@ mod connection_tests {
                 name: "venice-uncensored".into(),
             }],
         })];
-        prepare_agent_home(dir.path(), &id, ft_core::Agent::Pi, &[], &mut env, false)
+        let mut env = vec![];
+        prepare_agent_home(dir.path(), &id, ft_core::Agent::Pi, &files, &mut env, false)
             .await
             .unwrap();
 
@@ -7504,21 +7473,19 @@ mod process_tree_tests {
         let worker = Worker::open(root.path()).await.unwrap();
         let id = SessionId::new();
 
-        // Exactly what the control plane sends: the connection, and the key
-        // in the variable `api_key_var` names.
+        // Exactly what the control plane sends: the connection as a file in
+        // the start frame, and the key in the variable `api_key_var` names.
         let connection = ft_core::connections::Connection {
             provider: "openrouter".into(),
             name: "Personal OpenRouter".into(),
             base_url: None,
             models: Vec::new(),
         };
-        let mut env = vec![
-            ("PI_PROVIDER_KEY".to_string(), SECRET.to_string()),
-            (
-                ft_core::connections::CONNECTION_ENV.to_string(),
-                serde_json::to_string(&connection).unwrap(),
-            ),
-        ];
+        let files = [(
+            "models.json".to_string(),
+            serde_json::to_string_pretty(&connection.models_json()).unwrap(),
+        )];
+        let mut env = vec![("PI_PROVIDER_KEY".to_string(), SECRET.to_string())];
 
         // The launch path, in the order `start_agent` walks it.
         worker
@@ -7529,7 +7496,7 @@ mod process_tree_tests {
             workspace.path(),
             &id,
             ft_core::Agent::Pi,
-            &[],
+            &files,
             &mut env,
             false,
         )

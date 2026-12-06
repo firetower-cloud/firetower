@@ -5,11 +5,13 @@
 //! a key is for, and optionally a base URL to reach it at. Three shapes come
 //! out of that pair, and [`Kind`] is the whole of it.
 //!
-//! The value travels from the control plane to the worker in the session's
-//! environment, under [`CONNECTION_ENV`] — the same channel
-//! [`crate::PREFERRED_ENV`] uses, and for the same reason: the worker already
-//! inherits the session's environment, so there is no launch frame to version
-//! and no fleet to upgrade in step.
+//! **What reaches the worker is the file, not this value.** The control plane
+//! turns a connection into `models.json` and sends it as a field of the start
+//! frame. It travelled in the session's environment once, and a session's
+//! variables reach tmux's command line *twice*: one OpenRouter key's 424
+//! models came to 28.5 kB, doubled past a 16 kB budget, and no pi session
+//! started at all. A file has no such ceiling, and the file is what pi reads
+//! anyway.
 //!
 //! **The key is not here.** It travels separately, in the variable
 //! [`crate::Agent::api_key_var`] names, and the worker takes it out of the
@@ -21,9 +23,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use utoipa::ToSchema;
-
-/// The variable the session's connection travels in, as JSON of [`Connection`].
-pub const CONNECTION_ENV: &str = "FIRETOWER_AGENT_CONNECTION";
 
 /// The variable `models.json` interpolates to find the key command.
 ///
@@ -198,15 +197,6 @@ impl Connection {
                 caution: None,
             })
             .collect()
-    }
-
-    /// Read the connection the control plane put in this session's environment.
-    ///
-    /// Absent or unreadable means no connection, which is the ordinary state
-    /// for every harness but this one and for a pi session on a host-local key.
-    pub fn from_env() -> Option<Connection> {
-        let raw = std::env::var(CONNECTION_ENV).ok()?;
-        serde_json::from_str(&raw).ok()
     }
 
     /// pi's `models.json`, naming this connection and nothing else.
@@ -445,8 +435,10 @@ mod tests {
         assert_eq!(copy::connection_note(&connection), "unpriced — tokens only");
     }
 
+    /// It still round-trips as JSON, which is how it reaches a client — the
+    /// *worker* is sent the file rather than this.
     #[test]
-    fn it_survives_the_environment_it_travels_in() {
+    fn it_survives_being_written_down_and_read_back() {
         let connection = Connection {
             provider: "venice".into(),
             name: "Venice".into(),
@@ -533,6 +525,46 @@ mod tests {
             );
             assert_eq!(provider_endpoint(&p.id), Some(p.base_url.as_str()));
         }
+    }
+
+    /// **A provider pi ships with does not carry its models anywhere.**
+    ///
+    /// This is the whole of the fix for a session that would not start: one
+    /// OpenRouter key lists 424 models, pi discovers them itself, and the file
+    /// that names them would be 28.5 kB of nothing useful. Only a provider pi
+    /// has never heard of has to be told, because for those it reports none.
+    #[test]
+    fn a_known_provider_tells_pi_nothing_it_can_find_out() {
+        let many: Vec<Model> = (0..424)
+            .map(|n| Model {
+                id: format!("vendor/some-fairly-long-model-name-{n}"),
+                name: format!("Vendor: Some Fairly Long Model Name {n}"),
+            })
+            .collect();
+
+        let known = Connection {
+            provider: "openrouter".into(),
+            name: "Personal OpenRouter".into(),
+            base_url: None,
+            models: many.clone(),
+        };
+        let file = serde_json::to_string(&known.models_json()).unwrap();
+        assert!(
+            file.len() < 256,
+            "a provider pi knows wrote {} bytes of models it can list itself",
+            file.len()
+        );
+
+        // And the one that does have to be told still is, in full.
+        let custom = Connection {
+            provider: "venice".into(),
+            base_url: Some("https://api.venice.ai/api/v1".into()),
+            ..known
+        };
+        let listed = custom.models_json()["providers"]["venice"]["models"]
+            .as_array()
+            .map(|m| m.len());
+        assert_eq!(listed, Some(424));
     }
 
     #[test]

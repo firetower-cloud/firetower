@@ -2290,6 +2290,78 @@ mod tests {
         assert_eq!(live, 3);
     }
 
+    /// **A connection's models must not reach the session's environment.**
+    ///
+    /// This is the defect that stopped pi starting at all. A session's
+    /// variables are carried in tmux's command line **twice**, against a
+    /// 16 kB budget — so one OpenRouter key's 424 models, serialised into a
+    /// variable at 28.5 kB, made every launch fail with "its environment does
+    /// not fit in a tmux command line". The models go in a file now, which
+    /// travels as a field of the start frame and has no such ceiling.
+    ///
+    /// Asserted where the payload is built rather than where it is spent,
+    /// because the error it produced named tmux and not the cause.
+    #[tokio::test]
+    async fn a_connections_models_never_reach_the_session_environment() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let vault = std::sync::Arc::new(vault::Vault::new(
+            db.pool().clone(),
+            vault::crypto::RootKey::generate(),
+        ));
+        let state = bare_state(&db, vault).await;
+        let org = org(&db).await;
+
+        // A provider pi ships with, listing as many models as OpenRouter does.
+        let many: Vec<ft_core::connections::Model> = (0..424)
+            .map(|n| ft_core::connections::Model {
+                id: format!("vendor/some-fairly-long-model-name-{n}"),
+                name: format!("Vendor: Some Fairly Long Model Name {n}"),
+            })
+            .collect();
+        pi_account(&db, &owner, "big", "Open Rourou", "openrouter", None).await;
+        sqlx::query("UPDATE agent_accounts SET models=$2 WHERE id=$1")
+            .bind("big")
+            .bind(sqlx::types::Json(&many))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        connect(&db, &state.vault, &org, &owner, "big", "sk-not-a-real-key")
+            .await
+            .unwrap();
+        ticked_everywhere(&db, &owner).await;
+        let id = session(&db, &owner).await;
+        running_on(&db, &id, "big").await;
+
+        let env = super::super::agents::agent_env(&state, &org, Agent::Pi, &id, &owner)
+            .await
+            .unwrap();
+        let carried: usize = env.iter().map(|(k, v)| k.len() + v.len() + 1).sum();
+        assert!(
+            carried < 1024,
+            "a session's environment carries {carried} bytes, and tmux takes it \
+             twice against 16 kB: {:?}",
+            env.iter().map(|(k, v)| (k, v.len())).collect::<Vec<_>>()
+        );
+        assert!(
+            !env.iter()
+                .any(|(_, v)| v.contains("some-fairly-long-model")),
+            "the model list is in the environment again"
+        );
+
+        // It is in the file instead — and for a provider pi lists for itself,
+        // not even there.
+        let files = super::super::agents::agent_config(&db, Agent::Pi, &id, &owner)
+            .await
+            .unwrap();
+        let (name, models) = files.first().expect("pi is told what it is connected to");
+        assert_eq!(name, "models.json");
+        assert!(
+            !models.contains("some-fairly-long-model"),
+            "pi was handed 424 models it lists for itself"
+        );
+        assert!(models.contains("!$FIRETOWER_PI_KEY_COMMAND"));
+    }
+
     /// A key for a provider nobody named is a connection that cannot work, and
     /// an address is what makes one that pi has never heard of into anything
     /// at all.

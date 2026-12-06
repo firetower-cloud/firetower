@@ -53,18 +53,15 @@ pub(super) async fn agent_env(
         &format!("starting {session} with {}", kind.label()),
     )
     .await?;
-    let mut env: Vec<(String, String)> = carried
+    // **Nothing about the connection goes in here.** It used to, and one
+    // OpenRouter key's model list made a session's environment 28.5 kB — which
+    // tmux carries twice, so no pi session started at all. What the harness
+    // needs is a file, and a file travels in the start frame: see
+    // [`agent_config`].
+    Ok(carried
         .into_iter()
         .map(|(name, secret)| (name, secret.0))
-        .collect();
-    if let Some(connection) = agent_connection(&state.db, session, owner).await? {
-        env.push((
-            ft_core::connections::CONNECTION_ENV.to_string(),
-            serde_json::to_string(&connection)
-                .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?,
-        ));
-    }
-    Ok(env)
+        .collect())
 }
 
 /// What this session is connected *to*, as against what opens it.
@@ -168,14 +165,62 @@ pub(crate) async fn agent_credential(
 
 /// The files an agent needs in its own directory, with what goes in them.
 ///
-/// The other shape of the same thing `agent_env` returns. Which one an agent
-/// uses is the agent's business: Claude Code reads a variable, Codex reads
-/// `auth.json`, and both come from the same vault row.
+/// Two kinds, and they answer different questions. **Configuration** says what
+/// this session is pointed at and is written whatever the mode; a
+/// **credential** says who it is, and only a subscription keeps one in a file.
+/// Both land in the same per-session directory, so they are collected here.
+pub(super) async fn agent_home(
+    state: &AppState,
+    org: &crate::org::Org,
+    kind: Agent,
+    session: &SessionId,
+    owner: &str,
+) -> Result<Vec<(String, String)>, ApiError> {
+    let mut files = agent_config(&state.db, kind, session, owner).await?;
+    files.extend(credential_files(state, org, kind, session, owner).await?);
+    Ok(files)
+}
+
+/// What this session is pointed at, as the files the harness reads.
+///
+/// **Not a credential, and not gated like one.** `credential_files` below
+/// refuses anything that is not a subscription with a credential file, which
+/// is right for a secret and wrong for configuration — pi has no credential
+/// file, its mode is `ApiKey`, and it still needs to be told which provider it
+/// is talking to. This is the sibling that carries that.
+///
+/// **It travels in the start frame rather than the session's environment, and
+/// that is the whole point.** The connection used to be serialised into a
+/// variable, and a session's variables reach tmux's command line *twice* — so
+/// one OpenRouter key's 424 models came to 28.5 kB, doubled past a 16 kB
+/// budget, and no pi session would start at all. A file is sent as a field of
+/// `StartAgent` and written to disk, which has no such ceiling.
+///
+/// The key is not in here. `models.json` names `!$FIRETOWER_PI_KEY_COMMAND`,
+/// which the worker points at a script — see `ft_worker::keyserver`.
+pub(super) async fn agent_config(
+    db: &crate::db::Db,
+    kind: Agent,
+    session: &SessionId,
+    owner: &str,
+) -> Result<Vec<(String, String)>, ApiError> {
+    if kind != Agent::Pi {
+        return Ok(Vec::new());
+    }
+    let Some(connection) = agent_connection(db, session, owner).await? else {
+        return Ok(Vec::new());
+    };
+    let models = serde_json::to_string_pretty(&connection.models_json())
+        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
+    Ok(vec![("models.json".to_string(), models)])
+}
+
+/// The credential an agent reads out of a file, for the agents that do.
 ///
 /// Only for a subscription. An API key is a string and belongs in a variable;
 /// writing one into a file Codex expects to hold OAuth tokens would produce a
 /// worse error than not writing it at all.
-pub(super) async fn agent_home(
+async fn credential_files(
     state: &AppState,
     org: &crate::org::Org,
     kind: Agent,
