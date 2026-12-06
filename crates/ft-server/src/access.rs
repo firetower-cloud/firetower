@@ -829,12 +829,35 @@ impl Access {
                 .fetch_optional(&mut *tx)
                 .await?;
 
+        // **This statement is unpoliced and must stay behind the one below.**
+        // `grants` carries no `org_id`, so
+        // `20261206120000_row_level_security.sql` gave it no policy — it finds
+        // its tables by asking the catalogue for that column. So this delete
+        // is *not* held to the acting organisation by anything, and for
+        // another organisation's team id it would remove that team's grants.
+        //
+        // What stops it is the `teams` delete below: `teams` **is** policed,
+        // so it matches no row for a team next door, `rows_affected()` is 0,
+        // and the `bail!` rolls this statement back with the transaction.
+        //
+        // **That is a security property resting on statement order and an
+        // error path rather than on a check.** Moving this after the `teams`
+        // delete is safe; moving the `teams` delete after *this* is not, and
+        // neither is softening its `bail!` into a warning on the grounds that
+        // removing a team that is already gone is not an error. Both are
+        // plausible tidy-ups. See the matching note below.
         sqlx::query("DELETE FROM grants WHERE subject_kind = 'team' AND subject_id = $1")
             .bind(team)
             .execute(&mut *tx)
             .await
             .context("revoking a team's grants")?;
 
+        // **This one is policed, and the `bail!` under it is what makes the
+        // unpoliced delete above safe** — not a nicety about missing teams.
+        // `teams` carries `org_id` and the `org_isolation` policy, so a team
+        // next door matches nothing here, and rolling back is the only thing
+        // undoing the `grants` delete. Keep this statement after that one and
+        // keep the refusal an error.
         let done = sqlx::query("DELETE FROM teams WHERE id = $1 AND NOT everyone")
             .bind(team)
             .execute(&mut *tx)
@@ -886,13 +909,61 @@ impl Access {
         Ok(())
     }
 
+    /// Take somebody out of a team.
+    ///
+    /// **The team has to be this organisation's, and nothing but this
+    /// statement was checking that.** `team_members` is `(team_id, user_id)`
+    /// and carries no `org_id`, so
+    /// `20261206120000_row_level_security.sql` — which finds its tables by
+    /// asking the catalogue for that column — gave it no policy. There is no
+    /// backstop under this statement by construction, and it had no filter of
+    /// its own: `DELETE FROM team_members WHERE team_id = $1 AND user_id = $2`
+    /// with both ids straight off
+    /// `DELETE /api/v1/teams/{id}/members/{person}`, where `org_admin` checks
+    /// only that the caller administers *their own* organisation.
+    ///
+    /// **And the guard was on.** `&self.pool` is not an unguarded handle —
+    /// [`crate::db::Pool`] defaults to `Guard::On` and sends
+    /// `set_config('role', 'firetower_tenant')` and
+    /// `set_config('firetower.org_id', …)` before the statement. The role was
+    /// set, the organisation was set, and **none of it could help**: the pool
+    /// guard is not a safety net, it is the mechanism by which *policies*
+    /// apply, and a table outside the perimeter gets nothing from it.
+    ///
+    /// That is why the fix is not "use the scoped handle" and why the other
+    /// writes to `grants` and `team_members` are not safe merely for being on
+    /// a guarded pool. The perimeter is **per table**, and two tables are
+    /// outside it — `docs/grants-and-team-members-have-no-organisation.md`.
+    ///
+    /// Measured before it was fixed: as `firetower_tenant` with
+    /// `firetower.org_id` set to one organisation, the statement deleted
+    /// another's row.
+    ///
+    /// **The team is resolved through `teams`, which is policed**, rather
+    /// than by an `AND org_id = $n` written into the delete — `teams` carries
+    /// the organisation and `team_members` does not, so a hand-written
+    /// equality here would have nothing on the row to compare against. That
+    /// is also why this is a `scoped()` join rather than a second bound
+    /// parameter: a predicate somebody has to remember is the thing that was
+    /// forgotten here in the first place, and
+    /// [`Self::directories_for`] fourteen lines down was already doing it
+    /// correctly.
+    ///
+    /// Already out of it is not an error, as before.
     pub async fn remove_member(&self, team: &str, person: &str) -> Result<()> {
-        sqlx::query("DELETE FROM team_members WHERE team_id = $1 AND user_id = $2")
-            .bind(team)
-            .bind(person)
-            .execute(&self.pool)
-            .await
-            .context("removing somebody from a team")?;
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "DELETE FROM team_members m \
+              USING teams t \
+              WHERE t.id = m.team_id \
+                AND m.team_id = $1 AND m.user_id = $2 AND t.org_id = $3",
+        )
+        .bind(team)
+        .bind(person)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await
+        .context("removing somebody from a team")?;
         Ok(())
     }
 
@@ -2745,6 +2816,98 @@ mod tests {
             "the control on the control: the account really is gone, so the \
              null above is the referential action and not a row that is still \
              there"
+        );
+    }
+
+    /// **An administrator of one organisation cannot take somebody out of
+    /// another organisation's team.**
+    ///
+    /// `remove_member` was `DELETE FROM team_members WHERE team_id = $1 AND
+    /// user_id = $2` with no organisation in it, and `team_members` is
+    /// `(team_id, user_id)` — no `org_id`, so
+    /// `20261206120000_row_level_security.sql` gave it no policy, because that
+    /// migration finds its tables by asking the catalogue for that column.
+    /// There was nothing under the statement and nothing in it.
+    ///
+    /// It was reachable: `DELETE /api/v1/teams/{id}/members/{person}` takes
+    /// both ids from the path and `org_admin` checks only that the caller
+    /// administers *their own* organisation.
+    ///
+    /// **Both halves are asserted, and the second is what makes the first
+    /// mean anything.** A `remove_member` that removed nothing at all would
+    /// pass the cross-tenant half on its own.
+    #[tokio::test]
+    async fn one_organisation_cannot_take_somebody_out_of_anothers_team() {
+        let (db, access, accounts, org, _admin) = set_up().await;
+
+        // Here: a team with somebody in it.
+        let ana = person(&accounts, &org, "ana").await;
+        let ours = access.create_team(&org, "Reviewers").await.expect("a team");
+        access
+            .add_member(ours.id.as_str(), ana.as_str())
+            .await
+            .expect("joining it");
+
+        // Next door, through the supported path, with a team and a member of
+        // its own.
+        let made = Accounts::new(db.pool().unguarded())
+            .create_organization("Second", "sam", "sam@next-door.test")
+            .await
+            .expect("an organisation next door");
+        let next_door = crate::org::Org::resolved(made.organization.id.as_str());
+        let theirs = access
+            .as_org(&next_door)
+            .create_team(&next_door, "Reviewers")
+            .await
+            .expect("a team next door");
+        access
+            .as_org(&next_door)
+            .add_member(theirs.id.as_str(), made.administrator.id.as_str())
+            .await
+            .expect("their administrator joining it");
+
+        let members = |team: String| {
+            let pool = db.pool().unguarded();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_members WHERE team_id = $1")
+                    .bind(team)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("counting a team")
+            }
+        };
+
+        // The control: both teams really do have a member, so neither
+        // assertion below is about an empty table.
+        assert_eq!(members(ours.id.as_str().to_string()).await, 1);
+        assert_eq!(members(theirs.id.as_str().to_string()).await, 1);
+
+        // **Acting here, aimed next door.** This is the request the handler
+        // makes, with the ids an administrator could put in the path.
+        access
+            .as_org(&org)
+            .remove_member(theirs.id.as_str(), made.administrator.id.as_str())
+            .await
+            .expect("the statement runs — it is not refused, it matches nothing");
+        assert_eq!(
+            members(theirs.id.as_str().to_string()).await,
+            1,
+            "an administrator of one organisation removed somebody from \
+             another organisation's team"
+        );
+
+        // **And it still does its job here**, which is the half that stops
+        // this passing against a statement that removes nobody.
+        access
+            .as_org(&org)
+            .remove_member(ours.id.as_str(), ana.as_str())
+            .await
+            .expect("removing somebody from a team here");
+        assert_eq!(
+            members(ours.id.as_str().to_string()).await,
+            0,
+            "the control: removing somebody from a team in the acting \
+             organisation has to still work"
         );
     }
 
