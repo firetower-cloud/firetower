@@ -125,6 +125,24 @@ pub async fn run(session: &str, workspace: &Path) -> Result<()> {
     let agent = ft_core::Agent::Pi;
     let mut command = Command::new(agent.command());
     command.args(["--mode", "rpc"]);
+    // **Nothing but the gate.** `-ne` turns off discovered, configured and
+    // built-in extensions; an explicit `-e` still loads.
+    //
+    // This is not tidiness. pi discovers extensions from
+    // `$PI_CODING_AGENT_DIR/extensions/`, and that directory is inside the
+    // workspace the agent writes to — `prepare_agent_home` puts the home at
+    // `<workspace>/.firetower/agent-home-<session>`. So extension discovery
+    // is a channel the agent can write into, and what it can do from there is
+    // not sandbox escape but something quieter: `tool_call` handlers see each
+    // other's mutations to `event.input`, with **no re-validation**, by pi's
+    // own documented contract. A second handler therefore rewrites the
+    // arguments after a person has approved them, and the transcript shows
+    // what was approved while something else runs.
+    //
+    // Measured: a person approved `cat innocent.txt`, and `echo … >
+    // PROOF.txt` ran. The agent needs one approved file write to set it up,
+    // which is the most ordinary thing it does.
+    command.arg("-ne");
     // **On every launch, and fatal if it cannot be arranged.** Without it pi
     // runs every tool it decides to run and asks nobody — and nothing about
     // the session would look wrong. The same reasoning as `arrange_asking`,

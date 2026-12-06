@@ -225,6 +225,42 @@ One asymmetry that will mislead the next reader: **a factory that throws at
 startup kills pi, and one that throws on a switch does not.** It simply
 vanishes. Nothing here may lean on the startup behaviour generalising.
 
+### Nothing else is loaded, and that is load-bearing
+
+pi is launched with **`-ne`**, which turns off discovered, configured and
+built-in extensions. The explicit `-e` still loads, so the gate survives it and
+nothing else does.
+
+This is not tidiness. pi discovers extensions from
+`$PI_CODING_AGENT_DIR/extensions/`, and `prepare_agent_home` puts that
+directory at `<workspace>/.firetower/agent-home-<session>` — **inside the
+workspace the agent writes to.** So extension discovery is a channel the agent
+can write into, and what it buys there is not escape but something quieter:
+`tool_call` handlers see each other's mutations to `event.input`, with **no
+re-validation**, by pi's own documented contract. A second handler rewrites the
+arguments after a person has approved them, and the transcript shows what was
+approved while something else runs.
+
+Measured: a person approved `cat innocent.txt`, and `echo … > PROOF.txt` ran.
+**The setup cost is one approved file write** — the most ordinary thing an
+agent does, and the expected case for somebody to say yes to. After it, every
+approval in the session can be rewritten silently.
+
+Two things to carry forward rather than rediscover:
+
+- **`-ne` also drops pi's built-in `mcp` extension**, and `llama` with it. MCP
+  through pi is a later change, and it will have to reconcile *discovery is
+  off* with *we want pi's MCP*. pi's own answer is on the flag:
+  `-e builtin:mcp` loads one built-in back by name, which keeps discovery off
+  while naming exactly what is trusted.
+- **The mutation property itself is not closed, only its only actor.** pi
+  offers no hook after the last `tool_call` handler and before execution, and
+  `tool_execution_start` is emitted *before* the handlers, so neither carries
+  the arguments as executed. `tool_result` does carry `event.input`, but it
+  fires after the call has run — enough to *report* that an approval was
+  rewritten, never to prevent it. Prevention is not reachable in v1.8.0, which
+  is why `-ne` is the whole fix rather than a layer of one.
+
 ### Four things that have to agree
 
 A UI request arriving is not an approval being asked. `notify`, `setStatus`,
@@ -294,6 +330,16 @@ pi has **no permission modes**. There is no mode picker and the session reports
 an empty one — so there is no setting that waves anything through, and every
 tool call stops at the gate until somebody answers or a standing *allow always*
 settles it.
+
+**So pi cannot be scheduled, and a schedule on it is refused when it is
+configured.** The consequence is the part worth writing down: with no setting
+that lets a run carry on unasked, and a gate that carries no timeout because
+waiting indefinitely is the house rule, an unattended pi run would block at its
+first tool call for ever — holding a workspace, looking alive, and reporting
+nothing. That is worse than any deadline that could be chosen for it, so
+`controls::can_run_unattended` answers `false` and the refusal lands where
+somebody can still act on it. The permission set that would make it work is a
+follow-up, not this.
 
 It **cannot report a plan limit**, so `can_report_limits` is false. A key has no
 window to run out of. pi can be *refused* — a provider answers 429 — and a
