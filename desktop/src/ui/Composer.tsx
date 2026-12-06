@@ -95,12 +95,20 @@ export function Composer({
   const attach = useAttachFile();
   const interrupt = useInterruptSession();
   const choose = useChooseControl();
-  const acp = session.agent === "KimiCode" || session.agent === "CursorAgent";
+  /* **The agents that confirm a setting, rather than take it on the next
+     turn.** Named by what they do with a pick and not by their protocol: all
+     three are told over an RPC, answer with what is now in force or with a
+     reason, and the request fails when they refuse. pi was missing from here
+     and took the optimistic path — so a model it had rejected sat in the
+     picker, over a session running something else, which is the whole of
+     Kevin's complaint seen from this end. */
+  const confirms =
+    session.agent === "KimiCode" || session.agent === "CursorAgent" || session.agent === "Pi";
   /* Only for this agent's name. `ClaudeCode` is how it is stored and sent;
      `Claude Code` is what this install calls it, and the menu is a place a
      person reads. */
   const agents = useAgents();
-  const controls = useSessionControls(session.id, { query: { refetchInterval: acp ? 2000 : false } });
+  const controls = useSessionControls(session.id, { query: { refetchInterval: confirms ? 2000 : false } });
 
   // What a session can be asked to change is not known when it opens: an
   // agent that lists its own models answers a moment later. Saying which model
@@ -411,7 +419,7 @@ export function Composer({
   };
 
   const set = (kind: ControlKind, value: string) => {
-    if (acp) {
+    if (confirms) {
       if (choose.isPending) return;
       setRefused(null);
       choose.mutate({ id: session.id, data: { kind, value } }, {
@@ -427,12 +435,13 @@ export function Composer({
 
   const offered: Control[] = controls.data ?? [];
   /* What a picker shows. `chosen` is the optimistic note of what was just
-     clicked and an ACP session ignores it — `current` is what the agent has
-     actually confirmed, and until that arrives the label must not claim a
-     value that may yet be refused. The conversation's own model and mode are
-     the last resort, for a control the agent has not reported on yet. */
+     clicked and an agent that confirms ignores it — `current` is what the
+     agent has actually confirmed, and until that arrives the label must not
+     claim a value that may yet be refused. The conversation's own model and
+     mode are the last resort, for a control the agent has not reported on
+     yet. */
   const shown = (c: Control) =>
-    (acp ? c.current : chosen[c.kind] ?? c.current) ??
+    (confirms ? c.current : chosen[c.kind] ?? c.current) ??
     (c.kind === "model" ? conversation.model : c.kind === "mode" ? conversation.mode : undefined) ??
     undefined;
   const usage = conversation.usage;
@@ -628,7 +637,7 @@ export function Composer({
               agentLabel={agents.data.find((a) => a.kind === session.agent)?.label}
               controls={offered}
               valueOf={shown}
-              disabled={acp && choose.isPending}
+              disabled={confirms && choose.isPending}
               onPick={set}
               compact={compact}
               /* The plans this conversation may run on, so the model pane

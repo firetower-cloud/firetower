@@ -337,8 +337,13 @@ async fn a_restart_reopens_the_session_it_was_in() {
     let records = peer.ready().await;
     assert_eq!(
         sent(&records),
-        ["set_auto_retry", "switch_session", "get_state"],
-        "a resume should be one switch and one check"
+        [
+            "set_auto_retry",
+            "switch_session",
+            "get_state",
+            "get_available_models"
+        ],
+        "a resume should be one switch, one check and the model list"
     );
     peer.finish().await;
 }
@@ -386,7 +391,7 @@ async fn a_session_file_that_no_longer_exists_starts_a_fresh_one() {
     let records = peer.ready().await;
     assert_eq!(
         sent(&records),
-        ["set_auto_retry", "get_state"],
+        ["set_auto_retry", "get_state", "get_available_models"],
         "nothing should have been asked to reopen"
     );
     peer.finish().await;

@@ -488,6 +488,19 @@ impl Connected {
         session
     }
 
+    /// What the control plane makes of this session's journal.
+    ///
+    /// The same reader `Progress` holds, over the same lines — so what this
+    /// says about the model in force and what the picker says are one answer
+    /// rather than two.
+    fn reader(&self) -> ft_core::pi::PiNormaliser {
+        let mut reader = ft_core::pi::PiNormaliser::default();
+        for line in self.journal.lock().unwrap().iter() {
+            reader.push(line);
+        }
+        reader
+    }
+
     async fn send(&mut self, input: Input) {
         self.input
             .write_all(format!("{}\n", serde_json::to_string(&input).unwrap()).as_bytes())
@@ -612,4 +625,143 @@ fn helper_binary() -> PathBuf {
         built.display()
     );
     built
+}
+
+/// **A model pi cannot resolve is refused out loud, and is not what runs.**
+///
+/// Kevin picked `qwen/qwen4-35b-a3b`, pi answered
+/// `success: false, "Model not found: openrouter/qwen/qwen4-35b-a3b"`, and
+/// the session ran a whole conversation on `moonshotai/kimi-k2.7-code` with
+/// nothing saying so. His words were "either a lie, or the model picker is
+/// bugged"; the agent was telling the truth.
+///
+/// The pair on the wire was right all along — `{"provider":"openrouter",
+/// "modelId":"qwen/qwen4-35b-a3b"}` is what pi's own reference asks for, and
+/// its error message joins the two back together with a slash, which reads
+/// like a doubled prefix and is not one. What was wrong is that the model is
+/// not in the catalogue pi v1.8.0 ships: measured at 2 of the 369 an
+/// OpenRouter key offers, a gap that grows every week the harness stays
+/// pinned.
+///
+/// Starts a session and never prompts, so it spends nothing.
+#[tokio::test]
+#[ignore = "needs a provider key, spends nothing"]
+async fn a_model_pi_cannot_resolve_is_refused_out_loud() {
+    let Some(secret) = key() else {
+        panic!("set OPENROUTER_API_KEY — pi lists no models without one");
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let asked = "openrouter/qwen/qwen4-35b-a3b";
+    let session = Connected::start(&openrouter(), Some(secret), workspace.path(), asked).await;
+
+    let mut reader = session.reader();
+
+    // **Said, in words somebody who picked a model can act on**, with pi's
+    // own reason kept verbatim.
+    let refused = reader.take_refusals();
+    assert_eq!(
+        refused.len(),
+        1,
+        "the refusal was swallowed again: {refused:?}"
+    );
+    assert!(
+        refused[0].contains("Model not found: openrouter/qwen/qwen4-35b-a3b"),
+        "{}",
+        refused[0]
+    );
+    println!("\n── refused: {}", refused[0]);
+
+    // **And not presented as applied.** What the picker shows is what pi
+    // reported it was running, which is not what was asked for.
+    let running = reader.model_choice().expect("no model in force");
+    assert_ne!(
+        running, asked,
+        "a refused model is showing as the one running"
+    );
+    println!("── running instead: {running}");
+
+    // **And the picker it shows is pi's own list**, every entry of which
+    // resolves — which is the half of this the start picker cannot do.
+    let offered = reader.models();
+    assert!(offered.len() > 100, "pi listed {} models", offered.len());
+    assert!(
+        offered.iter().any(|c| c.value == running),
+        "the model in force is not one of the choices"
+    );
+    assert!(
+        !offered.iter().any(|c| c.value == asked),
+        "pi listed the model it said it could not find"
+    );
+    println!("── {} models offered, all of them pi's own", offered.len());
+    session.finish().await;
+}
+
+/// **Pick a model, run a turn, and the agent reports the model you picked.**
+///
+/// The verification bar, end to end: the picker's value goes down pi's own
+/// pipe as `set_model`, pi answers, and the turn after it is billed to what
+/// was chosen. Mid-session, which a pi session could not do at all — it had
+/// no controls, so nothing could be picked and nothing was ever recorded.
+#[tokio::test]
+#[ignore = "spends a provider key"]
+async fn the_model_the_picker_offers_is_the_model_that_runs() {
+    let Some(secret) = key() else {
+        panic!("set OPENROUTER_API_KEY — this one spends it");
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let mut session =
+        Connected::start(&openrouter(), Some(secret), workspace.path(), DEEPSEEK).await;
+
+    // Cheap, and in the catalogue pi ships — which is the list the picker is
+    // drawn from, so picking from it is picking something that resolves.
+    let picked = "openrouter/openai/gpt-oss-20b";
+    let offered = session.reader().models().to_vec();
+    assert!(
+        offered.iter().any(|c| c.value == picked),
+        "{picked} is not one of the {} models pi offers",
+        offered.len()
+    );
+
+    session
+        .send(Input::SetModel {
+            id: "ft-pick-1".into(),
+            value: picked.into(),
+        })
+        .await;
+    // Waited for by the answer rather than by the asking: `set_model` is on
+    // the wire twice in this session — once at startup for DeepSeek — so the
+    // thing to wait for is the picker showing the new one.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut reader = loop {
+        let mut reader = session.reader();
+        assert!(
+            reader.take_refusals().is_empty(),
+            "pi refused a model from its own list"
+        );
+        if reader.model_choice().as_deref() == Some(picked) {
+            break session.reader();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "pi never answered the pick; it still shows {:?}",
+            reader.model_choice()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    assert!(reader.take_refusals().is_empty());
+
+    session.turn("In one word, what colour is a lemon?").await;
+    let turn = session.report("a turn on the model that was picked");
+    assert_eq!(turn.status, Some(TurnStatus::Completed));
+    let named = turn
+        .usage
+        .as_ref()
+        .and_then(|u| u.models.first().map(|m| m.model.clone()))
+        .expect("the turn named no model");
+    assert_eq!(
+        named, "openai/gpt-oss-20b",
+        "picked {picked} and the turn ran on {named}"
+    );
+    println!("\n── picked {picked}, the turn ran on {named}");
+    session.finish().await;
 }

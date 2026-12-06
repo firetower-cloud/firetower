@@ -272,6 +272,49 @@ the options come from the agent, **nothing in pi's pickers is ever coloured**.
 Firetower is not in a position to classify a list it did not write. See
 [`adding-an-agent.md`](adding-an-agent.md#marking-a-choice-as-risky).
 
+### Two lists, and they are not the same list
+
+A pi model is named by a **pair**: a provider and an id. `set_model` takes them
+as separate fields, and the picker's value is the two joined with a slash, so
+`openrouter/qwen/qwen4-35b-a3b` splits on the **first** slash into
+`openrouter` and `qwen/qwen4-35b-a3b`. The id keeps its own vendor prefix — on
+a gateway that prefix is part of the id, not a second provider.
+
+pi prints a model it cannot find as `provider/modelId` joined back together:
+
+```
+{"type":"set_model","provider":"openrouter","modelId":"qwen/qwen4-35b-a3b"}
+{"command":"set_model","success":false,
+ "error":"Model not found: openrouter/qwen/qwen4-35b-a3b"}
+```
+
+That error reads like a doubled prefix and is not one. The pair is what pi's
+own reference asks for, and the same call succeeds for a model its catalogue
+holds.
+
+**The catalogue is the real constraint.** There are two lists:
+
+| | where it comes from | what it is for |
+|---|---|---|
+| The connection's | the provider's own `/models`, read when the key was connected | the **start** picker, before a session exists |
+| pi's | `get_available_models`, asked of the running session | the **in-session** picker |
+
+They differ because pi resolves a model against the catalogue it ships, and
+Firetower pins pi to one version on purpose. A model the provider published
+after that pin is in the first list and not the second. Measured on one
+OpenRouter key against v1.8.0: the key serves 424, 369 of them can call tools,
+pi ships 412, and **2 of the 369 pi cannot resolve**. That gap grows every week
+the pin holds.
+
+So the start picker can offer a model that will not run. When that happens pi
+refuses, the refusal is recorded against the session, and the picker shows what
+is actually running — never what was asked for. The in-session picker is pi's
+own answer, so everything on it resolves.
+
+Closing the gap properly means intersecting the two lists, which needs pi's
+catalogue on the control plane: it is a property of the pi *build*, and nothing
+reports it there yet.
+
 pi has **no permission modes**. There is no mode picker and the session reports
 an empty one.
 

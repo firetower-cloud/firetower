@@ -172,7 +172,16 @@ remember to prepare.
   implementation dropped it with a `_ => return None` — hiding a picker that
   worked.
 - A change is confirmed by the agent, never assumed. A refusal leaves the last
-  accepted value showing.
+  accepted value showing. **Say it as well as show it**: pi answered
+  `success: false, "Model not found: …"`, the bridge read nothing, and a
+  session ran a whole conversation on a model nobody picked. The person who
+  chose it has to be told, in the agent's own words — the refusal is the only
+  place the reason exists.
+- **A picker offering a list the agent did not write will eventually offer
+  something the agent refuses.** Two catalogues drift: the one a provider
+  serves today and the one a pinned harness ships. Offer the agent's own list
+  wherever there is a session to ask, and treat the other one as a starting
+  point that can be wrong.
 - If a change in flight blocks the next one, make sure the block can clear. An
   agent that never answers must not lock the pickers for the life of the
   connection.

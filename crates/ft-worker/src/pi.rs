@@ -226,6 +226,19 @@ async fn ask<W: AsyncWrite + Unpin>(
 /// count. Nothing else is ever abridged.
 async fn journal<W: AsyncWrite + Unpin>(out: &mut W, message: &Value) -> Result<()> {
     let mut message = message.clone();
+    // 412 models with their prices, context windows and compatibility flags is
+    // 245 kB; the four fields a picker reads are 47. Abridged for the same
+    // reason `agent_end` is — the event matters and the rest of its payload is
+    // already pi's to know, not ours to keep.
+    if message["command"] == "get_available_models" {
+        if let Some(models) = message["data"]["models"].as_array_mut() {
+            for model in models {
+                if let Some(model) = model.as_object_mut() {
+                    model.retain(|k, _| matches!(k.as_str(), "id" | "name" | "provider" | "type"));
+                }
+            }
+        }
+    }
     if message["type"] == "agent_end" {
         if let Some(messages) = message["messages"].as_array() {
             let count = messages.len();
@@ -420,6 +433,30 @@ where
             .await?
         }
     };
+    // **What this session can actually be switched to.** pi resolves a model
+    // against the catalogue it ships, which is pinned with the harness — so it
+    // is not the connection's list, which comes from the provider and moves.
+    // Asked here because the answer is what the in-session picker is built
+    // from, and because without it a pi session reported no controls at all:
+    // nothing ever said which model was running.
+    //
+    // After the settings, so a model just switched to is the one it reports.
+    // Not fatal: a session that cannot list its models still runs the one it
+    // is on, and the picker is drawn from what arrived.
+    let id = command_id();
+    if let Err(e) = ask(
+        stdin,
+        stdout,
+        out,
+        &id,
+        json!({"id": id, "type": "get_available_models"}),
+        COMMAND_TIMEOUT,
+    )
+    .await
+    {
+        tracing::warn!(session, "pi would not list its models: {e:#}");
+    }
+
     let pi_session = state["data"]["sessionId"]
         .as_str()
         .unwrap_or_default()
@@ -490,6 +527,14 @@ where
                         );
                         queued.push_back(text);
                     }
+                    // Journalled by the loop below like any other answer,
+                    // which is how the side that asked hears whether pi took
+                    // it. Sent rather than asked: a `set_model` while a turn
+                    // is running must not block this loop from reading pi's
+                    // stdout, which is what stalls the process.
+                    Input::SetModel { id, value } => {
+                        send(stdin, out, set_model(&id, &value)).await?;
+                    }
                     Input::Cancel => {
                         if running && aborting.is_none() {
                             let id = command_id();
@@ -538,12 +583,41 @@ where
     }
 }
 
+/// The `set_model` for one `<provider>/<id>`.
+///
+/// **Split on the first slash, not the last.** pi takes the provider and the
+/// id as separate fields, and on a gateway the id carries its own vendor
+/// prefix — OpenRouter's `qwen/qwen4-35b-a3b` is one id, not two. Verified
+/// against pi v1.8.0: `{"provider":"openrouter","modelId":"qwen/qwen4-35b-a3b"}`
+/// is the pair it takes, and its "Model not found" message joins the two back
+/// together with a slash, which reads like a doubled prefix and is not one.
+fn set_model(id: &str, value: &str) -> Value {
+    let chosen = match value.split_once('/') {
+        Some((provider, model)) => json!({"provider": provider, "modelId": model}),
+        // A bare id, for a model pi can find without being told where. Its own
+        // defaults arrive this way.
+        None => json!({"modelId": value}),
+    };
+    let mut command = json!({"id": id, "type": "set_model"});
+    if let (Some(command), Some(chosen)) = (command.as_object_mut(), chosen.as_object()) {
+        command.extend(chosen.clone());
+    }
+    command
+}
+
 /// Put this person's remembered choices into force.
 ///
-/// Best effort, and deliberately: a model that has been retired, or an effort
-/// level the current model does not offer, must not be the reason a session
-/// will not start. A refusal is journalled like any other response and leaves
-/// pi on whatever it was already running, which is what the pickers then show.
+/// Best effort about *starting*, and deliberately: a model that has been
+/// retired, or an effort level the current model does not offer, must not be
+/// the reason a session will not start.
+///
+/// It is not best effort about *saying so*. The answer is journalled like
+/// every other response, and `PiNormaliser` raises a refusal from it — which
+/// is what turns "the session quietly ran something else" into a line the
+/// person who picked the model can read. That path was missing, and a
+/// `success: false` here was read by nobody: Kevin picked Qwen, pi refused,
+/// and the session ran Kimi for a whole conversation without anything saying
+/// a word.
 async fn apply<W: AsyncWrite + Unpin>(
     stdin: &mut ChildStdin,
     stdout: &mut Lines<BufReader<ChildStdout>>,
@@ -552,17 +626,8 @@ async fn apply<W: AsyncWrite + Unpin>(
     command_id: &mut impl FnMut() -> String,
 ) {
     if let Some(model) = preferred.model.as_deref() {
-        // pi names a model by provider and id together, because the same id is
-        // offered by several providers at different prices.
-        let chosen = match model.split_once('/') {
-            Some((provider, id)) => json!({"provider": provider, "modelId": id}),
-            None => json!({"modelId": model}),
-        };
         let id = command_id();
-        let mut command = json!({"id": id, "type": "set_model"});
-        if let (Some(command), Some(chosen)) = (command.as_object_mut(), chosen.as_object()) {
-            command.extend(chosen.clone());
-        }
+        let command = set_model(&id, model);
         let _ = ask(stdin, stdout, out, &id, command, COMMAND_TIMEOUT).await;
     }
     if let Some(effort) = preferred.effort.as_deref() {
@@ -576,5 +641,42 @@ async fn apply<W: AsyncWrite + Unpin>(
             COMMAND_TIMEOUT,
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::set_model;
+
+    /// **The pair pi takes, and the slash that is not a doubled prefix.**
+    ///
+    /// Reported as "the id is doubled on the wire": the picker's value is
+    /// `openrouter/qwen/qwen4-35b-a3b`, we send `provider: "openrouter"` with
+    /// `modelId: "qwen/qwen4-35b-a3b"`, and pi answers "Model not found:
+    /// openrouter/qwen/qwen4-35b-a3b". The pair is right — pi's own reference
+    /// gives `{"provider":"anthropic","modelId":"claude-sonnet-4-20250514"}`,
+    /// and `rpc.md` prints a not-found as `provider/modelId` joined back
+    /// together. Verified against v1.8.0: the same call succeeds for a model
+    /// its catalogue holds.
+    ///
+    /// What the split must not do is take the *last* slash. On a gateway the
+    /// vendor prefix belongs to the id, and `qwen/qwen4-35b-a3b` is one id.
+    #[test]
+    fn a_models_own_slashes_stay_with_the_model() {
+        let sent = set_model("ft-2", "openrouter/qwen/qwen4-35b-a3b");
+        assert_eq!(sent["type"], "set_model");
+        assert_eq!(sent["id"], "ft-2");
+        assert_eq!(sent["provider"], "openrouter");
+        assert_eq!(sent["modelId"], "qwen/qwen4-35b-a3b");
+
+        // A provider whose ids carry no prefix of their own.
+        let sent = set_model("ft-3", "deepseek/deepseek-chat");
+        assert_eq!(sent["provider"], "deepseek");
+        assert_eq!(sent["modelId"], "deepseek-chat");
+
+        // And a bare id, which pi resolves itself.
+        let sent = set_model("ft-4", "gpt-5.1");
+        assert_eq!(sent["modelId"], "gpt-5.1");
+        assert!(sent.get("provider").is_none(), "{sent}");
     }
 }

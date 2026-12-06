@@ -181,9 +181,23 @@ impl Connection {
     /// rather than of the harness, so the connection answers.
     ///
     /// The value is `<provider>/<id>`, which is how pi names a model and
-    /// exactly what `ft_worker::pi::apply` splits to build `set_model` — the
-    /// same id is offered by several providers at different prices, so the
-    /// provider half is not decoration.
+    /// exactly what `ft_worker::pi::set_model` splits to build the command —
+    /// the same id is offered by several providers at different prices, so the
+    /// provider half is not decoration. Split on the **first** slash: an
+    /// OpenRouter id carries its own vendor prefix, and `qwen/qwen4-35b-a3b`
+    /// is one id rather than two.
+    ///
+    /// **This list can be ahead of what the session will take**, and that is
+    /// not a bug in either list. It is the provider's catalogue as of the
+    /// moment the key was connected; pi resolves a model against the
+    /// catalogue *it* ships, which is pinned with the harness. Measured on one
+    /// OpenRouter key against pi v1.8.0: 369 offered here, 2 of them pi cannot
+    /// find. There is nothing to intersect against — pi's catalogue is a
+    /// property of the binary and nothing reports it to the control plane — so
+    /// the session is where that is caught: `set_model` is refused, the
+    /// refusal is recorded against the session, and
+    /// `PiNormaliser::models` is what the in-session picker offers instead.
+    /// See `docs/pi.md`.
     pub fn model_choices(&self) -> Vec<crate::controls::Choice> {
         self.models
             .iter()

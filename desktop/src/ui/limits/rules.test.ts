@@ -315,14 +315,21 @@ describe("what a model's reach line says", () => {
   const tight = plan("tight", "ClaudeCode", [limit({ scope: "five_hour", usedPercent: 81 })]);
   const codex = plan("codex", "Codex", [limit({ scope: "5_hour", usedPercent: 10 })]);
 
+  /** The reach line, where there is one. `null` has its own test below. */
+  const reach = (...args: Parameters<typeof modelReach>) => {
+    const said = modelReach(...args);
+    expect(said).not.toBeNull();
+    return said!;
+  };
+
   it("names the best plan's headroom and how many plans that is", () => {
-    expect(modelReach("ClaudeCode", "Claude Code", [roomy, tight], NOW).note).toBe(
+    expect(reach("ClaudeCode", "Claude Code", [roomy, tight], NOW).note).toBe(
       "37% left on your best plan, of 2",
     );
   });
 
   it("says so differently when there is only one plan that runs it", () => {
-    expect(modelReach("ClaudeCode", "Claude Code", [roomy, codex], NOW).note).toBe(
+    expect(reach("ClaudeCode", "Claude Code", [roomy, codex], NOW).note).toBe(
       "37% left on your best plan, the one that runs it",
     );
   });
@@ -331,20 +338,20 @@ describe("what a model's reach line says", () => {
      models on one provider get the same figure. The caller computes it once
      for the pane for exactly that reason. */
   it("is one figure for the provider, not one per model", () => {
-    const once = modelReach("ClaudeCode", "Claude Code", [roomy, tight], NOW);
-    const again = modelReach("ClaudeCode", "Claude Code", [roomy, tight], NOW);
+    const once = reach("ClaudeCode", "Claude Code", [roomy, tight], NOW);
+    const again = reach("ClaudeCode", "Claude Code", [roomy, tight], NOW);
     expect(once).toEqual(again);
   });
 
   it("estimates no runway, at any headroom", () => {
     for (const p of [roomy, tight, codex]) {
-      const { note } = modelReach(p.kind, "Whatever", [p], NOW);
+      const { note } = reach(p.kind, "Whatever", [p], NOW);
       expect(note).not.toMatch(/hour|minute|at your pace|about/);
     }
   });
 
   it("says a provider has no plan here rather than offering nothing", () => {
-    expect(modelReach("Codex", "Codex", [roomy], NOW).note).toBe("Codex. Not in this selection.");
+    expect(reach("Codex", "Codex", [roomy], NOW).note).toBe("Codex. Not in this selection.");
   });
 
   /* Still a sentence, and the row stays clickable. Greying it out is how an
@@ -353,7 +360,7 @@ describe("what a model's reach line says", () => {
     const spent = plan("spent", "ClaudeCode", [
       limit({ scope: "five_hour", usedPercent: 100, status: "blocked", resetsAt: inMinutes(72) }),
     ]);
-    expect(modelReach("ClaudeCode", "Claude Code", [spent], NOW).note).toBe("No plan for another 1h 12m");
+    expect(reach("ClaudeCode", "Claude Code", [spent], NOW).note).toBe("No plan for another 1h 12m");
   });
 
   /* The same passed deadline as the chip's, in the sentence that cannot take
@@ -363,7 +370,7 @@ describe("what a model's reach line says", () => {
     const stuck = plan("stuck", "ClaudeCode", [
       limit({ scope: "five_hour", usedPercent: 100, status: "blocked", resetsAt: inMinutes(-20 * 60) }),
     ]);
-    const { note, tone } = modelReach("ClaudeCode", "Claude Code", [stuck], NOW);
+    const { note, tone } = reach("ClaudeCode", "Claude Code", [stuck], NOW);
     expect(note).toBe("No plan. Due to reset, with no reading since.");
     expect(note).not.toMatch(/under a minute|for another/);
     expect(tone).toBe("brick");
@@ -375,13 +382,32 @@ describe("what a model's reach line says", () => {
     const full = plan("full", "ClaudeCode", [
       limit({ scope: "five_hour", usedPercent: 100, status: "reached", resetsAt: inMinutes(30) }),
     ]);
-    expect(modelReach("ClaudeCode", "Claude Code", [full], NOW).note).toBe("No plan for another 30m");
+    expect(reach("ClaudeCode", "Claude Code", [full], NOW).note).toBe("No plan for another 30m");
     expect(excludedWhy(full)).toBe(null);
   });
 
   it("spends no colour on a plan that is fine", () => {
-    expect(modelReach("ClaudeCode", "Claude Code", [roomy], NOW).tone).toBe("sage");
-    expect(modelReach("ClaudeCode", "Claude Code", [tight], NOW).tone).toBe("amber");
+    expect(reach("ClaudeCode", "Claude Code", [roomy], NOW).tone).toBe("sage");
+    expect(reach("ClaudeCode", "Claude Code", [tight], NOW).tone).toBe("amber");
+  });
+
+  /**
+   * **Nothing at all for a connection that has no allowance.**
+   *
+   * Not "no reading yet", which says a reading is coming. A pi connection is
+   * an API key: metered, billed, and with no window to run out of, which is
+   * what `canReportLimits: false` says for good. The picker put "No reading
+   * yet" under every one of the 369 models on one key — a sentence about a
+   * limit that does not exist, 369 times.
+   */
+  it("says nothing where there is no allowance to report on", () => {
+    const key = plan("key", "Pi", [], { canReportLimits: false });
+    expect(modelReach("Pi", "pi", [key], NOW)).toBeNull();
+
+    // And still says it where a plan simply has not reported yet, which is
+    // the other thing entirely.
+    const quiet = plan("quiet", "ClaudeCode", []);
+    expect(modelReach("ClaudeCode", "Claude Code", [quiet], NOW)?.note).toBe("No reading yet");
   });
 });
 
