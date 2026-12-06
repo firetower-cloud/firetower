@@ -302,7 +302,7 @@ pub fn answer(id: &str, code: &str) -> Result<Answered, Refused> {
 /// refused without costing a guess.
 pub fn answer_as(user_id: &str, code: &str) -> Result<Answered, Refused> {
     let mut held = held().lock().unwrap();
-    if !held.get(user_id).is_some_and(|g| g.live.is_some()) {
+    if held.get(user_id).is_none_or(|g| g.live.is_none()) {
         return Err(Refused::Unknown);
     }
     answer_held(&mut held, user_id.to_string(), code)
