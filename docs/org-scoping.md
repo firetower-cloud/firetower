@@ -1103,6 +1103,54 @@ Two shapes of control satisfy the rule:
 If you cannot write either, the fixture is wrong and the convenient
 constructor is why.
 
+## A guard must not share a premise with the thing it guards
+
+**The rule.** This document already says elsewhere that *a count in prose goes
+stale*, so this does not carry one — but the species it names has been found
+repeatedly in this programme, and the instance below is the only one so far
+that had a **passing test** in front of it:
+
+> A guard must not derive its subject from the same premise as the thing it
+> guards. The test for whether it does is **what would make this red?** If the
+> answer is "nothing the implementation could get wrong", it is not a guard.
+
+`isolation::rls::every_org_bearing_table_is_under_a_policy` is the worked
+example, and it is this document's own recommendation turned against it.
+It asks the catalogue for every table with an `org_id` and insists each has a
+policy. `20261206120000_row_level_security.sql` creates those policies by
+asking the catalogue for every table with an `org_id` — the identical
+selector, `a.attname = 'org_id'`, in both.
+
+So the assertion does not check that the perimeter is complete. It checks that
+the migration did what the migration does. **It is a tautology wearing a
+test's name**, and that is worse than having no test: no test leaves a visible
+gap, and this one fills the gap with a green tick.
+
+What it cannot see is a table that needs protecting and has no `org_id`.
+`grants` and `team_members` are both keyed only by foreign keys, both have no
+such column, and both therefore have no policy — which is how
+`Access::remove_member` came to be a cross-tenant write with nothing beneath
+it. The test was green throughout.
+`docs/grants-and-team-members-have-no-organisation.md` is the ticket.
+
+**There are three classes of relationship here and a guard has to say which
+it covers**, because an assertion that looks complete is how the above
+happened:
+
+| how the relationship is expressed | what sees it |
+|---|---|
+| a column named `org_id` | the policy migration, and the existing test |
+| a **foreign key** to an org-bearing table | nothing yet — the assertion that ticket asks for |
+| a **string convention** | nothing, and nothing proposed |
+
+The third is not hypothetical. `access::filed_where` decides partly on
+`extra_perms` keys — bare strings like `t/eng` and `u/ana` — and two
+organisations that each have a team called `eng` both write the identical key.
+**A JSONB key is not a foreign key**, so no catalogue query describes that
+relationship at all: it exists only in a string convention agreed between the
+writer and the reader. That is where step 2's team-clause leak came from, and
+it is why the list above has three rows rather than two.
+
 ## The inventory, and why it is derived rather than written
 
 Everything above is about *a query*. This is about *the set of tables*, which
