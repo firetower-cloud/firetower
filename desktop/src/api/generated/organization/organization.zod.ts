@@ -9,6 +9,57 @@ import * as zod from 'zod';
 
 
 /**
+ * @summary Who this organisation is waiting for.
+ */
+export const ListInvitationsResponseItem = zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "email": zod.string().describe('The address, as it was typed. Matched case-insensitively everywhere.'),
+  "expiresAt": zod.iso.datetime({"offset":true}),
+  "id": zod.string().describe('Identifies an invitation — a standing offer of membership to whoever proves they hold an address.'),
+  "invitedBy": zod.string().nullish().describe('The username of whoever invited them, or null if that account has\nsince been removed.'),
+  "orgId": zod.string().describe('The organisation the membership will land in. The same field `User`\ncarries as `orgId`, and for the same reason: a record read in an\norganisation says which.'),
+  "role": zod.string().describe('`admin` or `member`, copied onto the membership when this completes.')
+}).describe('One outstanding offer of membership.\n\n**Accepted and withdrawn invitations are not this type.** Every read here\nfilters them out, so a value of this is something an administrator can\nstill act on. The history stays in the table for the audit and has no\nreader in this release.')
+export const ListInvitationsResponse = zod.array(ListInvitationsResponseItem)
+
+/**
+ * They become a member at the moment that address is proven, which on this
+ * build means signing in with an emailed code. If the address is already
+ * proven on an account here, the membership exists when this answers and
+ * there is nothing for them to do.
+ * @summary Invite somebody to this organisation by email address.
+ */
+export const InviteBody = zod.object({
+  "email": zod.string().describe('The address the membership will follow. Nothing else identifies the\nperson: an invitation is an offer to whoever proves they hold this.'),
+  "role": zod.string().describe('`admin` or `member`.')
+}).describe('Who to invite, and as what.')
+
+export const InviteResponse = zod.object({
+  "invitation": zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "email": zod.string().describe('The address, as it was typed. Matched case-insensitively everywhere.'),
+  "expiresAt": zod.iso.datetime({"offset":true}),
+  "id": zod.string().describe('Identifies an invitation — a standing offer of membership to whoever proves they hold an address.'),
+  "invitedBy": zod.string().nullish().describe('The username of whoever invited them, or null if that account has\nsince been removed.'),
+  "orgId": zod.string().describe('The organisation the membership will land in. The same field `User`\ncarries as `orgId`, and for the same reason: a record read in an\norganisation says which.'),
+  "role": zod.string().describe('`admin` or `member`, copied onto the membership when this completes.')
+}).describe('One outstanding offer of membership.\n\n**Accepted and withdrawn invitations are not this type.** Every read here\nfilters them out, so a value of this is something an administrator can\nstill act on. The history stays in the table for the audit and has no\nreader in this release.'),
+  "outcome": zod.enum(['joined', 'waiting', 'accountCreated']).describe('What writing it did: `joined`, `waiting`, or `accountCreated`.'),
+  "password": zod.string().nullish().describe('The temporary password of the account this created, said once and\nnever again.\n\nPresent only for `accountCreated`. Pass it to the person the way a\npassword from `POST /api/v1/users` is passed on; nothing emails it,\ndeliberately — a credential in a mailbox is the secret link this\ndesign rejected. `POST /api/v1/users/{id}/password` is how an account\nthat has lost it gets another.')
+}).describe('An invitation, and the account it is waiting on.')
+
+/**
+ * **One refusal for every way this can fail**, including an id belonging to
+ * another organisation — see [`copy::NOT_OUTSTANDING`].
+ * @summary Withdraw an invitation that has not completed.
+ */
+export const RevokeInvitationParams = zod.object({
+  "id": zod.string().describe('Invitation id')
+})
+
+export const RevokeInvitationResponse = zod.void()
+
+/**
  * @summary Rename the organisation.
  */
 export const RenameOrganizationBody = zod.object({
@@ -19,6 +70,44 @@ export const RenameOrganizationResponse = zod.object({
   "id": zod.string().describe('Identifies an organisation.'),
   "name": zod.string()
 })
+
+/**
+ * Needs this deployment's provisioning credential in
+ * `X-Firetower-Provisioning`. Deployments that have not set one create no
+ * organisations and refuse every call.
+ *
+ * The administrator's password is in the response and nowhere else. They
+ * have to replace it before they can do anything else.
+ * @summary Create an organisation and the account that administers it.
+ */
+export const CreateOrganizationHeader = zod.object({
+  "X-Firetower-Provisioning": zod.string().describe('This deployment\'s provisioning credential, from FIRETOWER_PROVISIONING_TOKEN')
+})
+
+export const CreateOrganizationBody = zod.object({
+  "email": zod.string().describe('Their email address. **Required**, unlike the first administrator of\nthe installation itself — see [`copy::NEEDS_AN_ADDRESS`].\n\nUnique across the installation. An address that already has an\naccount is refused rather than joined, because a person holds exactly\none identity and can be in one organisation.'),
+  "name": zod.string().describe('What the organisation is called. Shown wherever an organisation is\nnamed, and changeable afterwards in the organisation\'s own settings.'),
+  "username": zod.string().describe('The first administrator\'s username, which they sign in with.\n\nUnique across the installation, not within the organisation: a\nusername names a person here. A name somebody already has is refused.')
+}).describe('An organisation to create, and the one person who will administer it.')
+
+export const CreateOrganizationResponse = zod.object({
+  "administrator": zod.object({
+  "disabled": zod.boolean().optional().describe('Switched off by an administrator: cannot sign in, keeps what they made.'),
+  "email": zod.string().nullish().describe('Where to write to them. Absent on accounts made before one was asked\nfor, and never filled in with a guess: a placeholder address cannot be\ntold apart from a real one that bounces.'),
+  "emailProven": zod.boolean().optional().describe('Whether this person has demonstrated that they can read mail sent to\n[`User::email`].\n\nFalse where there is no address at all, and false on every account on\na deployment that has never sent a sign-in code — which is every\ndeployment that has not configured one. It is not a quality of the\naccount and nothing refuses anything on the strength of it today.\n\n**What it will be read for** is membership that follows an address:\ninviting `kevin@gmail.com` and having whoever signs in at that address\nsee the organisation is only safe if the address was proven, because\notherwise anybody could set theirs to somebody else\'s and inherit the\ninvitation.\n\nFinishing `password+code` is what sets it — the code went to the\naddress and came back — and **changing the address clears it**.\n`auth::policy::Way::proves_email` is the one place the list of ways\nthat prove lives.'),
+  "id": zod.string().describe('Identifies someone who can sign in.'),
+  "mustChangePassword": zod.boolean().describe('True while the password in use was chosen by somebody other than its\nowner: out of a file for the first administrator, and by an\nadministrator for everybody invited or reset since.\n\nUntil this clears the server refuses everything but replacing it,\nsigning out, and the two reads the form for that is drawn from\n(`permitted_while_locked`, in `auth.rs`). The interface reads it to ask\nbefore anything else: in the desktop app and in a browser alike, `Gate`\nputs a "Choose your own password" form in front of every screen, which\nsends `POST /auth/password` with the temporary password and the new one.'),
+  "orgId": zod.string().describe('The organisation this record was **read in** — the one the request was\nmade in, not a property of the person.\n\n**Deprecated, and kept only because the API is additive-only.** It\nused to be `users.org_id`, the single organisation an account belonged\nto. A person can be in more than one, so "their organisation" is no\nlonger a question with one answer, and this field answers a narrower\none instead: a lookup that named an organisation answers with that\none, and a lookup by id, by session or by password answers with the\norganisation the session is looking at.\n\nRead `Me.current` for which organisation a session is looking at, and\n`Me.organizations` for the ones a person belongs to.\n\nDeterministic. Where nothing named an organisation and no session is\nlooking at one, it is the oldest of their memberships — the first\nentry of `Me.organizations`.'),
+  "role": zod.string(),
+  "slug": zod.string().describe('The label their own space is named with — the `kevin` in\n`u/kevin/ledger_rounding`.\n\nSent because a client cannot otherwise tell whether a path it is looking\nat is *theirs*. "Is this mine" is the first half of "may I decide where\nthis goes", and a client that has to guess gets it wrong in the generous\ndirection: it offers a control that the server then refuses.\n\nNot the username. That is chosen by people and may yet become an email\naddress; this is derived once and never changes, so renaming somebody\nnever moves anything.'),
+  "username": zod.string()
+}).describe('The only account in it, and an administrator of it.'),
+  "organization": zod.object({
+  "id": zod.string().describe('Identifies an organisation.'),
+  "name": zod.string()
+}),
+  "password": zod.string().describe('Their password, **said once**.\n\nNot stored anywhere readable and not repeated by any later request.\nPass it on the way the one from `POST /api/v1/users` is passed on; the\naccount has to replace it before it can do anything else, so whoever\ncreated the organisation is not left holding a working credential for\nit. `POST /api/v1/users/{id}/password` is how an account that has lost\nit gets another.')
+}).describe('An organisation that has just been created, and how to get into it.\n\nReturned by [`Accounts::create_organization`] and answered whole by\n`POST /api/v1/organizations`. The password is in it because there is\nnowhere else it can go: nothing emails a credential, for\n`invitations`\' reason, and this is the only moment it exists.')
 
 /**
  * @summary Everyone in the organisation.

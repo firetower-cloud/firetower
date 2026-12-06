@@ -774,18 +774,35 @@ pub async fn ensure_default(pool: &crate::db::Pool) -> Result<usize> {
         // *are* the answer. `Org::resolved` is crate-visible for exactly
         // this: a resolution path, rather than a caller's string.
         let org = crate::org::Org::resolved(org);
-        let already: Option<String> =
-            sqlx::query_scalar("SELECT id FROM marketplaces WHERE org_id = $1 AND url = $2")
-                .bind(org.as_str())
-                .bind(OURS)
-                .fetch_optional(acting(pool, &org).pool())
-                .await?;
-        if already.is_none() {
-            add(pool, &org, None, OURS, OURS_REF, true).await?;
+        if ensure_default_for(pool, &org).await? {
             made += 1;
         }
     }
     Ok(made)
+}
+
+/// The same, for one organisation, answering whether it was added.
+///
+/// Split out of the sweep above when organisations gained a creation path:
+/// `api::organizations::create_organization` gives a new organisation its
+/// shelf at the moment it is made rather than at the next boot, and running
+/// the whole sweep to do it would be a query per organisation on the
+/// deployment to fill in one.
+///
+/// Both callers go through this, so the sweep cannot drift from what creation
+/// does.
+pub async fn ensure_default_for(pool: &crate::db::Pool, org: &crate::org::Org) -> Result<bool> {
+    let already: Option<String> =
+        sqlx::query_scalar("SELECT id FROM marketplaces WHERE org_id = $1 AND url = $2")
+            .bind(org.as_str())
+            .bind(OURS)
+            .fetch_optional(acting(pool, org).pool())
+            .await?;
+    if already.is_some() {
+        return Ok(false);
+    }
+    add(pool, org, None, OURS, OURS_REF, true).await?;
+    Ok(true)
 }
 
 /// Replace a catalogue with what was just read.
