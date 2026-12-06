@@ -136,8 +136,19 @@ million — and the reason that is a slower restart rather than an outage:
 and binds its listener 250 lines later, there is only ever one container, and
 the updater recreates rather than rolls.
 
-**Step 2 adds no migration**, so none of this applies to it. Step 3 drops
-`users_are_principals` and will need its own measurement.
+**Step 2 does write a migration**, and this sentence used to say it did not.
+The `directory_access` rewrite below is `CREATE OR REPLACE VIEW` — DDL, so it
+is a migration file, exactly as
+`20261213120100_everyone_is_the_memberships.sql` was for the same view. It
+touches no rows, so its lock profile is that file's rather than this one's:
+`ACCESS EXCLUSIVE` on a view, measured there at 5.2 ms idle and 25.8 ms under
+load at a million users.
+
+**Anybody planning work alongside step 2 needs to know that**, because a
+version chosen on the assumption that step 2 writes nothing is the collision
+`migrations/README.md` records three of.
+
+Step 3 drops `users_are_principals` and will need its own measurement.
 
 ## The blast radius, measured
 
@@ -228,6 +239,10 @@ to be rewritten with the `Home` that replaces them. Both already have
 `as_org`, so the `acting_in` half is done.
 
 ## Step 2: the reads move
+
+**It writes one migration** — the `directory_access` rewrite at item 3, which
+is `CREATE OR REPLACE VIEW` and therefore DDL. Everything else is Rust. Pick
+its version against `origin/main` at the end of the ticket, not the start.
 
 **It is two function signatures and a mechanical pass, not 64 decisions.**
 That is the conclusion of the measurement above and it is the thing to know
