@@ -16395,7 +16395,9 @@ async fn listens_on(
     let hook = format!("hk_{}", ulid::Ulid::new().to_string().to_lowercase());
     state
         .db
-        .register_hook(&hook, &trigger, 44_321)
+        // The built-in GitHub, which is the host the fixtures' repository is
+        // on and the one a delete would be addressed at.
+        .register_hook(&hook, &trigger, 44_321, "github")
         .await
         .unwrap();
 
@@ -17099,9 +17101,14 @@ async fn a_merge_into_an_unwatched_branch_starts_nothing() {
     assert!(runs_of(&state, &it.schedule.id).await.is_empty());
     let seen = arrivals(&state, &it.trigger).await;
     assert_eq!(seen[0].outcome, "other_branch");
+    // **The watched branch only.** This asserted both — `It merged into
+    // develop, not main.` — and `develop` is payload text, which
+    // `20261214120000_the_claim_becomes_two_claims.sql` names `detail` as the
+    // back door for. `a_wrong_branch_decline_names_the_watched_branch_and_
+    // keeps_no_payload` is the test about the rule rather than the sentence.
     assert_eq!(
         seen[0].detail.as_deref(),
-        Some("Nothing started. It merged into develop, not main.")
+        Some("Nothing started. It did not merge into main.")
     );
 }
 
@@ -19501,7 +19508,9 @@ async fn what_arrived_reads_the_outcome_through_the_run() {
     let hook = format!("hk_{}", ulid::Ulid::new().to_string().to_lowercase());
     state
         .db
-        .register_hook(&hook, &trigger, 44_321)
+        // The built-in GitHub, which is the host the fixtures' repository is
+        // on and the one a delete would be addressed at.
+        .register_hook(&hook, &trigger, 44_321, "github")
         .await
         .unwrap();
     state
@@ -19710,4 +19719,424 @@ async fn check_again_asks_the_host_and_changes_nothing_here() {
     );
 
     serving.abort();
+}
+
+// ── what the security review found ─────────────────────────────────────
+
+/// **A delivery launches the revision it was admitted under, not the one the
+/// launch happens to read.**
+///
+/// The sharpest of the five findings, and it survived the first round because
+/// the test that looked like it covered this window handed the old row
+/// straight to `launch::start`. The production hand-off does not: it
+/// *re-reads* the schedule, so a gate comparing the re-read against itself
+/// cannot fail, and an edit plus a reapproval landing in between would start
+/// the new revision while carrying the old one's references — a session
+/// against a configuration its delivery was never approved for.
+///
+/// So this goes through `from_a_delivery` with both halves: the edit that
+/// bumps the revision **and** the reapproval that makes the new one live.
+/// Without the reapproval the gate refuses on approval and the revision check
+/// is never reached, which is how a half-written version of this test passes
+/// against the bug.
+#[tokio::test]
+async fn a_delivery_edited_and_reapproved_before_the_launch_does_not_run_the_new_revision() {
+    let _turn = crate::schedules::launch::one_cap_test_at_a_time().await;
+    let (state, principal, host, ready, owner, created, _frames) = frames_fixture().await;
+    ready.store(true, Ordering::SeqCst);
+    let it = launchable(&state, &principal, &host, &owner, Some("main")).await;
+
+    let claimed = state.db.schedule(&it.schedule.id).await.unwrap().unwrap();
+    let run = match state
+        .db
+        .claim_delivery(
+            &ft_core::ScheduleRunId::new(),
+            &it.schedule.id,
+            Some(&it.trigger),
+            "pull_request_merged:4821:aabbccddeeff00112233445566778899aabbccdd",
+            claimed.revision,
+            "github",
+        )
+        .await
+        .unwrap()
+    {
+        crate::db::Admitted::Claimed(run) => run,
+        other => panic!("the delivery did not claim a run: {other:?}"),
+    };
+
+    // **An edit and a reapproval**, which is the pair that makes the window
+    // real. The edit bumps the revision and clears the approval; the
+    // reapproval makes the *new* revision live, so every gate except the
+    // revision check passes.
+    sqlx::query("UPDATE schedules SET revision = revision + 1, approved_at = NULL WHERE id = $1")
+        .bind(it.schedule.id.as_str())
+        .execute(&state.db.pool().unguarded())
+        .await
+        .expect("an edit");
+    sqlx::query("UPDATE schedules SET approved_at = now(), active = true WHERE id = $1")
+        .bind(it.schedule.id.as_str())
+        .execute(&state.db.pool().unguarded())
+        .await
+        .expect("and somebody approving what it says now");
+    let now = state.db.schedule(&it.schedule.id).await.unwrap().unwrap();
+    assert_eq!(
+        now.revision,
+        claimed.revision + 1,
+        "the premise: the row has moved on from the claim"
+    );
+    assert!(
+        now.approved_at.is_some() && now.active,
+        "and is live again, or this test is about approval rather than about \
+         the revision"
+    );
+
+    let watching = crate::schedules::github::Watching::of(
+        &state.db.triggers_of(&it.schedule.id).await.unwrap()[0].config,
+    )
+    .expect("the trigger's configuration");
+    let merged = match crate::schedules::github::Delivered::of(&merged_into(
+        "main",
+        4821,
+        "aabbccddeeff00112233445566778899aabbccdd",
+        Utc::now(),
+    )) {
+        crate::schedules::github::Delivered::Merged(it) => it,
+        other => panic!("not a merge: {other:?}"),
+    };
+
+    // **Through the production hand-off.** `api::hooks::launches_the_run` is
+    // a one-line wrapper around this, so what is exercised is the path
+    // `lib.rs` mounts.
+    crate::schedules::launch::from_a_delivery(crate::api::hooks::Starting {
+        state: state.clone(),
+        schedule: it.schedule.id.clone(),
+        trigger: it.trigger.clone(),
+        run: run.clone(),
+        revision: claimed.revision,
+        owner: owner.clone(),
+        connection_id: Some("github".into()),
+        watching,
+        merged,
+    })
+    .await
+    .expect("handing off is not where this refuses");
+
+    let settled = settled_run(&state, &it.schedule.id).await;
+    assert_eq!(settled.state, ScheduleRunState::Refused);
+    assert_eq!(
+        settled.detail.as_deref(),
+        Some(
+            "Refused. Nothing started. This trigger was edited while this merge was waiting to \
+             run."
+        ),
+        "the delivery was admitted under one revision and the row is at another"
+    );
+    assert!(
+        created.lock().unwrap().is_empty(),
+        "a workspace was made for a revision this delivery was never approved \
+         for, which is the whole of the finding"
+    );
+
+    state.fleet.stop_supervising(&host.id).await;
+}
+
+/// **A removal is addressed at the host the registration recorded.**
+///
+/// And the sharper half, which is what makes it a security finding rather
+/// than a cosmetic one: `DELETE /repos/{slug}/hooks/{id}` against the wrong
+/// GitHub answers **404**, and best effort reads a 404 as success — so the
+/// hook posts forever *and* no tombstone is written. Both halves of the
+/// guarantee fail at once, on a path that reports success.
+#[tokio::test]
+async fn a_removal_goes_to_the_github_the_hook_was_registered_on() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+    let (made, _) = proposed(&state, &principal, "On merge").await;
+    turn_it_on(&state, &principal, &made.id).await.unwrap();
+
+    // The registration records which host it went to, rather than leaving a
+    // later removal to re-derive one.
+    let registered = state.db.hooks_of_schedule(&made.id).await.unwrap();
+    assert_eq!(
+        registered[0].connection_id.as_deref(),
+        Some(conn.id.as_str()),
+        "the host is bound at registration"
+    );
+
+    // A second GitHub, authorized *after* the hook was made — which is the
+    // state that used to change the answer. Nothing about this hook has
+    // changed, so the removal must still go to the first host.
+    let elsewhere = Arc::new(Fake::default());
+    let (_other, other_serving) = faked_github(&state, &owner, elsewhere.clone()).await;
+
+    super::schedules::delete_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        fake.calls("DELETE").len(),
+        1,
+        "the removal went to the host the registration names: {:?}",
+        fake.seen()
+    );
+    assert!(
+        elsewhere.calls("DELETE").is_empty(),
+        "a hook on one GitHub was deleted against another, which answers 404 \
+         — read as success, leaving the hook posting forever: {:?}",
+        elsewhere.seen()
+    );
+    assert!(
+        state
+            .db
+            .orphaned_hooks_in(&org_of(&state).await)
+            .await
+            .unwrap()
+            .is_empty(),
+        "and the right host took it, so nothing is outstanding"
+    );
+
+    serving.abort();
+    other_serving.abort();
+}
+
+/// **A tombstone that cannot be written stops the deletion.**
+///
+/// Best effort is about the host and never about the record. A hook left on
+/// github.com is tolerable — the receiver answers an id it does not recognise
+/// with the same generic refusal, forever — and a hook left there with *no
+/// record of it* is not, because the write that follows destroys the only
+/// thing that could address it. Logging and carrying on chooses that outcome
+/// silently, which is what this used to do.
+#[tokio::test]
+async fn a_deletion_refuses_when_the_tombstone_cannot_be_written() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake {
+        delete_status: 500,
+        ..Default::default()
+    });
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+    let (made, _) = proposed(&state, &principal, "On merge").await;
+    turn_it_on(&state, &principal, &made.id).await.unwrap();
+
+    // The one way to make the tombstone itself fail that is not a lie about
+    // the code: take the table away. A reviewer should read this as "the
+    // insert failed", which is the only thing the code can tell.
+    sqlx::query("ALTER TABLE orphaned_hooks RENAME TO orphaned_hooks_gone")
+        .execute(&state.db.pool().unguarded())
+        .await
+        .expect("the tombstone's table, taken away");
+
+    let refused = super::schedules::delete_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+    )
+    .await
+    .expect_err("a hook that cannot be accounted for stops the deletion");
+    assert_eq!(
+        refused.message,
+        "Firetower could not remove a hook from GitHub, and could not record that it is still \
+         there. Nothing was changed. Try again."
+    );
+
+    // **And the schedule is still here**, which is the point: the row that
+    // names the hook is the only way back to it.
+    assert!(
+        state.db.schedule(&made.id).await.unwrap().is_some(),
+        "the deletion proceeded over a hook nothing can account for"
+    );
+
+    sqlx::query("ALTER TABLE orphaned_hooks_gone RENAME TO orphaned_hooks")
+        .execute(&state.db.pool().unguarded())
+        .await
+        .unwrap();
+    serving.abort();
+}
+
+/// **The wrong-branch decline keeps no payload text.**
+///
+/// `20261214120000_the_claim_becomes_two_claims.sql` names `detail` as "the
+/// back door the no-payload rule has to cover too", and the two-branch
+/// sentence walked straight through it: the branch a merge landed on is
+/// payload, and validating it as a git ref answered injection while saying
+/// nothing about retention. What is left is the trigger's own configured
+/// branch, which a person typed.
+#[tokio::test]
+async fn a_wrong_branch_decline_names_the_watched_branch_and_keeps_no_payload() {
+    let (state, principal, _, _, _) = fixture().await;
+    let it = listening(&state, &principal, "On merge", Some("main")).await;
+
+    let (status, _) = post(
+        &receiver(&state),
+        delivery(
+            &it.hook,
+            &it.secret,
+            "pull_request",
+            "d_one",
+            &merged_into(
+                "release/2026-12",
+                4821,
+                "aabbccddeeff00112233445566778899aabbccdd",
+                Utc::now(),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+    let arrived = arrivals(&state, &it.trigger).await;
+    assert_eq!(arrived[0].outcome, crate::api::hooks::outcome::OTHER_BRANCH);
+    assert_eq!(
+        arrived[0].detail.as_deref(),
+        Some("Nothing started. It did not merge into main.")
+    );
+
+    // **Nothing of the payload is in the row**, by column rather than by
+    // reading the sentence: the branch it did land on is the value that used
+    // to be retained here.
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT coalesce(detail, '') || ' ' || coalesce(dedupe_key, '') || ' ' || event
+           FROM trigger_deliveries WHERE trigger_id = $1",
+    )
+    .bind(it.trigger.as_str())
+    .fetch_all(&state.db.pool().unguarded())
+    .await
+    .unwrap();
+    for row in &stored {
+        assert!(
+            !row.contains("release/2026-12"),
+            "the branch the merge landed on is payload text and it is in the \
+             delivery row: {row}"
+        );
+    }
+}
+
+/// **Every combination of off and unapproved, and which sentence each gets.**
+///
+/// The desktop reported that a trigger which is both unapproved *and* off
+/// reports the paused sentence. It does not — but "it does not" from reading
+/// three `match` arms is exactly the kind of claim that is wrong once, so
+/// this is the table instead. All four combinations, through the receiver,
+/// with the sentence asserted rather than the variant.
+///
+/// The precedence is **unapproved before off**, and the reason is which
+/// sentence a person can act on: somebody who has not approved what a trigger
+/// says now has to go and read it, whether or not its switch is also off,
+/// and telling them they paused it sends them looking for a switch they did
+/// not touch. Off-and-approved is the only combination that is genuinely
+/// about the switch.
+#[tokio::test]
+async fn which_sentence_a_trigger_that_will_not_run_gets_is_the_cause_a_person_can_act_on() {
+    for (active, approved, outcome, said) in [
+        (
+            false,
+            true,
+            crate::api::hooks::outcome::PAUSED,
+            "Nothing started. This trigger was paused.",
+        ),
+        (
+            true,
+            false,
+            crate::api::hooks::outcome::NOT_APPROVED,
+            "Nothing started. This trigger is waiting for you to turn it on.",
+        ),
+        // **The pair the desktop asked about.** Unapproved wins.
+        (
+            false,
+            false,
+            crate::api::hooks::outcome::NOT_APPROVED,
+            "Nothing started. This trigger is waiting for you to turn it on.",
+        ),
+    ] {
+        let (state, principal, _, _, _) = fixture().await;
+        let it = listening(&state, &principal, "On merge", Some("main")).await;
+
+        sqlx::query("UPDATE schedules SET active = $2, approved_at = $3 WHERE id = $1")
+            .bind(it.schedule.id.as_str())
+            .bind(active)
+            .bind(approved.then(Utc::now))
+            .execute(&state.db.pool().unguarded())
+            .await
+            .expect("the state under test");
+
+        let (status, _) = post(
+            &receiver(&state),
+            delivery(
+                &it.hook,
+                &it.secret,
+                "pull_request",
+                "d_one",
+                &merged_into(
+                    "main",
+                    4821,
+                    "aabbccddeeff00112233445566778899aabbccdd",
+                    Utc::now(),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+
+        let arrived = arrivals(&state, &it.trigger).await;
+        assert_eq!(
+            (arrived[0].outcome.as_str(), arrived[0].detail.as_deref()),
+            (outcome, Some(said)),
+            "active = {active}, approved = {approved}"
+        );
+    }
+
+    // And the fourth combination is not a decline at all: live and approved
+    // claims a run, which `a_signed_merge_claims_one_run` is about. Named
+    // here so the table reads as four cases rather than three.
+}
+
+/// **And the same precedence inside the claim**, which is the other place the
+/// three sub-cases are decided.
+///
+/// `Db::stalled` answers after the claim has already been lost, so there is
+/// no race left to run and the answer is a read. Four states, asked directly,
+/// because the race that reaches this through the receiver is milliseconds
+/// wide and a table is what makes the ordering reviewable.
+#[tokio::test]
+async fn the_claim_names_which_of_the_three_it_lost_to() {
+    let (state, principal, _, _, _) = fixture().await;
+    let made = armed(&state, &principal, "On a clock").await;
+    let at = state.db.schedule(&made.id).await.unwrap().unwrap().revision;
+
+    for (active, approved, revision, expected) in [
+        (false, true, at, crate::db::Stalled::SwitchedOff),
+        (true, false, at, crate::db::Stalled::NotApproved),
+        // Unapproved wins over off, as it does in the receiver.
+        (false, false, at, crate::db::Stalled::NotApproved),
+        // Approved, on, and at a revision the claim was not made against.
+        (true, true, at + 1, crate::db::Stalled::Superseded),
+        // And unapproved wins over superseded too: somebody has to read what
+        // it says now either way, and "it was edited" is only legible on a
+        // trigger that is otherwise ready to run.
+        (true, false, at + 1, crate::db::Stalled::NotApproved),
+    ] {
+        sqlx::query(
+            "UPDATE schedules SET active = $2, approved_at = $3, revision = $4 WHERE id = $1",
+        )
+        .bind(made.id.as_str())
+        .bind(active)
+        .bind(approved.then(Utc::now))
+        .bind(revision)
+        .execute(&state.db.pool().unguarded())
+        .await
+        .unwrap();
+
+        assert_eq!(
+            state.db.stalled_for_test(&made.id, at).await.unwrap(),
+            expected,
+            "active = {active}, approved = {approved}, revision {revision} against a claim at {at}"
+        );
+    }
 }

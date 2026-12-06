@@ -393,7 +393,12 @@ pub(super) async fn offboard_user(
     // schedules, the triggers and the credential in place, and the launch
     // gate is what refuses a run for somebody disabled.
     if remove {
-        crate::schedules::hooks::remove_for_owner(&state, org, id.as_str()).await;
+        // **Refused rather than continued if a hook cannot be accounted
+        // for.** Removing it from github.com is best effort; *recording* that
+        // it is still there is not, because the transaction below destroys the
+        // credential and the registration together and there is no later
+        // chance.
+        crate::schedules::hooks::remove_for_owner(&state, org, id.as_str()).await?;
     }
 
     let mut tx = state.db.pool().begin().await?;

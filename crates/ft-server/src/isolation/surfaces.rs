@@ -2147,6 +2147,7 @@ orphaned_hooks {
                     hook_id: 44_321,
                     repo_id: 1_296_269,
                     repo_name: "firetower-cloud/firetower".into(),
+                    host: Some("https://github.com".into()),
                     reason: crate::schedules::hooks::orphaned::DELETE_FAILED.into(),
                 },
             )
@@ -2162,6 +2163,7 @@ orphaned_hooks {
                     hook_id: 99_002,
                     repo_id: 55_501,
                     repo_name: NEXT_DOOR_ORPHAN.into(),
+                    host: Some("https://github.next-door.test".into()),
                     reason: crate::schedules::hooks::orphaned::OWNER_OFFBOARDED.into(),
                 },
             )

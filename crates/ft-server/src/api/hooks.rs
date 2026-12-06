@@ -137,9 +137,26 @@ pub struct Starting {
     pub schedule: ft_core::ScheduleId,
     pub trigger: ft_core::TriggerId,
     pub run: ft_core::ScheduleRunId,
+    /// **The revision the claim was admitted under**, which the launch has to
+    /// be held to rather than to whatever the row says by the time it loads
+    /// it.
+    ///
+    /// A delivery is authorised against a particular text. If an edit and a
+    /// reapproval land between the claim and the launch, a launch that read
+    /// the schedule fresh would start the *new* revision while carrying the
+    /// old one's references — including a new revision watching a different
+    /// repository or a different branch. The run would be a session against a
+    /// configuration its delivery was never approved for, and nothing would
+    /// say so.
+    pub revision: i32,
     /// Whose trigger this is, for the authority and plan selection a launch
     /// re-reads at the gate.
     pub owner: String,
+    /// **Which git host the hook was registered on**, read off the
+    /// registration rather than resolved again. `None` for a row written
+    /// before `20261216120000_a_hook_remembers_its_host.sql` — see that
+    /// file's header for the three things re-deriving it gets wrong.
+    pub connection_id: Option<String>,
     /// **The trigger's config**, which a person wrote — the repository, the
     /// event and the base branch. Never from the payload, and above all never
     /// `head.repo.full_name`, which on a fork-origin request names the
@@ -516,7 +533,10 @@ async fn take(
     // The base branch is the one filter pass one has, and it is the trigger's
     // own choice rather than a payload field: absent is every branch.
     if let Some(base) = watching.base.as_deref().filter(|b| *b != merged.base) {
-        let said = words::other_branch(&merged.base, base);
+        // **Only the configured branch crosses into the row.** `merged.base`
+        // decided this, and is then dropped: a payload-derived branch name in
+        // `detail` is the retention the table's own comment forbids.
+        let said = words::other_branch(base);
         return wrote(
             state,
             binding,
@@ -636,7 +656,9 @@ async fn take(
         schedule: binding.schedule_id.clone(),
         trigger: binding.trigger_id.clone(),
         run: run.clone(),
+        revision: binding.revision,
         owner: binding.owner_id.clone(),
+        connection_id: binding.connection_id.clone(),
         watching: watching.clone(),
         merged: merged.clone(),
     };
@@ -822,10 +844,24 @@ pub(crate) mod words {
         )
     }
 
-    /// `trg-run-otherbranch`. Names both branches, the way the prototype's
-    /// filter decline named the filter rather than saying filtered.
-    pub fn other_branch(landed: &str, watched: &str) -> String {
-        format!("Nothing started. It merged into {landed}, not {watched}.")
+    /// `trg-run-otherbranch`. **The watched branch only, and the branch that
+    /// was merged into is deliberately absent.**
+    ///
+    /// It used to name both — `It merged into develop, not main.` — and the
+    /// branch it merged into is payload text.
+    /// `20261214120000_the_claim_becomes_two_claims.sql` names `detail` as
+    /// "the back door the no-payload rule has to cover too", and that is
+    /// exactly what the two-branch form was: a branch name retained in a
+    /// `text` column one over from the column that refuses to hold a payload.
+    /// Validating it as a git ref answered *injection* and said nothing about
+    /// *retention*, which are two different rules and only one of them was
+    /// being kept.
+    ///
+    /// What is left is the trigger's own configured branch, which a person
+    /// typed. The copy pass cut the two-branch version with retention as the
+    /// reason.
+    pub fn other_branch(watched: &str) -> String {
+        format!("Nothing started. It did not merge into {watched}.")
     }
 }
 
@@ -848,7 +884,6 @@ mod tests {
             words::PAUSED.to_string(),
             words::NOT_APPROVED.to_string(),
             words::SUPERSEDED.to_string(),
-            words::other_branch("develop", "main"),
         ] {
             assert!(
                 sheet.contains(&said),
@@ -857,6 +892,35 @@ mod tests {
         }
         // The one with a clock reading in it, which cannot be matched whole.
         assert!(sheet.contains("Nothing started. Already handled at "));
+    }
+
+    /// **The other-branch decline is ahead of the sheet on disk, and says
+    /// so.**
+    ///
+    /// The copy pass settled `Nothing started. It did not merge into main.` —
+    /// the watched branch only — because the two-branch form retained a
+    /// payload-derived branch name in `trigger_deliveries.detail`. The
+    /// generated sheet in `docs/` still carries the superseded version, so
+    /// this asserts the state rather than skipping it: when the sheet is
+    /// regenerated **both** of these fail, and whoever regenerates it moves
+    /// this string into the loop above and deletes the test.
+    #[test]
+    fn the_other_branch_decline_is_the_watched_branch_only() {
+        let sheet = include_str!("../../../../docs/triggers/pass-one-copy.tsv");
+        assert_eq!(
+            words::other_branch("main"),
+            "Nothing started. It did not merge into main."
+        );
+        assert!(
+            sheet.contains("Nothing started. It merged into develop, not main."),
+            "the sheet has been regenerated — move `words::other_branch` into \
+             `every_sentence_is_in_the_copy_sheet` and delete this test"
+        );
+        assert!(
+            !sheet.contains("It did not merge into"),
+            "the sheet has gained the settled string, so it can be asserted \
+             against the file like every other sentence here"
+        );
     }
 
     /// **Three states, three outcomes, three sentences.**

@@ -98,7 +98,7 @@ use std::sync::Arc;
 use crate::api::{ApiError, ErrorCode};
 use crate::org::Org;
 use crate::providers::Connection;
-use crate::schedules::github::{self, Rejection, Watching};
+use crate::schedules::github::{self, Certainty, Rejection, Watching};
 use crate::AppState;
 use ft_core::ScheduleId;
 
@@ -196,6 +196,21 @@ pub mod words {
     /// `sch-err-write`. GitHub took the hook and Firetower could not record
     /// it, which is why the hook is removed again before this is answered.
     pub const CANNOT_WRITE: &str = "Firetower could not write that down.";
+
+    /// **Not in the copy sheet**, and written here. The sheet covers the
+    /// triggers screens; this is an API refusal on the destructive paths —
+    /// a delete, an edit, an offboarding — and follows the cron validator's
+    /// refusals rather than the sheet.
+    ///
+    /// It is the one failure on those paths that stops them. A hook left on
+    /// github.com is tolerable and the receiver makes it harmless; a hook
+    /// left there with *no record of it* is not, because after the write that
+    /// follows there is nothing left to address it with. So the sentence says
+    /// what happened, that nothing was changed, and that pressing the button
+    /// again is what may still account for it.
+    pub const NOT_ACCOUNTED_FOR: &str =
+        "Firetower could not remove a hook from GitHub, and could not record that it is still \
+         there. Nothing was changed. Try again.";
 
     /// `trg-err-admin-page`. Unguessable from outside: pushing to a
     /// repository does not let you hook it.
@@ -475,7 +490,13 @@ async fn register_one(
     // party, which is D9 in the small.
     if state
         .db
-        .register_hook(&hook, trigger, host_hook_id)
+        // **Bound here, not re-derived later.** Which GitHub this went to is
+        // a fact about the registration, and resolving it again from the
+        // owner's authorizations is a different question with a different
+        // answer the day somebody connects a second host or signs out of the
+        // first. `20261216120000_a_hook_remembers_its_host.sql` carries the
+        // three things that go wrong.
+        .register_hook(&hook, trigger, host_hook_id, &conn.id)
         .await
         .is_err()
     {
@@ -488,16 +509,24 @@ async fn register_one(
             hook_id: host_hook_id,
             repo_id: watching.repo.id,
             repo_name: slug.clone(),
+            host: Some(conn.base_url.clone()),
             reason: orphaned::DELETE_FAILED.to_string(),
         };
-        if github::delete_hook(&conn, &token, &slug, host_hook_id)
-            .await
-            .is_err()
-        {
-            tombstone(state, orphan).await;
-        }
+        let removed =
+            github::delete_hook(&conn, &token, &slug, host_hook_id, Certainty::Bound).await;
+        let accounted = match removed {
+            Ok(()) => Ok(()),
+            Err(_) => tombstone(state, orphan).await,
+        };
         forget_secret(state, org, &hook, &schedule.owner_id).await;
-        return Err(ApiError::new(ErrorCode::Internal, words::CANNOT_WRITE));
+        return Err(match accounted {
+            Ok(()) => ApiError::new(ErrorCode::Internal, words::CANNOT_WRITE),
+            // Neither removed nor written down, which is the one outcome this
+            // file exists to prevent. A different sentence, because the way
+            // through is different: pressing the button again is what may
+            // still account for it.
+            Err(outstanding) => outstanding,
+        });
     }
 
     Ok(())
@@ -532,17 +561,25 @@ fn refusal(rejection: Rejection, repo: &str) -> ApiError {
 ///
 /// **Not from a pause**, which destroys no record and must write nothing to
 /// github.com. See the module header for the three things that rest on it.
-pub async fn remove_for_schedule(state: &AppState, org: &Org, schedule: &ScheduleId) {
-    let registered = match state.db.hooks_of_schedule(schedule).await {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::error!("could not read the hooks on a schedule: {e:#}");
-            return;
-        }
-    };
+/// **Best effort is about the host, never about the record.** A call to
+/// github.com may fail and the caller carries on; a tombstone that cannot be
+/// written stops the caller, because after the delete there is no row left to
+/// address the hook with and no later chance to account for it. An inventory
+/// that cannot be *read* stops it for the same reason — a removal that skipped
+/// the hooks it could not see would report success over them.
+pub async fn remove_for_schedule(
+    state: &AppState,
+    org: &Org,
+    schedule: &ScheduleId,
+) -> Result<(), ApiError> {
+    let registered = state.db.hooks_of_schedule(schedule).await.map_err(|e| {
+        tracing::error!("could not read the hooks on a schedule: {e:#}");
+        ApiError::new(ErrorCode::ActionFailed, words::NOT_ACCOUNTED_FOR)
+    })?;
     for row in registered {
-        remove_one(state, org, &row, orphaned::DELETE_FAILED).await;
+        remove_one(state, org, &row, orphaned::DELETE_FAILED).await?;
     }
+    Ok(())
 }
 
 /// Remove every hook one person owns, **ahead of the transaction that
@@ -552,17 +589,15 @@ pub async fn remove_for_schedule(state: &AppState, org: &Org, schedule: &Schedul
 /// commits there is no token and no registration row, so a hook left here is
 /// removable only by another repository administrator, by hand, on
 /// github.com. See the module header.
-pub async fn remove_for_owner(state: &AppState, org: &Org, owner: &str) {
-    let registered = match state.db.hooks_of_owner(owner).await {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::error!("could not read somebody's hooks before offboarding them: {e:#}");
-            return;
-        }
-    };
+pub async fn remove_for_owner(state: &AppState, org: &Org, owner: &str) -> Result<(), ApiError> {
+    let registered = state.db.hooks_of_owner(owner).await.map_err(|e| {
+        tracing::error!("could not read somebody's hooks before offboarding them: {e:#}");
+        ApiError::new(ErrorCode::ActionFailed, words::NOT_ACCOUNTED_FOR)
+    })?;
     for row in registered {
-        remove_one(state, org, &row, orphaned::OWNER_OFFBOARDED).await;
+        remove_one(state, org, &row, orphaned::OWNER_OFFBOARDED).await?;
     }
+    Ok(())
 }
 
 /// One hook, off the host and out of the vault.
@@ -573,27 +608,60 @@ pub async fn remove_for_owner(state: &AppState, org: &Org, owner: &str) {
 /// what keeps an orphan harmless is being answered with the same generic
 /// refusal as any other unknown hook. The tombstone is what makes it
 /// accountable.
-async fn remove_one(state: &AppState, org: &Org, row: &crate::db::Registered, reason: &str) {
+async fn remove_one(
+    state: &AppState,
+    org: &Org,
+    row: &crate::db::Registered,
+    reason: &str,
+) -> Result<(), ApiError> {
     let watching = Watching::of(&row.config);
-    let credential = credential(state, org, &row.owner_id).await;
+
+    // **The host the registration recorded**, so the delete is addressed at
+    // the GitHub the hook is actually on. A null `connection_id` is a row
+    // from before that was recorded, and then this is a guess — which is not
+    // the same thing and must not be treated as one, because of what a 404
+    // means below.
+    let on = match &row.connection_id {
+        Some(id) => state
+            .connections
+            .get(id)
+            .await
+            .map(|c| (c, Certainty::Bound)),
+        None => signed_in_github(state, org, &row.owner_id)
+            .await
+            .map(|c| (c, Certainty::Guessed)),
+    };
+    let token = match &on {
+        Some((conn, _)) => {
+            crate::api::git_token(
+                state,
+                org,
+                conn,
+                &row.owner_id,
+                "removing a hook from GitHub",
+            )
+            .await
+        }
+        None => None,
+    };
 
     // The repository's current name, for the same reason registration reads
     // it: GitHub's hook API is addressed by `owner/name` and the config's id
     // is what survives a rename. The stored name is the fallback here rather
     // than a refusal — a removal that could be attempted with a name that is
     // probably right is worth attempting.
-    let removed = match (&credential, &watching) {
-        (Some((conn, token)), Some(watching)) => {
+    let removed = match (&on, &token, &watching) {
+        (Some((conn, certainty)), Some(token), Some(watching)) => {
             let slug = github::repository_named(conn, token, watching.repo.id)
                 .await
                 .unwrap_or_else(|_| watching.repo.name.clone());
-            github::delete_hook(conn, token, &slug, row.host_hook_id).await
+            github::delete_hook(conn, token, &slug, row.host_hook_id, *certainty).await
         }
-        // No token, or a config this build cannot read. Either way there is
-        // nothing to make the call with, which is the same outcome as a call
-        // the host refused.
+        // No host, no token, or a config this build cannot read. Either way
+        // there is nothing to make the call with, which is the same outcome
+        // as a call the host refused.
         _ => Err(anyhow::anyhow!(
-            "no GitHub authorization or no readable configuration"
+            "no GitHub authorization, no recorded host, or no readable configuration"
         )),
     };
 
@@ -604,39 +672,59 @@ async fn remove_one(state: &AppState, org: &Org, row: &crate::db::Registered, re
             trigger = %row.trigger_id,
             "a hook could not be removed from GitHub; writing a tombstone: {e:#}"
         );
-        if let Some(watching) = &watching {
-            tombstone(
-                state,
-                crate::db::Orphan {
-                    org_id: row.org_id.clone(),
-                    owned_by: whose(state, &row.owner_id).await,
-                    hook_id: row.host_hook_id,
-                    repo_id: watching.repo.id,
-                    repo_name: watching.repo.name.clone(),
-                    reason: reason.to_string(),
-                },
-            )
-            .await;
-        }
+        // **No `watching`, no tombstone, and no deletion either.** A row this
+        // build cannot read the config of has a hook id and nowhere to say it
+        // is outstanding, which is the state the tombstone exists to make
+        // impossible — so the caller is stopped rather than proceeding over
+        // it.
+        let Some(watching) = &watching else {
+            return Err(ApiError::new(
+                ErrorCode::ActionFailed,
+                words::NOT_ACCOUNTED_FOR,
+            ));
+        };
+        tombstone(
+            state,
+            crate::db::Orphan {
+                org_id: row.org_id.clone(),
+                owned_by: whose(state, &row.owner_id).await,
+                hook_id: row.host_hook_id,
+                repo_id: watching.repo.id,
+                repo_name: watching.repo.name.clone(),
+                host: on.as_ref().map(|(conn, _)| conn.base_url.clone()),
+                reason: reason.to_string(),
+            },
+        )
+        .await?;
     }
 
     forget_secret(state, org, &row.hook, &row.owner_id).await;
     if let Err(e) = state.db.forget_hook(&row.hook).await {
         tracing::error!(trigger = %row.trigger_id, "could not forget a registration: {e:#}");
     }
+    Ok(())
 }
 
-/// Write the tombstone, or say loudly that even that failed.
-async fn tombstone(state: &AppState, orphan: crate::db::Orphan) {
+/// Write the tombstone, and **stop the caller if it cannot be written**.
+///
+/// This used to log and return, which defeated the whole of what the row is
+/// for: after the delete there is no registration left to address the hook
+/// with, and after an offboarding there is no credential either — so a hook
+/// with no tombstone is removable only by another repository administrator,
+/// by hand, on github.com. Carrying on past a failed insert is choosing that
+/// outcome silently.
+///
+/// Still loud as well as fatal, because the caller's refusal reaches a person
+/// and this line reaches whoever is reading the logs about why.
+async fn tombstone(state: &AppState, orphan: crate::db::Orphan) -> Result<(), ApiError> {
     let id = format!("oh_{}", ulid::Ulid::new().to_string().to_lowercase());
-    if let Err(e) = state.db.orphan_hook(&id, &orphan).await {
-        // The last thing that could have accounted for it. Loud, because
-        // after this there is no record anywhere that a hook is outstanding.
+    state.db.orphan_hook(&id, &orphan).await.map_err(|e| {
         tracing::error!(
             repo = %orphan.repo_name,
             "a hook is outstanding on GitHub and the tombstone could not be written: {e:#}"
         );
-    }
+        ApiError::new(ErrorCode::ActionFailed, words::NOT_ACCOUNTED_FOR)
+    })
 }
 
 /// Forget a hook's secret. Best effort, and a failure is not worth stopping

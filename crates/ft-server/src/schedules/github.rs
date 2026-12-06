@@ -626,7 +626,15 @@ impl Merged {
         let base = pull.get("base")?;
         let base_sha = commit(base.get("sha"))?;
         let base_ref = ref_name(base.get("ref"))?;
-        let author = identifier(pull.get("user").and_then(|u| u.get("login")), LONGEST_LOGIN)?;
+        // **Validated, not merely bounded.** See [`is_login`] — this is the
+        // field the review found was being taken on a charset I had already
+        // recorded as wrong.
+        let author = pull
+            .get("user")
+            .and_then(|u| u.get("login"))
+            .and_then(|v| v.as_str())
+            .filter(|login| is_login(login))
+            .map(str::to_string)?;
         let repository = body.get("repository")?;
         let repo_id = repository
             .get("id")
@@ -680,23 +688,6 @@ pub fn is_commit(s: &str) -> bool {
     (7..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Bounded identifier data: one line, no control characters, within `most`.
-///
-/// **A reduction in surface rather than a proof of safety.** A login or a
-/// branch name cannot carry a newline or a paragraph, which is what keeps it
-/// out of the class `title` is in; it is not a charset claim, because GitHub
-/// logins are not merely alphanumerics and hyphens.
-fn identifier(value: Option<&serde_json::Value>, most: usize) -> Option<String> {
-    let s = value?.as_str()?;
-    is_identifier(s, most).then(|| s.to_string())
-}
-
-/// The same check, for a caller that already holds the string. See
-/// [`is_commit`] for why there is one of these rather than two.
-pub fn is_identifier(s: &str, most: usize) -> bool {
-    !s.is_empty() && s.len() <= most && !s.chars().any(char::is_control)
-}
-
 /// How long a login may be.
 ///
 /// GitHub's own ceiling is 39 for a person. `dependabot[bot]` and its kin are
@@ -704,6 +695,39 @@ pub fn is_identifier(s: &str, most: usize) -> bool {
 /// for prose. Named because [`Merged::of`] and the fact block both have to
 /// use the same number.
 pub const LONGEST_LOGIN: usize = 64;
+
+/// A login, **validated rather than bounded**.
+///
+/// The difference is the whole of this function. "Bounded identifier data"
+/// says a value cannot carry a paragraph; it says nothing about what it *can*
+/// carry, and a login reaches a fact block in front of an agent holding a
+/// `repo` token and a shell. `one two`, `../etc`, `https://evil.test`,
+/// `` `id` `` and `{{x}}` are all bounded and none of them is a login.
+///
+/// **And it is not the charset I first wrote down.** `dependabot[bot]` is a
+/// real login with brackets in it, which is why the claim here is structural
+/// rather than alphabetic: alphanumerics, `-`, `_`, `.` and the two brackets
+/// an app's login carries, with no leading `-` and no leading `.`. That is
+/// deliberately looser than GitHub's own rule — a person's login is
+/// alphanumerics and hyphens only — because the claim being made is "this
+/// cannot carry prose, a path, a scheme or a template", not "this is a
+/// GitHub login". Being wrong in the loose direction refuses nothing real;
+/// being wrong in the tight direction refuses `dependabot[bot]`, which is the
+/// mistake already made once here.
+pub fn is_login(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= LONGEST_LOGIN
+        && !s.starts_with('-')
+        && !s.starts_with('.')
+        && s.bytes().all(|c| {
+            c.is_ascii_alphanumeric()
+                || c == b'-'
+                || c == b'_'
+                || c == b'.'
+                || c == b'['
+                || c == b']'
+        })
+}
 
 /// A branch name, validated as a git ref rather than as loose text.
 ///
@@ -1124,20 +1148,47 @@ impl Refusals {
     }
 }
 
+/// Whether the host a removal is addressed at is the host the hook is on.
+///
+/// **This decides what a 404 is allowed to mean, which is the whole of why it
+/// exists.** One Firetower holds as many GitHubs as somebody adds, and
+/// `DELETE /repos/{slug}/hooks/{id}` against the wrong one answers 404 — the
+/// same answer as a hook that is genuinely gone. Reading that as success on a
+/// host nobody recorded leaves the hook posting forever *and* writes no
+/// tombstone, which is both halves of the guarantee failing at once on a path
+/// that reports success.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Certainty {
+    /// The registration recorded this connection. A 404 is about this hook.
+    Bound,
+    /// Re-derived from the owner's authorizations, because the registration
+    /// predates `20261216120000_a_hook_remembers_its_host.sql`. A 404 might
+    /// be about a different GitHub entirely.
+    Guessed,
+}
+
 /// Remove a hook from the host. **Best effort, outside any transaction.**
 ///
 /// A hook GitHub does not have is the outcome this asks for, so a 404 is
-/// success rather than an error: a reconciliation that has already run, a
-/// repository administrator who deleted it by hand, and a second attempt at
-/// the same removal all land there and all mean the same thing.
+/// success **when the host is the one the registration recorded**: a
+/// reconciliation that has already run, a repository administrator who
+/// deleted it by hand, and a second attempt at the same removal all land
+/// there and all mean the same thing.
 ///
-/// Everything else is an error, because the caller's job on an error is to
-/// leave a tombstone naming what a person must now remove by hand.
+/// On a [`Certainty::Guessed`] host it is an error instead, and the caller
+/// leaves a tombstone. That is the conservative direction: the cost of being
+/// wrong is a row saying a hook may be outstanding when it is not, against
+/// the cost of a hook nobody can account for.
+///
+/// Everything else is an error either way, because the caller's job on an
+/// error is to leave a tombstone naming what a person must now remove by
+/// hand.
 pub async fn delete_hook(
     conn: &crate::providers::Connection,
     token: &str,
     slug: &str,
     hook_id: i64,
+    certainty: Certainty,
 ) -> anyhow::Result<()> {
     use anyhow::Context as _;
 
@@ -1150,7 +1201,10 @@ pub async fn delete_hook(
         .context("asking GitHub to remove a hook")?;
 
     let status = response.status();
-    if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+    if status.is_success() {
+        return Ok(());
+    }
+    if status == reqwest::StatusCode::NOT_FOUND && certainty == Certainty::Bound {
         return Ok(());
     }
     anyhow::bail!("GitHub answered {status} to a request to remove a hook")

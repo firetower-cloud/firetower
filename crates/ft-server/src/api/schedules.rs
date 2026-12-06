@@ -936,7 +936,7 @@ pub(super) async fn update_schedule(
     // off, so it is a turn-off for the hook too — and after the triggers have
     // gone there is no row left to address the hook on github.com with, which
     // is the shape of the offboarding problem in miniature.
-    hooks::remove_for_schedule(&state, super::access::acting_in(&principal)?, &row.id).await;
+    hooks::remove_for_schedule(&state, super::access::acting_in(&principal)?, &row.id).await?;
     write_one(
         &state,
         super::access::acting_in(&principal)?,
@@ -1271,7 +1271,7 @@ pub(super) async fn delete_schedule(
     // is the receiver refusing hook ids it does not recognise. Anything
     // GitHub would not take leaves an `orphaned_hooks` row naming what a
     // person must remove by hand.
-    hooks::remove_for_schedule(&state, super::access::acting_in(&principal)?, &row.id).await;
+    hooks::remove_for_schedule(&state, super::access::acting_in(&principal)?, &row.id).await?;
     state.db.delete_schedule(&row.id).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

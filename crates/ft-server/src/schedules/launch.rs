@@ -165,13 +165,25 @@ pub fn spawn(state: AppState, schedule: crate::db::ScheduleRow, run: ScheduleRun
 /// `api::hooks::acting_for`, so the gate's vault reads and
 /// `create_session_as` all happen inside it rather than inside whichever one
 /// the installation happens to hold.
+///
+/// **A correction to what this ticket first claimed**, because the stronger
+/// version is in a commit message and should not also be in the code: a cron
+/// launch is *not* unguarded. `Pool::over` starts guarded and `gated`
+/// constrains both installation-keyed and explicitly scoped handles; only the
+/// due-list statement opts out, deliberately, and the schedule lookup and the
+/// launch that follow it do not inherit that. The real asymmetry is narrower
+/// and is the one worth keeping: the receiver *fixes* the schedule's own
+/// organisation, where cron resolves the installation's — which is the owed
+/// work [`org_for`] gives somewhere to land.
 pub async fn from_a_delivery(starting: crate::api::hooks::Starting) -> anyhow::Result<()> {
     let crate::api::hooks::Starting {
         state,
         schedule,
         trigger,
         run,
+        revision,
         owner: _,
+        connection_id,
         watching,
         merged,
     } = starting;
@@ -180,11 +192,29 @@ pub async fn from_a_delivery(starting: crate::api::hooks::Starting) -> anyhow::R
     // what a delivery is judged against, and a launch wants the schedule as
     // every other launch reads it — one shape, so the gate cannot be handed
     // something assembled differently.
-    let row = state
+    let mut row = state
         .db
         .schedule(&schedule)
         .await?
         .context("the schedule a delivery claimed a run on is gone")?;
+
+    // **The authorization is the one the claim was admitted under, not the
+    // one this read happened to find.**
+    //
+    // A delivery is authorised against a particular text. The read above is
+    // fresh, so handing its revision to the gate would have the gate compare
+    // a read against itself — and an edit plus a reapproval landing between
+    // the claim and here would start the *new* revision while carrying the
+    // old one's references, including a new revision watching a different
+    // repository or a different branch. A session against a configuration its
+    // delivery was never approved for, with nothing saying so.
+    //
+    // So the claimed revision is pinned onto the row, and gate 0's existing
+    // comparison becomes the claim's comparison: a mismatch is
+    // `Stalled::Superseded`, which is the sentence the copy sheet already
+    // wrote for exactly this window. Nothing reads `row.revision` for
+    // anything else, and the spec is only reached *after* that gate passes.
+    row.revision = revision;
 
     // The same organisation the launch itself will act in — read once here
     // rather than twice, through the one helper.
@@ -204,10 +234,25 @@ pub async fn from_a_delivery(starting: crate::api::hooks::Starting) -> anyhow::R
     // one registration used. An owner who has since signed out of GitHub
     // leaves nothing to resolve, and github.com is the right guess for every
     // installation but one.
-    let host = crate::schedules::hooks::signed_in_github(&state, &org, &row.owner_id)
-        .await
-        .map(|conn| conn.base_url.clone())
-        .unwrap_or_else(|| "https://github.com".to_string());
+    let host = match &connection_id {
+        // The host the registration recorded, which is the one the pull
+        // request is on.
+        Some(id) => state.connections.get(id).await.map(|c| c.base_url.clone()),
+        None => None,
+    };
+    let host = match host {
+        Some(host) => host,
+        // A registration from before the host was recorded, or one whose
+        // connection has since been removed. Re-derived, and github.com if
+        // there is nothing to derive from — which is right for every
+        // installation but one, and is named in
+        // `20261216120000_a_hook_remembers_its_host.sql` as a gap rather than
+        // a choice.
+        None => crate::schedules::hooks::signed_in_github(&state, &org, &row.owner_id)
+            .await
+            .map(|conn| conn.base_url.clone())
+            .unwrap_or_else(|| "https://github.com".to_string()),
+    };
 
     // **Composed before anything is spawned**, so a reference that is not the
     // shape a fact block may carry gives the claim back rather than starting

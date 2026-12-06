@@ -4368,6 +4368,17 @@ impl Db {
         })
     }
 
+    /// The same question, for a test that needs the precedence without a
+    /// delivery in front of it.
+    #[cfg(test)]
+    pub(crate) async fn stalled_for_test(
+        &self,
+        schedule: &ScheduleId,
+        revision: i32,
+    ) -> Result<Stalled> {
+        self.stalled(schedule, revision).await
+    }
+
     /// Whether a run of this schedule is still going.
     ///
     /// `schedule_runs_live`, read as what it is: a question, asked after the
@@ -4450,7 +4461,7 @@ impl Db {
         // Its own handle for its own statement, built here and dropped here.
         let bootstrap = self.pool.unguarded();
         let row = sqlx::query(
-            "SELECT h.id AS hook, h.hook_id, h.listening_at,
+            "SELECT h.id AS hook, h.hook_id, h.listening_at, h.connection_id,
                     t.id AS trigger_id, t.kind, t.config, t.enabled,
                     s.id AS schedule_id, s.revision, s.owner_id,
                     s.active,
@@ -4471,6 +4482,7 @@ impl Db {
             hook: r.get("hook"),
             host_hook_id: r.get("hook_id"),
             listening_at: r.get("listening_at"),
+            connection_id: r.get("connection_id"),
             trigger_id: TriggerId::from_stored(r.get::<String, _>("trigger_id")),
             kind: r.get("kind"),
             config: r.get("config"),
@@ -4502,17 +4514,20 @@ impl Db {
         id: &str,
         trigger: &TriggerId,
         host_hook_id: i64,
+        connection: &str,
     ) -> Result<()> {
         sqlx::query(
-            "INSERT INTO schedule_trigger_hooks (id, trigger_id, hook_id)
-             VALUES ($1, $2, $3)
+            "INSERT INTO schedule_trigger_hooks (id, trigger_id, hook_id, connection_id)
+             VALUES ($1, $2, $3, $4)
                   ON CONFLICT (trigger_id) DO UPDATE
                  SET id = excluded.id, hook_id = excluded.hook_id,
+                     connection_id = excluded.connection_id,
                      listening_at = NULL, updated_at = now()",
         )
         .bind(id)
         .bind(trigger.as_str())
         .bind(host_hook_id)
+        .bind(connection)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -4545,6 +4560,7 @@ impl Db {
     pub async fn hooks_of_schedule(&self, schedule: &ScheduleId) -> Result<Vec<Registered>> {
         Ok(sqlx::query(
             "SELECT h.id AS hook, h.hook_id, h.listening_at, h.created_at,
+                    h.connection_id,
                     t.id AS trigger_id, t.kind, t.config,
                     s.id AS schedule_id, s.owner_id, s.org_id
                FROM schedule_trigger_hooks h
@@ -4572,6 +4588,7 @@ impl Db {
     pub async fn hooks_of_owner(&self, owner: &str) -> Result<Vec<Registered>> {
         Ok(sqlx::query(
             "SELECT h.id AS hook, h.hook_id, h.listening_at, h.created_at,
+                    h.connection_id,
                     t.id AS trigger_id, t.kind, t.config,
                     s.id AS schedule_id, s.owner_id, s.org_id
                FROM schedule_trigger_hooks h
@@ -4615,8 +4632,8 @@ impl Db {
     pub async fn orphan_hook(&self, id: &str, orphan: &Orphan) -> Result<()> {
         sqlx::query(
             "INSERT INTO orphaned_hooks
-               (id, org_id, owned_by, hook_id, repo_id, repo_name, reason)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+               (id, org_id, owned_by, hook_id, repo_id, repo_name, host, reason)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(id)
         .bind(&orphan.org_id)
@@ -4624,6 +4641,7 @@ impl Db {
         .bind(orphan.hook_id)
         .bind(orphan.repo_id)
         .bind(&orphan.repo_name)
+        .bind(&orphan.host)
         .bind(&orphan.reason)
         .execute(&self.pool)
         .await?;
@@ -4642,7 +4660,7 @@ impl Db {
     /// will read is this.
     pub async fn orphaned_hooks_in(&self, org: &crate::org::Org) -> Result<Vec<Orphan>> {
         Ok(sqlx::query(
-            "SELECT org_id, owned_by, hook_id, repo_id, repo_name, reason
+            "SELECT org_id, owned_by, hook_id, repo_id, repo_name, host, reason
                FROM orphaned_hooks
               WHERE org_id = $1
               ORDER BY orphaned_at DESC, id DESC",
@@ -4657,6 +4675,7 @@ impl Db {
             hook_id: r.get("hook_id"),
             repo_id: r.get("repo_id"),
             repo_name: r.get("repo_name"),
+            host: r.get("host"),
             reason: r.get("reason"),
         })
         .collect())
@@ -6177,6 +6196,11 @@ pub struct HookBinding {
     pub hook: String,
     /// The host's own id for the registration, for a delete and a health read.
     pub host_hook_id: i64,
+    /// **Which git host it was registered on.** Carried to the launch so a
+    /// link in a prompt names the site the pull request is actually on, and
+    /// `None` for a registration written before
+    /// `20261216120000_a_hook_remembers_its_host.sql`.
+    pub connection_id: Option<String>,
     /// When GitHub last proved this hook is listening. `None` is registered
     /// and never heard from, which is a different state from listening.
     pub listening_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -6223,6 +6247,15 @@ pub struct Registered {
     pub hook: String,
     /// The host's own id, which is what a delete is addressed with.
     pub host_hook_id: i64,
+    /// **Which git host it was registered on**, bound at registration rather
+    /// than resolved again when a removal needs it.
+    ///
+    /// `None` is a row written before
+    /// `20261216120000_a_hook_remembers_its_host.sql`, or one whose
+    /// connection has since been removed. Either way the caller is guessing,
+    /// and a guess changes what a 404 from the host is allowed to mean — see
+    /// [`crate::schedules::hooks`].
+    pub connection_id: Option<String>,
     pub trigger_id: TriggerId,
     /// `schedule_triggers.kind` as stored, so a kind this build does not have
     /// is stepped over rather than guessed at.
@@ -6246,6 +6279,7 @@ fn registered_from_row(r: &sqlx::postgres::PgRow) -> Registered {
         host_hook_id: r.get("hook_id"),
         listening_at: r.get("listening_at"),
         created_at: r.get("created_at"),
+        connection_id: r.get("connection_id"),
         trigger_id: TriggerId::from_stored(r.get::<String, _>("trigger_id")),
         kind: r.get("kind"),
         config: r.get("config"),
@@ -6272,6 +6306,12 @@ pub struct Orphan {
     pub hook_id: i64,
     pub repo_id: i64,
     pub repo_name: String,
+    /// **Where to go**, for a person who has two GitHubs and a hook id that
+    /// means nothing without one. The host's address rather than its id,
+    /// because this row is read after the connection may itself be gone —
+    /// `owned_by`'s argument for a username over a user id, applied to a
+    /// host. `None` where the registration never recorded one.
+    pub host: Option<String>,
     /// Why this row exists rather than what it holds. See
     /// [`crate::schedules::hooks::orphaned`].
     pub reason: String,
