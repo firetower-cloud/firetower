@@ -2731,6 +2731,23 @@ impl Skills {
     /// Failure here is logged and not fatal. A control plane that refuses to
     /// start because a built-in could not be seeded would trade a missing
     /// skill for a missing product.
+    ///
+    /// ## Each organisation is seeded through a handle keyed to it
+    ///
+    /// **It was not, and slice E is what made that reachable.** This sweep
+    /// looks every organisation up and then wrote through `self.pool`, which
+    /// resolves the *installation's* — so the `WITH CHECK` on `directories`
+    /// and `skills` refused every insert for any organisation but the first.
+    /// `docs/org-scoping.md` names the shape: *binding the id into the
+    /// `WHERE` and reaching for `self.pool` is the shape that fails*. What it
+    /// looked like was a new organisation whose shelf was empty, with the
+    /// error on the first one swallowed by a `warn` at boot and the rest of
+    /// the sweep abandoned.
+    ///
+    /// `marketplace::ensure_default` is the same sweep done correctly and has
+    /// been since it was written — it keys per organisation with
+    /// `acting(pool, &org)`. This now does the same. On an installation with
+    /// one organisation it is the handle this already had.
     pub async fn seed_builtins(&self) -> Result<usize> {
         let orgs: Vec<String> = sqlx::query_scalar("SELECT id FROM organizations")
             .fetch_all(&self.pool)
@@ -2739,11 +2756,39 @@ impl Skills {
 
         let mut touched = 0;
         for org in orgs {
-            let directory = self.ensure_builtin_directory(&org).await?;
-            for one in builtin::ALL {
-                if self.ensure_builtin(&org, &directory, one).await? {
-                    touched += 1;
-                }
+            // Resolved from the row that was just read, which is
+            // `marketplace::ensure_default`'s argument for the same line:
+            // this is a sweep over every organisation on the deployment, so
+            // there is no request to take one from and the organisations
+            // *are* the answer.
+            touched += self
+                .seed_builtins_for(&crate::org::Org::resolved(org))
+                .await?;
+        }
+        Ok(touched)
+    }
+
+    /// The same, for one organisation, and the half that is keyed.
+    ///
+    /// Split out of the sweep above when organisations gained a creation
+    /// path, exactly as `marketplace::ensure_default_for` was: a new
+    /// organisation gets its shelf at the moment it is made, and running the
+    /// whole sweep to fill in one would be every other organisation's work
+    /// repeated on every creation.
+    ///
+    /// Both callers go through this, so the sweep cannot drift from what
+    /// creation does.
+    pub async fn seed_builtins_for(&self, org: &crate::org::Org) -> Result<usize> {
+        // **Keyed, which is the correction.** `directories` and `skills`
+        // carry the `org_isolation` policy and the policy is set from the
+        // pool key, so writing a second organisation's rows through a handle
+        // that resolved the installation's is refused by the `WITH CHECK`.
+        let keyed = self.as_org(org);
+        let mut touched = 0;
+        let directory = keyed.ensure_builtin_directory(org.as_str()).await?;
+        for one in builtin::ALL {
+            if keyed.ensure_builtin(org.as_str(), &directory, one).await? {
+                touched += 1;
             }
         }
         Ok(touched)
@@ -2790,7 +2835,14 @@ impl Skills {
             )
             .bind(one.slug)
             .bind(org.as_str())
-            .execute(&self.pool)
+            // **Keyed to the organisation this is about**, not to whatever
+            // the handle resolved. `memberships` and `skills` both carry the
+            // `org_isolation` policy and the policy is set from the pool key,
+            // so a caller holding an installation-keyed handle would insert
+            // nothing at all for a second organisation and report success —
+            // which is what `seed_builtins` one method up has just been
+            // corrected for.
+            .execute(self.acting_in(org).pool())
             .await
             .context("offering a built-in to everybody")?;
             accounts.set_org_setting(org, &key, "done").await?;

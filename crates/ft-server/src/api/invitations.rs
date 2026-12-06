@@ -117,10 +117,14 @@ pub(super) async fn invite(
         // same reason: where the correct behaviour is undesigned, close the
         // door loudly rather than leave a silent wrong answer.
         //
-        // **It fires on no installation that exists**, because a second
-        // organisation has no supported creation path. It becomes reachable
-        // the day one does, which is the ticket this would otherwise
-        // ambush.
+        // **It is reachable as of slice E**, which is the ticket this was
+        // written against being ambushed by. `POST /api/v1/organizations`
+        // creates a second organisation, so an administrator of it can now
+        // invite somebody whose account is filed in the first one and get
+        // this refusal. `api::organizations` refuses the mirror image — an
+        // existing address cannot be a new organisation's first
+        // administrator — so the two features agree about the one
+        // limitation rather than each discovering it separately.
         if !state.access.is_filed_in(org, &account.id).await? {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,

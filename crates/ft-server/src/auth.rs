@@ -437,7 +437,12 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
         .map(|ConnectInfo(a)| a.ip())
         .unwrap_or(IpAddr::from([0, 0, 0, 0]));
 
-    // Three holes in the gate, all exact paths, all deliberate.
+    // The holes in the gate, all exact paths, all deliberate. **The count is
+    // deliberately not written here**: it said "three" over a list of five
+    // for two releases, because a figure in a comment is not held by
+    // anything and the list below is. `DELIBERATELY_UNGUARDED`'s own
+    // documentation makes the same decision for the same reason — read the
+    // set off the `matches!`.
     //
     // `login` because signing in cannot require being signed in, and what is
     // behind it checks a password.
@@ -467,6 +472,15 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
     // back a handle instead of a session; the second takes a handle nobody
     // was given unless they got that password right, and gives five guesses
     // at eight digits before the attempt is over. See `auth::challenge`.
+    //
+    // `organizations` because creating one is the operator's act and there is
+    // no account to make it as — it is the request that *produces* the first
+    // one. **It is not unauthenticated**, and it is the same shape as
+    // `connectors/callback`: what authorizes it is a credential this
+    // deployment's operator put in the environment, compared in
+    // `provisioning::Provisioning::permits`, and a deployment that set none
+    // refuses every call. Only `POST` reaches a handler — there is no `GET`
+    // on this path, so nothing here lists or reads anything.
     if matches!(
         request.uri().path(),
         "/api/v1/auth/login"
@@ -474,6 +488,7 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
             | "/api/v1/auth/challenge/answer"
             | "/api/v1/bootstrap"
             | "/api/v1/connectors/callback"
+            | "/api/v1/organizations"
     ) {
         return next.run(request).await;
     }

@@ -37,6 +37,9 @@ pub mod org;
 pub mod preview;
 pub mod projects;
 pub mod providers;
+/// Who may create an organisation on this deployment, and the credential that
+/// does.
+pub mod provisioning;
 pub mod reclaim;
 pub mod roles;
 pub mod schedules;
@@ -153,6 +156,20 @@ pub struct AppState {
     /// intersection of the two and computing it anywhere else would be a
     /// second place for the ordering to go wrong.
     pub sign_in: auth::SignIn,
+    /// Whether this deployment creates organisations, and the credential that
+    /// does.
+    ///
+    /// Beside `policy` and `mail` because it is the same kind of thing:
+    /// configuration read once at start-up, so a variable cannot change
+    /// meaning between two requests, and carried rather than read at the
+    /// point of use so a test can hand over an environment without setting
+    /// one.
+    ///
+    /// **Empty by default**, which is what makes this slice land quietly: a
+    /// deployment that sets no variable refuses every call to
+    /// `POST /api/v1/organizations` and is the Firetower it was before the
+    /// endpoint existed. See [`provisioning`] for who may and why.
+    pub provisioning: provisioning::Provisioning,
     /// What this deployment's environment says about sending email.
     ///
     /// Beside `policy` because it is the same kind of thing: configuration
@@ -284,6 +301,16 @@ impl AppState {
             // because they reach `accounts` beside it.
             sign_in: self.sign_in.clone(),
 
+            // **Creating an organisation is not a thing done *in* an
+            // organisation**, which is the whole of why this does not move.
+            // It holds a credential read from the environment and no database
+            // handle at all, so there is no filter and no pool key for a
+            // request's organisation to set — and the one handler that reads
+            // it takes `State<AppState>` precisely because it has no
+            // organisation yet. A copy keyed to the caller would be the same
+            // credential wearing a tenant's name.
+            provisioning: self.provisioning.clone(),
+
             // Upgrading Firetower is the deployment's act and there is one
             // control plane. `update_checks`, `update_runs` and
             // `update_steps` carry no `org_id`, so there is no policy for a
@@ -391,6 +418,10 @@ pub async fn run(config: Config) -> Result<()> {
     // Before the database, because this is the check that can refuse to start
     // and it should refuse before it has done anything.
     let policy = auth::load()?;
+    // The same, and for the same reason: a provisioning credential too short
+    // to be one should stop the process rather than stand in front of the
+    // endpoint that creates organisations.
+    let provisioning = provisioning::Provisioning::load()?;
 
     if !config.bind.is_loopback() && policy.is_open() {
         anyhow::bail!(
@@ -507,6 +538,7 @@ pub async fn run(config: Config) -> Result<()> {
         vault,
         policy: policy.clone(),
         sign_in: sign_in.clone(),
+        provisioning: provisioning.clone(),
         key_source,
         home: config.home.clone(),
         pending: Default::default(),
@@ -627,6 +659,18 @@ pub async fn run(config: Config) -> Result<()> {
         tracing::error!(
             "nobody can sign in to this Firetower. Every way in needs something \
              that is not configured here."
+        );
+    }
+
+    // **Said at start-up and nowhere else.** An operator who sets the
+    // variable should see on the boot output that it took effect, rather
+    // than finding out by calling the endpoint; and a deployment that has
+    // one should be able to tell from its own log. It is deliberately not on
+    // `/bootstrap`, which is unauthenticated — see `Provisioning::is_on`.
+    if provisioning.is_on() {
+        tracing::info!(
+            "organisations: {} is set, so a request carrying it can create one",
+            provisioning::TOKEN_ENV
         );
     }
 

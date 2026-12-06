@@ -83,6 +83,8 @@ async fn fixture_with(relay: Option<&String>) -> Fixture {
 
     let fleet = crate::fleet::Fleet::new(db.clone());
     let state = AppState {
+        // Off, which is every deployment that has not set the variable.
+        provisioning: Default::default(),
         invitations: crate::invitations::Invitations::new(db.pool().clone()),
         skills: crate::skills::Skills::new(db.pool().clone()),
         roles: crate::roles::Roles::new(db.pool().clone()),
@@ -419,22 +421,27 @@ async fn a_withdrawal_that_cannot_happen_does_not_say_why() {
 async fn an_address_filed_in_another_organisation_is_refused() {
     let f = fixture().await;
 
-    // Somebody who belongs next door. Written raw, because nothing creates a
-    // second organisation through a supported path.
-    sqlx::query("INSERT INTO organizations (id, name) VALUES ('org_second', 'Second')")
-        .execute(&f.state.db.pool().unguarded())
-        .await
-        .expect("a second organisation");
-    f.state
+    // **Somebody who belongs next door, through the supported path.** This
+    // used to plant the organisation with a raw insert and say *nothing
+    // creates a second organisation through a supported path*. Slice E does,
+    // so the person this refusal is about is now the first administrator of
+    // an organisation that was created the way production creates one — which
+    // is the only shape the refusal can be reached in, because
+    // `api::organizations` refuses to make an existing address into a new
+    // organisation's administrator and this refuses the reverse. The two
+    // paths are the whole of how a second organisation gets a person, and
+    // both of them are asserted.
+    let next_door = f
+        .state
         .accounts
-        .create_user(
-            &Org::resolved("org_second"),
-            "sam",
-            "sam@next-door.test",
-            "member",
-        )
+        .create_organization("Second", "sam", "sam@next-door.test")
         .await
-        .expect("somebody filed next door");
+        .expect("an organisation next door, and somebody filed in it");
+    assert_ne!(
+        next_door.organization.id.as_str(),
+        f.org.as_str(),
+        "the premise: he is filed somewhere that is not here"
+    );
 
     let refused = invite(
         Acting(f.state.clone()),

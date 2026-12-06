@@ -199,6 +199,8 @@ export * from './newForward.ts';
 export * from './newGrant.ts';
 export * from './newHost.ts';
 export * from './newInvitation.ts';
+export * from './newOrganization.ts';
+export * from './newOrganizationRequest.ts';
 export * from './newPassword.ts';
 export * from './newProject.ts';
 export * from './newProvider.ts';

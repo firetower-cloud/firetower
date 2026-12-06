@@ -173,12 +173,16 @@ users {
         // `(org_id, slug)`, so two organisations filing somebody at
         // `u.admin` still is, and that is the collision every assertion
         // below is about.
-        let (admin, _) = w.accounts
-            .create_user(&w.b.org, ADMIN_NEXT_DOOR, "admin@next-door.test", "admin")
-            .await
-            .expect("an administrator next door");
-        w.b.plant("admin", admin.id.as_str());
-        refile(w, admin.id.as_str(), ADMIN).await;
+        //
+        // **B's administrator is not created here any more.** Slice E gave
+        // organisations a creation path, and that path makes the first
+        // administrator in the same transaction as the organisation — so
+        // `World::next_door` has already planted them and this block would
+        // be adding a second one. What stays here is the **re-filing**,
+        // because that is the act no request can do and the collision is
+        // this surface's subject. The row counts below are unchanged: the
+        // account moved, it was not added.
+        refile(w, w.b.id("admin"), ADMIN).await;
 
         let (deputy, password) = w.accounts
             .create_user(&w.b.org, DEPUTY_NEXT_DOOR, "deputy@next-door.test", "member")

@@ -3786,6 +3786,72 @@
         }
       }
     },
+    "/api/v1/organizations": {
+      "post": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Create an organisation and the account that administers it.",
+        "description": "Needs this deployment's provisioning credential in\n`X-Firetower-Provisioning`. Deployments that have not set one create no\norganisations and refuse every call.\n\nThe administrator's password is in the response and nowhere else. They\nhave to replace it before they can do anything else.",
+        "operationId": "create_organization",
+        "parameters": [
+          {
+            "name": "X-Firetower-Provisioning",
+            "in": "header",
+            "description": "This deployment's provisioning credential, from FIRETOWER_PROVISIONING_TOKEN",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewOrganizationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewOrganization"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a name, not a username, not an address, or an address or username that is already somebody's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This Firetower does not create organisations, or that is not its provisioning credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/api/v1/projects": {
       "get": {
         "tags": [
@@ -16719,6 +16785,51 @@
           "role": {
             "type": "string",
             "description": "`admin` or `member`."
+          }
+        }
+      },
+      "NewOrganization": {
+        "type": "object",
+        "description": "An organisation that has just been created, and how to get into it.\n\nReturned by [`Accounts::create_organization`] and answered whole by\n`POST /api/v1/organizations`. The password is in it because there is\nnowhere else it can go: nothing emails a credential, for\n`invitations`' reason, and this is the only moment it exists.",
+        "required": [
+          "organization",
+          "administrator",
+          "password"
+        ],
+        "properties": {
+          "administrator": {
+            "$ref": "#/components/schemas/User",
+            "description": "The only account in it, and an administrator of it."
+          },
+          "organization": {
+            "$ref": "#/components/schemas/Organization"
+          },
+          "password": {
+            "type": "string",
+            "description": "Their password, **said once**.\n\nNot stored anywhere readable and not repeated by any later request.\nPass it on the way the one from `POST /api/v1/users` is passed on; the\naccount has to replace it before it can do anything else, so whoever\ncreated the organisation is not left holding a working credential for\nit. `POST /api/v1/users/{id}/password` is how an account that has lost\nit gets another."
+          }
+        }
+      },
+      "NewOrganizationRequest": {
+        "type": "object",
+        "description": "An organisation to create, and the one person who will administer it.",
+        "required": [
+          "name",
+          "username",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Their email address. **Required**, unlike the first administrator of\nthe installation itself — see [`copy::NEEDS_AN_ADDRESS`].\n\nUnique across the installation. An address that already has an\naccount is refused rather than joined, because a person holds exactly\none identity and can be in one organisation."
+          },
+          "name": {
+            "type": "string",
+            "description": "What the organisation is called. Shown wherever an organisation is\nnamed, and changeable afterwards in the organisation's own settings."
+          },
+          "username": {
+            "type": "string",
+            "description": "The first administrator's username, which they sign in with.\n\nUnique across the installation, not within the organisation: a\nusername names a person here. A name somebody already has is refused."
           }
         }
       },

@@ -3893,3 +3893,223 @@ fn nothing_in_this_release_drops_a_dependent_object_by_cascade() {
          the dependent object with it:\n{offenders:#?}"
     );
 }
+
+// ── slice E: an installation that upgrades creates no organisations ───
+
+/// **The standing standard, proven as an upgrade.** An installation that
+/// takes this release still holds exactly one organisation, and nothing a
+/// caller can send gives it a second.
+///
+/// **This release adds no migration**, which is itself worth asserting
+/// rather than stating: creating an organisation needs no column that is not
+/// already there, so the schema after this upgrade is the schema before it.
+/// What makes the feature *off* is not the schema but
+/// `FIRETOWER_PROVISIONING_TOKEN` being unset, and an upgrade cannot set an
+/// environment variable.
+///
+/// Rows are planted **before the migrations run**, so this is an upgrade and
+/// not a fresh install — the two can differ, and the owner's standard is
+/// about the one that has data in it.
+///
+/// **The fixture is one where the two candidate behaviours disagree.** The
+/// same request against the same upgraded database, with the credential set,
+/// creates an organisation. So "nothing happened" is a claim about the
+/// variable rather than about an endpoint that never worked, a route that was
+/// never mounted, or a gate that refused everybody.
+#[tokio::test]
+async fn an_upgraded_installation_creates_no_organisations_until_its_operator_says_so() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_of(&pool, "org_one").await;
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM organizations").await,
+        1,
+        "the premise: one organisation, planted before any of this ran"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    // Still one, and still the one that was planted. The upgrade neither
+    // added an organisation nor repointed the installation at a different
+    // one.
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM organizations").await,
+        1,
+        "the upgrade added an organisation"
+    );
+    let named: String = sqlx::query_scalar("SELECT org_id FROM installation")
+        .fetch_one(&pool)
+        .await
+        .expect("the installation row");
+    assert_eq!(
+        named, "org_one",
+        "the upgrade moved which organisation this is"
+    );
+
+    // And now ask the product, through the shipped router and the shipped
+    // gate, on the schema the upgrade left.
+    let db = crate::db::Db::adopt(pool.clone());
+    let asked = |provisioning: crate::provisioning::Provisioning, credential: Option<&str>| {
+        let db = db.clone();
+        let credential = credential.map(str::to_string);
+        async move {
+            use tower::ServiceExt as _;
+            let app = app_over(db, provisioning).await;
+            let mut request = axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/organizations")
+                .header("content-type", "application/json");
+            if let Some(credential) = &credential {
+                request = request.header(crate::provisioning::HEADER, credential.as_str());
+            }
+            let mut request = request
+                .body(axum::body::Body::from(
+                    r#"{"name":"Acme","username":"acme-admin","email":"admin@acme.test"}"#,
+                ))
+                .expect("a request");
+            request.extensions_mut().insert(axum::extract::ConnectInfo(
+                std::net::SocketAddr::from(([203, 0, 113, 9], 44000)),
+            ));
+            app.oneshot(request)
+                .await
+                .expect("the application answered")
+                .status()
+        }
+    };
+
+    // An upgraded installation whose operator has set nothing.
+    assert_eq!(
+        asked(Default::default(), None).await,
+        axum::http::StatusCode::FORBIDDEN,
+        "an upgraded installation offered to create an organisation"
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM organizations").await,
+        1,
+        "a refused request wrote an organisation into an upgraded installation"
+    );
+
+    // The control: the same database, the same request, with the credential
+    // its operator chose.
+    const CREDENTIAL: &str = "a-provisioning-credential-long-enough";
+    assert_eq!(
+        asked(
+            crate::provisioning::Provisioning::with_token(CREDENTIAL),
+            Some(CREDENTIAL)
+        )
+        .await,
+        axum::http::StatusCode::OK,
+        "the credential is the only difference between the two, and it has to \
+         be enough — otherwise the refusal above says nothing about the \
+         variable"
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM organizations").await,
+        2,
+        "an organisation created on an installation with history"
+    );
+
+    // And the installation is *still* the one it was. The second organisation
+    // is a tenant on this Firetower, not a new identity for it.
+    let after: String = sqlx::query_scalar("SELECT org_id FROM installation")
+        .fetch_one(&pool)
+        .await
+        .expect("the installation row");
+    assert_eq!(
+        after, "org_one",
+        "creating an organisation repointed the installation at it"
+    );
+
+    // **And the person who was here before the upgrade is untouched**, which
+    // is the half an assertion about counts would miss: a new tenant must not
+    // move anybody's membership, their identity or their role.
+    //
+    // Read through the product rather than off the row, so this is the answer
+    // a request would get. `user_by_id` resolves the organisation from
+    // `memberships` and reads the identity row beside it — the two statements
+    // slice E had to correct — so it is also the assertion that those
+    // corrections did not change the single-organisation answer.
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+    let who: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'kevin'")
+        .fetch_one(&pool)
+        .await
+        .expect("the account planted before the upgrade");
+    let who = ft_core::UserId::from_stored(who);
+    let theirs = accounts
+        .user_by_id(&who)
+        .await
+        .expect("asking for the account")
+        .expect("the account that existed before the upgrade is still readable");
+    assert_eq!(theirs.viewed_in.as_str(), "org_one");
+    assert_eq!(
+        theirs.role, "admin",
+        "the role of somebody who was here before the upgrade changed"
+    );
+    assert_eq!(
+        accounts
+            .memberships_of(&who)
+            .await
+            .expect("which organisations they are in")
+            .into_iter()
+            .map(|m| m.id.as_str().to_string())
+            .collect::<Vec<_>>(),
+        vec!["org_one".to_string()],
+        "creating an organisation put somebody who was already here into it"
+    );
+}
+
+/// The shipped application over a database somebody else migrated.
+///
+/// `crate::build_router` with `auth::require` layered on it, which is what
+/// makes the assertions above about the product rather than about a handler
+/// called directly — the route is a hole in the gate, and a handler reached
+/// without the layer would answer the same on a build where the gate had
+/// never heard of it.
+async fn app_over(
+    db: crate::db::Db,
+    provisioning: crate::provisioning::Provisioning,
+) -> axum::Router {
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+    let org = crate::org::of_installation(db.pool())
+        .await
+        .expect("the installation's organisation");
+    let vault = std::sync::Arc::new(crate::vault::Vault::new(
+        db.pool().clone(),
+        crate::vault::crypto::RootKey::generate(),
+    ));
+    let policy = crate::auth::Policy::signing_in();
+    let sign_in = crate::auth::SignIn::opened(policy.clone(), db.pool().clone())
+        .await
+        .expect("the policy row the migration seeds");
+    let state = crate::AppState {
+        names: crate::preview::Names::from_vault(&vault, &org),
+        invitations: crate::invitations::Invitations::new(db.pool().clone()),
+        access: crate::access::Access::new(db.pool().clone()),
+        skills: crate::skills::Skills::new(db.pool().clone()),
+        roles: crate::roles::Roles::new(db.pool().clone()),
+        agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
+        projects: crate::projects::Projects::new(db.pool().clone()),
+        limits: crate::limits::Limits::new(db.pool().clone()),
+        updates: crate::updates::Updates::new(db.pool().clone()),
+        connections: crate::providers::Connections::opened(db.pool().clone())
+            .await
+            .expect("the git hosts"),
+        policy: policy.clone(),
+        sign_in,
+        provisioning,
+        accounts: accounts.clone(),
+        fleet: crate::fleet::Fleet::new(db.clone()),
+        db,
+        vault,
+        key_source: "test".into(),
+        home: std::env::temp_dir(),
+        pending: Default::default(),
+        renewals: Default::default(),
+        forwards: Default::default(),
+        previews: Default::default(),
+        mail: Default::default(),
+        public_url: "http://localhost:3000".into(),
+        api_url: "http://localhost:4400".into(),
+    };
+    crate::build_router(state, true, policy, accounts)
+}

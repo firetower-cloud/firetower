@@ -1365,6 +1365,8 @@ mod tests {
         ));
         let org = db.scoped().await.unwrap().org().clone();
         AppState {
+            // Off, which is every deployment that has not set the variable.
+            provisioning: Default::default(),
             invitations: crate::invitations::Invitations::new(db.pool().clone()),
             names: crate::preview::Names::from_vault(&vault, &org),
             updates: crate::updates::Updates::new(db.pool().clone()),
