@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.30.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.29.0...mobile-v0.30.0) (2026-12-06)
+
+
+### Features
+
+* **clients:** the sign-in code is eight boxes, and a paste fills them ([94e9f81](https://github.com/firetower-cloud/firetower/commit/94e9f818b59b280435daab676fa0e6063f4884f5))
+* **server:** create an organisation, with its first administrator ([24e27cd](https://github.com/firetower-cloud/firetower/commit/24e27cd21b6d0f0971b3194c589a1f82e3a2246f))
+* **server:** create an organisation, with its first administrator ([7e4ac99](https://github.com/firetower-cloud/firetower/commit/7e4ac997b67d3fe86c4789b907c7f93ea410e205))
+* **server:** invite somebody to an organisation by their email address ([3068b14](https://github.com/firetower-cloud/firetower/commit/3068b148ebc60b549822df99ae7334b69dea4c5e))
+* **server:** invite somebody to an organisation by their email address ([e574f87](https://github.com/firetower-cloud/firetower/commit/e574f87ee8111c7b2aa634943ea75e43c28aef22))
+* the sign-in code is eight boxes, and a pasted code is the code ([bb6a102](https://github.com/firetower-cloud/firetower/commit/bb6a102c2d3de9ec7ea3c5a3bbf23043dc824d89))
+
+
+### Bug Fixes
+
+* **server:** a second organisation is isolated but not usable, said out loud ([87c8c68](https://github.com/firetower-cloud/firetower/commit/87c8c68d11a787844ea69e2ee0e8539d68f995fe))
+
 ## [0.29.0](https://github.com/firetower-cloud/firetower/compare/mobile-v0.28.0...mobile-v0.29.0) (2026-12-05)
 
 
