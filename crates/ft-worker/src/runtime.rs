@@ -155,6 +155,7 @@ pub async fn install(state: &Path, kind: Agent, version: Option<&str>) -> Result
         Agent::Codex => fetch_codex(&bin, &platform, version).await,
         Agent::KimiCode => fetch_kimi(&bin, &platform, version).await,
         Agent::CursorAgent => fetch_cursor(&bin, &platform, version).await,
+        Agent::Pi => fetch_pi(&bin, &platform, version).await,
         Agent::Shell => unreachable!("refused above"),
     };
     if let Err(e) = fetched {
@@ -165,10 +166,14 @@ pub async fn install(state: &Path, kind: Agent, version: Option<&str>) -> Result
     // What it says it is, from the binary itself, rather than what was asked
     // for: `latest` does not say what it resolved to, and a directory called
     // `latest` would be a lie the day after.
-    let version = version_of(&bin.join(kind.command()), kind.env())
-        .await
-        .or_else(|| version.map(str::to_string))
-        .unwrap_or_else(|| "unknown".to_string());
+    let version = version_of(
+        &bin.join(kind.command()),
+        kind.env(),
+        kind.probe_patience().max(INSTALL_PATIENCE),
+    )
+    .await
+    .or_else(|| version.map(str::to_string))
+    .unwrap_or_else(|| "unknown".to_string());
 
     let home = dir.join(&version);
     let _ = tokio::fs::remove_dir_all(&home).await;
@@ -202,6 +207,7 @@ fn directory(kind: Agent) -> &'static str {
         Agent::Shell => "shell",
         Agent::KimiCode => "kimi",
         Agent::CursorAgent => "cursor-agent",
+        Agent::Pi => "pi",
     }
 }
 
@@ -284,6 +290,28 @@ impl Platform {
         }
     }
 
+    /// How pi's release names this machine.
+    ///
+    /// A `Result` for the same reason Kimi's is: there is no musl build and
+    /// none planned, so the refusal belongs before the download rather than
+    /// after it, when the only evidence would be a binary that will not start.
+    ///
+    /// pi also publishes `windows-arm64` and `windows-x64`, as `.zip` rather
+    /// than `.tar.gz`. Neither is reachable from here — [`Platform::here`]
+    /// refuses any OS but macOS and Linux before this is called — so the
+    /// archive extension is not a variable.
+    fn pi(&self) -> Result<&'static str> {
+        match (self.os, self.arch, self.musl) {
+            (Os::Darwin, Arch::Aarch64, _) => Ok("darwin-arm64"),
+            (Os::Darwin, Arch::X86_64, _) => Ok("darwin-x64"),
+            (Os::Linux, Arch::Aarch64, false) => Ok("linux-arm64"),
+            (Os::Linux, Arch::X86_64, false) => Ok("linux-x64"),
+            (Os::Linux, _, true) => {
+                bail!("pi publishes no musl build, so it cannot run on this machine")
+            }
+        }
+    }
+
     /// How Codex's release names this machine: a Rust target triple.
     fn codex(&self) -> &'static str {
         match (self.os, self.arch) {
@@ -303,7 +331,9 @@ impl Platform {
 /// services what the newest version is, so it can say when a host is behind
 /// one — and two copies of an address is how the two come to disagree about
 /// where an agent comes from. The layout each one serves is documented there.
-use ft_core::releases::{looks_like_a_version, version_in, CLAUDE_RELEASES, KIMI_RELEASES};
+use ft_core::releases::{
+    looks_like_a_version, version_in, CLAUDE_RELEASES, KIMI_RELEASES, PI_RELEASES,
+};
 
 /// The build shipped with, and the digests checked by hand for it.
 ///
@@ -394,6 +424,91 @@ async fn fetch_cursor(bin: &Path, platform: &Platform, version: Option<&str>) ->
         "Cursor Agent archive has no launcher"
     );
     executable(&agent).await
+}
+
+/// pi, from its GitHub release.
+///
+/// **Pinned, not tracked.** Every other agent here installs whatever is newest
+/// when nobody names a version. pi does not: it ships breaking changes in minor
+/// releases, and a harness that moves under a running fleet changes what every
+/// session does. The control plane still asks what the newest release is, so
+/// the Agents screen can say a host is behind — which it will, on purpose, the
+/// day after pi publishes one.
+///
+/// **A directory, not a binary.** The archive holds `pi` beside `native/`,
+/// `assets/`, `theme/`, `export-html/` and `photon_rs_bg.wasm`, and the binary
+/// will not start without them. All of it goes into `bin/`, which is the
+/// directory appended to a session's `PATH` — the same shape Cursor Agent's
+/// vendor package already installs in, and the staging rename moves a tree.
+///
+/// The published `SHA256SUMS` covers the archives themselves, so this verifies
+/// before unpacking rather than after — the opposite of Kimi, whose manifest
+/// names the bare binary.
+async fn fetch_pi(bin: &Path, platform: &Platform, version: Option<&str>) -> Result<()> {
+    let target = platform.pi()?;
+    let version = version.unwrap_or(ft_core::releases::PI_VERSION);
+    anyhow::ensure!(
+        looks_like_a_version(version),
+        "{version} is not a pi version"
+    );
+    let asset = format!("pi-{target}.tar.gz");
+    let at = format!("{PI_RELEASES}/download/v{version}/");
+
+    // The whole file, so a line for another platform cannot be mistaken for
+    // ours and an error page cannot be mistaken for a digest.
+    let sums = text(&format!("{at}SHA256SUMS"))
+        .await
+        .with_context(|| format!("asking pi {version} for its checksums"))?;
+    let expected = sha256_in(&sums, &asset)
+        .with_context(|| format!("pi {version} publishes no checksum for {asset}"))?;
+
+    let archive = bin.join(".pi.tar.gz");
+    download(&format!("{at}{asset}"), &archive).await?;
+    anyhow::ensure!(
+        sha256_of(&archive).await? == expected,
+        "the pi download did not match its published checksum"
+    );
+
+    let output = Command::new("tar")
+        .arg("-xzf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(bin)
+        // The archive holds one top-level `pi/` directory. Stripped, so its
+        // contents land in `bin` itself and `bin/pi` is the binary rather than
+        // `bin/pi/pi` — which is on nobody's `PATH`.
+        .args(["--strip-components=1"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .context("unpacking pi")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "the pi download could not be unpacked: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    tokio::fs::remove_file(&archive).await?;
+
+    let agent = bin.join("pi");
+    anyhow::ensure!(
+        tokio::fs::metadata(&agent).await.is_ok_and(|m| m.is_file()),
+        "the pi download has no pi binary in it"
+    );
+    executable(&agent).await
+}
+
+/// One file's digest out of a `SHA256SUMS`.
+///
+/// `<digest>  <name>` per line, the GNU coreutils shape. Strict about both
+/// halves: a digest read out of an HTML error page, or taken from the wrong
+/// line, is a verification that passes while verifying nothing.
+fn sha256_in(sums: &str, name: &str) -> Option<String> {
+    sums.lines().find_map(|line| {
+        let (digest, file) = line.split_once("  ")?;
+        let digest = digest.trim();
+        (file.trim() == name && digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| digest.to_ascii_lowercase())
+    })
 }
 
 /// Kimi Code, from its download service.
@@ -548,7 +663,12 @@ async fn fetch_codex(bin: &Path, platform: &Platform, version: Option<&str>) -> 
     // `latest` requests either side of a release would fetch halves of
     // different ones. Only where the CLI would not say its version does this
     // fall back to asking for the newest.
-    let installed = version_of(&bin.join("codex"), Agent::Codex.env()).await;
+    let installed = version_of(
+        &bin.join("codex"),
+        Agent::Codex.env(),
+        Agent::Codex.probe_patience().max(INSTALL_PATIENCE),
+    )
+    .await;
     fetch_codex_binary(
         bin,
         target,
@@ -740,9 +860,67 @@ async fn executable(path: &Path) -> Result<()> {
 /// Claude Code says `2.1.0 (Claude Code)`; Codex says `codex-cli 0.154.0`. The
 /// first word that looks like a version is the answer for both, and for
 /// whatever either prints next year.
-async fn version_of(binary: &Path, env: &[(&str, &str)]) -> Option<String> {
+/// How long an install may wait for the binary it just unpacked to answer.
+///
+/// **The first execution of a newly written binary is not a cheap thing on
+/// macOS, and it is not the page cache.** pi's release is an ad-hoc signed
+/// Mach-O — `Signature=adhoc`, `linker-signed`, no Developer ID, and
+/// `spctl --assess` rejects it — whose code directory carries **25,107 page
+/// hashes over 103 MB**. The kernel validates all of them the first time that
+/// inode is executed, and caches the result against the vnode afterwards. An
+/// install writes a fresh inode every time, so it pays that cost every time —
+/// on a host seeing pi for the first time and on one that has had it for
+/// months.
+///
+/// Four readings, and the ratio between them is what settles the mechanism:
+///
+/// | machine | wall | our CPU |
+/// |---|---|---|
+/// | worker, loaded | 21.5 s | 0.3 s |
+/// | laptop at load 115 | 22.4 s | 0.49 s |
+/// | the same laptop at load 2.7 | 5.6 s | 0.21 s |
+/// | second run of the same inode | 0.38 s | — |
+///
+/// Twenty seconds of wall clock against half a second of our own CPU is not
+/// this process reading a file; it is `syspolicyd` and the kernel doing it
+/// elsewhere, and what that work competes with is everything else on the host.
+/// So the cost is **per inode** — a fresh copy of content this machine has run
+/// before still pays it — and its *size* is set by how busy the machine is.
+///
+/// An earlier version of this comment said "nothing is in the page cache".
+/// That was the natural guess, and it is wrong: a wrong reason is worse than
+/// none, because the next person sizes against it. It also nearly went wrong a
+/// second way — an install on an idle machine completes in eight seconds end
+/// to end, so ten seconds was enough here right up until somebody ran it on a
+/// busy host.
+///
+/// **Sixty seconds, which is about 2.7× the worst reading.** Sized for a busy
+/// host, because a worker installing agents usually is one. The ceiling is the
+/// control plane's `fleet::INSTALL_TIMEOUT` — **300 s**, not the thirty
+/// `fleet::PROBE_TIMEOUT` gives a probe, because installing is not probing —
+/// so this takes a fifth of that budget and leaves the rest for the fetch,
+/// which is the part that varies with the host's line.
+///
+/// Why it has to fit rather than fall through: `install` reads the version
+/// **out of the binary** to name the directory it lands in, and at ten seconds
+/// that read timed out on every macOS install. The fallback chain then named
+/// the directory from whatever was *asked for*, or `unknown` when nothing
+/// was — which is the comment four lines above the call being false, and
+/// Cursor Agent's `unknown` directory arriving by another road. The chain
+/// stays; it should just not be load-bearing.
+///
+/// An agent that needs longer still says so — see
+/// [`ft_core::Agent::probe_patience`] — and the greater of the two applies, so
+/// no agent's install gets *less* patience than it had.
+const INSTALL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn version_of(
+    binary: &Path,
+    env: &[(&str, &str)],
+    patience: std::time::Duration,
+) -> Option<String> {
     let output = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        patience,
         Command::new(binary)
             .arg("--version")
             .env(NO_SELF_UPDATE.0, NO_SELF_UPDATE.1)
@@ -850,6 +1028,7 @@ mod tests {
         assert_eq!(mac.claude(), "darwin-arm64");
         assert_eq!(mac.codex(), "aarch64-apple-darwin");
         assert_eq!(mac.kimi().unwrap(), "darwin-arm64");
+        assert_eq!(mac.pi().unwrap(), "darwin-arm64");
 
         let debian = Platform {
             os: Os::Linux,
@@ -859,6 +1038,7 @@ mod tests {
         assert_eq!(debian.claude(), "linux-x64");
         assert_eq!(debian.codex(), "x86_64-unknown-linux-musl");
         assert_eq!(debian.kimi().unwrap(), "linux-x64");
+        assert_eq!(debian.pi().unwrap(), "linux-x64");
 
         let alpine = Platform {
             os: Os::Linux,
@@ -869,6 +1049,36 @@ mod tests {
         // Kimi ships glibc only, and an install that succeeded here would be
         // a binary that cannot start.
         assert!(alpine.kimi().is_err());
+        // pi publishes no musl build either, and refuses before the download
+        // rather than after it.
+        let refused = alpine.pi().unwrap_err().to_string();
+        assert!(refused.contains("musl"), "{refused}");
+    }
+
+    /// The digest for one asset, out of a published `SHA256SUMS`.
+    ///
+    /// Strict about both halves on purpose: a digest taken off the wrong line,
+    /// or read out of an HTML error page, is a verification that passes while
+    /// verifying nothing.
+    #[test]
+    fn a_checksum_is_read_for_the_asset_it_names_and_no_other() {
+        let sums = "\
+ab0e8903c835ef4631e341049cefb4fd713cd1aaf6a5a3bb783a4b0d7f637d6e  pi-1.8.0-source.tar.gz
+d5e34f47eea56ec0aad6ef1a3bebb7256dc33392cae5b642f51a35a8443604c4  pi-darwin-arm64.tar.gz
+acb943e33e71fe6f4db786f869724d3f43fa20dccac5d6b6b7e0d7461831a2f0  pi-linux-x64.tar.gz
+";
+        assert_eq!(
+            sha256_in(sums, "pi-darwin-arm64.tar.gz").as_deref(),
+            Some("d5e34f47eea56ec0aad6ef1a3bebb7256dc33392cae5b642f51a35a8443604c4")
+        );
+        assert_eq!(sha256_in(sums, "pi-windows-x64.zip"), None);
+        assert_eq!(
+            sha256_in("<!DOCTYPE html><html>no</html>", "pi-linux-x64.tar.gz"),
+            None
+        );
+        // Something the right length that is not hex is not a digest either.
+        let bogus = format!("{}  pi-linux-x64.tar.gz", "z".repeat(64));
+        assert_eq!(sha256_in(&bogus, "pi-linux-x64.tar.gz"), None);
     }
 
     #[test]

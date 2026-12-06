@@ -102,9 +102,10 @@ pub async fn propose(about: About<'_>) -> Result<Proposal> {
     anyhow::ensure!(
         !matches!(
             about.agent,
-            ft_core::Agent::KimiCode | ft_core::Agent::CursorAgent
+            ft_core::Agent::KimiCode | ft_core::Agent::CursorAgent | ft_core::Agent::Pi
         ),
-        "Automatic change descriptions are not supported for ACP sessions yet"
+        "{} cannot describe a change yet",
+        about.agent.label()
     );
     let diff = about.diff.trim();
     anyhow::ensure!(
@@ -323,10 +324,11 @@ fn invocation(
             // already the sensible one for a question this size.
             command.arg(prompt);
         }
-        // Not offered, and has no answer to give. Reached only by a session
-        // recorded before `Shell` stopped being startable.
-        ft_core::Agent::KimiCode | ft_core::Agent::CursorAgent => {
-            unreachable!("ACP descriptions are rejected before invocation")
+        // Each of these has a one-shot mode and none of them is wired up here
+        // yet. Refused in `propose`, above, rather than attempted with another
+        // agent's flags — which is what this match exists to prevent.
+        ft_core::Agent::KimiCode | ft_core::Agent::CursorAgent | ft_core::Agent::Pi => {
+            unreachable!("rejected before invocation")
         }
         ft_core::Agent::Shell => {
             command.args(["-c", "exit 1"]);

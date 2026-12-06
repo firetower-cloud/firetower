@@ -4,16 +4,35 @@ use ft_core::{Agent, Readiness, Requirement};
 use std::{ffi::OsStr, path::Path, time::Duration};
 use tokio::process::Command;
 
+/// What a tool said, where only whether it answered matters.
+///
+/// Everything but the agent check is like this: git and tmux are either there
+/// or they are not, and there is nothing to fall back to either way.
 async fn output(program: &str, args: &[&str], path: &OsStr) -> Option<String> {
-    output_with_env(program, args, path, &[]).await
+    output_with_env(program, args, path, &[], ORDINARY_PATIENCE)
+        .await
+        .ok()
 }
 
+/// How long a tool that is not an agent may take to say its version.
+///
+/// `git --version` and `tmux -V` answer in hundredths of a second, so this is
+/// already generous for them. An agent gets its own answer — see
+/// [`ft_core::Agent::probe_patience`].
+const ORDINARY_PATIENCE: Duration = Duration::from_secs(3);
+
+/// What a program said, or why it said nothing.
+///
+/// **Which of the two matters here**, because the agent check below falls back
+/// to what Firetower recorded at install and must do so only on silence. See
+/// [`crate::agents::settle`].
 async fn output_with_env(
     program: &str,
     args: &[&str],
     path: &OsStr,
     env: &[(&str, &str)],
-) -> Option<String> {
+    patience: Duration,
+) -> Result<String, crate::agents::NoAnswer> {
     let mut command = Command::new(program);
     // What the agent needs to answer at all — see `Agent::env`.
     command.envs(env.iter().copied());
@@ -24,22 +43,23 @@ async fn output_with_env(
         .env("PATH", path)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
-    let result = tokio::time::timeout(Duration::from_secs(3), command.output())
+    let result = tokio::time::timeout(patience, command.output())
         .await
-        .ok()?
-        .ok()?;
+        // Nothing came back in time.
+        .map_err(|_| crate::agents::NoAnswer::Timeout)?
+        // It could not be started: not on the PATH, or not executable.
+        .map_err(|_| crate::agents::NoAnswer::Failed)?;
+    // It ran, so anything wrong from here is the program answering badly.
     if !result.status.success() {
-        return None;
+        return Err(crate::agents::NoAnswer::Failed);
     }
-    Some(
-        String::from_utf8_lossy(&result.stdout)
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .take(200)
-            .collect(),
-    )
+    Ok(String::from_utf8_lossy(&result.stdout)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect())
 }
 
 async fn tool(
@@ -50,7 +70,17 @@ async fn tool(
     remedy: &str,
     path: &OsStr,
 ) -> Requirement {
-    tool_with_env(name, program, args, required, remedy, path, &[]).await
+    tool_with_env(
+        name,
+        program,
+        args,
+        required,
+        remedy,
+        path,
+        &[],
+        ORDINARY_PATIENCE,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -62,14 +92,23 @@ async fn tool_with_env(
     remedy: &str,
     path: &OsStr,
     env: &[(&str, &str)],
+    patience: Duration,
 ) -> Requirement {
-    let found = output_with_env(program, args, path, env).await;
+    let found = output_with_env(program, args, path, env, patience).await;
     Requirement {
         name: name.into(),
-        available: found.is_some(),
+        available: found.is_ok(),
         required,
-        detail: found
-            .unwrap_or_else(|| "Missing, failed, or did not answer within 3 seconds".into()),
+        // The number is the one that was actually waited, not a constant that
+        // used to be true everywhere. pi is allowed ninety seconds and a
+        // panel saying "three" about it would be telling somebody to look for
+        // a problem that is not there.
+        detail: found.unwrap_or_else(|_| {
+            format!(
+                "Missing, failed, or did not answer within {} seconds",
+                patience.as_secs()
+            )
+        }),
         remedy: Some(remedy.into()),
     }
 }
@@ -153,8 +192,43 @@ async fn check_with_path(root: &Path, agent: Option<Agent>, path: &OsStr) -> Rea
         ),
     });
     if let Some(agent) = agent {
-        checks.push(tool_with_env(agent.label(), agent.command(), &["--version"], true,
-            "Install this agent on the machine, or let Firetower fetch it: the readiness panel offers Install, and `firetower-worker agents add` does the same by hand.", path, agent.env()).await);
+        // Asked directly rather than through `tool_with_env`, because what
+        // this does with silence is not what it does with a bad answer.
+        let said = output_with_env(
+            agent.command(),
+            &["--version"],
+            path,
+            agent.env(),
+            agent.probe_patience(),
+        )
+        .await;
+        // **The same rule the probe and the launch guard apply**, and here it
+        // decides whether a session may start at all: a readiness check that
+        // timed out refused the relaunch, so a cold pi — 103 MB paging in —
+        // made a session unstartable on a host that was running it a minute
+        // earlier. One worker measured seven attempts before one got through.
+        //
+        // A binary that could not be started, or that ran and exited non-zero,
+        // is **not** rescued by this: that is an agent answering badly, and it
+        // still blocks the launch. See [`crate::agents::settle`].
+        let recorded = crate::runtime::installed(root)
+            .await
+            .into_iter()
+            .find(|one| one.kind == agent)
+            .map(|one| one.version);
+        let version = crate::agents::settle(said, recorded.as_deref());
+        checks.push(Requirement {
+            name: agent.label().into(),
+            available: version.is_some(),
+            required: true,
+            detail: version.unwrap_or_else(|| {
+                format!(
+                    "Missing, failed, or did not answer within {} seconds",
+                    agent.probe_patience().as_secs()
+                )
+            }),
+            remedy: Some("Install this agent on the machine, or let Firetower fetch it: the readiness panel offers Install, and `firetower-worker agents add` does the same by hand.".into()),
+        });
         // Answering `--version` is the whole of what the check above proves,
         // and for Codex that is not enough to run a session.
         if agent == Agent::Codex {

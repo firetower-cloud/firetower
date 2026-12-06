@@ -72,22 +72,42 @@ async fn supervise(session: &str, workspace: PathBuf, agent: &str) -> Result<()>
         false => ft_core::Start::Fresh,
     };
 
+    // Which agents are driven through a bridge of our own rather than spawned
+    // raw under agentd, and what that bridge needs telling beyond the session
+    // and the workspace. The ACP one drives two agents and has to be told
+    // which; pi's drives only pi, and a flag with one legal value is not a
+    // flag.
+    //
+    // **A match, not an `if`.** This was `if matches!(kind, KimiCode |
+    // CursorAgent)`, which meant a new agent fell silently through to
+    // `launch_headless` and was spawned with nothing holding its connection —
+    // no handshake, no journal of what was sent, no turn boundary. Nothing
+    // warns you. Written out so adding a harness is a decision here rather
+    // than an omission.
+    let bridge: Option<(&str, Vec<String>)> = match kind {
+        ft_core::Agent::KimiCode | ft_core::Agent::CursorAgent => {
+            Some(("acp-run", vec!["--agent".into(), format!("{kind:?}")]))
+        }
+        ft_core::Agent::Pi => Some(("pi-run", Vec::new())),
+        ft_core::Agent::ClaudeCode | ft_core::Agent::Codex | ft_core::Agent::Shell => None,
+    };
+
     let launch = |start| {
-        if matches!(kind, ft_core::Agent::KimiCode | ft_core::Agent::CursorAgent) {
+        if let Some((subcommand, extra)) = &bridge {
+            let mut argv = vec![
+                std::env::current_exe()?.to_string_lossy().into_owned(),
+                (*subcommand).to_string(),
+                "--session".into(),
+                session.into(),
+                "--workspace".into(),
+                workspace.to_string_lossy().into_owned(),
+            ];
+            argv.extend(extra.iter().cloned());
             return Ok(crate::agentd::Launch {
                 session_id: session.to_string(),
                 workspace: workspace.clone(),
                 env: vec![],
-                argv: vec![
-                    std::env::current_exe()?.to_string_lossy().into_owned(),
-                    "acp-run".into(),
-                    "--session".into(),
-                    session.into(),
-                    "--workspace".into(),
-                    workspace.to_string_lossy().into_owned(),
-                    "--agent".into(),
-                    format!("{kind:?}"),
-                ],
+                argv,
             });
         }
         // What this person last chose, off the session's own environment —

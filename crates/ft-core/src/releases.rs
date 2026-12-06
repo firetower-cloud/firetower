@@ -54,6 +54,36 @@ pub const CODEX_TAG_PREFIX: &str = "rust-v";
 /// reading it is reading what they publish.
 pub const CURSOR_INSTALLER: &str = "https://cursor.com/install";
 
+/// Where pi publishes itself: one tarball per target on each release, with a
+/// `SHA256SUMS` beside them.
+///
+/// No musl build among them, and none planned — see `ft_worker::runtime`,
+/// which refuses that platform at install time rather than fetching a binary
+/// that cannot start.
+pub const PI_RELEASES: &str = "https://github.com/earendil-works/pi/releases";
+
+/// pi's releases, as a list rather than as one answer.
+///
+/// The same shape and the same reasoning as Codex's: `releases/latest` is
+/// whichever release is newest by date, which is not the same question as
+/// which is the newest *version*, and a repository can publish a draft or a
+/// pre-release at any time. The list is read and filtered instead — see
+/// `ft_server::updates::agents`.
+pub const PI_RELEASE_LIST: &str =
+    "https://api.github.com/repos/earendil-works/pi/releases?per_page=30";
+
+/// The prefix pi tags its releases with.
+pub const PI_TAG_PREFIX: &str = "v";
+
+/// The release Firetower installs, pinned exactly.
+///
+/// Pinned rather than tracked because a harness that changes under a running
+/// fleet changes what every session does, and pi ships breaking changes in
+/// minor versions. The control plane still asks what the newest one is, so the
+/// Agents screen can say a host is behind — being behind on purpose is a thing
+/// worth seeing.
+pub const PI_VERSION: &str = "1.8.0";
+
 /// Where to ask what the newest published version of one agent is.
 ///
 /// `None` only for the shell, which has no publisher to ask.
@@ -63,6 +93,7 @@ pub fn newest_url(kind: Agent) -> Option<String> {
         Agent::KimiCode => Some(format!("{KIMI_RELEASES}/latest")),
         Agent::Codex => Some(CODEX_RELEASE_LIST.to_string()),
         Agent::CursorAgent => Some(CURSOR_INSTALLER.to_string()),
+        Agent::Pi => Some(PI_RELEASE_LIST.to_string()),
         Agent::Shell => None,
     }
 }

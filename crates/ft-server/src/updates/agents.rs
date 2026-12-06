@@ -30,6 +30,7 @@ pub struct Feeds {
     codex: String,
     kimi: String,
     cursor: String,
+    pi: String,
 }
 
 impl Feeds {
@@ -37,6 +38,7 @@ impl Feeds {
     pub const CODEX_ENV: &'static str = "FIRETOWER_AGENT_FEED_CODEX";
     pub const KIMI_ENV: &'static str = "FIRETOWER_AGENT_FEED_KIMI_CODE";
     pub const CURSOR_ENV: &'static str = "FIRETOWER_AGENT_FEED_CURSOR_AGENT";
+    pub const PI_ENV: &'static str = "FIRETOWER_AGENT_FEED_PI";
 
     pub fn from_env() -> Self {
         Self {
@@ -44,6 +46,7 @@ impl Feeds {
             codex: from_env_or(Self::CODEX_ENV, Agent::Codex),
             kimi: from_env_or(Self::KIMI_ENV, Agent::KimiCode),
             cursor: from_env_or(Self::CURSOR_ENV, Agent::CursorAgent),
+            pi: from_env_or(Self::PI_ENV, Agent::Pi),
         }
     }
 
@@ -53,6 +56,7 @@ impl Feeds {
             Agent::Codex => Some(&self.codex),
             Agent::KimiCode => Some(&self.kimi),
             Agent::CursorAgent => Some(&self.cursor),
+            Agent::Pi => Some(&self.pi),
             // Shell has no publisher to ask.
             Agent::Shell => None,
         }
@@ -145,9 +149,24 @@ async fn newest(http: &reqwest::Client, kind: Agent, url: &str) -> Result<String
             ft_core::releases::cursor_build_in(&said)
                 .with_context(|| format!("no Cursor build in the installer: {said:.60}"))
         }
-        // The others answer with the version itself, which is what their own
-        // installers read.
-        _ => read_version(&response.text().await.context("reading the answer")?),
+        // pi's releases are a list too. One package in that repository, so no
+        // tag prefix to pick by — but drafts and pre-releases are still
+        // published there and a fleet must not be told to move onto one.
+        Agent::Pi => {
+            let body: serde_json::Value =
+                response.json().await.context("reading the release list")?;
+            pick_pi(&body)
+        }
+        // **Exhaustive on purpose.** This was a `_`, which meant an agent whose
+        // publisher serves a release *list* had that list handed to a parser
+        // for a bare version string — so the Agents screen said "no version in
+        // the answer" for ever and that agent silently never went stale.
+        //
+        // The others really do answer with the version itself, which is what
+        // their own installers read.
+        Agent::ClaudeCode | Agent::KimiCode | Agent::Shell => {
+            read_version(&response.text().await.context("reading the answer")?)
+        }
     }
 }
 
@@ -184,6 +203,28 @@ pub fn pick_codex(body: &serde_json::Value) -> Result<String> {
         .max()
         .map(|v| v.to_string())
         .context("no Codex CLI release in the list")
+}
+
+/// The newest pi release in a list of them.
+///
+/// `earendil-works/pi` publishes one package, so unlike Codex there is no other
+/// project's tag to filter out — but the draft and pre-release filtering is the
+/// same and is not optional, for the same reason: a tag that exists is not a
+/// release a fleet should be told to move onto. Refused twice over, GitHub's
+/// own flag and then the version's pre-release part, because a mislabelled
+/// pre-release would otherwise win on ordering alone.
+pub fn pick_pi(body: &serde_json::Value) -> Result<String> {
+    let releases = body.as_array().context("the release list is not a list")?;
+    releases
+        .iter()
+        .filter(|r| !flag(r, "draft") && !flag(r, "prerelease"))
+        .filter_map(|r| r.get("tag_name").and_then(|v| v.as_str()))
+        .filter_map(|tag| tag.strip_prefix(ft_core::releases::PI_TAG_PREFIX))
+        .filter_map(version::parse)
+        .filter(|v| v.pre.is_empty())
+        .max()
+        .map(|v| v.to_string())
+        .context("no pi release in the list")
 }
 
 fn flag(release: &serde_json::Value, name: &str) -> bool {
@@ -292,6 +333,25 @@ mod tests {
         assert!(!behind(Some("2.1.273"), Some("who knows")));
     }
 
+    /// The newest pi release in a list, with the drafts and pre-releases that
+    /// are published alongside it left out.
+    #[test]
+    fn the_newest_pi_release_is_not_a_draft_or_a_pre_release() {
+        let body = serde_json::json!([
+            {"tag_name": "v1.9.0-rc.1", "draft": false, "prerelease": false},
+            {"tag_name": "v2.0.0", "draft": true, "prerelease": false},
+            {"tag_name": "v1.9.0-beta", "draft": false, "prerelease": true},
+            {"tag_name": "v1.8.0", "draft": false, "prerelease": false},
+            {"tag_name": "v1.7.0", "draft": false, "prerelease": false}
+        ]);
+        assert_eq!(pick_pi(&body).unwrap(), "1.8.0");
+        // A list with nothing releasable in it is an answer of its own, not a
+        // version somebody is then told they are behind.
+        let only_drafts = serde_json::json!([{"tag_name": "v2.0.0", "draft": true}]);
+        assert!(pick_pi(&only_drafts).is_err());
+        assert!(pick_pi(&serde_json::json!({})).is_err());
+    }
+
     /// An override is per publisher, so pointing one at a stub leaves the
     /// others alone.
     #[test]
@@ -301,6 +361,7 @@ mod tests {
             codex: from_env_or("FIRETOWER_AGENT_FEED_NOT_SET_ANYWHERE", Agent::Codex),
             kimi: from_env_or("FIRETOWER_AGENT_FEED_NOT_SET_ANYWHERE", Agent::KimiCode),
             cursor: from_env_or("FIRETOWER_AGENT_FEED_NOT_SET_ANYWHERE", Agent::CursorAgent),
+            pi: from_env_or("FIRETOWER_AGENT_FEED_NOT_SET_ANYWHERE", Agent::Pi),
         };
         assert_eq!(
             feeds.url(Agent::ClaudeCode),
@@ -309,6 +370,10 @@ mod tests {
         assert_eq!(
             feeds.url(Agent::Codex),
             Some(ft_core::releases::CODEX_RELEASE_LIST)
+        );
+        assert_eq!(
+            feeds.url(Agent::Pi),
+            Some(ft_core::releases::PI_RELEASE_LIST)
         );
         assert!(feeds
             .url(Agent::KimiCode)
