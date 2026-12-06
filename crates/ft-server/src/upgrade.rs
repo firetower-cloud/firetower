@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 43] = [
+const THE_PROGRAMME: [i64; 44] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -677,6 +677,54 @@ const THE_PROGRAMME: [i64; 43] = [
     // without it a departed person's backfilled `user_id` outlives their
     // account and the rewritten arm hands their access back.
     20261215120000, // a_principal_is_a_membership   a principal per (person, organisation)
+    // ── the code-first first sign-in ────────────────────────────────────
+    //
+    // One file, and the only one in the programme that touches `users` in
+    // this release. It adds `has_had_a_password`, drops the `not null` on
+    // `password_hash`, and puts a trigger and a check constraint around the
+    // pair so the column can only ever move from *never had one* to *has
+    // had one*.
+    //
+    // **The default is the security property, not a tidy-up.** The new way
+    // in is open to an account whose `has_had_a_password` is false, so the
+    // question this file has to answer is what every account that already
+    // exists reads as. `boolean not null default true` answers it for all of
+    // them at once, with no backfill to forget and no null state that could
+    // be read as permission — and every later way of omitting the column
+    // lands on the door being shut rather than open.
+    // `an_upgrade_shuts_the_code_first_door_on_every_account_that_has_a_password`
+    // is that driven from rows seeded before the programme.
+    //
+    // **Can it refuse?** Two ways, neither of them an installation's data:
+    // the `lock_timeout` running out thirty times over, which is
+    // `20261205130210`'s shape for its reason; and the check constraint, if
+    // a row held a hash with the door open, which the `not null default
+    // true` two statements earlier makes unreachable. Nothing is applied
+    // either way and the next start of the control plane retries.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `users`, held to the
+    // commit. Three statements want it and `CREATE TRIGGER`'s `SHARE ROW
+    // EXCLUSIVE` is already covered by it. So **reads wait here**, which is
+    // the one way this file is more expensive than `20261208120100`, and it
+    // is bounded by the file's own length rather than by anybody else's
+    // transaction.
+    //
+    // Measured on PostgreSQL 17.11 against a fully migrated schema, three
+    // runs each: **4.1/3.6/14.5 ms at a thousand users and 63/97/67 ms at a
+    // million**. Almost all of it is the check constraint's scan — 76.3 ms
+    // of it at a million — because `ADD COLUMN` with a non-volatile default
+    // is catalogue-only on 11+ and touches no row.
+    //
+    // **The draft before it cost two hundred times that**, and the figure is
+    // in the file because it is the other half of the shape argument: a
+    // nullable `password_set_at` needed `UPDATE users SET password_set_at =
+    // created_at`, which rewrote every row and measured **15.9 s** at a
+    // million.
+    //
+    // **May it share a transaction?** With itself, and it must: the
+    // constraint needs the column, and the trigger and the constraint are
+    // two halves of one claim.
+    20261217120000, // a_password_once_set_is_never_unset   the one-way stamp
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -1477,15 +1525,51 @@ async fn an_installation_that_configures_nothing_signs_in_exactly_as_it_did() {
         "and must not require something no account on this installation has"
     );
 
-    // Control 2, and the claim. `Reachable::all()` is a deployment that could
-    // complete every way there is; the answer is still a password, because
-    // that is what silence means with no allowlist set.
-    let everything = crate::auth::policy::Reachable::all();
+    // Control 2, and the claim. **An installation that has configured
+    // nothing has no relay**, so what it offers after the upgrade is exactly
+    // what it offered before: a password.
+    let bare = crate::auth::policy::Reachable::default();
     assert_eq!(
-        sign_in.modes(&everything).await,
+        sign_in.modes(&bare).await,
         vec!["password"],
         "a client asking how to sign in after an upgrade has to be told \
          exactly what it was told before it"
+    );
+
+    // **And the one difference a relay makes, measured rather than
+    // promised.** `code+password` is on by default and needs mail, so a
+    // deployment that has proved its relay is offered one more way than it
+    // was. This used to assert `["password"]` under `Reachable::all()`, and
+    // it is changed deliberately: the way is the feature, and what has to
+    // stay true is not that it is absent but that **no account on this
+    // installation can walk it**.
+    //
+    // Which is the next three lines, over the real upgraded row: the person
+    // the seed planted, with the password they have always used, asked
+    // through the exact read the endpoint uses.
+    let everything = crate::auth::policy::Reachable::all();
+    assert_eq!(
+        sign_in.modes(&everything).await,
+        vec!["password", "code+password"],
+    );
+    // An address, because the way is asked for by one. The seed does not
+    // write one — `create_first_admin` never asks for an address either —
+    // so it is set here, which is the state an administrator who filled it
+    // in would leave the row in.
+    sqlx::query("UPDATE users SET email = 'kevin@westlabs.com' WHERE id = 'org_one_p'")
+        .execute(&pool)
+        .await
+        .expect("an address on the account");
+    let theirs = "kevin@westlabs.com";
+    assert!(
+        accounts
+            .account_without_a_password_at(theirs)
+            .await
+            .expect("asking the way in")
+            .is_none(),
+        "somebody who has been signing in with a password since before any \
+         of this existed came out of the upgrade able to replace it with an \
+         emailed code"
     );
     assert_eq!(
         sign_in.password_way(&everything).await,
@@ -2421,6 +2505,7 @@ fn a_published_migration_is_never_edited() {
         (20261213120200, "0.77.0"), // users_carry_no_organisation
         (20261214120000, "0.77.0"), // invitations
         (20261215120000, "0.77.0"), // a_principal_is_a_membership
+        (20261217120000, "0.77.0"), // a_password_once_set_is_never_unset
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
@@ -3587,6 +3672,153 @@ async fn the_memberships_m1_wrote_survive_the_columns_they_came_from() {
     );
 }
 
+/// **The upgrade shuts the code-first door on every account that already
+/// exists, and this is the single most important test on this branch.**
+///
+/// `Way::CodeThenPassword` lets whoever can read a mailbox set a password on
+/// an account that has never had one. If an installation upgrades into this
+/// release and any existing account reads as *never had a password*, then
+/// mailbox access is account takeover for that account — for everybody, in
+/// the general case — delivered by the upgrade itself, with nothing on
+/// screen to say so.
+///
+/// So this plants a populated installation **before** the programme, applies
+/// the whole set the way an operator's unattended upgrade applies it, and
+/// asserts the negative three ways over:
+///
+/// 1. **no row** is left with the door open, counted rather than sampled;
+/// 2. the **product's own question** — `account_without_a_password_at`, which
+///    is what the endpoint reads — answers `None` for each of them by
+///    address;
+/// 3. and the thing that makes it stay true: an administrator **cannot** put
+///    one of them back into that state, because the database refuses.
+///
+/// ## The controls, and why there are three of them
+///
+/// A test of a negative passes on a build where nothing works, so each claim
+/// has something beside it that would have to be true for it to mean
+/// anything:
+///
+/// * the column exists after the upgrade and did not before it, so the rows
+///   below are genuinely being read through this release's schema;
+/// * there are accounts to be wrong about, with addresses, counted;
+/// * and the same question answers `Some` for an account created **after**
+///   the upgrade with no password — so `None` above is a fact about those
+///   rows rather than a function that answers `None` to everything.
+#[tokio::test]
+async fn an_upgrade_shuts_the_code_first_door_on_every_account_that_has_a_password() {
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+
+    // Control 1. The column is not there yet, so nothing below is reading a
+    // value this test planted.
+    let column: Option<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'users' AND column_name = 'has_had_a_password'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        column.is_none(),
+        "`users.has_had_a_password` already exists, so these accounts are not \
+         being planted before the migration and this test cannot fail"
+    );
+
+    // Give them addresses, which is what makes them reachable by the new way
+    // at all. An account with no address could not be sent a code whatever
+    // the column said, so a fixture without this would pass for the wrong
+    // reason.
+    sqlx::query("UPDATE users SET email = id || '@westlabs.com'")
+        .execute(&pool)
+        .await
+        .expect("addresses on every account");
+
+    // Control 2. There are accounts here, and they all have passwords —
+    // which every account on every installation that exists does, because
+    // `password_hash` has been `not null` since the first migration.
+    let before = count(&pool, "SELECT count(*) FROM users").await;
+    assert!(
+        before >= 4,
+        "two organisations of people is {before} accounts, which is not \
+         enough to be wrong about"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    // ── 1. not one row is left with the door open ────────────────────
+    let open = count(
+        &pool,
+        "SELECT count(*) FROM users WHERE NOT has_had_a_password",
+    )
+    .await;
+    assert_eq!(
+        open, 0,
+        "{open} of {before} accounts came out of the upgrade able to set a \
+         password with nothing but an emailed code. Every one of them is \
+         mailbox access becoming account takeover"
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM users").await,
+        before,
+        "and the accounts this is about are the ones that were planted"
+    );
+
+    // ── 2. the product's own question, by address, for each of them ──
+    let db = crate::db::Db::adopt(pool.clone());
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+    let addresses: Vec<String> = sqlx::query_scalar("SELECT email FROM users ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .expect("their addresses");
+    for address in &addresses {
+        assert!(
+            accounts
+                .account_without_a_password_at(address)
+                .await
+                .expect("asking the way in")
+                .is_none(),
+            "{address} can walk the first sign-in after upgrading, and they \
+             have had a password all along"
+        );
+    }
+
+    // ── 3. and an administrator cannot put one back ──────────────────
+    let refused = sqlx::query("UPDATE users SET has_had_a_password = FALSE")
+        .execute(&pool)
+        .await
+        .expect_err("the database refuses to reopen the door");
+    assert!(
+        format!("{refused}").contains("cannot be unset"),
+        "the refusal should say what it is protecting: {refused}"
+    );
+
+    // Control 3. The question is not one that answers `None` to everything:
+    // an account made after the upgrade with no password reads as open, which
+    // is the one state the way in is for.
+    let org = crate::org::Org::resolved(
+        crate::org::of_installation(db.pool())
+            .await
+            .expect("the installation's organisation")
+            .as_str()
+            .to_string(),
+    );
+    accounts
+        .create_invited_user(&org, "newcomer@westlabs.com", "member")
+        .await
+        .expect("somebody invited after the upgrade");
+    assert!(
+        accounts
+            .account_without_a_password_at("newcomer@westlabs.com")
+            .await
+            .expect("asking")
+            .is_some(),
+        "the door has to open for somebody, or the three claims above are \
+         about a function that always says no"
+    );
+}
+
 /// **With the trigger gone, the product writes the membership itself.**
 ///
 /// `20261208120100`'s trigger existed so that a membership appeared for every
@@ -3600,6 +3832,16 @@ async fn the_memberships_m1_wrote_survive_the_columns_they_came_from() {
 /// **The control is that the trigger is really gone**, asked of the
 /// catalogue. Without it this would pass on a build where the trigger was
 /// still doing the work and neither statement had been written.
+///
+/// **It asks what the triggers on `users` *do* rather than how many there
+/// are**, and it did not have to until `20261217120000` put one back.
+/// `count(*) = 0` was the right control while `users` carried no trigger at
+/// all; the one-way stamp on `password_set_at` is a trigger on the same
+/// table that cannot write a membership, so a count would now fail for a
+/// reason that has nothing to do with this claim. Reading the function
+/// bodies keeps the control saying the thing it is for — *no trigger here
+/// writes `memberships`* — and keeps it true of the next trigger somebody
+/// adds as well.
 #[tokio::test]
 async fn the_product_writes_the_membership_the_trigger_used_to() {
     // `open_for_test`, not `open_for_test_owned`: the second one calls
@@ -3611,18 +3853,21 @@ async fn the_product_writes_the_membership_the_trigger_used_to() {
     let accounts = crate::accounts::Accounts::new(db.pool().clone());
 
     // The control.
-    let triggers: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    let writing_memberships: Vec<String> = sqlx::query_scalar(
+        "SELECT t.tgname FROM pg_trigger t
+           JOIN pg_class c ON c.oid = t.tgrelid
+           JOIN pg_proc p ON p.oid = t.tgfoid
           WHERE c.relname = 'users' AND c.relnamespace = current_schema()::regnamespace
-            AND NOT t.tgisinternal",
+            AND NOT t.tgisinternal AND p.prosrc ~* 'memberships'",
     )
-    .fetch_one(&db.pool().unguarded())
+    .fetch_all(&db.pool().unguarded())
     .await
     .expect("asking the catalogue");
-    assert_eq!(
-        triggers, 0,
-        "`users` still carries a trigger, so the memberships below may be \
-         the database's work rather than the product's and this proves nothing"
+    assert!(
+        writing_memberships.is_empty(),
+        "`users` still carries a trigger that writes memberships ({writing_memberships:?}), \
+         so the memberships below may be the database's work rather than the \
+         product's and this proves nothing"
     );
 
     // First boot. `create_first_admin` writes the organisation, the account

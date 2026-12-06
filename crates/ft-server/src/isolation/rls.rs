@@ -799,7 +799,7 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "accounts.rs",
-        11,
+        12,
         "deployment_claimed, which has to agree with create_first_admin about \
          whether anybody exists anywhere; create_first_admin itself, which \
          writes the organisation a policy would hold it to; \
@@ -849,7 +849,19 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          in a different column. The two halves share one transaction because \
          an address proven with the invitations left outstanding is somebody \
          who has done everything asked of them and joined nothing, with \
-         nothing left to retry it; and the count inside delete_user_in that \
+         nothing left to retry it; and set_first_password, which is that \
+         same statement with a password in front of it. It is the last step \
+         of `code+password`, and it reaches `prove_email_in` and therefore \
+         `complete_for` in its own transaction, so it needs the guard off \
+         for exactly prove_email's reason and no other. What is added is a \
+         write to `users`, which left the perimeter in M3b and is keyed by a \
+         ULID the request did not supply — it came off a challenge this \
+         process minted for a code it sent — so there is nothing an \
+         organisation could have scoped. **It has to be in the same \
+         transaction as the proof**: a password written without the proof is \
+         somebody who can sign in and belongs to nothing, and a proof \
+         without the password is a membership for an account that still \
+         cannot get in; and the count inside delete_user_in that \
          refuses to remove an account belonging to more than one \
          organisation. That one is the fourth shape at its sharpest: on the \
          guarded path the `org_isolation` policy on `memberships` would hold \

@@ -1219,6 +1219,348 @@ pub(super) async fn answer_challenge(
     Ok(Json(SignedIn { token, user }))
 }
 
+// ── The first sign-in of an account that has never had a password ────────
+//
+// Three endpoints, one way in: `code+password`. Somebody types their
+// address, a code goes to it, and answering the code earns the right to
+// choose the first password this account has ever had — which is also the
+// moment `users.email_proven_at` is stamped and any invitation waiting on
+// the address becomes a membership.
+//
+// **Holes in the gate, for `login`'s reason**, and the same sentence
+// applies: signing in cannot require being signed in. None of the three is
+// weaker than the door beside it. The first sends a code and discloses
+// nothing; the second takes five guesses at eight digits inside a
+// fifteen-minute window, which is `challenge.rs`'s own limit and not a new
+// one; the third takes a handle nobody is given unless a code came back out
+// of a mailbox.
+//
+// ## The two things this path does differently, and why
+//
+// **Every answer is the same answer.** The address is typed by somebody with
+// no credential at all, so a response that varied — an account here, no
+// account here, an account that has a password — would tell anybody who can
+// reach the port which addresses have been invited to this Firetower.
+// [`first_signin`] therefore answers 200 whatever it finds, and
+// [`answer_first_code`] collapses all four of `challenge::Refused` into one
+// sentence. `invitations::copy::NOT_OUTSTANDING` is the established
+// precedent for one message over several states and says why.
+//
+// What that costs is said out loud rather than discovered: a relay that
+// breaks after `mail::available` last proved it produces a person who is
+// told a code is on its way and never gets one, with the failure in the log
+// and not on their screen. The alternative is `copy::COULD_NOT_SEND` here,
+// which is only ever reachable for an address that *does* have an account
+// waiting — an oracle wearing a helpful sentence.
+//
+// **There is no challenge handle at the first step.** `password+code` hands
+// one back because the password step has already happened and the handle is
+// what proves it; here there is nothing before the code, so a handle would
+// be minted for whoever typed an address — which is whoever is guessing — and
+// would protect nothing while giving the response something account-shaped
+// to vary on. `challenge::answer_as` is that decision, argued there.
+
+/// Where to send the code. Nothing else identifies anybody.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstSignIn {
+    pub email: String,
+}
+
+/// What asking for a first-sign-in code gets, whatever was found.
+///
+/// **One field, and deliberately nothing that depends on the address.** No
+/// handle, no masked address, no account. See the note above this group: the
+/// body is identical for an address with an invited account waiting and for
+/// one that has never existed.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstCodeSent {
+    /// How long a code is good for, if one went. A constant, so it says
+    /// nothing about whether one did.
+    pub expires_in_seconds: u64,
+}
+
+/// The address and the code that went to it.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstCodeAnswer {
+    pub email: String,
+    /// Eight digits. Whitespace anywhere in it is ignored, so a code pasted
+    /// out of the message is accepted whatever came with it.
+    pub code: String,
+}
+
+/// A mailbox proved, and the right to set one password.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstCodeAccepted {
+    /// Sent back with the password. 24 bytes of randomness, so the endpoint
+    /// that sets a first password cannot be reached by somebody who did not
+    /// read the code. Spent on first use.
+    pub setup: String,
+    /// How long there is to choose a password before it has to start again.
+    pub expires_in_seconds: u64,
+}
+
+/// The handle, and the password to set.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstPasswordChoice {
+    pub setup: String,
+    pub password: String,
+}
+
+/// Email a code to an account that has never had a password.
+///
+/// **Answers 200 whatever it finds**, including for an address this
+/// Firetower has never heard of. See the note above this group.
+#[utoipa::path(
+    post, path = "/api/v1/auth/first-signin", tag = "auth",
+    request_body = FirstSignIn,
+    responses(
+        (status = 200, body = FirstCodeSent, description = "A code is on its way, if that address has an account that has never had a password"),
+        (status = 400, body = ApiError, description = "Not an address, or this deployment does not offer a first sign-in"),
+    ),
+)]
+pub(super) async fn first_signin(
+    State(state): State<AppState>,
+    Json(request): Json<FirstSignIn>,
+) -> ApiResult<Json<FirstCodeSent>> {
+    let there = Reachable::of(&state).await;
+    first_signin_is_offered(&state, &there).await?;
+
+    // Shape first, and it is not an oracle: it is a fact about the string
+    // that was typed rather than about this Firetower, and the client can
+    // check it without asking.
+    let email = crate::accounts::check_address(&request.email)
+        .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?
+        .to_string();
+
+    // **The one answer, built before anything is looked up**, so that every
+    // path below returns the same value rather than each remembering to.
+    let same_either_way = Json(FirstCodeSent {
+        expires_in_seconds: challenge::good_for().as_secs(),
+    });
+
+    let Some((who, address)) = state.accounts.account_without_a_password_at(&email).await? else {
+        tracing::info!("a first sign-in was asked for by an address with no account waiting");
+        return Ok(same_either_way);
+    };
+
+    // Over the allowance. The code already in their inbox still works —
+    // `challenge::open` puts the entry back untouched — so there is nothing
+    // to tell them that asking again would not, and saying it would single
+    // this address out.
+    let Ok(opened) = challenge::open(who.as_str(), &address) else {
+        tracing::info!("a first-sign-in code was asked for too many times in one window");
+        return Ok(same_either_way);
+    };
+
+    let Some(config) = crate::mail::configured(state.db.pool(), &state.vault, &state.mail).await?
+    else {
+        // `first_signin_is_offered` already asked `mail::available`, which is
+        // the stricter question. Reaching here means the settings changed
+        // between the two reads.
+        challenge::forget(who.as_str());
+        tracing::error!("a first-sign-in code was asked for and this Firetower cannot send email");
+        return Ok(same_either_way);
+    };
+
+    let organization = state.accounts.organization().await?;
+    let written = crate::mail::copy::first_signin_code(
+        organization.as_ref().map(|o| o.name.as_str()),
+        &opened.code,
+        opened.good_for.as_secs() / 60,
+    );
+    let message = address.parse().ok().and_then(|to| {
+        lettre::Message::builder()
+            .from(config.from.clone())
+            .to(to)
+            .subject(written.subject)
+            .body(written.body)
+            .ok()
+    });
+    let Some(message) = message else {
+        challenge::forget(who.as_str());
+        tracing::error!("could not build a first-sign-in code message");
+        return Ok(same_either_way);
+    };
+
+    if let Err(e) = crate::mail::send(&config, message).await {
+        // **The challenge goes with it**, for `open_challenge`'s reason:
+        // nothing reached a mailbox, so nothing was spent.
+        challenge::forget(who.as_str());
+        // At `error` rather than `warn`, and with the relay's own answer,
+        // because this is the one failure on this path that nobody is told
+        // about. The person is looking at *a code is on its way*; the only
+        // place the truth appears is here.
+        tracing::error!("a first-sign-in code could not be sent: {e}");
+        return Ok(same_either_way);
+    }
+
+    tracing::info!("a first-sign-in code was sent");
+    Ok(same_either_way)
+}
+
+/// Answer a first-sign-in code, and earn the right to set a password.
+///
+/// **No session opens here.** The way is not finished until a password has
+/// been chosen, and a session on an account that still has no password is
+/// the half-walked state this design does not have.
+#[utoipa::path(
+    post, path = "/api/v1/auth/first-signin/answer", tag = "auth",
+    request_body = FirstCodeAnswer,
+    responses(
+        (status = 200, body = FirstCodeAccepted),
+        (status = 400, body = ApiError, description = "This deployment does not offer a first sign-in"),
+        (status = 401, body = ApiError, description = "Not the code"),
+    ),
+)]
+pub(super) async fn answer_first_code(
+    State(state): State<AppState>,
+    Json(answer): Json<FirstCodeAnswer>,
+) -> ApiResult<Json<FirstCodeAccepted>> {
+    let there = Reachable::of(&state).await;
+    first_signin_is_offered(&state, &there).await?;
+
+    let not_the_code = || ApiError::new(ErrorCode::Unauthorized, copy::NOT_THE_FIRST_CODE);
+
+    let email = crate::accounts::check_address(&answer.email)
+        .map_err(|_| not_the_code())?
+        .to_string();
+
+    // **An address with nothing waiting on it is refused exactly as a wrong
+    // code is**, which is the whole of why there are not four sentences
+    // here. An account that has since been given a password, or switched
+    // off, lands here too.
+    let Some((who, _)) = state.accounts.account_without_a_password_at(&email).await? else {
+        return Err(not_the_code());
+    };
+
+    // One sentence for all four of `challenge::Refused`. The remedy is the
+    // same for every one of them — ask for another code — and the four are
+    // not distinguishable from outside without saying whether this address
+    // had a live challenge, which is the thing this path must not say.
+    let answered = challenge::answer_as(who.as_str(), &answer.code).map_err(|_| not_the_code())?;
+
+    // The code came out of the mailbox. What that earns is one chance to set
+    // one password, not a session.
+    let claim = challenge::prove(&answered.user_id, &answered.address);
+    tracing::info!("a first-sign-in code was answered");
+    Ok(Json(FirstCodeAccepted {
+        setup: claim.handle,
+        expires_in_seconds: claim.good_for.as_secs(),
+    }))
+}
+
+/// Choose the first password this account has ever had, and be signed in.
+///
+/// **This is where the way finishes**: the password is written, the address
+/// is proven, and every invitation waiting on it becomes a membership — all
+/// in one transaction, in `accounts::set_first_password`.
+#[utoipa::path(
+    post, path = "/api/v1/auth/first-signin/password", tag = "auth",
+    request_body = FirstPasswordChoice,
+    responses(
+        (status = 200, body = SignedIn),
+        (status = 400, body = ApiError, description = "Too short, or this account has a password now"),
+        (status = 401, body = ApiError, description = "That setup has expired"),
+    ),
+)]
+pub(super) async fn choose_first_password(
+    State(state): State<AppState>,
+    Json(request): Json<FirstPasswordChoice>,
+) -> ApiResult<Json<SignedIn>> {
+    let there = Reachable::of(&state).await;
+    first_signin_is_offered(&state, &there).await?;
+
+    // **Before the handle is spent**, because spending it costs another
+    // code and an email. A password that is too short is the one refusal
+    // here somebody can act on immediately, so it must not end the attempt.
+    crate::accounts::check_password(&request.password)
+        .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
+
+    // Spent whether or not what follows works. See `challenge::claim`.
+    let claimed = challenge::claim(&request.setup)
+        .map_err(|_| ApiError::new(ErrorCode::Unauthorized, copy::FIRST_SIGNIN_OVER))?;
+    let who = ft_core::UserId::from_stored(claimed.user_id.clone());
+
+    let set = state
+        .accounts
+        .set_first_password(&who, &claimed.address, &request.password)
+        .await
+        .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?;
+
+    let crate::accounts::FirstPassword::Chosen { joined } = set else {
+        // The door shut between the code and the password: an administrator
+        // reset the password, switched the account off, or changed its
+        // address. Said rather than hidden — the person has already proved
+        // the mailbox, so there is nobody left to keep this from.
+        tracing::warn!("a first password was refused: the account is not one any more");
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            copy::ALREADY_HAS_A_PASSWORD,
+        ));
+    };
+
+    let Some(user) = state.accounts.user_by_id(&who).await? else {
+        tracing::error!("a first password was written for an account that is gone");
+        return Err(ApiError::new(
+            ErrorCode::Unauthorized,
+            copy::FIRST_SIGNIN_OVER,
+        ));
+    };
+
+    for seat in &joined {
+        tracing::info!(
+            user = %user.username,
+            org = %seat.org,
+            role = %seat.role,
+            "an invitation completed on a first sign-in"
+        );
+    }
+
+    // The organisation the session opens in, read after the memberships the
+    // transaction above wrote — which on this path is normally the one that
+    // invited them, and is their only one.
+    let home = state.accounts.home_org(&who).await?;
+    if home.is_none() {
+        // `login` says the same thing in the same state and for the same
+        // reason. Here it means the invitation that made this account was
+        // withdrawn or expired while they were reading their code: they have
+        // an account and a password of their own, and belong to nothing.
+        tracing::error!(
+            user = %user.username,
+            "chose a first password, and belongs to no organisation. The \
+             invitation was withdrawn or has expired"
+        );
+    }
+    let token = state.accounts.open_session(&who, home.as_ref()).await?;
+
+    tracing::info!(user = %user.username, "signed in for the first time");
+    Ok(Json(SignedIn { token, user }))
+}
+
+/// Whether this deployment offers a first sign-in at all, as a refusal.
+///
+/// **Asked at every one of the three steps rather than carried**, which is
+/// `answer_challenge`'s rule one door along: the three are minutes apart, and
+/// an administrator forbidding the way, or a relay that stops being proved,
+/// should stop the walk rather than be overtaken by it.
+///
+/// It discloses what `/bootstrap` already answers on purpose, so there is
+/// nothing here for the uniform answers above to protect.
+async fn first_signin_is_offered(state: &AppState, there: &Reachable) -> Result<(), ApiError> {
+    if state.sign_in.can_walk_a_first_signin(there).await {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        ErrorCode::InvalidRequest,
+        copy::NO_FIRST_SIGNIN_HERE,
+    ))
+}
+
 fn bearer(headers: &axum::http::HeaderMap) -> Option<String> {
     let value = headers
         .get(axum::http::header::AUTHORIZATION)?
@@ -1398,6 +1740,44 @@ mod tests {
             .map(|Json(it)| it)
         }
 
+        /// Ask for a first-sign-in code, as `POST /auth/first-signin`.
+        async fn ask_to_set_up(&self, email: &str) -> ApiResult<FirstCodeSent> {
+            first_signin(
+                State(self.state.clone()),
+                Json(FirstSignIn {
+                    email: email.into(),
+                }),
+            )
+            .await
+            .map(|Json(it)| it)
+        }
+
+        /// Answer one, as `POST /auth/first-signin/answer`.
+        async fn confirm(&self, email: &str, code: &str) -> ApiResult<FirstCodeAccepted> {
+            answer_first_code(
+                State(self.state.clone()),
+                Json(FirstCodeAnswer {
+                    email: email.into(),
+                    code: code.into(),
+                }),
+            )
+            .await
+            .map(|Json(it)| it)
+        }
+
+        /// Choose the first password, as `POST /auth/first-signin/password`.
+        async fn choose(&self, setup: &str, password: &str) -> ApiResult<SignedIn> {
+            choose_first_password(
+                State(self.state.clone()),
+                Json(FirstPasswordChoice {
+                    setup: setup.into(),
+                    password: password.into(),
+                }),
+            )
+            .await
+            .map(|Json(it)| it)
+        }
+
         /// Answer one, as `POST /auth/challenge/answer`.
         async fn answer(&self, challenge: &str, code: &str) -> ApiResult<SignedIn> {
             answer_challenge(
@@ -1545,10 +1925,22 @@ mod tests {
         let f = fixture().await;
 
         assert_eq!(
-            f.state.sign_in.modes(&Reachable::all()).await,
+            f.state.sign_in.modes(&Reachable::default()).await,
             vec!["password"],
             "an installation nobody has configured must look exactly as it \
              did before this release"
+        );
+
+        // **And what a relay changes, said rather than left to be
+        // discovered.** `code+password` is on by default, so a deployment
+        // that has proved its mail does advertise one more way than it did
+        // before this release. That is the feature arriving and it is the
+        // only visible difference: the way cannot be walked by any account
+        // that has ever had a password, which on an installation that
+        // upgrades is all of them.
+        assert_eq!(
+            f.state.sign_in.modes(&Reachable::all()).await,
+            vec!["password", "code+password"],
         );
 
         // **Through `/bootstrap` itself**, not only through the method it
@@ -1607,8 +1999,9 @@ mod tests {
         );
         assert_eq!(
             said.effective,
-            vec![Way::Password],
-            "silence means today's behaviour, not everything and not nothing"
+            vec![Way::Password, Way::CodeThenPassword],
+            "silence means a password, plus the first sign-in that no account \
+             with one can use. Not everything and not nothing"
         );
     }
 
@@ -1740,8 +2133,9 @@ mod tests {
         assert_eq!(after.forbidden, Vec::<Way>::new());
         assert_eq!(
             after.effective,
-            vec![Way::Password, Way::PasswordCode],
-            "password had no opinion recorded and still falls to the default"
+            vec![Way::Password, Way::PasswordCode, Way::CodeThenPassword],
+            "password and code+password had no opinion recorded and still fall \
+             to the default"
         );
     }
 
@@ -1762,7 +2156,10 @@ mod tests {
         assert!(said.contains("including you"));
 
         // And nothing was written: the policy still lets them back in.
-        assert_eq!(f.state.sign_in.ways().await, vec![Way::Password]);
+        assert_eq!(
+            f.state.sign_in.ways().await,
+            vec![Way::Password, Way::CodeThenPassword]
+        );
     }
 
     /// Permitting only something nothing here can finish is the same locked
@@ -1798,11 +2195,15 @@ mod tests {
             })
             .await
             .expect("the password still works, so nobody is shut out");
-        assert_eq!(after.effective, vec![Way::Password, Way::PasswordCode]);
+        assert_eq!(
+            after.effective,
+            vec![Way::Password, Way::PasswordCode, Way::CodeThenPassword]
+        );
         assert_eq!(
             f.modes().await,
             vec!["password"],
-            "and the door does not advertise a code it cannot send"
+            "and the door does not advertise a code it cannot send — neither \
+             the one after a password nor the one before one"
         );
         assert_eq!(
             f.bootstrap_modes().await,
@@ -1910,10 +2311,15 @@ mod tests {
         let f = fixture().await;
         f.sends_through(&sink).await;
 
+        // `code+password` is forbidden here with `password`, and not
+        // because it would fail the check: it proves an address, so a
+        // requirement for proven addresses leaves it standing quite
+        // happily. It goes so that the two assertions below are about one
+        // way, which is what this test is for.
         let after = f
             .change(ChangeSignInPolicy {
                 permit: vec![Way::PasswordCode],
-                forbid: vec![Way::Password],
+                forbid: vec![Way::Password, Way::CodeThenPassword],
                 require_proven_email: Some(true),
                 ..Default::default()
             })
@@ -1973,9 +2379,15 @@ mod tests {
         let sink = Sink::open().await;
         let f = fixture().await;
         f.sends_through(&sink).await;
+        // `code+password` is forbidden here as well as `password`, and that
+        // is what keeps the control below a single value. It is on by
+        // default and completable over a live relay, so leaving it standing
+        // would put a second entry in `modes` that has nothing to do with
+        // what these tests are about — and every one of them would then be
+        // asserting about a list it did not mean to describe.
         f.change(ChangeSignInPolicy {
             permit: vec![Way::PasswordCode],
-            forbid: vec![Way::Password],
+            forbid: vec![Way::Password, Way::CodeThenPassword],
             ..Default::default()
         })
         .await
@@ -1987,6 +2399,319 @@ mod tests {
              is testing one"
         );
         (f, sink)
+    }
+
+    /* ── The first sign-in of an account that has never had a password ─ */
+
+    /// A deployment that offers `code+password` over a live relay, with one
+    /// invited account waiting on it.
+    ///
+    /// The administrator and the member from `fixture` are both here too,
+    /// with passwords, which is what makes the door-shut assertions below
+    /// about a real account rather than about an empty database.
+    async fn setting_up() -> (Fixture, Sink, String) {
+        let sink = Sink::open().await;
+        let f = fixture().await;
+        f.sends_through(&sink).await;
+
+        let org = f.state.accounts.org().await.expect("the organisation");
+        let invited = f
+            .state
+            .accounts
+            .create_invited_user(&org, "sam@westlabs.com", "member")
+            .await
+            .expect("somebody invited");
+
+        assert!(
+            f.modes().await.contains(&"code+password"),
+            "the fixture has to actually offer the way or nothing below is \
+             testing one"
+        );
+        (f, sink, invited.id)
+    }
+
+    /// **The whole way in, end to end, on the bytes that reached a mail
+    /// server** — and the address comes out proven on the far side.
+    ///
+    /// The four things this is for, in order: a code reaches the invited
+    /// address, answering it earns a handle rather than a session, the
+    /// password the person types is the one that works, and
+    /// `users.email_proven_at` is set when they are done.
+    #[tokio::test]
+    async fn an_invited_account_sets_its_own_password_with_a_code() {
+        let (f, sink, who) = setting_up().await;
+        let who = ft_core::UserId::from_stored(who);
+
+        let asked = f
+            .ask_to_set_up("sam@westlabs.com")
+            .await
+            .expect("asking is never refused");
+        assert_eq!(
+            asked.expires_in_seconds, 600,
+            "the code's life is `challenge.rs`'s, not a number this path chose"
+        );
+
+        let delivered = sink.only();
+        assert_eq!(delivered.rcpt_to, vec!["sam@westlabs.com".to_string()]);
+        let code = code_in(&delivered);
+        assert!(
+            delivered.carries("works once"),
+            "and says what it is worth: {}",
+            delivered.data
+        );
+        assert!(
+            !delivered.carries("somebody else has your password"),
+            "that line is the sign-in code's and is false here: this account \
+             has never had a password. {}",
+            delivered.data
+        );
+
+        // **Answering earns a handle, not a session.** Half of this way is
+        // not a way in.
+        let accepted = f
+            .confirm("sam@westlabs.com", &code)
+            .await
+            .expect("the code out of the message");
+        assert_eq!(accepted.expires_in_seconds, 600);
+        assert!(
+            !f.user(&who).await.email_proven,
+            "nothing is proven until the way is finished, because the \
+             password and the proof are one transaction"
+        );
+
+        let inside = f
+            .choose(&accepted.setup, "a-password-of-his-own")
+            .await
+            .expect("the first password this account has had");
+        // **The address itself**, which is what `username_for` makes of an
+        // invited account where it fits — so nobody has to be told a
+        // username they never chose.
+        assert_eq!(inside.user.username, "sam@westlabs.com");
+        assert!(!inside.token.is_empty());
+        assert!(
+            !inside.user.must_change_password,
+            "he chose it, so there is nothing to replace"
+        );
+
+        let after = f.user(&who).await;
+        assert!(
+            after.email_proven,
+            "proving the address is the point of the way"
+        );
+
+        // And the password is his: it signs him in through the ordinary door.
+        assert!(f
+            .sign_in("sam@westlabs.com", "a-password-of-his-own")
+            .await
+            .is_ok());
+
+        // The door has shut behind him, so the way cannot be walked again.
+        assert!(f
+            .state
+            .accounts
+            .account_without_a_password_at("sam@westlabs.com")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    /// **No oracle: the three answers an unauthenticated caller could use to
+    /// tell addresses apart are one answer.**
+    ///
+    /// An address with an invited account, an address with an ordinary
+    /// account that has a password, and an address this Firetower has never
+    /// heard of. A caller who can tell any two of them apart can read off
+    /// which addresses have been invited here, and which exist at all.
+    ///
+    /// Both halves are checked, because each is a separate way to leak it:
+    /// the **body** of the first step, and the **refusal** of the second.
+    #[tokio::test]
+    async fn the_first_step_says_the_same_thing_about_every_address() {
+        let (f, sink, _) = setting_up().await;
+
+        let invited = f.ask_to_set_up("sam@westlabs.com").await.expect("200");
+        // `dan` is the administrator in this fixture, with a password.
+        let has_one = f.ask_to_set_up("dan@westlabs.com").await.expect("200");
+        let stranger = f
+            .ask_to_set_up("nobody@westlabs.com")
+            .await
+            .expect("200, and that is the point");
+
+        assert_eq!(invited.expires_in_seconds, has_one.expires_in_seconds);
+        assert_eq!(invited.expires_in_seconds, stranger.expires_in_seconds);
+
+        // The control on all three: exactly one message went, and it went to
+        // the one address that has an account waiting. An endpoint that
+        // answered the same and *sent* the same would be a different defect.
+        assert_eq!(
+            sink.delivered()
+                .iter()
+                .flat_map(|d| d.rcpt_to.clone())
+                .collect::<Vec<_>>(),
+            vec!["sam@westlabs.com".to_string()],
+        );
+
+        // And the second step: a code is refused with one sentence whatever
+        // was behind the address.
+        let code = code_in(&sink.only());
+        for (address, what) in [
+            ("dan@westlabs.com", "an account that has a password"),
+            ("nobody@westlabs.com", "an address with no account"),
+        ] {
+            assert_eq!(
+                refusal(f.confirm(address, &code).await.expect_err(what)),
+                copy::NOT_THE_FIRST_CODE,
+                "{what} must be refused exactly as a wrong code is"
+            );
+        }
+        // Including a genuinely wrong code against the address that *does*
+        // have one, which is the fourth corner of the same square.
+        assert_eq!(
+            refusal(
+                f.confirm("sam@westlabs.com", "00000000")
+                    .await
+                    .expect_err("wrong")
+            ),
+            copy::NOT_THE_FIRST_CODE
+        );
+    }
+
+    /// **The guessing limits are `challenge.rs`'s**, and this is the one
+    /// that would be easy to leave off a second door.
+    ///
+    /// Five wrong codes end the attempt. The sentence does not change on the
+    /// fifth — see above — so what says the attempt is over is that the
+    /// **right** code then stops working, which is the observable fact.
+    #[tokio::test]
+    async fn a_first_sign_in_code_gets_five_guesses_and_no_more() {
+        let (f, sink, _) = setting_up().await;
+        f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
+        let code = code_in(&sink.only());
+        let wrong = if code == "00000000" {
+            "11111111"
+        } else {
+            "00000000"
+        };
+
+        for n in 1..=5 {
+            assert_eq!(
+                refusal(
+                    f.confirm("sam@westlabs.com", wrong)
+                        .await
+                        .expect_err("wrong")
+                ),
+                copy::NOT_THE_FIRST_CODE,
+                "guess {n}"
+            );
+        }
+        assert!(
+            f.confirm("sam@westlabs.com", &code).await.is_err(),
+            "the real code stops working too: the attempt is over, not the guess"
+        );
+    }
+
+    /// Asking again replaces the code and does not buy more guesses.
+    ///
+    /// The fourth of `challenge.rs`'s four limits, which is the one a second
+    /// door is most likely to lose: the counter is the account's, so a fresh
+    /// code inherits what is left of it.
+    #[tokio::test]
+    async fn asking_for_another_first_code_does_not_buy_more_guesses() {
+        let (f, sink, _) = setting_up().await;
+        f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
+        let first = code_in(&sink.delivered()[0]);
+
+        for _ in 1..5 {
+            let _ = f.confirm("sam@westlabs.com", "00000000").await;
+        }
+
+        f.ask_to_set_up("sam@westlabs.com")
+            .await
+            .expect("another code");
+        let second = code_in(&sink.delivered()[1]);
+        assert_ne!(first, second, "a new code, not the same one again");
+
+        let _ = f.confirm("sam@westlabs.com", "11111111").await;
+        assert!(
+            f.confirm("sam@westlabs.com", &second).await.is_err(),
+            "the fifth wrong guess spent the attempt, across both codes"
+        );
+    }
+
+    /// The handle is spent once, and a password that is too short does not
+    /// spend it.
+    #[tokio::test]
+    async fn a_setup_handle_is_worth_one_password() {
+        let (f, sink, _) = setting_up().await;
+        f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
+        let accepted = f
+            .confirm("sam@westlabs.com", &code_in(&sink.only()))
+            .await
+            .expect("the code");
+
+        // Too short: refused before the handle is touched, because the
+        // remedy is to type a longer one rather than to start again.
+        assert!(f.choose(&accepted.setup, "x").await.is_err());
+
+        f.choose(&accepted.setup, "a-password-of-his-own")
+            .await
+            .expect("still good");
+        assert_eq!(
+            refusal(
+                f.choose(&accepted.setup, "another-go")
+                    .await
+                    .expect_err("spent")
+            ),
+            copy::FIRST_SIGNIN_OVER
+        );
+    }
+
+    /// **A deployment that does not offer the way refuses all three steps.**
+    ///
+    /// Asked at every step rather than only at the first, because the three
+    /// are minutes apart and an administrator forbidding the way should stop
+    /// a walk in progress rather than be overtaken by it.
+    #[tokio::test]
+    async fn a_deployment_that_does_not_offer_a_first_sign_in_says_so() {
+        let (f, sink, _) = setting_up().await;
+        f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
+        let accepted = f
+            .confirm("sam@westlabs.com", &code_in(&sink.only()))
+            .await
+            .expect("the code");
+
+        // The administrator forbids it while he is choosing a password.
+        f.change(ChangeSignInPolicy {
+            forbid: vec![Way::CodeThenPassword],
+            ..Default::default()
+        })
+        .await
+        .expect("an administrator may turn it off");
+
+        for said in [
+            refusal(f.ask_to_set_up("sam@westlabs.com").await.expect_err("off")),
+            refusal(
+                f.confirm("sam@westlabs.com", "12345678")
+                    .await
+                    .expect_err("off"),
+            ),
+            refusal(
+                f.choose(&accepted.setup, "a-password")
+                    .await
+                    .expect_err("off"),
+            ),
+        ] {
+            assert_eq!(said, copy::NO_FIRST_SIGNIN_HERE);
+        }
+
+        // And nothing was written on the way past.
+        assert!(f
+            .state
+            .accounts
+            .account_without_a_password_at("sam@westlabs.com")
+            .await
+            .unwrap()
+            .is_some());
     }
 
     /// A correct password is not a session here, and the refusal says what

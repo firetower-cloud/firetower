@@ -21,9 +21,17 @@ import { candidates, firetowerId, MIN_SERVER, packaged, reach, type Bootstrap } 
 import { remember, servers } from "~/servers";
 import { holdTemporary } from "~/ui/NewPassword";
 import { SecondStep } from "~/ui/SignInCode";
+import { FirstStep } from "~/ui/FirstSignIn";
+import { FIRST_TIME_HERE } from "~/ui/signin-copy";
 import {
   again,
   answer,
+  answerFirstCode,
+  askForAFirstCode,
+  AT_THE_ADDRESS,
+  canSetUpAnAccount,
+  chooseFirstPassword,
+  settingUp,
   AT_THE_PASSWORD,
   knock,
   onward,
@@ -456,6 +464,13 @@ export function Who({
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [door, setDoor] = useState<Door>(from ?? AT_THE_PASSWORD);
+  /* The first sign-in's own three fields. Separate from `username` and
+     `password` above because they are a different form: somebody who gets
+     half way through setting up and goes back to sign in should not find
+     their address in the username box. */
+  const [email, setEmail] = useState("");
+  const [chosen, setChosen] = useState("");
+  const [chosenAgain, setChosenAgain] = useState("");
 
   const open = boot.authModes.includes("open");
   const proxyOnly = !boot.authModes.includes("password") && boot.authModes.includes("proxy");
@@ -532,6 +547,64 @@ export function Who({
     setDoor(AT_THE_PASSWORD);
   };
 
+  /* ── Setting up an account that has never had a password ──────────── */
+
+  /** Into the first sign-in, from the link under the password form. */
+  const toTheAddress = () => {
+    setCode("");
+    setChosen("");
+    setChosenAgain("");
+    setDoor(AT_THE_ADDRESS);
+  };
+
+  /**
+   * Ask for a code, and ask again.
+   *
+   * One handler for both controls, because they are one request. `sending`
+   * rather than `busy` once there is already a code form, so asking again
+   * does not grey out the field somebody is typing in.
+   */
+  const sendAFirstCode = async () => {
+    const asking = door.at === "first-code";
+    const typed = door.at === "first-code" ? door.email : email;
+    if (asking) setSending(true);
+    else setBusy(true);
+    const next = await askForAFirstCode(url, typed);
+    setSending(false);
+    setBusy(false);
+    if (next.at === "first-code") setCode("");
+    apply(next);
+  };
+
+  /** The code, answered. The parameter defaults to the field, as `send`. */
+  const confirmTheAddress = async (typed: string = code) => {
+    if (door.at !== "first-code") return;
+    setBusy(true);
+    const next = await answerFirstCode(url, door, typed);
+    setBusy(false);
+    if (next.at === "first-code") setCode("");
+    apply(next);
+  };
+
+  /**
+   * The password, chosen.
+   *
+   * The two fields go to the sequencer together: comparing them is a rule
+   * about the answer rather than about the screen, and it lives where the
+   * other rules do.
+   */
+  const choosePassword = async () => {
+    if (door.at !== "first-password") return;
+    setBusy(true);
+    const next = await chooseFirstPassword(url, door, chosen, chosenAgain);
+    setBusy(false);
+    if (next.at !== "in") {
+      setChosen("");
+      setChosenAgain("");
+    }
+    apply(next);
+  };
+
   return (
     <>
       {/* **What was found, before you say who you are.** It was a sage-ringed
@@ -565,7 +638,25 @@ export function Who({
           one somebody is on. */}
       {!pastThePassword(door) && <h1 className="mt-6">Who are you here?</h1>}
 
-      {pastThePassword(door) ? (
+      {settingUp(door) ? (
+        <FirstStep
+          door={door}
+          email={email}
+          onEmail={setEmail}
+          code={code}
+          onCode={setCode}
+          password={chosen}
+          onPassword={setChosen}
+          again={chosenAgain}
+          onAgainTyped={setChosenAgain}
+          onSend={sendAFirstCode}
+          onAnswer={confirmTheAddress}
+          onChoose={choosePassword}
+          onBack={toThePassword}
+          busy={busy}
+          sending={sending}
+        />
+      ) : pastThePassword(door) ? (
         <SecondStep
           door={door}
           code={code}
@@ -639,7 +730,22 @@ export function Who({
           step offers its own way back, and a forgotten password is not what
           anybody is stuck on there. */}
       {!pastThePassword(door) && (
-        <p className="alt">Forgotten it? Ask an administrator to reset it.</p>
+        <>
+          <p className="alt">Forgotten it? Ask an administrator to reset it.</p>
+          {/* **Only where the deployment offers it.** `code+password` needs a
+              relay that has been proved, so on a Firetower that cannot send
+              email this is not drawn at all rather than drawn and dead. */}
+          {canSetUpAnAccount(boot) && (
+            <button
+              type="button"
+              onClick={toTheAddress}
+              data-testid="first-signin"
+              className="alt block w-full hover:text-bone"
+            >
+              {FIRST_TIME_HERE}
+            </button>
+          )}
+        </>
       )}
     </>
   );

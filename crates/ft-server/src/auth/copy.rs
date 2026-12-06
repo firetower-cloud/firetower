@@ -107,6 +107,95 @@ pub fn sent_to(address: &str) -> String {
     }
 }
 
+/* ── Read by somebody setting up an invited account ───────────────────── */
+//
+// `code+password`, which is the one way in that asks for nothing before the
+// code. Three of the four below are written for a person who has never seen
+// this product and has one email in front of them, and the fourth is for an
+// operator.
+//
+// **Two of them cover several states on purpose**, which is the opposite of
+// what the four refusals above do. There the caller had already got a
+// password right, so naming the exact problem told them nothing they could
+// not already work out. Here the caller has proved nothing, and a refusal
+// that varied with what was found would tell anybody who can reach the port
+// which addresses have been invited to this Firetower.
+// `invitations::copy::NOT_OUTSTANDING` is the established shape and says
+// why.
+
+/// A code that will not open a first sign-in.
+///
+/// **Seven states, one sentence**: no account at that address, an account
+/// that already has a password, an account switched off, no live code, a
+/// code that expired, a wrong code, and a wrong code that was the last
+/// guess.
+///
+/// They are one sentence because the remedy is one remedy. Everything here
+/// is fixed by asking for another code, the control that does it is on the
+/// same screen, and the four this path *could* distinguish are exactly the
+/// four that would say whether the address is one we know.
+///
+/// It names the control rather than describing it, so the sentence and the
+/// button agree.
+pub const NOT_THE_FIRST_CODE: &str = "That code is wrong or has expired. Send another code.";
+
+/// The setting-up has run out between the code and the password.
+///
+/// The handle is spent on first use, lasts ten minutes, and does not survive
+/// a restart of the control plane. All three land here, and all three are
+/// answered by starting again — which costs one more email and nothing else.
+pub const FIRST_SIGNIN_OVER: &str =
+    "This sign-in has expired. Start again with your email address.";
+
+/// The account stopped being one a first password can be set on, while
+/// somebody was choosing one.
+///
+/// An administrator reset its password, switched it off, or changed its
+/// address. **Said plainly rather than hidden**, because by this point the
+/// person has read a code out of the mailbox on the account: there is nobody
+/// left to keep it from.
+///
+/// It does not name which of the three, because all three are an
+/// administrator's doing and the remedy is the same person either way.
+pub const ALREADY_HAS_A_PASSWORD: &str =
+    "This account has changed since your code was sent. Ask an administrator to set it up again.";
+
+/// A first sign-in asked for on a deployment that does not offer one.
+///
+/// Reached by a client that did not read `/bootstrap`, by one whose
+/// deployment changed under it, and on any deployment whose relay is not
+/// working — the way needs mail that has been proved, like the code step
+/// does.
+///
+/// **It points at a person rather than at a setting.** There is no mail pane
+/// and no sign-in pane in either client, so naming one would send somebody
+/// looking for a screen that does not exist; the remedy that works is an
+/// administrator adding the account with a password.
+pub const NO_FIRST_SIGNIN_HERE: &str =
+    "This Firetower doesn't set up accounts with a code. Ask an administrator for a password.";
+
+/// An allowlist that permits only the first sign-in.
+///
+/// **Read by an operator at start-up, and it refuses to come up**, which is
+/// [`nothing_this_build_can_finish`]'s line for a neighbouring reason: a
+/// deployment whose only permitted way is `code+password` is one that every
+/// account with a password is locked out of, and no relay coming back and no
+/// administrator opening a screen will change that.
+///
+/// It is not covered by that function. `code+password` *is* implemented, so
+/// the build can finish it perfectly well; what it cannot do is let anybody
+/// in who has ever had a password, which is everybody on an installation
+/// that has been running.
+pub fn nothing_an_existing_account_can_walk() -> String {
+    format!(
+        "{} permits only {}, which only an account that has never had a password can use. \
+         Everybody else would be locked out. Permit {} beside it.",
+        super::policy::METHODS_ENV,
+        Way::CodeThenPassword.name(),
+        any_of(&[Way::Password, Way::PasswordCode]),
+    )
+}
+
 /* ── Read by an administrator, in the Sign-in pane ────────────────────── */
 
 pub const ONLY_AN_ADMINISTRATOR_MAY_CHANGE: &str =
@@ -327,7 +416,7 @@ mod tests {
             "password, password+code or google"
         );
         assert!(nothing_this_build_can_finish(&[Way::Google])
-            .ends_with("Permit password or password+code instead."));
+            .ends_with("Permit password, password+code or code+password instead."));
     }
 
     #[test]

@@ -141,6 +141,37 @@ pub struct SignInCode {
     pub body: String,
 }
 
+/// What a **first-sign-in** code says.
+///
+/// Its own message rather than an argument to [`sign_in_code`], because two
+/// of that one's three facts are false here. It is not a sign-in code: the
+/// code confirms the address and then the person chooses a password, which
+/// is a thing they have to be told is coming. And its last line —
+/// *somebody else has your password* — names a password this account has
+/// never had.
+///
+/// **The last line is the one that changed meaning.** An unexpected
+/// `sign_in_code` is evidence: a code only ever goes out after a password
+/// matched, so receiving one unasked means somebody has yours. An unexpected
+/// one of *these* is not. Anybody who knows an address can ask for one, and
+/// the honest thing to say is that it is worth nothing on its own.
+pub fn first_signin_code(organization: Option<&str>, code: &str, minutes: u64) -> SignInCode {
+    let whose = match organization {
+        Some(name) => format!("{name} on Firetower"),
+        None => "Firetower".to_string(),
+    };
+    SignInCode {
+        subject: format!("Set-up code for {whose}: {code}"),
+        body: format!(
+            "Your code for {whose}:\n\n\
+             {code}\n\n\
+             It expires in {minutes} minutes and works once. Entering it confirms \
+             this address and lets you choose your password.\n\n\
+             If you did not ask for this, ignore it. Nothing happens without the code.\n",
+        ),
+    }
+}
+
 pub fn sign_in_code(organization: Option<&str>, code: &str, minutes: u64) -> SignInCode {
     let whose = match organization {
         Some(name) => format!("{name} on Firetower"),

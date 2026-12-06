@@ -31,6 +31,11 @@ import type {
   CodeAnswer,
   CodeSent,
   Credentials,
+  FirstCodeAccepted,
+  FirstCodeAnswer,
+  FirstCodeSent,
+  FirstPasswordChoice,
+  FirstSignIn,
   Me,
   NewEmail,
   NewPassword,
@@ -341,6 +346,275 @@ export const useChangeEmail = <TError = ApiError,
         TContext
       > => {
       return useMutation(getChangeEmailMutationOptions(options), queryClient);
+    }
+    export const getFirstSigninUrl = () => {
+
+
+
+
+  return `/api/v1/auth/first-signin`
+}
+
+/**
+ * **Answers 200 whatever it finds**, including for an address this
+ * Firetower has never heard of. See the note above this group.
+ * @summary Email a code to an account that has never had a password.
+ */
+export const firstSignin = async (firstSignIn: FirstSignIn, options?: Parameters<typeof http>[1]): Promise<FirstCodeSent> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<FirstCodeSent>(getFirstSigninUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(firstSignIn)
+  }
+);}
+
+
+
+
+
+export const getFirstSigninMutationKey = () => ['firstSignin'] as const;
+
+export const getFirstSigninMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof firstSignin>>, TError,FirstSigninMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof firstSignin>>, TError,FirstSigninMutationVariables, TContext> => {
+
+const mutationKey = getFirstSigninMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof firstSignin>>, FirstSigninMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  firstSignin(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type FirstSigninMutationResult = NonNullable<Awaited<ReturnType<typeof firstSignin>>>
+    export type FirstSigninMutationBody = FirstSignIn
+    export type FirstSigninMutationError = ApiError
+    export type FirstSigninMutationVariables = {data: FirstSignIn}
+
+    /**
+ * @summary Email a code to an account that has never had a password.
+ */
+export const useFirstSignin = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof firstSignin>>, TError,FirstSigninMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof firstSignin>>,
+        TError,
+        FirstSigninMutationVariables,
+        TContext
+      > => {
+      return useMutation(getFirstSigninMutationOptions(options), queryClient);
+    }
+    export const getAnswerFirstCodeUrl = () => {
+
+
+
+
+  return `/api/v1/auth/first-signin/answer`
+}
+
+/**
+ * **No session opens here.** The way is not finished until a password has
+ * been chosen, and a session on an account that still has no password is
+ * the half-walked state this design does not have.
+ * @summary Answer a first-sign-in code, and earn the right to set a password.
+ */
+export const answerFirstCode = async (firstCodeAnswer: FirstCodeAnswer, options?: Parameters<typeof http>[1]): Promise<FirstCodeAccepted> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<FirstCodeAccepted>(getAnswerFirstCodeUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(firstCodeAnswer)
+  }
+);}
+
+
+
+
+
+export const getAnswerFirstCodeMutationKey = () => ['answerFirstCode'] as const;
+
+export const getAnswerFirstCodeMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof answerFirstCode>>, TError,AnswerFirstCodeMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof answerFirstCode>>, TError,AnswerFirstCodeMutationVariables, TContext> => {
+
+const mutationKey = getAnswerFirstCodeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof answerFirstCode>>, AnswerFirstCodeMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  answerFirstCode(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AnswerFirstCodeMutationResult = NonNullable<Awaited<ReturnType<typeof answerFirstCode>>>
+    export type AnswerFirstCodeMutationBody = FirstCodeAnswer
+    export type AnswerFirstCodeMutationError = ApiError
+    export type AnswerFirstCodeMutationVariables = {data: FirstCodeAnswer}
+
+    /**
+ * @summary Answer a first-sign-in code, and earn the right to set a password.
+ */
+export const useAnswerFirstCode = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof answerFirstCode>>, TError,AnswerFirstCodeMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof answerFirstCode>>,
+        TError,
+        AnswerFirstCodeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getAnswerFirstCodeMutationOptions(options), queryClient);
+    }
+    export const getChooseFirstPasswordUrl = () => {
+
+
+
+
+  return `/api/v1/auth/first-signin/password`
+}
+
+/**
+ * **This is where the way finishes**: the password is written, the address
+ * is proven, and every invitation waiting on it becomes a membership — all
+ * in one transaction, in `accounts::set_first_password`.
+ * @summary Choose the first password this account has ever had, and be signed in.
+ */
+export const chooseFirstPassword = async (firstPasswordChoice: FirstPasswordChoice, options?: Parameters<typeof http>[1]): Promise<SignedIn> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return http<SignedIn>(getChooseFirstPasswordUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(firstPasswordChoice)
+  }
+);}
+
+
+
+
+
+export const getChooseFirstPasswordMutationKey = () => ['chooseFirstPassword'] as const;
+
+export const getChooseFirstPasswordMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chooseFirstPassword>>, TError,ChooseFirstPasswordMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof chooseFirstPassword>>, TError,ChooseFirstPasswordMutationVariables, TContext> => {
+
+const mutationKey = getChooseFirstPasswordMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof chooseFirstPassword>>, ChooseFirstPasswordMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  chooseFirstPassword(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ChooseFirstPasswordMutationResult = NonNullable<Awaited<ReturnType<typeof chooseFirstPassword>>>
+    export type ChooseFirstPasswordMutationBody = FirstPasswordChoice
+    export type ChooseFirstPasswordMutationError = ApiError
+    export type ChooseFirstPasswordMutationVariables = {data: FirstPasswordChoice}
+
+    /**
+ * @summary Choose the first password this account has ever had, and be signed in.
+ */
+export const useChooseFirstPassword = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chooseFirstPassword>>, TError,ChooseFirstPasswordMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof chooseFirstPassword>>,
+        TError,
+        ChooseFirstPasswordMutationVariables,
+        TContext
+      > => {
+      return useMutation(getChooseFirstPasswordMutationOptions(options), queryClient);
     }
     export const getLoginUrl = () => {
 
