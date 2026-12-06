@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""**Is a column joined to a table it does not reference?** A prototype.
+"""**Is a column joined to a table it does not reference?** The prototype.
 
-Not wired into CI and not a test. It is the measurement behind the "joined to
-the wrong table" ticket in `docs/a-principal-per-membership.md`, kept so that
-whoever picks that ticket up starts from a working instrument rather than from
-a claim that one is possible.
+**The gate is `crates/ft-server/src/isolation/joins.rs`, and it is the one
+that decides.** This file is where the rule was worked out and where its
+measurements live; that one runs on every pull request, holds the allowlist
+with teeth, and pins the second bucket. Two copies of one rule can drift, and
+saying so is not a fix — what stops it mattering is that only one of them can
+fail a build. **If the two disagree, the Rust one is right by definition.**
+
+Kept for two things a test is bad at: running against a *live* schema without
+a test harness, and being read start to finish by whoever is changing the
+rule. Everything below the catalogue parsing is the same decision tree, in the
+same order, with the same buckets.
 
 ## The defect it looks for
 
@@ -89,15 +96,23 @@ resolved. The alias parser understands this codebase's consistent
 
     just audit-joins
 
-**It is not wired into CI, and that is a finding rather than an omission.**
+**It is not wired into CI, and the port is why it does not need to be.**
 `backend-ci.yml` has no Python step and no `psql` on the runner — the postgres
 it uses is a service container — and no mutation harness here runs in CI
-either. Wiring *this* would mean adding both, where the repository already has
-a pattern for a catalogue-driven check that needs neither:
+either. Wiring *this* would have meant adding both, where the repository
+already had a pattern for a catalogue-driven check that needs neither:
 `isolation::rls` and `isolation::inventory` are Rust tests that ask
-`pg_constraint` and `pg_attribute` directly, and they already run on every
-pull request. Porting this rule there is the way to make it a gate, and it is
-a decision worth taking deliberately rather than inside this file.
+`pg_constraint` and `pg_attribute` directly and already run on every pull
+request. `isolation::joins` is this rule in that shape.
+
+**One thing it gained in the port, and it is the thing this file cannot
+have.** `invitations::outstanding` was fixed before the port, so the live scan
+now reports **zero** findings on a healthy tree — which is also exactly what a
+broken scanner reports, and this rule has already produced a confident zero
+twice from two different causes. So the Rust copy carries a synthetic
+catalogue holding the historic join and asserts the rule still flags it, plus
+a floor on how many joins the scan judged at all. Run this one and you have to
+remember that; run that one and it remembers for you.
 """
 import re, pathlib, collections
 

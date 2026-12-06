@@ -519,6 +519,37 @@ async fn seat(
     org: &str,
     role: &str,
 ) -> Result<()> {
+    // **The identity first, because a membership without one is the state
+    // this whole programme existed to remove.** Until step 2 a person had
+    // exactly one `principals` row, so a membership of a second organisation
+    // was a switcher entry leading nowhere — they saw nothing in it, had no
+    // personal root, and did not appear on its list of people.
+    // `invitations::tests::an_organisation_you_can_use` is that measured from
+    // the other side now.
+    //
+    // The name is their username, which is what every other path writes into
+    // `principals.name`, and it is looked up here rather than threaded down
+    // because `complete_for` has an address and an id and no reason to carry
+    // one more thing.
+    //
+    // **Idempotent**, like the membership insert below: an invitation can
+    // complete against a membership that already exists, and
+    // `provision_principal_on` answers with the slug they already have rather
+    // than minting a second row that `principals_person_per_org` would refuse.
+    let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(who.as_str())
+        .fetch_one(&mut *conn)
+        .await
+        .context("looking up who the invitation is for")?;
+    crate::access::Access::provision_principal_on(
+        &mut *conn,
+        &OrgId::from_stored(org.to_string()),
+        crate::access::Whose::PersonAlsoIn(who),
+        &username,
+    )
+    .await
+    .context("writing the identity an invitation's membership needs")?;
+
     sqlx::query(
         "INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, org_id) DO NOTHING",

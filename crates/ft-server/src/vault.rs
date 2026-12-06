@@ -213,12 +213,23 @@ pub enum Verification {
 ///
 /// `ON CONFLICT` deliberately leaves `path` alone: replacing the value of a
 /// secret that has been filed into a directory must not quietly take it back.
+///
+/// **`$3` is the owner's account and `$7` the organisation**, and the pair is
+/// what resolves their slug as of step 2: a person has a principal — and so a
+/// personal root — per organisation, and a secret has to land under the one
+/// for the organisation it belongs to. Resolving by the account id alone used
+/// to work because there was only ever one, and would now file a second
+/// organisation's secret under the first organisation's root.
+///
+/// It was missed by an audit that searched for
+/// `FROM principals WHERE id = $n`, because this one is aliased. Searching by
+/// the shape you expect finds the shapes you expected.
 const WHERE_A_NEW_SECRET_LANDS: &str = "CASE \
      WHEN $1 <> 'agent' AND $1 NOT LIKE 'env:%' \
      THEN (SELECT ('u.' || u.slug || '.' || \
                    trim(both '_' from regexp_replace(lower($1), '[^a-z0-9]+', '_', 'g')) || '.' || \
                    trim(both '_' from regexp_replace(lower($2), '[^a-z0-9]+', '_', 'g')))::ltree \
-             FROM principals u WHERE u.id = $3) \
+             FROM principals u WHERE u.user_id = $3 AND u.org_id = $7) \
    END";
 
 /// Postgres serialises appends to the log on this. A fixed number rather than a
@@ -394,7 +405,8 @@ impl Vault {
             "INSERT INTO secrets (scope, name, owner, version, wrapped_key, ciphertext,
                                   updated_at, path, created_by, org_id, sealed_with)
              VALUES ($1, $2, $3, $4, $5, $6, now(), {WHERE_A_NEW_SECRET_LANDS},
-                     (SELECT id FROM users WHERE id = $3), $7, $8)
+                     (SELECT id FROM principals
+                       WHERE user_id = $3 AND org_id = $7), $7, $8)
              ON CONFLICT (org_id, scope, name, owner)
              DO UPDATE SET version     = excluded.version,
                            wrapped_key = excluded.wrapped_key,
@@ -698,7 +710,7 @@ impl Vault {
                FROM secrets s
               WHERE s.org_id = $2 AND (s.owner = $1 OR {visible})
               ORDER BY s.scope, s.name, s.owner",
-            visible = crate::access::filed_where("s", 1, at_least)
+            visible = crate::access::filed_where("s", 1, 2, at_least)
         ))
         .bind(person)
         .bind(org.as_str())
@@ -727,7 +739,7 @@ impl Vault {
               WHERE s.org_id = $4 AND s.scope = $2 AND s.name = $3
                 AND (s.owner = $1 OR {visible})
               ORDER BY (s.owner = $1) DESC LIMIT 1",
-            visible = crate::access::filed_where("s", 1, at_least)
+            visible = crate::access::filed_where("s", 1, 4, at_least)
         ))
         .bind(person)
         .bind(scope)
@@ -1031,6 +1043,194 @@ mod tests {
     async fn vault() -> Vault {
         let db = Db::open_for_test().await.unwrap();
         Vault::new(db.pool().clone(), RootKey::generate())
+    }
+
+    /// **A newcomer's secret lands under their own root, not under the root of
+    /// whoever already held that slug.**
+    ///
+    /// `WHERE_A_NEW_SECRET_LANDS` builds the path a new secret is filed at
+    /// from the owner's slug. It used to resolve that slug by the account id
+    /// alone, which was the same thing while a person had one principal.
+    ///
+    /// **The interaction is the nasty part and it is why this is a test rather
+    /// than a note.** `principals_by_slug` is `(org_id, slug)`, so two
+    /// organisations can each have an `ana`, and
+    /// `Access::provision_principal_on` numbers a *colliding* slug within an
+    /// organisation — so somebody joining a second organisation where their
+    /// name is taken becomes `ana_2` **there** while staying `ana` here.
+    ///
+    /// Resolving by the account alone then returns `ana`, and in that
+    /// organisation `u.ana` is **somebody else's personal root**.
+    /// `access::filed_where`'s first clause reaches everything under a
+    /// person's own root, so that person would be handed the newcomer's
+    /// credential. The defect is harmless when there is no collision and
+    /// harmful exactly when there is one, which is the opposite of how a blast
+    /// radius usually scales — so a fixture without a collision in it proves
+    /// nothing.
+    ///
+    /// It is pinned rather than measured because the slug numbering it
+    /// depends on is a reasonable thing for somebody to change, and if they
+    /// did, nothing else here would tell them they had re-opened this.
+    ///
+    /// ## What the mutation actually does, measured, because the obvious
+    /// reading overstates it
+    ///
+    /// Reverting the fragment to `WHERE u.id = $3` makes this red both ways,
+    /// and **for two different reasons**, which is worth knowing before
+    /// anybody writes down a severity:
+    ///
+    /// | the handle | the path the wrong form produces |
+    /// |---|---|
+    /// | guarded, as the product runs | **null** — the secret is filed nowhere |
+    /// | the guard off | `u.ana.git.github` — inside the other person's root |
+    ///
+    /// On the guarded path her home principal is in the organisation she is
+    /// *not* storing into, so `org_isolation` on `principals` hides it, the
+    /// subquery answers null, and the `CASE` files the secret at no path at
+    /// all. A broken write, not an exposure. The exposure is what the same
+    /// statement does with that one policy taken away, and
+    /// `20261213120200_users_carry_no_organisation.sql` is this programme's
+    /// own proof that a migration can legitimately take a policy away.
+    ///
+    /// **So this is "the SQL was wrong and the perimeter held" again, with a
+    /// single table doing the holding** — the same finding as the team clause
+    /// in `access::filed_where`, and the same argument as
+    /// `docs/grants-and-team-members-have-no-organisation.md`. The test runs
+    /// guarded on purpose: what it pins is that the path is *hers*, which is
+    /// red under either reading, rather than the leak, which would need the
+    /// policy off to show and would then be asserting about a build nobody
+    /// runs.
+    #[tokio::test]
+    async fn a_newcomers_secret_does_not_land_under_somebody_elses_root() {
+        // **`open_for_test_owned`, not `open_for_test`.** This fixture needs
+        // an installation that exists: `create_organization` refuses before
+        // this Firetower has an administrator of its own, which is the
+        // refusal `provisioning::copy::NO_ADMINISTRATOR_YET` is for.
+        let (db, _) = Db::open_for_test_owned().await.unwrap();
+        let plain = db.pool().unguarded();
+        let vault = Vault::new(db.pool().clone(), RootKey::generate());
+        let accounts = crate::accounts::Accounts::new(plain.clone());
+        let here = crate::org::Org::resolved(db.org().await.unwrap());
+
+        // Ana, here, as `ana`.
+        let (ana, _) = accounts
+            .create_user(&here, "ana", "ana@westlabs.com", "member")
+            .await
+            .expect("a member here");
+
+        // A second organisation whose administrator **already slugs as
+        // `ana`** — a different person, and the collision is reachable
+        // through the supported path rather than planted.
+        //
+        // **`Ana`, with a capital.** `users_by_username` is unique across the
+        // installation, so two accounts cannot both be `ana` — which is M2's
+        // rule and the reason `isolation::surfaces::refile` has to write a
+        // colliding slug by hand. But a *slug* is not a username:
+        // `ft_core::slug` lowercases, and that index is an ordinary unique
+        // index on a `text` column, so `Ana` and `ana` are two accounts with
+        // one slug. Nothing is bypassed here; this is `create_organization`
+        // and `create_user`, twice.
+        let made = accounts
+            .create_organization("Second", "Ana", "ana@next-door.test")
+            .await
+            .expect("an organisation next door");
+        let next_door = crate::org::Org::resolved(made.organization.id.as_str());
+
+        // Ana joins it, through the path that mints her second identity.
+        crate::access::Access::provision_principal_on(
+            &mut plain.acquire().await.unwrap(),
+            &ft_core::OrgId::from_stored(next_door.as_str().to_string()),
+            crate::access::Whose::PersonAlsoIn(&ana.id),
+            "ana",
+        )
+        .await
+        .expect("her identity next door");
+
+        let slug = |org: String, who: String| {
+            let plain = plain.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT slug FROM principals WHERE user_id = $1 AND org_id = $2",
+                )
+                .bind(who)
+                .bind(org)
+                .fetch_one(&plain)
+                .await
+                .expect("a slug")
+            }
+        };
+
+        // **The premise, asserted.** Without the collision the two slugs
+        // would be equal and this test could not tell the two forms apart.
+        let hers_here = slug(here.as_str().into(), ana.id.as_str().into()).await;
+        let hers_there = slug(next_door.as_str().into(), ana.id.as_str().into()).await;
+        let theirs = slug(
+            next_door.as_str().into(),
+            made.administrator.id.as_str().into(),
+        )
+        .await;
+        assert_eq!(hers_here, "ana");
+        assert_eq!(theirs, "ana", "the other person next door holds `ana`");
+        assert_ne!(
+            ana.username, made.administrator.username,
+            "two accounts, or there is one person here and nothing to \
+             collide. `users_by_username` would refuse the same username \
+             twice, which is exactly why these differ by a capital and their \
+             slugs do not"
+        );
+        assert_ne!(
+            hers_there, theirs,
+            "the collision has to have been numbered, or there is nothing here \
+             to file under the wrong root"
+        );
+
+        // She stores a secret **next door**.
+        vault
+            .put(
+                Key::of(&next_door, "git", "github", ana.id.as_str()),
+                "a token of hers",
+                "connected",
+            )
+            .await
+            .expect("storing it next door");
+
+        let path: Option<String> = sqlx::query_scalar(
+            "SELECT path::text FROM secrets \
+              WHERE org_id = $1 AND scope = 'git' AND name = 'github' AND owner = $2",
+        )
+        .bind(next_door.as_str())
+        .bind(ana.id.as_str())
+        .fetch_one(&plain)
+        .await
+        .expect("the secret she just stored");
+
+        // `WHERE_A_NEW_SECRET_LANDS` files a secret at
+        // `u.<slug>.<scope>.<name>`, so the whole path is asserted rather
+        // than the root alone — the root is what the defect gets wrong and
+        // the rest is what proves this is the statement under test and not
+        // some other write.
+        assert_eq!(
+            path.as_deref(),
+            Some(format!("u.{hers_there}.git.github").as_str()),
+            "her secret has to be filed under her own root next door"
+        );
+        // **The same thing said as a negative**, because the equality above
+        // would also be satisfied by a build that filed everything
+        // somewhere harmless. `u.ana` next door is the *other* person's
+        // personal root, and `filed_where`'s first clause reaches everything
+        // under a person's own root — so a secret landing there is their
+        // credential handed to somebody else.
+        assert!(
+            !path
+                .as_deref()
+                .expect("a path")
+                .starts_with(&format!("u.{theirs}.")),
+            "her secret is filed under `u.{theirs}`, which next door is \
+             {}'s personal root and not hers. `filed_where`'s first clause \
+             reaches everything under it, so they would be handed her \
+             credential: {path:?}",
+            made.administrator.username
+        );
     }
 
     // ── Why every raw statement below reads `vault.pool.unguarded()` ──

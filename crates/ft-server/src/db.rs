@@ -405,9 +405,11 @@ impl Db {
     /// built wherever a row is created, and a second round trip through another
     /// type to read one text column is not worth the coupling.
     pub async fn slug_of(&self, person: &str) -> Result<String> {
-        sqlx::query_scalar("SELECT slug FROM principals WHERE id = $1")
+        let scoped = self.scoped().await?;
+        sqlx::query_scalar("SELECT slug FROM principals WHERE user_id = $1 AND org_id = $2")
             .bind(person)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await
             .context("looking up a person's slug")?
             .with_context(|| format!("{person} is not somebody here"))
@@ -1319,14 +1321,16 @@ impl Db {
     /// interface asks, and the difference between them is the whole reason both
     /// exist.
     pub async fn hosts_for(&self, person: &str, at_least: Level) -> Result<Vec<Host>> {
+        let scoped = self.scoped().await?;
         Ok(sqlx::query(&format!(
             "SELECT {HOST_COLUMNS} FROM hosts h
               WHERE {visible} AND {fleet} ORDER BY h.created_at",
-            visible = filed_where("h", 1, at_least),
+            visible = filed_where("h", 1, 2, at_least),
             fleet = in_the_fleet("h")
         ))
         .bind(person)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?
         .into_iter()
         .filter_map(skip_unreadable_host)
@@ -1350,13 +1354,15 @@ impl Db {
     /// place for that conversation, and it is the same reason the migration left
     /// the pin alone.
     pub async fn host_named(&self, person: &str, id: &str) -> Result<Option<Host>> {
+        let scoped = self.scoped().await?;
         Ok(sqlx::query(&format!(
             "SELECT {HOST_COLUMNS} FROM hosts h WHERE h.id = $2 AND {visible}",
-            visible = filed_where("h", 1, Level::Viewer),
+            visible = filed_where("h", 1, 3, Level::Viewer),
         ))
         .bind(person)
         .bind(id)
-        .fetch_optional(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
         .await?
         .and_then(skip_unreadable_host))
     }
@@ -1389,14 +1395,16 @@ impl Db {
     /// and offers the way in. That is a line at the foot of the Compute screen,
     /// and this is what it reads.
     pub async fn retired_hosts(&self, person: &str, at_least: Level) -> Result<Vec<Host>> {
+        let scoped = self.scoped().await?;
         Ok(sqlx::query(&format!(
             "SELECT {HOST_COLUMNS} FROM hosts h
               WHERE {visible} AND NOT ({fleet}) ORDER BY h.created_at",
-            visible = filed_where("h", 1, at_least),
+            visible = filed_where("h", 1, 2, at_least),
             fleet = in_the_fleet("h")
         ))
         .bind(person)
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await?
         .into_iter()
         .filter_map(skip_unreadable_host)
@@ -1497,7 +1505,7 @@ impl Db {
         sqlx::query(
             "INSERT INTO repos (id, org_id, added_by, path, slug, remote, default_branch, setup, created_at, connection_id)
              VALUES ($1, $2, $3,
-                     ('u.' || (SELECT slug FROM principals WHERE id = $3))::ltree,
+                     ('u.' || (SELECT slug FROM principals WHERE user_id = $3 AND org_id = $2))::ltree,
                      $4, $5, $6, $7, $8, $9)",
         )
         .bind(RepoId::new().as_str())
@@ -1750,7 +1758,7 @@ impl Db {
             "SELECT {REPO_COLUMNS} FROM repos r
               WHERE r.org_id = $3
                 AND r.remote = $1
-                AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE id = $2))::ltree"
+                AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE user_id = $2 AND org_id = $3))::ltree"
         ))
         .bind(remote)
         .bind(person)
@@ -1797,7 +1805,7 @@ impl Db {
             "SELECT {REPO_COLUMNS} FROM repos r
               WHERE r.org_id = $3
                 AND r.slug = $1
-              ORDER BY (r.path <@ ('u.' || (SELECT slug FROM principals WHERE id = $2))::ltree)
+              ORDER BY (r.path <@ ('u.' || (SELECT slug FROM principals WHERE user_id = $2 AND org_id = $3))::ltree)
                            DESC,
                        r.created_at
               LIMIT 1"
@@ -1854,7 +1862,7 @@ impl Db {
             "SELECT {REPO_COLUMNS} FROM repos r
               WHERE r.org_id = $3
                 AND r.slug = $1
-                AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE id = $2))::ltree"
+                AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE user_id = $2 AND org_id = $3))::ltree"
         ))
         .bind(slug)
         .bind(person)
@@ -1931,7 +1939,7 @@ impl Db {
             "SELECT {REPO_COLUMNS} FROM repos r
               WHERE r.org_id = $3
                 AND r.id = $1
-                AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE id = $2))::ltree"
+                AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE user_id = $2 AND org_id = $3))::ltree"
         ))
         .bind(id.as_str())
         .bind(person)
@@ -1970,7 +1978,7 @@ impl Db {
         Ok(sqlx::query(&format!(
             "SELECT {REPO_COLUMNS} FROM repos r
               WHERE r.org_id = $2
-                AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE id = $1))::ltree
+                AND r.path <@ ('u.' || (SELECT slug FROM principals WHERE user_id = $1 AND org_id = $2))::ltree
               ORDER BY r.slug"
         ))
         .bind(person)
@@ -2069,11 +2077,13 @@ impl Db {
         // the order here that matters: claiming takes a row lock held until
         // this transaction commits, so everything that can be done without the
         // number is done while nobody else in this organisation is waiting.
-        let slug: String = sqlx::query_scalar("SELECT slug FROM principals WHERE id = $1")
-            .bind(owner)
-            .fetch_optional(&mut *tx)
-            .await?
-            .with_context(|| format!("{owner} has no path of their own to file this under"))?;
+        let slug: String =
+            sqlx::query_scalar("SELECT slug FROM principals WHERE user_id = $1 AND org_id = $2")
+                .bind(owner)
+                .bind(scoped.org_id())
+                .fetch_optional(&mut *tx)
+                .await?
+                .with_context(|| format!("{owner} has no path of their own to file this under"))?;
 
         // The place first. It takes the session's id, so the worker's directory
         // and tmux names — built from the session id, and already on somebody's
@@ -2532,7 +2542,7 @@ impl Db {
             "SELECT w.id, w.host_id, w.repo, w.branch, w.base, w.size, w.share,
                         w.forgotten_at
                    FROM workspaces w WHERE w.id = $1 AND w.org_id = $3 AND {visible}",
-            visible = filed_where("w", 2, Level::Writer)
+            visible = filed_where("w", 2, 3, Level::Writer)
         ))
         .bind(id.as_str())
         .bind(owner)
@@ -2654,8 +2664,8 @@ impl Db {
                     AND ($1::text IS NULL OR s.id < $1)
                   ORDER BY s.id DESC
                   LIMIT $2",
-                columns = session_columns(Some(3)),
-                visible = filed_where("w", 3, Level::Viewer)
+                columns = session_columns(Some((3, 4))),
+                visible = filed_where("w", 3, 4, Level::Viewer)
             )
             .as_str(),
         )
@@ -2696,7 +2706,7 @@ impl Db {
                    JOIN workspaces w ON w.id = s.workspace_id
                   WHERE s.org_id = $5 AND w.org_id = $5 AND {visible}
                     AND s.workspace_id = $2 AND s.id <> $3 AND s.status <> $4",
-            visible = filed_where("w", 1, Level::Writer)
+            visible = filed_where("w", 1, 5, Level::Writer)
         ))
         .bind(owner)
         .bind(workspace_id.as_str())
@@ -2809,8 +2819,8 @@ impl Db {
                    JOIN workspaces w ON w.id = s.workspace_id
                   WHERE s.id = $1 AND s.org_id = $3 AND w.org_id = $3
                     AND {visible}",
-                columns = session_columns(Some(2)),
-                visible = filed_where("w", 2, at_least)
+                columns = session_columns(Some((2, 3))),
+                visible = filed_where("w", 2, 3, at_least)
             )
             .as_str(),
         )
@@ -3767,7 +3777,7 @@ impl Db {
                    AND s.org_id = $4 AND w.org_id = $4
                    AND {visible}
                  ORDER BY e.id",
-            visible = filed_where("w", 3, Level::Viewer)
+            visible = filed_where("w", 3, 4, Level::Viewer)
         ))
         .bind(since)
         .bind(session.map(|s| s.as_str()))
@@ -5134,11 +5144,11 @@ const SESSION_FIELDS: &str = "\
 /// what made it still correct when a project could be filed in a directory:
 /// the reduced form would have become a privilege boundary failure that day,
 /// invisible until then.
-fn visible_project_id(person: usize) -> String {
+fn visible_project_id(person: usize, org: usize) -> String {
     format!(
         "(SELECT p.id FROM projects p \
            WHERE p.id = w.project_id AND {visible}) AS project_id",
-        visible = filed_where("p", person, Level::Viewer)
+        visible = filed_where("p", person, org, Level::Viewer)
     )
 }
 
@@ -5155,19 +5165,28 @@ fn visible_project_id(person: usize) -> String {
 /// reconnecting worker does, and "every session of mine", which is already
 /// filtered to the owner. Both are a writer by construction.
 ///
+/// **A tuple rather than two parameters, and that is the point of it.** The
+/// person and the organisation have to be the same request's: a predicate
+/// resolving one organisation's names while judging another's rows is the
+/// defect this release exists to remove. `Option<(usize, usize)>` makes
+/// supplying one without the other impossible, which is the same move as
+/// `AppState::acting_in` naming every field and `org::Org` having no public
+/// constructor — make the wrong call unwritable rather than remembered. Do
+/// not "simplify" it back to two arguments.
+///
 /// `project_id` goes the same way, through [`visible_project_id`]. The `None`
 /// reads keep it flat because there is no person to resolve it against — a
 /// supervisor reconnecting is not acting for anybody — and none of them answer
 /// a request: `child_by_req` and `session` are the fleet's, `children_of` is
 /// the control plane acting for a lead, and `live_sessions` is consumed by
 /// "end all", which sends back a count rather than the rows.
-fn session_columns(person: Option<usize>) -> String {
-    match person {
-        Some(n) => format!(
+fn session_columns(asking: Option<(usize, usize)>) -> String {
+    match asking {
+        Some((n, org)) => format!(
             "{SESSION_FIELDS}, {project}, ({visible}) AS may_write, \
              (({visible}) AND s.user_id = ${n}) AS may_speak",
-            project = visible_project_id(n),
-            visible = filed_where("w", n, Level::Writer)
+            project = visible_project_id(n, org),
+            visible = filed_where("w", n, org, Level::Writer)
         ),
         None => format!("{SESSION_FIELDS}, w.project_id, TRUE AS may_write, TRUE AS may_speak"),
     }
@@ -11465,8 +11484,8 @@ pub struct Group {
 impl Db {
     /// The prelude every consumption read opens with: the person's reach,
     /// resolved once. See [`crate::access::reachable`] for why.
-    fn consumption_with() -> String {
-        format!("WITH {}", reachable(1, Level::Viewer))
+    fn consumption_with(org: usize) -> String {
+        format!("WITH {}", reachable(1, org, Level::Viewer))
     }
 
     /// The shared tail: access, then the period, then whatever narrowed it.
@@ -11474,8 +11493,8 @@ impl Db {
     /// `$1` is the person asking, `$2`/`$3` the period, `$4`/`$5` the scope,
     /// `$6` the search. Fixed positions so the fragment can be pasted into any
     /// of these queries without each one counting its own placeholders.
-    fn consumption_where() -> String {
-        Self::consumption_where_on("c")
+    fn consumption_where(org: usize) -> String {
+        Self::consumption_where_on("c", org)
     }
 
     /// Narrowed to one value of one dimension, for a second-level grouping.
@@ -11496,19 +11515,20 @@ impl Db {
     }
 
     /// The same, for a second copy of the table inside the one statement.
-    fn consumption_where_on(a: &str) -> String {
+    fn consumption_where_on(a: &str, org: usize) -> String {
         format!(
             "{visible} \
              AND {a}.occurred_at >= $2 AND {a}.occurred_at < $3 \
              AND ($4::text IS NULL OR {a}.ran_as = $4) \
              AND ($5::text IS NULL OR {a}.ran_as IN \
                   (SELECT m.user_id FROM team_members m WHERE m.team_id = $5))",
-            visible = filed_within(a, 1, Level::Viewer)
+            visible = filed_within(a, 1, org, Level::Viewer)
         )
     }
 
     /// What a period came to.
     pub async fn consumption_totals(&self, person: &str, slice: &Slice) -> Result<Totals> {
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&format!(
             // Counted by `GROUP BY` in a subquery rather than `COUNT(DISTINCT)`.
             //
@@ -11544,8 +11564,8 @@ impl Db {
                     (SELECT count(*) FROM (SELECT ran_as FROM rows WHERE ran_as IS NOT NULL GROUP BY 1) d) AS people, \
                     (SELECT count(*) FROM (SELECT task_key FROM rows WHERE task_key IS NOT NULL GROUP BY 1) f) AS tasks \
                FROM rows",
-            with_ = Self::consumption_with(),
-            tail = Self::consumption_where()
+            with_ = Self::consumption_with(7),
+            tail = Self::consumption_where(7)
         ))
         .bind(person)
         .bind(slice.from)
@@ -11553,7 +11573,8 @@ impl Db {
         .bind(slice.person.as_deref())
         .bind(slice.team.as_deref())
         .bind(slice.find.as_deref())
-        .fetch_one(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_one(scoped.pool())
         .await
         .context("adding up a period's consumption")?;
 
@@ -11595,6 +11616,7 @@ impl Db {
         slice: &Slice,
         bucket: Bucket,
     ) -> Result<Vec<Column>> {
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(&format!(
             "{with_} SELECT date_trunc('{unit}', c.occurred_at) AS start,
                     c.model,
@@ -11604,9 +11626,9 @@ impl Db {
               WHERE {tail}
               GROUP BY 1, 2
               ORDER BY 1, 3 DESC",
-            with_ = Self::consumption_with(),
+            with_ = Self::consumption_with(7),
             unit = bucket.unit(),
-            tail = Self::consumption_where()
+            tail = Self::consumption_where(7)
         ))
         .bind(person)
         .bind(slice.from)
@@ -11614,7 +11636,8 @@ impl Db {
         .bind(slice.person.as_deref())
         .bind(slice.team.as_deref())
         .bind(slice.find.as_deref())
-        .fetch_all(&self.pool)
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
         .await
         .context("reading consumption over time")?;
 
@@ -11710,8 +11733,8 @@ impl Db {
                  SELECT g.*, row_number() OVER (ORDER BY {order}) AS rn, \
                         COUNT(*) OVER () AS total \
                    FROM grouped g)",
-            with_ = Self::consumption_with(),
-            tail = Self::consumption_where(),
+            with_ = Self::consumption_with(11),
+            tail = Self::consumption_where(11),
             narrow = Self::narrowed(within),
         );
 
@@ -11733,13 +11756,13 @@ impl Db {
 
     /// Everything about the rows that will be drawn, and nothing about the rest.
     ///
-    /// Keyed by `= ANY($11)` rather than a lateral per row. A correlated
+    /// Keyed by `= ANY($12)` rather than a lateral per row. A correlated
     /// `key = p.key OR (p.key IS NULL AND key IS NULL)` cannot use an index —
     /// whether the NULL branch applies is not known until the row is read — and
     /// twenty-five of those cost ten seconds on 2.06 M rows. An array
     /// comparison is one indexed scan for all of them.
     ///
-    /// `$12` says whether the page included the group with no key at all — work
+    /// `$13` says whether the page included the group with no key at all — work
     /// filed against no task — because `= ANY` can never match a NULL.
     fn ledger_detail_sql(by: Dimension, within: Option<Dimension>) -> String {
         let (key, _) = by.columns();
@@ -11752,10 +11775,10 @@ impl Db {
                     COUNT(DISTINCT c.ran_as) AS people, \
                     COUNT(DISTINCT c.task_key) AS tasks \
                FROM consumption_events c \
-              WHERE {tail}{narrow} AND ({key} = ANY($11) OR ($12 AND {key} IS NULL)) \
+              WHERE {tail}{narrow} AND ({key} = ANY($12) OR ($13 AND {key} IS NULL)) \
               GROUP BY 1",
-            with_ = Self::consumption_with(),
-            tail = Self::consumption_where(),
+            with_ = Self::consumption_with(11),
+            tail = Self::consumption_where(11),
             narrow = Self::narrowed(within),
         )
     }
@@ -11769,10 +11792,10 @@ impl Db {
                     SUM(c.input_tokens + c.output_tokens \
                         + c.cache_read_tokens + c.cache_write_tokens)::bigint AS tokens \
                FROM consumption_events c \
-              WHERE {tail}{narrow} AND ({key} = ANY($11) OR ($12 AND {key} IS NULL)) \
+              WHERE {tail}{narrow} AND ({key} = ANY($12) OR ($13 AND {key} IS NULL)) \
               GROUP BY 1, 2 ORDER BY 3 DESC",
-            with_ = Self::consumption_with(),
-            tail = Self::consumption_where(),
+            with_ = Self::consumption_with(11),
+            tail = Self::consumption_where(11),
             narrow = Self::narrowed(within),
         )
     }
@@ -11812,6 +11835,7 @@ impl Db {
         // A macro rather than a closure: every query here binds the same eight
         // values in the same order, and a closure cannot hand back a borrowed
         // `Query` without naming a lifetime it does not have.
+        let scoped = self.scoped().await?;
         macro_rules! bound {
             ($sql:expr) => {
                 sqlx::query($sql)
@@ -11827,13 +11851,18 @@ impl Db {
                     // every query here still takes the same shape.
                     .bind(slice.within.is_some())
                     .bind(slice.within.as_ref().and_then(|(_, k)| k.clone()))
+                    // `$11`, the organisation these rows must belong to.
+                    // Bound here rather than at each call site so every query
+                    // in this family takes the same shape — and so the keys
+                    // the detail and model queries add start at `$12`.
+                    .bind(scoped.org_id())
             };
         }
 
         let within = slice.within.as_ref().map(|(d, _)| *d);
         let page = Self::ledger_sql(by, sort, dir, false, within);
         let rows = bound!(&page)
-            .fetch_all(&self.pool)
+            .fetch_all(scoped.pool())
             .await
             .context("reading the ledger")?;
 
@@ -11870,7 +11899,7 @@ impl Db {
             for r in bound!(&detail)
                 .bind(&keys)
                 .bind(has_null)
-                .fetch_all(&self.pool)
+                .fetch_all(scoped.pool())
                 .await
                 .context("counting what the drawn rows are made of")?
             {
@@ -11888,7 +11917,7 @@ impl Db {
             for r in bound!(&models)
                 .bind(&keys)
                 .bind(has_null)
-                .fetch_all(&self.pool)
+                .fetch_all(scoped.pool())
                 .await
                 .context("splitting the drawn rows by model")?
             {
@@ -12163,12 +12192,14 @@ impl Db {
                FROM artifacts a
                JOIN artifact_versions v ON v.artifact_id = a.id
               WHERE v.id = $2 AND {visible}",
-            visible = filed_where("a", 1, Level::Viewer),
+            visible = filed_where("a", 1, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&sql)
             .bind(person)
             .bind(version_id)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await
             .context("checking who may photograph an artifact")?;
 
@@ -12461,13 +12492,15 @@ impl Db {
         include_deleted: bool,
     ) -> Result<Vec<ArtifactRow>> {
         use crate::access::{filed_where, Level};
-        let only = if one.is_some() { "AND a.id = $2" } else { "" };
+        // `$1` is the person and `$2` the organisation, always bound, so the
+        // optional filters start at `$3`.
+        let only = if one.is_some() { "AND a.id = $3" } else { "" };
         // The next free placeholder, so the two filters can be asked for
         // together without the binds coming apart below.
         let within = match (project.is_some(), one.is_some()) {
             (false, _) => "",
-            (true, false) => "AND a.from_project_id = $2",
-            (true, true) => "AND a.from_project_id = $3",
+            (true, false) => "AND a.from_project_id = $3",
+            (true, true) => "AND a.from_project_id = $4",
         };
         // A tombstoned artifact is gone to everyone but `publish_artifact`,
         // which reads it to refuse resurrecting the slug.
@@ -12481,23 +12514,28 @@ impl Db {
                     a.title, a.slug,
                     a.from_session_id, a.from_workspace_name, a.updated_at, v.n, v.bytes,
                     (v.poster IS NOT NULL) AS has_poster,
-                    (a.path <@ (SELECT ('u.' || slug)::ltree FROM principals WHERE id = $1)) AS mine,
+                    (a.path <@ (SELECT ('u.' || slug)::ltree FROM principals
+                                 WHERE user_id = $1 AND org_id = $2)) AS mine,
                     {shareable} AS may_share
                FROM artifacts a
                LEFT JOIN artifact_versions v ON v.id = a.current_version_id
               WHERE {visible} {only} {within} {alive}
               ORDER BY a.updated_at DESC",
-            visible = filed_where("a", 1, Level::Viewer),
-            shareable = filed_where("a", 1, Level::Writer),
+            visible = filed_where("a", 1, 2, Level::Viewer),
+            shareable = filed_where("a", 1, 2, Level::Writer),
         );
-        let mut q = sqlx::query(&sql).bind(person);
+        let scoped = self.scoped().await?;
+        let mut q = sqlx::query(&sql).bind(person).bind(scoped.org_id());
         if let Some(id) = one {
             q = q.bind(id);
         }
         if let Some(id) = project {
             q = q.bind(id);
         }
-        let rows = q.fetch_all(&self.pool).await.context("listing artifacts")?;
+        let rows = q
+            .fetch_all(scoped.pool())
+            .await
+            .context("listing artifacts")?;
 
         Ok(rows
             .into_iter()
@@ -12572,13 +12610,15 @@ impl Db {
         let sql = format!(
             "UPDATE artifacts a SET title = $3, updated_at = now()
               WHERE a.id = $2 AND {allowed}",
-            allowed = filed_where("a", 1, Level::Writer),
+            allowed = filed_where("a", 1, 4, Level::Writer),
         );
+        let scoped = self.scoped().await?;
         let done = sqlx::query(&sql)
             .bind(person)
             .bind(id.as_str())
             .bind(title)
-            .execute(&self.pool)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
             .await
             .context("renaming an artifact")?;
         Ok(done.rows_affected() > 0)
@@ -12596,15 +12636,17 @@ impl Db {
     /// files go, so nothing is stored for a page nobody will see again.
     pub async fn delete_artifact(&self, person: &str, id: &ft_core::ArtifactId) -> Result<bool> {
         use crate::access::{filed_where, Level};
-        let mut tx = self.pool.begin().await?;
+        let scoped = self.scoped().await?;
+        let mut tx = scoped.pool().begin().await?;
         let sql = format!(
             "UPDATE artifacts a SET deleted_at = now(), current_version_id = NULL \
-               WHERE a.id = $2 AND a.deleted_at IS NULL AND {allowed}",
-            allowed = filed_where("a", 1, Level::Writer),
+               WHERE a.id = $2 AND a.org_id = $3 AND a.deleted_at IS NULL AND {allowed}",
+            allowed = filed_where("a", 1, 3, Level::Writer),
         );
         let done = sqlx::query(&sql)
             .bind(person)
             .bind(id.as_str())
+            .bind(scoped.org_id())
             .execute(&mut *tx)
             .await
             .context("deleting an artifact")?;

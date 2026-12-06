@@ -116,10 +116,11 @@ pub async fn items(
            LEFT JOIN connectors c ON c.skill_id = k.id AND c.org_id = k.org_id \
           WHERE k.current_version_id IS NOT NULL AND ({visible}) \
           ORDER BY k.name",
-        visible = crate::access::filed_where("k", 2, crate::access::Level::Viewer),
+        visible = crate::access::filed_where("k", 2, 3, crate::access::Level::Viewer),
     ))
     .bind(person)
     .bind(person)
+    .bind(org.as_str())
     .fetch_all(pool)
     .await
     .context("reading the library")?;

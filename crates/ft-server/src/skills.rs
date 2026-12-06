@@ -2200,13 +2200,15 @@ impl Skills {
                {writable} AS may_write, \
                ({shareable} AND NOT k.path <@ 'd.firetower'::ltree) AS may_share \
              {FROM} WHERE {visible} ORDER BY k.name",
-            visible = filed_where("k", 1, at_least),
-            writable = filed_where("k", 1, Level::Writer),
-            shareable = shareable("k", 1),
+            visible = filed_where("k", 1, 2, at_least),
+            writable = filed_where("k", 1, 2, Level::Writer),
+            shareable = shareable("k", 1, 2),
         );
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(&sql)
             .bind(person)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading the skills somebody can see")?;
         rows.into_iter().map(read_skill).collect()
@@ -2222,14 +2224,16 @@ impl Skills {
                {writable} AS may_write, \
                ({shareable} AND NOT k.path <@ 'd.firetower'::ltree) AS may_share \
              {FROM} WHERE k.id = $2 AND {visible}",
-            visible = filed_where("k", 1, at_least),
-            writable = filed_where("k", 1, Level::Writer),
-            shareable = shareable("k", 1),
+            visible = filed_where("k", 1, 3, at_least),
+            writable = filed_where("k", 1, 3, Level::Writer),
+            shareable = shareable("k", 1, 3),
         );
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await
             .context("reading a skill")?;
         row.map(read_skill).transpose()
@@ -2240,12 +2244,14 @@ impl Skills {
         let sql = format!(
             "SELECT v.id AS version_id, v.body, v.frontmatter \
              {FROM} WHERE k.id = $2 AND {visible}",
-            visible = filed_where("k", 1, Level::Viewer),
+            visible = filed_where("k", 1, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let Some(row) = sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await?
         else {
             return Ok(None);
@@ -2470,12 +2476,14 @@ impl Skills {
             "SELECT v.id AS version_id, v.body, v.frontmatter \
                FROM skills k JOIN skill_versions v ON v.id = k.held_version_id \
               WHERE k.id = $2 AND {visible}",
-            visible = filed_where("k", 1, Level::Viewer),
+            visible = filed_where("k", 1, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let Some(row) = sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await
             .context("reading a held skill")?
         else {
@@ -2578,7 +2586,7 @@ impl Skills {
                JOIN skills k ON k.id = v.skill_id \
                LEFT JOIN principals u ON u.id = v.created_by \
               WHERE k.id = $2 AND {visible} ORDER BY v.version DESC",
-            visible = filed_where("k", 1, Level::Viewer),
+            visible = filed_where("k", 1, 3, Level::Viewer),
         );
         // `pinned_by` counts the sessions reading this version, and it is a
         // number somebody is shown. Without the organisation it would be a
@@ -3292,18 +3300,20 @@ impl Skills {
                     (k.path <@ ('u.' || me.slug)::ltree) AS mine, \
                     {writable} AS may_write \
                FROM skills k \
-               JOIN principals me ON me.id = $1 \
+               JOIN principals me ON me.user_id = $1 AND me.org_id = $3 \
                LEFT JOIN skill_versions v ON v.id = k.current_version_id \
               WHERE k.name = $2 AND {visible} \
               ORDER BY (k.path <@ ('u.' || me.slug)::ltree) DESC, k.created_at \
               LIMIT 1",
-            visible = filed_where("k", 1, Level::Viewer),
-            writable = filed_where("k", 1, Level::Writer),
+            visible = filed_where("k", 1, 3, Level::Viewer),
+            writable = filed_where("k", 1, 3, Level::Writer),
         );
+        let scoped = self.scoped().await?;
         let Some(row) = sqlx::query(&sql)
             .bind(person)
             .bind(&asking.name)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await
             .context("looking for a skill of that name")?
         else {
@@ -3851,12 +3861,14 @@ impl Skills {
     async fn deliverable(&self, person: &str, skills: &[String]) -> Result<Vec<String>> {
         let sql = format!(
             "SELECT k.id, k.name {FROM} WHERE k.id = ANY($1) AND {visible}",
-            visible = filed_where("k", 2, Level::Viewer),
+            visible = filed_where("k", 2, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let named: Vec<(String, String)> = sqlx::query(&sql)
             .bind(skills)
             .bind(person)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading the names of the skills a session was handed")?
             .into_iter()
@@ -3946,7 +3958,7 @@ impl Skills {
                JOIN sessions s ON s.id = $1 AND s.org_id = $4 \
               WHERE v.id = $2 AND {visible} \
              ON CONFLICT (session_id, skill_id) DO NOTHING",
-            visible = filed_where("k", 3, Level::Viewer),
+            visible = filed_where("k", 3, 4, Level::Viewer),
         );
         let scoped = self.scoped().await?;
         let mut tx = scoped.pool().begin().await?;
@@ -3987,12 +3999,14 @@ impl Skills {
             "SELECT v.id FROM skill_versions v \
                JOIN skills k ON k.id = v.skill_id \
               WHERE v.id = ANY($1) AND {visible}",
-            visible = filed_where("k", 2, Level::Viewer),
+            visible = filed_where("k", 2, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let can: std::collections::HashSet<String> = sqlx::query_scalar(&sql)
             .bind(versions)
             .bind(person)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading which approved skill versions can still be delivered")?
             .into_iter()
@@ -4051,7 +4065,7 @@ impl Skills {
                JOIN sessions s ON s.id = $1 AND s.org_id = $4 \
               WHERE k.id = $2 AND k.current_version_id IS NOT NULL AND {visible} \
              ON CONFLICT (session_id, skill_id) DO NOTHING",
-            visible = filed_where("k", 3, Level::Viewer),
+            visible = filed_where("k", 3, 4, Level::Viewer),
         );
         for skill in skills {
             sqlx::query(&insert)
@@ -4245,18 +4259,21 @@ async fn write_version(
 /// M3b drops the one on `users`. Binding an id would be a second copy of a
 /// fact the connection already carries, and the five call sites' bind indices
 /// to keep in step with it.
-fn shareable(alias: &str, person: usize) -> String {
+fn shareable(alias: &str, person: usize, org: usize) -> String {
     let admin = Level::Admin.rank();
     format!(
         "(EXISTS (SELECT 1 FROM principals me \
-                   WHERE me.id = ${person} AND {alias}.path <@ ('u.' || me.slug)::ltree) \
+                   WHERE me.user_id = ${person} AND me.org_id = ${org} \
+                     AND {alias}.path <@ ('u.' || me.slug)::ltree) \
           OR EXISTS (SELECT 1 FROM directories dd \
                        JOIN directory_access da ON da.directory_id = dd.id \
                       WHERE da.user_id = ${person} AND da.rank >= {admin} \
+                        AND dd.org_id = ${org} \
                         AND {alias}.path <@ ('d.' || dd.slug)::ltree) \
           OR (subpath({alias}.path, 0, 1) = 'd'::ltree \
               AND EXISTS (SELECT 1 FROM memberships mm \
-                           WHERE mm.user_id = ${person} AND mm.role = 'admin')))"
+                           WHERE mm.user_id = ${person} AND mm.org_id = ${org} \
+                             AND mm.role = 'admin')))"
     )
 }
 
@@ -8450,12 +8467,14 @@ impl Skills {
     pub async fn inside(&self, person: &str, id: &str) -> Result<Option<Inside>> {
         let sql = format!(
             "SELECT v.id AS version_id {FROM} WHERE k.id = $2 AND {visible}",
-            visible = filed_where("k", 1, Level::Viewer),
+            visible = filed_where("k", 1, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let Some(row) = sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await?
         else {
             return Ok(None);

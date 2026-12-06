@@ -406,31 +406,30 @@ async fn a_withdrawal_that_cannot_happen_does_not_say_why() {
     }
 }
 
-/// **An address whose account is filed in another organisation is refused.**
+/// **An address whose account is in another organisation is invited, and the
+/// refusal that used to stop it is gone.**
 ///
-/// A person has exactly one `principals` row, so a membership anywhere else
-/// is a switcher entry leading to an empty product — measured in
-/// `invitations::tests::a_membership_without_a_principal_is_an_organisation_you_cannot_use`.
-/// The refusal is the handler's, because `Invitations::invite` deliberately
-/// does not ask: the component has to stay drivable into that state for the
-/// test that measures it.
+/// This test is the inverse of the one it replaces, deliberately rather than
+/// deleted: its name recorded a limitation, and the converted version is the
+/// proof the limitation has gone. It used to assert an empty list of offers
+/// and the sentence *that address already has an account in another
+/// organisation, and somebody can only be in one organisation on this
+/// Firetower* — a constant that is deleted with the branch that said it.
 ///
-/// The control is an address with no account at all, invited successfully in
-/// the same fixture.
+/// What changed is three things together —
+/// `20261215120000_a_principal_is_a_membership.sql` letting a person hold a
+/// principal per organisation, `invitations::seat` minting one beside the
+/// membership, and `access::filed_where` taking the organisation from the
+/// request rather than from the asker's single principal. None of the three
+/// alone would make this safe.
+///
+/// **The control is the same fixture inviting an address nobody has**, so
+/// this is not a handler that accepts everything.
 #[tokio::test]
-async fn an_address_filed_in_another_organisation_is_refused() {
+async fn an_address_in_another_organisation_is_invited() {
     let f = fixture().await;
 
-    // **Somebody who belongs next door, through the supported path.** This
-    // used to plant the organisation with a raw insert and say *nothing
-    // creates a second organisation through a supported path*. Slice E does,
-    // so the person this refusal is about is now the first administrator of
-    // an organisation that was created the way production creates one — which
-    // is the only shape the refusal can be reached in, because
-    // `api::organizations` refuses to make an existing address into a new
-    // organisation's administrator and this refuses the reverse. The two
-    // paths are the whole of how a second organisation gets a person, and
-    // both of them are asserted.
+    // Somebody who belongs next door, through the supported path.
     let next_door = f
         .state
         .accounts
@@ -440,36 +439,53 @@ async fn an_address_filed_in_another_organisation_is_refused() {
     assert_ne!(
         next_door.organization.id.as_str(),
         f.org.as_str(),
-        "the premise: he is filed somewhere that is not here"
+        "the premise: he belongs somewhere that is not here"
     );
 
-    let refused = invite(
+    let written = invite(
         Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(asking("sam@next-door.test", "member")),
     )
     .await
-    .expect_err("his account is filed in another organisation");
-    assert_eq!(refused.message, copy::FILED_SOMEWHERE_ELSE);
+    .expect("an address with an account in another organisation is invitable now");
+
+    // **No account was made**, which is the half most likely to regress: he
+    // has one, and `create_invited_user` must not run for him. A second
+    // account at that address could not exist — `users_by_email` is unique
+    // across the installation — so the symptom would be a refusal, not a
+    // duplicate.
     assert!(
-        f.state
-            .invitations
-            .outstanding(&f.org)
-            .await
-            .unwrap()
-            .is_empty(),
-        "and no offer that would lead him somewhere empty was written"
+        written.0.password.is_none(),
+        "a temporary password was minted for somebody who already has an \
+         account: {:?}",
+        written.0.password
     );
 
-    // The control: an address with no account is invited, in the same
-    // fixture, so this is not a handler that refuses everything.
-    let _ = invite(
+    // And the offer is outstanding here, which is what the administrator sees.
+    let waiting = f
+        .state
+        .invitations
+        .outstanding(&f.org)
+        .await
+        .expect("what this organisation is waiting on");
+    assert!(
+        waiting.iter().any(|i| i.email == "sam@next-door.test"),
+        "the invitation is not on this organisation's list: {waiting:?}"
+    );
+
+    // The control: an address with no account at all, in the same fixture.
+    let fresh = invite(
         Acting(f.state.clone()),
         Extension(f.admin.clone()),
         Json(asking("kim@westlabs.com", "member")),
     )
     .await
     .expect("an address nobody has an account at");
+    assert!(
+        fresh.0.password.is_some(),
+        "the control: a brand-new account still gets its password said once"
+    );
 }
 
 /// **A door that offers a way it cannot walk is not a door that can prove an
