@@ -47,6 +47,29 @@ the migration fails to do what it just did, and it was green over a live
 cross-tenant write on a table that has no such column.
 `docs/org-scoping.md` has the whole of it.
 
+## Ask a guard for one good thing, not for the absence of the bad ones
+
+The same question — *what would make this red?* — applied to how the
+condition is **phrased** rather than to where it runs. A guard written as
+*none of the bad things are here* is true by accident the moment a new kind
+of thing appears, and the sets it is about are usually enums anybody can add
+to. A guard written as *at least one good thing is here* cannot be widened
+that way.
+
+The standing example is `api::auth::change_sign_in_policy`. It has to refuse
+a policy that would lock everybody out, and the first version asked *are all
+the standing ways ones only a brand-new account can walk*. A review defeated
+it by **permitting `google` as well**: Google is not one of those, so the
+answer was false, the write was accepted, and the lockout landed anyway —
+because `google` is modelled and unwired, so it stands without being
+finishable and opens nobody's door. One extra word in the request.
+
+It now asks for a good thing, and needs two properties of it rather than one:
+at least one standing way that is **both** finishable on this deployment
+**and** walkable by an account that has a password. Each half is held by its
+own test, because a single test could not tell them apart —
+`docs/first-signin.md` has the table.
+
 ## Before you push
 
 ```sh
