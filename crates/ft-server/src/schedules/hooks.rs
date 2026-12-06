@@ -882,7 +882,7 @@ mod tests {
     /// that cannot be forgotten.
     #[test]
     fn every_sentence_is_in_the_copy_sheet() {
-        let sheet = include_str!("../../../../docs/triggers/pass-one-copy.tsv");
+        use crate::schedules::github::copy_sheet;
         let repo = "firetower-cloud/firetower";
         for said in [
             words::SIGNED_OUT.to_string(),
@@ -894,8 +894,9 @@ mod tests {
             words::no_repository("firetower-cloud/ft-worker"),
         ] {
             assert!(
-                sheet.contains(&said),
-                "{said:?} is not in docs/triggers/pass-one-copy.tsv, so it is invented copy"
+                copy_sheet::ships(&said),
+                "{said:?} is not in the live table of \
+                 docs/triggers/pass-one-copy.tsv, so it is invented copy"
             );
         }
     }

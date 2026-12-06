@@ -530,7 +530,7 @@ Link: https://evil.test",
     /// Every label is the copy sheet's, and the one that is not says so.
     #[test]
     fn every_label_is_in_the_copy_sheet_or_named_as_the_exception() {
-        let sheet = include_str!("../../../../docs/triggers/pass-one-copy.tsv");
+        use github::copy_sheet;
         for label in [
             words::LEAD,
             words::REPOSITORY,
@@ -540,12 +540,13 @@ Link: https://evil.test",
             words::URL,
         ] {
             assert!(
-                sheet.contains(label),
-                "{label:?} is not in docs/triggers/pass-one-copy.tsv"
+                copy_sheet::ships(label),
+                "{label:?} is not in the live table of \
+                 docs/triggers/pass-one-copy.tsv"
             );
         }
         assert!(
-            !sheet.contains(words::MERGE_COMMIT),
+            !copy_sheet::ships(words::MERGE_COMMIT),
             "the sheet has gained a label for the merge commit, so \
              `words::MERGE_COMMIT` should now be that string with its id \
              beside it rather than this ticket's own"

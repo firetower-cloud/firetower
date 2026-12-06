@@ -877,7 +877,7 @@ mod tests {
     /// add an outcome.
     #[test]
     fn every_sentence_is_in_the_copy_sheet() {
-        let sheet = include_str!("../../../../docs/triggers/pass-one-copy.tsv");
+        use crate::schedules::github::copy_sheet;
         for said in [
             words::LISTENING.to_string(),
             words::BUSY.to_string(),
@@ -886,40 +886,55 @@ mod tests {
             words::SUPERSEDED.to_string(),
         ] {
             assert!(
-                sheet.contains(&said),
-                "{said:?} is not in docs/triggers/pass-one-copy.tsv, so it is invented copy"
+                copy_sheet::ships(&said),
+                "{said:?} is not in the live table of \
+                 docs/triggers/pass-one-copy.tsv, so it is invented copy"
+            );
+            assert!(
+                !copy_sheet::was_cut(&said),
+                "{said:?} is recorded as cut, so the product may not show it"
             );
         }
         // The one with a clock reading in it, which cannot be matched whole.
-        assert!(sheet.contains("Nothing started. Already handled at "));
+        assert!(copy_sheet::ships_something_starting(
+            "Nothing started. Already handled at "
+        ));
     }
 
-    /// **The other-branch decline is ahead of the sheet on disk, and says
-    /// so.**
+    /// **The watched-branch decline ships, and the two-branch one is cut.**
     ///
-    /// The copy pass settled `Nothing started. It did not merge into main.` —
-    /// the watched branch only — because the two-branch form retained a
-    /// payload-derived branch name in `trigger_deliveries.detail`. The
-    /// generated sheet in `docs/` still carries the superseded version, so
-    /// this asserts the state rather than skipping it: when the sheet is
-    /// regenerated **both** of these fail, and whoever regenerates it moves
-    /// this string into the loop above and deletes the test.
+    /// This was a tripwire while the sheet on disk was behind the copy pass,
+    /// and it has fired and been resolved: the sheet now carries
+    /// `Nothing started. It did not merge into main.` in the live table and
+    /// the two-branch form in the cut table, with retention named as the
+    /// reason it went.
+    ///
+    /// It stays as an assertion rather than being deleted, because the thing
+    /// worth pinning is not "the string is in the file" — it is that these
+    /// two strings are on **opposite sides** of the cut marker. The one that
+    /// went took a payload-derived branch name with it, and a regeneration
+    /// that moved it back would be a regeneration that undid a security
+    /// finding.
     #[test]
     fn the_other_branch_decline_is_the_watched_branch_only() {
-        let sheet = include_str!("../../../../docs/triggers/pass-one-copy.tsv");
+        use crate::schedules::github::copy_sheet;
+
         assert_eq!(
             words::other_branch("main"),
             "Nothing started. It did not merge into main."
         );
+        assert!(copy_sheet::ships(&words::other_branch("main")));
+
+        let two = "Nothing started. It merged into develop, not main.";
         assert!(
-            sheet.contains("Nothing started. It merged into develop, not main."),
-            "the sheet has been regenerated — move `words::other_branch` into \
-             `every_sentence_is_in_the_copy_sheet` and delete this test"
+            copy_sheet::was_cut(two),
+            "the two-branch form is recorded as cut, with retention as the reason"
         );
         assert!(
-            !sheet.contains("It did not merge into"),
-            "the sheet has gained the settled string, so it can be asserted \
-             against the file like every other sentence here"
+            !copy_sheet::ships(two),
+            "the two-branch form retained the branch a merge landed on, which \
+             is payload text in `trigger_deliveries.detail` — it may be \
+             readable in the cut table and must not be shippable"
         );
     }
 

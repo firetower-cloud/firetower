@@ -1263,6 +1263,82 @@ pub async fn hook_exists(
     Err(Rejection::NoAnswer)
 }
 
+/// The copy sheet, split into what pass one **ships** and what it records as
+/// **cut**.
+///
+/// **A string in the cut table is not a string in the sheet**, and a
+/// whole-file `contains` cannot tell the two apart. The cut table exists so
+/// retired copy stays readable with the reason it went beside it — which
+/// means the file is the authority on two different things, and a test that
+/// greps all of it can pass on a string the product is not allowed to show.
+/// The two-branch wrong-branch decline is exactly that case: it moved from
+/// the live table to the cut table with retention named as the reason, and a
+/// whole-file grep would not have noticed.
+///
+/// Two shapes, because the generator writes two. A live row is the seven
+/// columns the header names and its string is the fourth; a cut row is four
+/// columns — where, what state, the string, why it went — and its string is
+/// the third.
+#[cfg(test)]
+pub(crate) mod copy_sheet {
+    const TSV: &str = include_str!("../../../../docs/triggers/pass-one-copy.tsv");
+
+    /// Where the live table stops.
+    const CUT: &str = "# CUT";
+
+    /// Every string pass one ships.
+    pub fn live() -> Vec<&'static str> {
+        rows(0, 3)
+    }
+
+    /// Every string the sheet records as drawn and not shipped.
+    pub fn cut() -> Vec<&'static str> {
+        rows(1, 2)
+    }
+
+    /// Whether the sheet says pass one ships this, exactly.
+    pub fn ships(said: &str) -> bool {
+        live().contains(&said)
+    }
+
+    /// The same, for the one sentence that carries a clock reading and so
+    /// cannot be matched whole.
+    pub fn ships_something_starting(prefix: &str) -> bool {
+        live().iter().any(|s| s.starts_with(prefix))
+    }
+
+    /// Whether the sheet records this as cut.
+    pub fn was_cut(said: &str) -> bool {
+        cut().contains(&said)
+    }
+
+    /// One side of the marker, one column.
+    fn rows(after: usize, column: usize) -> Vec<&'static str> {
+        let mut side = 0;
+        let mut out = Vec::new();
+        for line in TSV.lines() {
+            if line.starts_with(CUT) {
+                side = 1;
+                continue;
+            }
+            if line.starts_with('#') || line.trim().is_empty() || side != after {
+                continue;
+            }
+            // The header of either table, which names columns rather than
+            // holding a string.
+            if line.starts_with("SECTION\t") || line.starts_with("WHERE\t") {
+                continue;
+            }
+            if let Some(said) = line.split('\t').nth(column) {
+                if !said.trim().is_empty() {
+                    out.push(said);
+                }
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1345,7 +1421,6 @@ mod tests {
     /// cannot come to disagree about what a trigger does.
     #[test]
     fn both_sentences_a_trigger_shows_are_in_the_copy_sheet() {
-        let sheet = include_str!("../../../../docs/triggers/pass-one-copy.tsv");
         let named = Watching {
             repo: Repository {
                 id: 1_296_269,
@@ -1360,9 +1435,13 @@ mod tests {
         };
 
         for said in [named.reads(), named.says(), any.reads(), any.says()] {
+            // **`ships`, not a whole-file grep.** The sheet also records what
+            // was cut, and a string found there is a string the product is
+            // not allowed to show — see [`copy_sheet`].
             assert!(
-                sheet.contains(&said),
-                "{said:?} is not in docs/triggers/pass-one-copy.tsv, so it is invented copy"
+                copy_sheet::ships(&said),
+                "{said:?} is not in the live table of \
+                 docs/triggers/pass-one-copy.tsv, so it is invented copy"
             );
         }
 
