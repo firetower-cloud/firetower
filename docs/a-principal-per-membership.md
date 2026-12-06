@@ -241,8 +241,23 @@ to be rewritten with the `Home` that replaces them. Both already have
 ## Step 2: the reads move
 
 **It writes one migration** — the `directory_access` rewrite at item 3, which
-is `CREATE OR REPLACE VIEW` and therefore DDL. Everything else is Rust. Pick
-its version against `origin/main` at the end of the ticket, not the start.
+is `CREATE OR REPLACE VIEW` and therefore DDL. Everything else is Rust.
+
+**Its version is `20261216120000`, assigned rather than chosen.** Do not
+re-derive it from the highest version on `main` at push time, and do not
+renumber it: the collision mode `migrations/README.md` records three of is two
+people independently reaching for the obvious number, and the fix for that is
+for neither of them to pick. `20261215120000` is this release; `20261217120000`
+is assigned to an auth ticket running alongside, and merge order follows
+version order. If a different number ever looks necessary, that is a
+conversation rather than an edit.
+
+**It touches no rows**, so its lock profile is
+`20261213120100_everyone_is_the_memberships.sql`'s and not this release's:
+`ACCESS EXCLUSIVE` on a view for a catalogue write, measured there at 5.2 ms
+with nothing else running and 25.8 ms under a reader and a writer at a million
+users. There is no backfill and nothing to batch — the whole upgrade story for
+step 2's migration is those two numbers.
 
 **It is two function signatures and a mechanical pass, not 64 decisions.**
 That is the conclusion of the measurement above and it is the thing to know
@@ -296,10 +311,19 @@ sites did not change.
    a third variant, which is a compile error at `provision_principal`'s
    `match` until the column it needs is written.
 7. **`invitations::outstanding`'s `LEFT JOIN users u ON u.id =
-   i.invited_by`**, which becomes a `principals` join. See the cost above —
-   it is the one reader of a sixteen-column set that does not go through
-   `principals`, and it fails to a blank name rather than to an error.
-8. **`accounts::delete_user_in`'s grant delete.** It is
+   i.invited_by`** — already fixed ahead of step 2, in its own change, since
+   it needs no schema and is user-visible on its own.
+8. **Port the join audit to a Rust test**, beside `isolation::rls` and
+   `isolation::inventory`, which already ask `pg_constraint` on every pull
+   request. `tools/audit/joined_to_the_wrong_table.py` is the rule and the
+   allowlist; what it lacks is a runner, and CI has no Python and no `psql`.
+   **It belongs in step 2 rather than after it**: step 2 is where the two ids
+   actually diverge, so a gate against *a column joined to a table it does not
+   reference* is a live instrument there rather than a regression test, and
+   the tool's second bucket — the joins that hold only while a declared
+   foreign key exists — is step 2 and 3's own hazard list. Red-to-green inside
+   the change that fixes those joins is worth more than green afterwards.
+9. **`accounts::delete_user_in`'s grant delete.** It is
    `DELETE FROM grants WHERE subject_kind = 'person' AND subject_id = $1`
    bound to the user id, which is right while that is also their only
    principal id. With two it leaves the second organisation's grants naming a
