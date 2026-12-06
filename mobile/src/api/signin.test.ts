@@ -283,8 +283,29 @@ describe("the connect screen", () => {
        icon over the sent-message one twelve lines up — so switching the
        second step off left it green. A mutation run is what said so. The
        question is whether *this* branch is the one `past` opens. */
-    expect(source).toContain("{past ? (\n        <SecondStep\n          door={door}");
+    expect(source).toContain("      ) : past ? (\n        <SecondStep\n          door={door}");
     expect(source).toContain("const past = pastThePassword(door);");
+  });
+
+  /**
+   * The same question of the first sign-in's branch, and it is asked the
+   * same way for the same reason.
+   *
+   * `settingUp(door)` is read twice on this screen — once to choose this
+   * branch, and once inside the sequencer — so a bare `{settingUp(door) ? (`
+   * would not say that *this* branch is the one it opens.
+   */
+  it("hands the first sign-in the door too", () => {
+    expect(source).toContain("function FirstStep({");
+    expect(source).toContain("{settingUp(door) ? (\n        <FirstStep\n          door={door}");
+    // The first two open a branch; the last is what is left, so it is
+    // spelt as the guard that gets there — the same shape `SecondStep` uses
+    // for `code`. Asked of both forms so that a state removed from the
+    // component is caught whichever way it was written.
+    for (const at of ["first-address", "first-code"]) {
+      expect(source, `the "${at}" state draws nothing`).toContain(`door.at === "${at}"`);
+    }
+    expect(source).toContain(`door.at !== "first-password"`);
   });
 
   it("reaches every endpoint through the sequencer and none by hand", () => {
@@ -292,6 +313,9 @@ describe("the connect screen", () => {
     expect(source).toContain("await answer(url, door, typed)");
     expect(source).toContain("await again(url, door, username.trim(), password)");
     expect(source).toContain("await onward(url, username.trim(), password)");
+    expect(source).toContain("await askForAFirstCode(url, typed)");
+    expect(source).toContain("await answerFirstCode(url, door, typed)");
+    expect(source).toContain("await chooseFirstPassword(url, door, chosen, chosenAgain)");
     expect(source).not.toContain("/api/v1/auth/");
   });
 
@@ -335,11 +359,16 @@ describe("the connect screen", () => {
     expect(field).toContain("Array.from({ length: DIGITS }");
   });
 
-  it("moves the door in one place, and back to the password in one other", () => {
+  it("moves the door in one place, and without asking in two others", () => {
     expect(source).toContain("const apply = (next: Door) => {");
-    expect([...source.matchAll(/\n    apply\(next\);/g)]).toHaveLength(4);
-    expect([...source.matchAll(/setDoor\(/g)]).toHaveLength(2);
+    // go, send, resend, anyway, and the first sign-in's three.
+    expect([...source.matchAll(/\n    apply\(next\);/g)]).toHaveLength(7);
+    // `apply`, and the two moves that answer nothing: into the first
+    // sign-in, and back out of it. Both named, so a count that still says
+    // three cannot be three of something else.
+    expect([...source.matchAll(/setDoor\(/g)]).toHaveLength(3);
     expect(source).toContain("setDoor(AT_THE_PASSWORD);");
+    expect(source).toContain("setDoor(AT_THE_ADDRESS);");
   });
 
   it("opens at the password, on every deployment", () => {
@@ -348,11 +377,19 @@ describe("the connect screen", () => {
     // And the code field is drawn by `SecondStep` and by nothing else, so it
     // cannot be on screen before a code has been sent. The field itself is
     // `CodeBoxes`, below `SecondStep` in the file and used in one place.
-    const second = source.slice(source.indexOf("function SecondStep({"));
-    expect([...source.matchAll(/<CodeBoxes\n/g)]).toHaveLength(1);
-    expect(second).toContain("<CodeBoxes\n");
-    expect(source.slice(0, source.indexOf("function SecondStep({"))).not.toContain("<CodeBoxes");
-    expect(second).toContain('testID="code"');
+    // Drawn by the two steps that ask for a code and by nothing else, so it
+    // cannot be on screen before one has been sent. It is one component:
+    // `CodeBoxes` is below both of them in the file and the phone has no
+    // second copy of it.
+    const steps = Math.min(
+      source.indexOf("function FirstStep({"),
+      source.indexOf("function SecondStep({"),
+    );
+    expect([...source.matchAll(/<CodeBoxes\n/g)]).toHaveLength(2);
+    expect(source.slice(steps)).toContain("<CodeBoxes\n");
+    expect(source.slice(0, steps)).not.toContain("<CodeBoxes");
+    expect([...source.matchAll(/function CodeBoxes\(/g)]).toHaveLength(1);
+    expect(source.slice(steps)).toContain('testID="code"');
   });
 });
 
@@ -377,26 +414,35 @@ describe("the same assertions on a Windows checkout", () => {
   const asRead = crlf.replace(/\r\n/g, "\n");
 
   it("still finds the branch that draws the second step", () => {
-    expect(asRead).toContain("{past ? (\n        <SecondStep\n          door={door}");
+    expect(asRead).toContain("      ) : past ? (\n        <SecondStep\n          door={door}");
     // The control: it is the normalising doing the work, not the assertion
     // being insensitive. Read as Windows hands it over, this does not match.
-    expect(crlf).not.toContain("{past ? (\n        <SecondStep\n          door={door}");
+    expect(crlf).not.toContain("      ) : past ? (\n        <SecondStep\n          door={door}");
   });
 
   it("counts the same handlers and the same door writes", () => {
-    expect([...asRead.matchAll(/\n    apply\(next\);/g)]).toHaveLength(4);
-    expect([...asRead.matchAll(/setDoor\(/g)]).toHaveLength(2);
+    expect([...asRead.matchAll(/\n    apply\(next\);/g)]).toHaveLength(7);
+    expect([...asRead.matchAll(/setDoor\(/g)]).toHaveLength(3);
   });
 });
 
 /* The door states the screen must handle are the ones the type declares, so
-   a sixth added later without a branch is caught rather than drawn blank. */
+   a ninth added later without a branch is caught rather than drawn blank. */
 describe("the door's states", () => {
-  it("are the five this screen knows about", () => {
+  it("are the eight this screen knows about", () => {
     const flow = readFileSync(new URL("./signin.ts", import.meta.url), "utf8");
     const declared = [...flow.matchAll(/^\s+\|?\s*\{\s*\n?\s*at: "([a-z-]+)"/gm)].map((m) => m[1]);
     expect(new Set(declared)).toEqual(
-      new Set(["password", "code", "no-address", "cannot-send", "in"]),
+      new Set([
+        "password",
+        "code",
+        "no-address",
+        "cannot-send",
+        "first-address",
+        "first-code",
+        "first-password",
+        "in",
+      ]),
     );
   });
 });
