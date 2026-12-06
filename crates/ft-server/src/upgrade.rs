@@ -628,7 +628,7 @@ const THE_PROGRAMME: [i64; 42] = [
     // one catalogue write on one table: nothing in the set depends on it,
     // it depends on nothing, and it cannot hold a lock on one table while
     // waiting for another because it only ever names one.
-    20261214120000, // cost_from_provider            billed or estimated, beside the amount
+    20261214120100, // cost_from_provider            billed or estimated, beside the amount
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2314,7 +2314,7 @@ fn a_published_migration_is_never_edited() {
         (20261213120000, "0.77.0"), // the_mirror_comes_down
         (20261213120100, "0.77.0"), // everyone_is_the_memberships
         (20261213120200, "0.77.0"), // users_carry_no_organisation
-        (20261214120000, "0.77.0"), // cost_from_provider
+        (20261214120100, "0.77.0"), // cost_from_provider
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
