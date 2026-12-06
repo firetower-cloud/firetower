@@ -491,11 +491,17 @@ async fn an_address_in_another_organisation_is_invited() {
     // account at that address could not exist — `users_by_email` is unique
     // across the installation — so the symptom would be a refusal, not a
     // duplicate.
-    assert!(
-        written.0.password.is_none(),
-        "a temporary password was minted for somebody who already has an \
-         account: {:?}",
-        written.0.password
+    //
+    // **Read off the outcome, and it used to be read off `password`.** That
+    // worked while an invitation that made an account handed one back; the
+    // code-first first sign-in removes the hand-over, so `password` is now
+    // `None` for every outcome and asserting it says nothing about whether
+    // an account was made. `outcome` is the field that still distinguishes
+    // them, and it is the one this was always about.
+    assert_eq!(
+        written.0.outcome,
+        InvitationOutcome::Waiting,
+        "an account was made for somebody who already has one"
     );
 
     // And the offer is outstanding here, which is what the administrator sees.
@@ -510,7 +516,9 @@ async fn an_address_in_another_organisation_is_invited() {
         "the invitation is not on this organisation's list: {waiting:?}"
     );
 
-    // The control: an address with no account at all, in the same fixture.
+    // **The control**, in the same fixture: an address with no account at
+    // all, which must come out the other way. Without it the assertion above
+    // would pass on a build where inviting never makes an account.
     let fresh = invite(
         Acting(f.state.clone()),
         Extension(f.admin.clone()),
@@ -518,10 +526,21 @@ async fn an_address_in_another_organisation_is_invited() {
     )
     .await
     .expect("an address nobody has an account at");
-    assert!(
-        fresh.0.password.is_some(),
-        "the control: a brand-new account still gets its password said once"
+    assert_eq!(
+        fresh.0.outcome,
+        InvitationOutcome::AccountCreated,
+        "the control: a brand-new address still gets an account made for it"
     );
+    // And the account is really there, with no password — which is what the
+    // first sign-in needs and what `password` can no longer say.
+    let made = f
+        .state
+        .accounts
+        .account_without_a_password_at("kim@westlabs.com")
+        .await
+        .expect("asking")
+        .expect("an account was made, and it has never had a password");
+    assert_eq!(made.1, "kim@westlabs.com");
 }
 
 /// **A door that offers a way it cannot walk is not a door that can prove an
