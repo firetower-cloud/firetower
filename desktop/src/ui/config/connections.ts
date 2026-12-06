@@ -51,6 +51,16 @@ export function noProviderMatched(term: string): string {
   return `No provider matched “${term}”. Add it by URL.`;
 }
 
+/**
+ * The two words the start bar names its first rows with.
+ *
+ * **Only the start bar.** The Decided block renames these where the harness
+ * is chosen; `PlanMenu` and the limits surfaces still say *Account*, because
+ * a plan's headroom is a fact about an account rather than about a
+ * connection, and renaming a word everywhere is how a vocabulary change
+ * becomes a vocabulary muddle.
+ */
+export const HARNESS = "Harness";
 export const CONNECTION = "Connection";
 export const CONNECTIONS = "Connections";
 export const ADD_A_CONNECTION = "Add a connection";

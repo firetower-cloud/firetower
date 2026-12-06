@@ -5,6 +5,7 @@
  * The Firetower control plane: API, scheduling, and worker transports.
  * OpenAPI spec version: 0
  */
+import type { Choice } from './choice.ts';
 import type { Limit } from './limit.ts';
 import type { Model } from './model.ts';
 import type { ResourcePath } from './resourcePath.ts';
@@ -40,6 +41,18 @@ export interface Account {
   kind: string;
   limits: Limit[];
   mode: string;
+  /**
+     * The models this connection offers, as a picker's choices.
+     *
+     * **Computed here for the same reason `switchable` is**: it is derived
+     * from `provider` and `models`, and a client deriving it again is a
+     * client that can disagree with the server about what a model is called.
+     * The value is `<provider>/<id>`, which is what the harness takes back.
+     *
+     * Empty for every account that is not a pi connection, and for a pi
+     * connection nobody has asked yet.
+     */
+  modelChoices: Choice[];
   /**
      * What a custom endpoint said it serves, when it was connected or last
      * tested.

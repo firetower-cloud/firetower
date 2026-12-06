@@ -112,6 +112,17 @@ pub struct Account {
     /// switch the server would never make.
     #[sqlx(skip)]
     pub switchable: bool,
+    /// The models this connection offers, as a picker's choices.
+    ///
+    /// **Computed here for the same reason `switchable` is**: it is derived
+    /// from `provider` and `models`, and a client deriving it again is a
+    /// client that can disagree with the server about what a model is called.
+    /// The value is `<provider>/<id>`, which is what the harness takes back.
+    ///
+    /// Empty for every account that is not a pi connection, and for a pi
+    /// connection nobody has asked yet.
+    #[sqlx(skip)]
+    pub model_choices: Vec<ft_core::controls::Choice>,
 }
 
 impl Account {
@@ -144,6 +155,13 @@ impl Account {
     /// does not know can report nothing and is never a target.
     pub(crate) fn decide_switchability(&mut self) {
         let now = chrono::Utc::now().timestamp();
+        // Alongside the other computed fields, so every read that populates
+        // one populates all of them — a picker drawn from a half-filled
+        // account is the drift these exist to stop.
+        self.model_choices = self
+            .connection()
+            .map(|c| c.model_choices())
+            .unwrap_or_default();
         match self.as_plan() {
             Some(plan) => {
                 self.can_report_limits = ft_core::switching::can_report_limits(plan.engine);
@@ -725,11 +743,24 @@ fn connection_fields(
     if let Some(url) = base_url {
         crate::endpoint::check_url(url).map_err(invalid)?;
     }
-    // A provider pi ships with knows where it lives. One it has never heard of
-    // is nothing at all without an address, and would start a session whose
-    // model picker is empty for a reason nobody could see.
+    // **A provider Firetower offers already has an address, so the form does
+    // not ask for one** — asking would be asking somebody to supply what we
+    // have, and it teaches them to reach for "custom endpoint" when the
+    // provider is right there.
+    //
+    // It is refused in the form and *accepted* here, which is deliberate and
+    // is the whole of what a **gateway** is: the same provider, reached
+    // somewhere else, keeping pi's own catalogue and prices. A regional
+    // OpenRouter endpoint is the worked example. Refusing it here would make
+    // one of Phase 0's three shapes unreachable.
+    //
+    // A provider Firetower has never heard of is nothing at all without an
+    // address, and would start a session whose model picker is empty for a
+    // reason nobody could see.
     if !ft_core::connections::known_provider(provider) && base_url.is_none() {
-        return Err(invalid("a provider pi does not ship with needs a base URL"));
+        return Err(invalid(
+            "name a base URL for a provider Firetower does not know",
+        ));
     }
     Ok((
         Some(provider.to_string()),
@@ -1103,6 +1134,9 @@ pub struct UpdateAccount {
 /// documentation says to read `/models` at runtime because its models churn,
 /// which is exactly the case this exists for.
 ///
+/// Every connection has an endpoint to ask: a provider Firetower ships with
+/// has a known address, and anything else named one when it was made.
+///
 /// Theirs to run, like every other mutation here: a grant to *use* a
 /// connection is not a grant to re-read it.
 #[utoipa::path(post, path="/api/v1/agent-accounts/{id}/test", tag="accounts", params(("id"=String,Path)), responses((status=200,body=Account)))]
@@ -1114,11 +1148,10 @@ pub(super) async fn test_account(
     let owner = owner(&p)?;
     let org = acting_in(&p)?;
     let a = mine(&state.db, owner, &id).await?;
-    if a.base_url.is_none() {
-        return Err(invalid(
-            "only a connection with a base URL has an endpoint to ask",
-        ));
-    }
+    let endpoint = a
+        .connection()
+        .and_then(|c| c.endpoint().map(str::to_string))
+        .ok_or_else(|| invalid("only a pi connection can be tested"))?;
     let Some(secret) = state
         .vault
         .get(a.credential(org), &format!("testing {}", a.name))
@@ -1126,7 +1159,7 @@ pub(super) async fn test_account(
     else {
         return Err(invalid("this connection has no key stored"));
     };
-    let models = crate::endpoint::models(a.base_url.as_deref().unwrap_or_default(), &secret)
+    let models = crate::endpoint::models(&endpoint, &secret)
         .await
         .map_err(|why| invalid(why.to_string()))?;
     let scoped = state.db.scoped().await?;
@@ -2245,9 +2278,19 @@ mod tests {
         };
         assert!(connection_fields(Agent::Pi, &asked(Some("openrouter"), None)).is_ok());
         assert!(connection_fields(Agent::Pi, &asked(None, None)).is_err());
-        // A provider pi ships with knows where it lives; one it does not would
-        // start a session whose model picker is empty for no visible reason.
+        // A provider Firetower ships with knows where it lives; one it does
+        // not would start a session whose model picker is empty for no
+        // visible reason.
         assert!(connection_fields(Agent::Pi, &asked(Some("venice"), None)).is_err());
+        // **The same provider somewhere else is a gateway, and it stays
+        // reachable.** The form does not offer the field for a provider we
+        // have an address for, but refusing it here would delete one of
+        // Phase 0's three shapes.
+        assert!(connection_fields(
+            Agent::Pi,
+            &asked(Some("openrouter"), Some("https://us.openrouter.ai/api/v1"))
+        )
+        .is_ok());
         assert!(connection_fields(
             Agent::Pi,
             &asked(Some("venice"), Some("https://api.venice.ai/api/v1"))

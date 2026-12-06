@@ -21,8 +21,9 @@
  */
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { X } from "lucide-react";
+import { Check, ChevronDown, X } from "lucide-react";
 import { AgentMark } from "~/components/AgentMark";
+import { ProviderMark } from "~/components/ProviderMark";
 import { CopyButton } from "~/components/ui";
 import type { Account, AgentView } from "~/api/generated/model";
 import { getListAgentsQueryKey, useSignAgentIn } from "~/api/generated/agents/agents";
@@ -60,6 +61,7 @@ export function ConnectAccount({
      against one provider. */
   const connects = agent.providers.length > 0;
   const [search, setSearch] = useState("");
+  const [picking, setPicking] = useState(false);
   const [provider, setProvider] = useState(account?.provider ?? "");
   const [baseUrl, setBaseUrl] = useState(account?.baseUrl ?? "");
   const [custom, setCustom] = useState(!!account?.provider && !agent.providers.some((p) => p.id === account.provider));
@@ -161,28 +163,83 @@ export function ConnectAccount({
 
           {!made && connects && !reconnecting && (
             <div className="space-y-2.5">
-              <span className="text-ui text-dim">{SERVED_BY}</span>
-              {!custom ? (
-                <>
-                  <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="OpenRouter, Anthropic, Groq…" className="w-full rounded-lg border border-line bg-ground px-3 py-2 text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
-                  <div className="max-h-40 space-y-0.5 overflow-y-auto">
+              <label className="block">
+                <span className="text-ui text-dim">{SERVED_BY}</span>
+                {/* **One visible selected value, not a list you cannot tell
+                    your selection in.** The closed state says what is chosen;
+                    opening it searches. The previous shape put a typed value
+                    and a list row side by side and they read as the same
+                    thing. */}
+                <button
+                  onClick={() => setPicking((open) => !open)}
+                  className="mt-1.5 flex w-full items-center gap-2 rounded-lg border border-line bg-ground px-3 py-2 text-left text-ui text-bone hover:border-slate-deep focus:border-slate-deep focus:outline-none"
+                >
+                  {custom ? (
+                    <span className="truncate text-dim">{USE_A_CUSTOM_ENDPOINT}</span>
+                  ) : provider ? (
+                    <>
+                      <ProviderMark provider={provider} size={14} className="shrink-0 text-dim" />
+                      <span className="truncate">{agent.providers.find((p) => p.id === provider)?.name ?? provider}</span>
+                    </>
+                  ) : (
+                    <span className="truncate text-mute">Choose a provider</span>
+                  )}
+                  <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-mute" strokeWidth={1.75} />
+                </button>
+              </label>
+
+              {picking && (
+                <div className="rounded-lg border border-line bg-ground p-1">
+                  <input
+                    autoFocus
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search providers"
+                    className="w-full rounded-md bg-transparent px-2 py-1.5 text-ui text-bone placeholder:text-mute focus:outline-none"
+                  />
+                  <div className="scroll-slim max-h-44 space-y-0.5 overflow-y-auto border-t border-line pt-1">
                     {matching.map((p) => (
-                      <button key={p.id} onClick={() => setProvider(p.id)} className={`block w-full rounded-md px-2.5 py-1.5 text-left text-ui ${provider === p.id ? "bg-raise text-bone" : "text-dim hover:bg-raise hover:text-bone"}`}>{p.name}</button>
+                      <button
+                        key={p.id}
+                        onClick={() => { setCustom(false); setProvider(p.id); setBaseUrl(""); setPicking(false); setSearch(""); }}
+                        className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui ${provider === p.id && !custom ? "bg-raise text-bone" : "text-dim hover:bg-raise hover:text-bone"}`}
+                      >
+                        <ProviderMark provider={p.id} size={14} className="shrink-0" />
+                        <span className="truncate">{p.name}</span>
+                        {provider === p.id && !custom && <Check className="ml-auto h-3.5 w-3.5 shrink-0" strokeWidth={2} />}
+                      </button>
                     ))}
-                    {matching.length === 0 && <p className="px-2.5 py-1.5 text-meta text-mute">{noProviderMatched(search.trim())}</p>}
+                    {matching.length === 0 && (
+                      <p className="px-2.5 py-1.5 text-meta text-mute">{noProviderMatched(search.trim())}</p>
+                    )}
+                    <button
+                      onClick={() => { setCustom(true); setProvider(""); setPicking(false); setSearch(""); }}
+                      className={`flex w-full items-center gap-2 rounded-md border-t border-line px-2.5 py-1.5 text-left text-ui ${custom ? "bg-raise text-bone" : "text-dim hover:bg-raise hover:text-bone"}`}
+                    >
+                      <ProviderMark provider="?" size={14} className="shrink-0" />
+                      <span className="truncate">{USE_A_CUSTOM_ENDPOINT}</span>
+                      {custom && <Check className="ml-auto h-3.5 w-3.5 shrink-0" strokeWidth={2} />}
+                    </button>
                   </div>
-                  <button onClick={() => { setCustom(true); setProvider(""); }} className="text-meta text-mute hover:text-bone">{USE_A_CUSTOM_ENDPOINT}</button>
-                </>
-              ) : (
+                </div>
+              )}
+
+              {/* **A base URL only where there is no address already.** A
+                  provider Firetower offers knows where it lives, and asking
+                  for it would be asking somebody to supply what we have. */}
+              {custom && (
                 <>
-                  <input value={provider} onChange={(e) => setProvider(e.target.value.toLowerCase())} placeholder="venice" className="w-full rounded-lg border border-line bg-ground px-3 py-2 text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
-                  <button onClick={() => { setCustom(false); setProvider(""); setBaseUrl(""); }} className="text-meta text-mute hover:text-bone">Pick a provider instead</button>
+                  <label className="block">
+                    <span className="text-ui text-dim">Provider name <span className="text-meta text-mute">— lower case, no spaces</span></span>
+                    <input value={provider} onChange={(e) => setProvider(e.target.value.toLowerCase())} placeholder="venice" className="mt-1.5 w-full rounded-lg border border-line bg-ground px-3 py-2 text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
+                  </label>
+                  <label className="block">
+                    <span className="text-ui text-dim">{BASE_URL}</span>
+                    <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.venice.ai/api/v1" className="mt-1.5 w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
+                  </label>
                 </>
               )}
-              <label className="block">
-                <span className="text-ui text-dim">{BASE_URL}{!custom && <span className="text-meta text-mute"> — optional</span>}</span>
-                <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.venice.ai/api/v1" className="mt-1.5 w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
-              </label>
+
               <input value={secret} onChange={(e) => setSecret(e.target.value)} type="password" placeholder="API key" className="w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
             </div>
           )}

@@ -235,7 +235,7 @@
           "accounts"
         ],
         "summary": "Ask a connection's endpoint what it serves now, and write down the answer.",
-        "description": "The model list is read once, when a connection is made, so that starting a\nsession never waits on somebody else's server. That leaves one question —\n*is it still right* — and this is where a person asks it. Venice's own\ndocumentation says to read `/models` at runtime because its models churn,\nwhich is exactly the case this exists for.\n\nTheirs to run, like every other mutation here: a grant to *use* a\nconnection is not a grant to re-read it.",
+        "description": "The model list is read once, when a connection is made, so that starting a\nsession never waits on somebody else's server. That leaves one question —\n*is it still right* — and this is where a person asks it. Venice's own\ndocumentation says to read `/models` at runtime because its models churn,\nwhich is exactly the case this exists for.\n\nEvery connection has an endpoint to ask: a provider Firetower ships with\nhas a known address, and anything else named one when it was made.\n\nTheirs to run, like every other mutation here: a grant to *use* a\nconnection is not a grant to re-read it.",
         "operationId": "test_account",
         "parameters": [
           {
@@ -11453,7 +11453,8 @@
           "credentialSet",
           "limits",
           "canReportLimits",
-          "switchable"
+          "switchable",
+          "modelChoices"
         ],
         "properties": {
           "baseUrl": {
@@ -11496,6 +11497,13 @@
           },
           "mode": {
             "type": "string"
+          },
+          "modelChoices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Choice"
+            },
+            "description": "The models this connection offers, as a picker's choices.\n\n**Computed here for the same reason `switchable` is**: it is derived\nfrom `provider` and `models`, and a client deriving it again is a\nclient that can disagree with the server about what a model is called.\nThe value is `<provider>/<id>`, which is what the harness takes back.\n\nEmpty for every account that is not a pi connection, and for a pi\nconnection nobody has asked yet."
           },
           "models": {
             "type": [
@@ -18675,9 +18683,14 @@
         "description": "A provider somebody can connect a key to.",
         "required": [
           "id",
-          "name"
+          "name",
+          "baseUrl"
         ],
         "properties": {
+          "baseUrl": {
+            "type": "string",
+            "description": "Where it answers. Known, so nobody is asked to supply it."
+          },
           "id": {
             "type": "string"
           },

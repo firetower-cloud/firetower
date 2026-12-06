@@ -16,6 +16,7 @@ import { useNow } from "~/ui/clock";
 import { ExcludedGroup, PlanRow } from "~/ui/limits/PlanRow";
 import { COPY } from "~/ui/limits/copy";
 import { cannotTarget, canTarget, type Plan } from "~/ui/limits/rules";
+import { CONNECTION, HARNESS } from "~/ui/config/connections";
 import type { Agent, Choice, Control, ControlKind } from "~/api/generated/model";
 
 type AgentOpt = { kind: Agent; label: string };
@@ -113,10 +114,10 @@ export function RunPicker({
                     <span className="truncate text-meta text-mute">{name} · set by the profile</span>
                   </div>
                 ) : (
-                  <Row label="Agent" value={name} onOpen={() => setPane("agent")} />
+                  <Row label={HARNESS} value={name} onOpen={() => setPane("agent")} />
                 )}
                 {accounts.length > 0 && (
-                  <Row label="Account" value={account?.name} onOpen={() => setPane("account")} />
+                  <Row label={CONNECTION} value={account?.name} onOpen={() => setPane("account")} />
                 )}
                 {controls.map((c) => (
                   <Row
@@ -129,7 +130,7 @@ export function RunPicker({
               </>
             ) : pane === "agent" ? (
               <div>
-                <Back label="Agent" onBack={() => setPane(null)} />
+                <Back label={HARNESS} onBack={() => setPane(null)} />
                 {agents.map((a) => (
                   <AgentOption
                     key={a.kind}
@@ -257,7 +258,7 @@ export function AccountOptions({
 }) {
   return (
     <div data-testid="account-menu">
-      <Back label={COPY.accounts.back} onBack={onBack} />
+      <Back label={CONNECTION} onBack={onBack} />
       {/* **In the order they came, not one worked out here.** This is a
           picker and not a chain: there is no session yet to ask what would
           be tried next, and a list sorted by a local guess at the sweep's

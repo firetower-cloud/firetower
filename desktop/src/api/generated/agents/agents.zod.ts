@@ -29,6 +29,7 @@ export const ListAgentsResponseItem = zod.object({
   "mode": zod.union([zod.null(),zod.enum(['Subscription', 'ApiKey', 'NotNeeded']).describe('`None` until someone configures it.')]).optional(),
   "needsCredential": zod.boolean().describe('True when nothing needs configuring, which is only the plain shell.'),
   "providers": zod.array(zod.object({
+  "baseUrl": zod.string().describe('Where it answers. Known, so nobody is asked to supply it.'),
   "id": zod.string(),
   "name": zod.string()
 }).describe('A provider somebody can connect a key to.')).describe('Which providers a connection for this agent can name.\n\nEmpty for an agent that authenticates against one provider, which is\nevery one of them but pi. The list is the harness\'s own — see\n[`ft_core::connections::PROVIDERS`] — and a connection is not limited\nto it: anything else is a custom endpoint and needs a base URL.'),
@@ -65,6 +66,7 @@ export const CheckAgentsResponseItem = zod.object({
   "mode": zod.union([zod.null(),zod.enum(['Subscription', 'ApiKey', 'NotNeeded']).describe('`None` until someone configures it.')]).optional(),
   "needsCredential": zod.boolean().describe('True when nothing needs configuring, which is only the plain shell.'),
   "providers": zod.array(zod.object({
+  "baseUrl": zod.string().describe('Where it answers. Known, so nobody is asked to supply it.'),
   "id": zod.string(),
   "name": zod.string()
 }).describe('A provider somebody can connect a key to.')).describe('Which providers a connection for this agent can name.\n\nEmpty for an agent that authenticates against one provider, which is\nevery one of them but pi. The list is the harness\'s own — see\n[`ft_core::connections::PROVIDERS`] — and a connection is not limited\nto it: anything else is a custom endpoint and needs a base URL.'),
@@ -165,6 +167,7 @@ export const InstallAgentResponseItem = zod.object({
   "mode": zod.union([zod.null(),zod.enum(['Subscription', 'ApiKey', 'NotNeeded']).describe('`None` until someone configures it.')]).optional(),
   "needsCredential": zod.boolean().describe('True when nothing needs configuring, which is only the plain shell.'),
   "providers": zod.array(zod.object({
+  "baseUrl": zod.string().describe('Where it answers. Known, so nobody is asked to supply it.'),
   "id": zod.string(),
   "name": zod.string()
 }).describe('A provider somebody can connect a key to.')).describe('Which providers a connection for this agent can name.\n\nEmpty for an agent that authenticates against one provider, which is\nevery one of them but pi. The list is the harness\'s own — see\n[`ft_core::connections::PROVIDERS`] — and a connection is not limited\nto it: anything else is a custom endpoint and needs a base URL.'),

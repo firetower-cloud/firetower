@@ -340,6 +340,9 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
  * documentation says to read `/models` at runtime because its models churn,
  * which is exactly the case this exists for.
  *
+ * Every connection has an endpoint to ask: a provider Firetower ships with
+ * has a known address, and anything else named one when it was made.
+ *
  * Theirs to run, like every other mutation here: a grant to *use* a
  * connection is not a grant to re-read it.
  * @summary Ask a connection's endpoint what it serves now, and write down the answer.

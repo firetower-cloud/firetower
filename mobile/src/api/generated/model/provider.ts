@@ -10,6 +10,8 @@
  * A provider somebody can connect a key to.
  */
 export interface Provider {
+  /** Where it answers. Known, so nobody is asked to supply it. */
+  baseUrl: string;
   id: string;
   name: string;
 }

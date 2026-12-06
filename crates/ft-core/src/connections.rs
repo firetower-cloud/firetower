@@ -99,20 +99,34 @@ impl Kind {
 
 /// A provider somebody can connect a key to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct Provider {
     pub id: String,
     pub name: String,
+    /// Where it answers. Known, so nobody is asked to supply it.
+    pub base_url: String,
 }
 
 /// Everything a client needs to offer the list, in one call.
 pub fn providers() -> Vec<Provider> {
     PROVIDERS
         .iter()
-        .map(|(id, name)| Provider {
+        .map(|(id, name, base_url)| Provider {
             id: (*id).to_string(),
             name: (*name).to_string(),
+            base_url: (*base_url).to_string(),
         })
         .collect()
+}
+
+/// Where a provider Firetower ships with answers.
+///
+/// `None` for anything else, which is what makes it a custom endpoint.
+pub fn provider_endpoint(id: &str) -> Option<&'static str> {
+    PROVIDERS
+        .iter()
+        .find(|(known, _, _)| *known == id)
+        .map(|(_, _, base_url)| *base_url)
 }
 
 /// One model a connection offers.
@@ -145,6 +159,45 @@ pub struct Connection {
 impl Connection {
     pub fn kind(&self) -> Kind {
         Kind::of(&self.provider, self.base_url.as_deref())
+    }
+
+    /// Where to ask this connection what it serves.
+    ///
+    /// The base URL somebody typed, or the provider's own address when
+    /// Firetower ships with it — see [`PROVIDERS`]. `None` only for a
+    /// provider nobody named an address for, which `connection_fields`
+    /// refuses before a row exists.
+    pub fn endpoint(&self) -> Option<&str> {
+        self.base_url
+            .as_deref()
+            .or_else(|| provider_endpoint(&self.provider))
+    }
+
+    /// The models this connection offers, as a picker's choices.
+    ///
+    /// **This is why a connection carries its models at all.** pi lists its
+    /// own models, but only once it is running — and a session cannot start
+    /// until somebody has picked one, so the picker cannot wait for the
+    /// session. Which models a key may run is a property of the connection
+    /// rather than of the harness, so the connection answers.
+    ///
+    /// The value is `<provider>/<id>`, which is how pi names a model and
+    /// exactly what `ft_worker::pi::apply` splits to build `set_model` — the
+    /// same id is offered by several providers at different prices, so the
+    /// provider half is not decoration.
+    pub fn model_choices(&self) -> Vec<crate::controls::Choice> {
+        self.models
+            .iter()
+            .map(|model| crate::controls::Choice {
+                label: model.name.clone(),
+                value: format!("{}/{}", self.provider, model.id),
+                note: None,
+                // **Never.** These are the connection's own list, and
+                // Firetower does not classify a list it did not write — see
+                // `docs/adding-an-agent.md`.
+                caution: None,
+            })
+            .collect()
     }
 
     /// Read the connection the control plane put in this session's environment.
@@ -204,56 +257,48 @@ fn unpriced_model(model: &Model) -> Value {
 /// Whether pi ships with this provider, in which case it brings its own models
 /// and their prices.
 pub fn known_provider(id: &str) -> bool {
-    PROVIDERS.iter().any(|(known, _)| *known == id)
+    provider_endpoint(id).is_some()
 }
 
 /// How a provider reads when one is named.
 pub fn provider_label(id: &str) -> &str {
     PROVIDERS
         .iter()
-        .find(|(known, _)| *known == id)
-        .map(|(_, label)| *label)
+        .find(|(known, _, _)| *known == id)
+        .map(|(_, label, _)| *label)
         .unwrap_or(id)
 }
 
-/// The providers pi v1.8.0 authenticates with a single API-key variable.
+/// The providers a connection can be made to without naming a URL.
 ///
-/// **pi's list, not ours.** Taken from its `providers.md` at the pinned tag,
-/// and it is the set a person picks from when connecting a key. It is not a
-/// model catalogue — what models a provider offers is pi's answer, asked per
-/// session — so it goes stale only when pi adds a provider, which is a version
-/// bump away rather than a release away.
+/// **Short on purpose, and the rule that decides the length is not taste:
+/// Firetower offers a provider when it can ask that provider what it
+/// serves.** A pi session needs a model before it can start, pi reports its
+/// own models only once it is running, and nothing here keeps a catalogue —
+/// so the list comes from the provider's own `/models`, read with the key,
+/// at the moment the connection is made. A provider whose `/models` does not
+/// answer a bearer token is one we would list a name for and then be unable
+/// to start a session on, which is worse than not offering it.
 ///
-/// GitHub Copilot is deliberately absent: its terms do not cover this.
-pub const PROVIDERS: &[(&str, &str)] = &[
-    ("anthropic", "Anthropic"),
-    ("ant-ling", "Ant Ling"),
-    ("openai", "OpenAI"),
-    ("deepseek", "DeepSeek"),
-    ("nvidia", "NVIDIA NIM"),
-    ("google", "Google Gemini"),
-    ("mistral", "Mistral"),
-    ("groq", "Groq"),
-    ("cerebras", "Cerebras"),
-    ("xai", "xAI"),
-    ("openrouter", "OpenRouter"),
-    ("vercel", "Vercel AI Gateway"),
-    ("zai", "ZAI Coding Plan"),
-    ("opencode", "OpenCode Zen and Go"),
-    ("radius", "Radius"),
-    ("huggingface", "Hugging Face"),
-    ("fireworks", "Fireworks"),
-    ("together", "Together AI"),
-    ("baseten", "Baseten"),
-    ("kimi", "Kimi For Coding"),
-    ("meta", "Meta"),
-    ("minimax", "MiniMax"),
-    ("moonshot", "Moonshot AI"),
-    ("xiaomi", "Xiaomi MiMo"),
-    ("azure", "Azure OpenAI"),
-    ("bedrock", "Amazon Bedrock"),
-    ("vertex", "Google Vertex AI"),
-    ("cloudflare", "Cloudflare AI Gateway"),
+/// That leaves out two obvious names. **Anthropic** wants `x-api-key` and an
+/// `anthropic-version` header; **Google Gemini** wants its key in the query
+/// or in `x-goog-api-key`. Both are first-class in pi and neither is here,
+/// because reading their catalogues is a different request than the one this
+/// makes. They are the first candidates when that is worth building.
+///
+/// **A base URL is not a catalogue.** An earlier round of this kept no table
+/// at all, on the reasoning that a provider list goes stale the way
+/// `claude_models()` does. That conflated two things: a provider's *address*
+/// does not churn, and its *model list* does. This is the table of addresses,
+/// and it exists precisely so the list that does churn is never written down
+/// — it is fetched from the address.
+pub const PROVIDERS: &[(&str, &str, &str)] = &[
+    ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
+    ("openai", "OpenAI", "https://api.openai.com/v1"),
+    ("deepseek", "DeepSeek", "https://api.deepseek.com"),
+    ("groq", "Groq", "https://api.groq.com/openai/v1"),
+    ("xai", "xAI", "https://api.x.ai/v1"),
+    ("mistral", "Mistral", "https://api.mistral.ai/v1"),
 ];
 
 /// What a connection row says about itself.
@@ -416,6 +461,78 @@ mod tests {
             serde_json::from_str::<Connection>(&text).unwrap(),
             connection
         );
+    }
+
+    /// The picker's choices, in the spelling pi takes back.
+    #[test]
+    fn a_connection_offers_its_models_as_the_picker_wants_them() {
+        let connection = Connection {
+            provider: "openrouter".into(),
+            name: "Personal OpenRouter".into(),
+            base_url: None,
+            models: vec![Model {
+                id: "deepseek/deepseek-v4.1-flash-1017".into(),
+                name: "DeepSeek V4.1 Flash".into(),
+            }],
+        };
+        let choices = connection.model_choices();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].label, "DeepSeek V4.1 Flash");
+        // `<provider>/<id>`, which `ft_worker::pi::apply` splits on the first
+        // slash to build `set_model`. A model id may itself hold slashes.
+        assert_eq!(
+            choices[0].value,
+            "openrouter/deepseek/deepseek-v4.1-flash-1017"
+        );
+        assert_eq!(choices[0].caution, None);
+        // A connection nobody has asked yet offers nothing, rather than a
+        // catalogue somebody wrote down.
+        assert!(Connection {
+            models: Vec::new(),
+            ..connection
+        }
+        .model_choices()
+        .is_empty());
+    }
+
+    /// A provider Firetower ships with knows where it lives; one it does not
+    /// is nothing without an address.
+    #[test]
+    fn a_connection_knows_where_to_ask() {
+        let known = Connection {
+            provider: "openrouter".into(),
+            name: "k".into(),
+            base_url: None,
+            models: Vec::new(),
+        };
+        assert_eq!(known.endpoint(), Some("https://openrouter.ai/api/v1"));
+        // What somebody typed wins: that is what a gateway is.
+        assert_eq!(
+            Connection {
+                base_url: Some("https://us.openrouter.ai/api/v1".into()),
+                ..known.clone()
+            }
+            .endpoint(),
+            Some("https://us.openrouter.ai/api/v1")
+        );
+        assert_eq!(
+            Connection {
+                provider: "venice".into(),
+                ..known.clone()
+            }
+            .endpoint(),
+            None
+        );
+        // Every provider offered has an address, because being able to ask it
+        // what it serves is the condition for offering it at all.
+        for p in providers() {
+            assert!(
+                p.base_url.starts_with("https://"),
+                "{} has no address",
+                p.id
+            );
+            assert_eq!(provider_endpoint(&p.id), Some(p.base_url.as_str()));
+        }
     }
 
     #[test]

@@ -25,6 +25,12 @@ export const ListAccountsResponseItem = zod.object({
   "usedPercent": zod.number().nullish()
 })),
   "mode": zod.string(),
+  "modelChoices": zod.array(zod.object({
+  "caution": zod.union([zod.null(),zod.enum(['grants', 'neverAsks']).describe('Why this one is drawn apart from the rest, when it is.')]).optional(),
+  "label": zod.string().describe('What the picker shows when this is in force.'),
+  "note": zod.string().nullish().describe('Why somebody would pick it, when that is not obvious.'),
+  "value": zod.string().describe('What gets sent.')
+}).describe('One option in a picker.')).describe('The models this connection offers, as a picker\'s choices.\n\n**Computed here for the same reason `switchable` is**: it is derived\nfrom `provider` and `models`, and a client deriving it again is a\nclient that can disagree with the server about what a model is called.\nThe value is `<provider>/<id>`, which is what the harness takes back.\n\nEmpty for every account that is not a pi connection, and for a pi\nconnection nobody has asked yet.'),
   "models": zod.array(zod.object({
   "id": zod.string(),
   "name": zod.string().describe('What to call it. The id again, when the endpoint gave no other name.')
@@ -65,6 +71,12 @@ export const CreateAccountResponse = zod.object({
   "usedPercent": zod.number().nullish()
 })),
   "mode": zod.string(),
+  "modelChoices": zod.array(zod.object({
+  "caution": zod.union([zod.null(),zod.enum(['grants', 'neverAsks']).describe('Why this one is drawn apart from the rest, when it is.')]).optional(),
+  "label": zod.string().describe('What the picker shows when this is in force.'),
+  "note": zod.string().nullish().describe('Why somebody would pick it, when that is not obvious.'),
+  "value": zod.string().describe('What gets sent.')
+}).describe('One option in a picker.')).describe('The models this connection offers, as a picker\'s choices.\n\n**Computed here for the same reason `switchable` is**: it is derived\nfrom `provider` and `models`, and a client deriving it again is a\nclient that can disagree with the server about what a model is called.\nThe value is `<provider>/<id>`, which is what the harness takes back.\n\nEmpty for every account that is not a pi connection, and for a pi\nconnection nobody has asked yet.'),
   "models": zod.array(zod.object({
   "id": zod.string(),
   "name": zod.string().describe('What to call it. The id again, when the endpoint gave no other name.')
@@ -106,6 +118,12 @@ export const UpdateAccountResponse = zod.object({
   "usedPercent": zod.number().nullish()
 })),
   "mode": zod.string(),
+  "modelChoices": zod.array(zod.object({
+  "caution": zod.union([zod.null(),zod.enum(['grants', 'neverAsks']).describe('Why this one is drawn apart from the rest, when it is.')]).optional(),
+  "label": zod.string().describe('What the picker shows when this is in force.'),
+  "note": zod.string().nullish().describe('Why somebody would pick it, when that is not obvious.'),
+  "value": zod.string().describe('What gets sent.')
+}).describe('One option in a picker.')).describe('The models this connection offers, as a picker\'s choices.\n\n**Computed here for the same reason `switchable` is**: it is derived\nfrom `provider` and `models`, and a client deriving it again is a\nclient that can disagree with the server about what a model is called.\nThe value is `<provider>/<id>`, which is what the harness takes back.\n\nEmpty for every account that is not a pi connection, and for a pi\nconnection nobody has asked yet.'),
   "models": zod.array(zod.object({
   "id": zod.string(),
   "name": zod.string().describe('What to call it. The id again, when the endpoint gave no other name.')
@@ -125,6 +143,9 @@ export const UpdateAccountResponse = zod.object({
  * *is it still right* — and this is where a person asks it. Venice's own
  * documentation says to read `/models` at runtime because its models churn,
  * which is exactly the case this exists for.
+ *
+ * Every connection has an endpoint to ask: a provider Firetower ships with
+ * has a known address, and anything else named one when it was made.
  *
  * Theirs to run, like every other mutation here: a grant to *use* a
  * connection is not a grant to re-read it.
@@ -151,6 +172,12 @@ export const TestAccountResponse = zod.object({
   "usedPercent": zod.number().nullish()
 })),
   "mode": zod.string(),
+  "modelChoices": zod.array(zod.object({
+  "caution": zod.union([zod.null(),zod.enum(['grants', 'neverAsks']).describe('Why this one is drawn apart from the rest, when it is.')]).optional(),
+  "label": zod.string().describe('What the picker shows when this is in force.'),
+  "note": zod.string().nullish().describe('Why somebody would pick it, when that is not obvious.'),
+  "value": zod.string().describe('What gets sent.')
+}).describe('One option in a picker.')).describe('The models this connection offers, as a picker\'s choices.\n\n**Computed here for the same reason `switchable` is**: it is derived\nfrom `provider` and `models`, and a client deriving it again is a\nclient that can disagree with the server about what a model is called.\nThe value is `<provider>/<id>`, which is what the harness takes back.\n\nEmpty for every account that is not a pi connection, and for a pi\nconnection nobody has asked yet.'),
   "models": zod.array(zod.object({
   "id": zod.string(),
   "name": zod.string().describe('What to call it. The id again, when the endpoint gave no other name.')
@@ -186,6 +213,12 @@ export const SessionAccountResponse = zod.object({
   "usedPercent": zod.number().nullish()
 })),
   "mode": zod.string(),
+  "modelChoices": zod.array(zod.object({
+  "caution": zod.union([zod.null(),zod.enum(['grants', 'neverAsks']).describe('Why this one is drawn apart from the rest, when it is.')]).optional(),
+  "label": zod.string().describe('What the picker shows when this is in force.'),
+  "note": zod.string().nullish().describe('Why somebody would pick it, when that is not obvious.'),
+  "value": zod.string().describe('What gets sent.')
+}).describe('One option in a picker.')).describe('The models this connection offers, as a picker\'s choices.\n\n**Computed here for the same reason `switchable` is**: it is derived\nfrom `provider` and `models`, and a client deriving it again is a\nclient that can disagree with the server about what a model is called.\nThe value is `<provider>/<id>`, which is what the harness takes back.\n\nEmpty for every account that is not a pi connection, and for a pi\nconnection nobody has asked yet.'),
   "models": zod.array(zod.object({
   "id": zod.string(),
   "name": zod.string().describe('What to call it. The id again, when the endpoint gave no other name.')
