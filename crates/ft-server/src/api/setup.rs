@@ -57,6 +57,22 @@ pub struct SetupState {
     /// tour nobody finishes twice. Connecting GitHub later is asked for on the
     /// screen that needs it, where there is no skipping it.
     pub completed: bool,
+    /// **The organisation this request is acting in**, which the client puts
+    /// in *"<name> is set up"*.
+    ///
+    /// Not the installation's, and slice E is where the two stop being the
+    /// same answer: a second organisation's first administrator would
+    /// otherwise be shown the *first* organisation's name on the first screen
+    /// they see — a wrong label, and another tenant's name where it has no
+    /// business being.
+    ///
+    /// **Nothing on the wire changed shape and no installation that exists
+    /// sees a different value**, because with one organisation the request's
+    /// is the installation's. The two fields that must not move are
+    /// `/bootstrap`'s `serverId` and `/auth/me`'s `organization`; both are
+    /// read from the `installation` row and neither is this one.
+    ///
+    /// `None` on a first boot, before there is any organisation at all.
     pub organization: Option<crate::accounts::Organization>,
 }
 
@@ -74,11 +90,28 @@ pub(super) async fn setup_state(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<SetupState>> {
-    let organization = state.accounts.organization().await?;
+    // **The installation's**, which is what `needs_organization` is about:
+    // naming it is what finishing the first boot's wizard means, and
+    // `installation.named_at` is the only column that records it. An
+    // organisation created through `POST /api/v1/organizations` is named when
+    // it is made and has no naming step, so this is false for its people
+    // from their first request.
+    let named = state.accounts.organization().await?;
+
+    // **And the request's, which is what the screen labels.** The two were
+    // one value until an organisation could be created. Falls back to the
+    // installation's where a request has no organisation — first boot, and
+    // the three other states `Principal::org` can be `None` in — because
+    // there is nothing else to answer with and the client draws the naming
+    // step there anyway.
+    let organization = match &principal.org {
+        Some(org) => state.accounts.organization_of(org).await?,
+        None => named.clone(),
+    };
 
     Ok(Json(SetupState {
         needs_password: principal.must_change_password(),
-        needs_organization: organization.is_none(),
+        needs_organization: named.is_none(),
         needs_github: !state.connections.all().await.iter().any(|c| c.configured()),
         // Per organisation: a second one on this installation has its own
         // wizard, and inheriting the first's "done" would skip it. Read off

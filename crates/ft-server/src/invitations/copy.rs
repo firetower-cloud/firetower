@@ -1,0 +1,178 @@
+//! Every string a person reads out of the invitation path, in one file.
+//!
+//! Here rather than beside the handler that returns it, for the reason the
+//! engineering brief gives: copy is reviewed and replaced as a set, and copy
+//! scattered through handlers is copy nobody can read as copy.
+//! `mail::copy` and `auth::copy` are the established shape.
+//!
+//! **This is the server's half only.** There is no invitation screen in
+//! either client in this release, so every refusal below is reachable through
+//! the API and nothing else, and the messages are written for whatever draws
+//! them. The two messages that reach a *mailbox* are the exception: those are
+//! read by somebody who has no interface at all.
+
+use super::InvitationOutcome;
+
+// ── refusals ──────────────────────────────────────────────────────────
+//
+// Lower case and no full stop, which is the house style for a refusal that
+// reads as a clause: `api::users`'s "only an administrator can do that" and
+// `mail::copy`'s two are the precedents. The ones that are whole sentences
+// below are whole sentences because they say two things.
+
+/// Somebody who is not an administrator of this organisation, inviting.
+pub const ONLY_AN_ADMINISTRATOR_MAY_INVITE: &str = "only an administrator can invite somebody";
+
+/// Somebody who is not an administrator, reading the list.
+pub const ONLY_AN_ADMINISTRATOR_MAY_SEE: &str =
+    "only an administrator can see who has been invited";
+
+/// Somebody who is not an administrator, withdrawing one.
+///
+/// Its own sentence rather than the one above, because the person was not
+/// trying to look at anything. The check is in front of the id lookup, so
+/// saying which act was refused tells them nothing about what exists.
+pub const ONLY_AN_ADMINISTRATOR_MAY_WITHDRAW: &str =
+    "only an administrator can withdraw an invitation";
+
+/// This deployment cannot prove an address, so no invitation could complete.
+///
+/// **The one refusal that is a product decision rather than a mistake.** An
+/// invitation becomes a membership at the moment the address is proven, and
+/// nothing proves an address on a deployment whose only way in is a password.
+/// Offering invitations there would mean every one of them waiting for ever
+/// with nothing to say so.
+///
+/// It names the thing the person can actually do. The deeper remedy — mail
+/// configured, and sign-in codes permitted — is an operator's, has no screen
+/// in this release, and naming it would point at nothing.
+pub const NO_WAY_TO_PROVE_AN_ADDRESS: &str =
+    "Invitations need a way of signing in that proves an email address, and this Firetower \
+     has none. Add the account in People instead.";
+
+/// An address that is already in this organisation.
+pub const ALREADY_HERE: &str = "That address is already in this organisation.";
+
+/// An address whose account is filed in another organisation.
+///
+/// **The seam M4 could not close, refused rather than left to surprise
+/// somebody.** A person has exactly one `principals` row, in one
+/// organisation, and everything that decides what they may see is built from
+/// it. A membership elsewhere is therefore a switcher entry leading to an
+/// empty product, and an administrator who invited them would not even see
+/// them arrive — `invitations::tests::a_membership_without_a_principal_is_an_organisation_you_cannot_use`
+/// measures all three.
+///
+/// **It discloses nothing new.** `users_by_email` is unique across the
+/// installation and `create_user` already answers "that address is already
+/// somebody's" to the same question, so an administrator could learn this by
+/// trying to add the account instead.
+///
+/// **It states what is true now rather than promising.** The limitation has
+/// a ticket behind it — a principal per organisation — and copy that said
+/// *not yet* would be making a commitment this release cannot keep.
+pub const FILED_SOMEWHERE_ELSE: &str =
+    "That address already has an account in another organisation, and somebody can only be in \
+     one organisation on this Firetower. Nothing was changed.";
+
+/// A role that is neither of the two.
+pub const NOT_A_ROLE: &str = "a role is admin or member";
+
+/// Withdrawing an invitation that is not outstanding.
+///
+/// **One message for five states, and that is the point.** Never existed,
+/// already accepted, already withdrawn, expired, and belonging to another
+/// organisation all answer with this, with the same status and from the same
+/// single statement — so an administrator of one organisation cannot learn
+/// anything about another's by guessing ids. `api::auth::login` is the
+/// established precedent for the principle: one answer for "no such user" and
+/// for "wrong password".
+///
+/// It still says what to do, which a bare 404 would not: the three states
+/// that are reachable from the list in front of them are named, without
+/// saying which one this was.
+pub const NOT_OUTSTANDING: &str =
+    "That invitation is not outstanding. It was accepted, withdrawn, or has expired.";
+
+// ── the message that reaches a mailbox ────────────────────────────────
+
+/// What an invitation says.
+///
+/// **Best effort, and the invitation does not depend on it.** The row exists
+/// and completes when the address is proven whether or not this was
+/// delivered, so a deployment whose relay is broken has a feature that works
+/// and a notification that did not arrive. `mail::available` is consulted
+/// before an invitation is offered at all; this send is not gated on it.
+pub struct Invited {
+    pub subject: String,
+    pub body: String,
+}
+
+/// Build it.
+///
+/// Three outcomes and three bodies, because each ends in a different
+/// instruction: ask your administrator for a password, sign in, or nothing.
+/// Folding them into one would mean telling two thirds of the recipients to
+/// do something that does not apply to them.
+///
+/// **It names a sign-in code, which is true of every deployment that can
+/// reach this.** `Way::PasswordCode` is the only implemented way that proves
+/// an address, and an invitation is refused where no such way is offered. The
+/// day Google is wired, this sentence is one of the places that has to change.
+pub fn invited(
+    outcome: InvitationOutcome,
+    organization: Option<&str>,
+    inviter: &str,
+    role: &str,
+    origin: &str,
+    expires_on: &str,
+) -> Invited {
+    // Two names for one organisation, deliberately. `whose` says which
+    // *product* as well as which company, which is what a subject line in a
+    // stranger's inbox has to do; `here` is the company alone, for the
+    // sentence inside the message, where "you join Acme on Firetower" reads
+    // like a place nobody has heard of.
+    //
+    // Before the setup wizard has been finished there is no name to use and
+    // both fall back to the product's, because inventing one would put a
+    // word in a mailbox that appears nowhere else. `mail::copy` does the
+    // same.
+    let whose = match organization {
+        None => "Firetower".to_string(),
+        Some(name) => format!("{name} on Firetower"),
+    };
+    let here = organization.unwrap_or("Firetower");
+    let what = match role {
+        "admin" => "an administrator",
+        _ => "a member",
+    };
+
+    match outcome {
+        InvitationOutcome::Joined => Invited {
+            subject: format!("{inviter} added you to {whose}"),
+            body: format!(
+                "{inviter} added you to {whose} as {what}.\n\n\
+                 Sign in at {origin} to see it.\n"
+            ),
+        },
+        InvitationOutcome::Waiting => Invited {
+            subject: format!("{inviter} invited you to {whose}"),
+            body: format!(
+                "{inviter} invited you to {whose} as {what}.\n\n\
+                 Sign in at {origin}\n\n\
+                 You join {here} when you confirm this address with a sign-in code.\n\n\
+                 The invitation expires on {expires_on}.\n"
+            ),
+        },
+        InvitationOutcome::AccountCreated => Invited {
+            subject: format!("{inviter} invited you to {whose}"),
+            body: format!(
+                "{inviter} invited you to {whose} as {what}.\n\n\
+                 An account has been set up for you. Ask {inviter} for its password.\n\n\
+                 Sign in at {origin}\n\n\
+                 You join {here} when you confirm this address with a sign-in code.\n\n\
+                 The invitation expires on {expires_on}.\n"
+            ),
+        },
+    }
+}

@@ -3055,6 +3055,136 @@
         }
       }
     },
+    "/api/v1/invitations": {
+      "get": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Who this organisation is waiting for.",
+        "operationId": "list_invitations",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Invitation"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Invite somebody to this organisation by email address.",
+        "description": "They become a member at the moment that address is proven, which on this\nbuild means signing in with an emailed code. If the address is already\nproven on an account here, the membership exists when this answers and\nthere is nothing for them to do.",
+        "operationId": "invite",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewInvitation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invited"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an address, not a role, already a member, or nothing here can prove an address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/invitations/{id}": {
+      "delete": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Withdraw an invitation that has not completed.",
+        "description": "**One refusal for every way this can fail**, including an id belonging to\nanother organisation — see [`copy::NOT_OUTSTANDING`].",
+        "operationId": "revoke_invitation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Invitation id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "Not outstanding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/library": {
       "get": {
         "tags": [
@@ -3686,6 +3816,72 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/organizations": {
+      "post": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Create an organisation and the account that administers it.",
+        "description": "Needs this deployment's provisioning credential in\n`X-Firetower-Provisioning`. Deployments that have not set one create no\norganisations and refuse every call.\n\nThe administrator's password is in the response and nowhere else. They\nhave to replace it before they can do anything else.",
+        "operationId": "create_organization",
+        "parameters": [
+          {
+            "name": "X-Firetower-Provisioning",
+            "in": "header",
+            "description": "This deployment's provisioning credential, from FIRETOWER_PROVISIONING_TOKEN",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewOrganizationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewOrganization"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a name, not a username, not an address, or an address or username that is already somebody's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This Firetower does not create organisations, or that is not its provisioning credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
       }
     },
     "/api/v1/projects": {
@@ -15496,6 +15692,87 @@
           }
         }
       },
+      "Invitation": {
+        "type": "object",
+        "description": "One outstanding offer of membership.\n\n**Accepted and withdrawn invitations are not this type.** Every read here\nfilters them out, so a value of this is something an administrator can\nstill act on. The history stays in the table for the audit and has no\nreader in this release.",
+        "required": [
+          "id",
+          "orgId",
+          "email",
+          "role",
+          "createdAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "email": {
+            "type": "string",
+            "description": "The address, as it was typed. Matched case-insensitively everywhere."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "$ref": "#/components/schemas/InvitationId"
+          },
+          "invitedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The username of whoever invited them, or null if that account has\nsince been removed."
+          },
+          "orgId": {
+            "$ref": "#/components/schemas/OrgId",
+            "description": "The organisation the membership will land in. The same field `User`\ncarries as `orgId`, and for the same reason: a record read in an\norganisation says which."
+          },
+          "role": {
+            "type": "string",
+            "description": "`admin` or `member`, copied onto the membership when this completes."
+          }
+        }
+      },
+      "InvitationId": {
+        "type": "string",
+        "description": "Identifies an invitation — a standing offer of membership to whoever proves they hold an address."
+      },
+      "InvitationOutcome": {
+        "type": "string",
+        "description": "What writing an invitation actually did.\n\nThree, because an invitation to an address somebody has already proven is\na membership rather than a wait, and because an address with no account\nbehind it needs one made. It decides what the notification says and\nwhether there is a password to hand back.\n\n**Named `InvitationOutcome` and not `Outcome`, and the reason is a bug\nthis caused.** `components(schemas(...))` in `crate::api` is a *flat*\nnamespace keyed by the type's last path segment, and\n`ft_core::schedule::Outcome` was already in it — how a scheduled run\nended. Registering a second `Outcome` did not fail, or warn: utoipa kept\none of them, and both generated clients typed this field as\n`clean | kept | needs_you | overran | unknown`. The server would have\nanswered `accountCreated` into a field whose declared type could not hold\nit. `api::tests::no_two_schemas_claim_one_name` is the check that now\nrefuses the next one.",
+        "enum": [
+          "joined",
+          "waiting",
+          "accountCreated"
+        ]
+      },
+      "Invited": {
+        "type": "object",
+        "description": "An invitation, and the account it is waiting on.",
+        "required": [
+          "invitation",
+          "outcome"
+        ],
+        "properties": {
+          "invitation": {
+            "$ref": "#/components/schemas/Invitation"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/InvitationOutcome",
+            "description": "What writing it did: `joined`, `waiting`, or `accountCreated`."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The temporary password of the account this created, said once and\nnever again.\n\nPresent only for `accountCreated`. Pass it to the person the way a\npassword from `POST /api/v1/users` is passed on; nothing emails it,\ndeliberately — a credential in a mailbox is the secret link this\ndesign rejected. `POST /api/v1/users/{id}/password` is how an account\nthat has lost it gets another."
+          }
+        }
+      },
       "Item": {
         "type": "object",
         "description": "One thing in the library.",
@@ -16609,6 +16886,69 @@
           "sameMachine": {
             "type": "boolean",
             "description": "This SSH connection reaches the machine hosting Firetower."
+          }
+        }
+      },
+      "NewInvitation": {
+        "type": "object",
+        "description": "Who to invite, and as what.",
+        "required": [
+          "email",
+          "role"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The address the membership will follow. Nothing else identifies the\nperson: an invitation is an offer to whoever proves they hold this."
+          },
+          "role": {
+            "type": "string",
+            "description": "`admin` or `member`."
+          }
+        }
+      },
+      "NewOrganization": {
+        "type": "object",
+        "description": "An organisation that has just been created, and how to get into it.\n\nReturned by [`Accounts::create_organization`] and answered whole by\n`POST /api/v1/organizations`. The password is in it because there is\nnowhere else it can go: nothing emails a credential, for\n`invitations`' reason, and this is the only moment it exists.",
+        "required": [
+          "organization",
+          "administrator",
+          "password"
+        ],
+        "properties": {
+          "administrator": {
+            "$ref": "#/components/schemas/User",
+            "description": "The only account in it, and an administrator of it."
+          },
+          "organization": {
+            "$ref": "#/components/schemas/Organization"
+          },
+          "password": {
+            "type": "string",
+            "description": "Their password, **said once**.\n\nNot stored anywhere readable and not repeated by any later request.\nPass it on the way the one from `POST /api/v1/users` is passed on; the\naccount has to replace it before it can do anything else, so whoever\ncreated the organisation is not left holding a working credential for\nit. `POST /api/v1/users/{id}/password` is how an account that has lost\nit gets another."
+          }
+        }
+      },
+      "NewOrganizationRequest": {
+        "type": "object",
+        "description": "An organisation to create, and the one person who will administer it.",
+        "required": [
+          "name",
+          "username",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Their email address. **Required**, unlike the first administrator of\nthe installation itself — see [`copy::NEEDS_AN_ADDRESS`].\n\nUnique across the installation. An address that already has an\naccount is refused rather than joined, because a person holds exactly\none identity and can be in one organisation."
+          },
+          "name": {
+            "type": "string",
+            "description": "What the organisation is called. Shown wherever an organisation is\nnamed, and changeable afterwards in the organisation's own settings."
+          },
+          "username": {
+            "type": "string",
+            "description": "The first administrator's username, which they sign in with.\n\nUnique across the installation, not within the organisation: a\nusername names a person here. A name somebody already has is refused."
           }
         }
       },
@@ -20852,7 +21192,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/Organization"
+                "$ref": "#/components/schemas/Organization",
+                "description": "**The organisation this request is acting in**, which the client puts\nin *\"<name> is set up\"*.\n\nNot the installation's, and slice E is where the two stop being the\nsame answer: a second organisation's first administrator would\notherwise be shown the *first* organisation's name on the first screen\nthey see — a wrong label, and another tenant's name where it has no\nbusiness being.\n\n**Nothing on the wire changed shape and no installation that exists\nsees a different value**, because with one organisation the request's\nis the installation's. The two fields that must not move are\n`/bootstrap`'s `serverId` and `/auth/me`'s `organization`; both are\nread from the `installation` row and neither is this one.\n\n`None` on a first boot, before there is any organisation at all."
               }
             ]
           },

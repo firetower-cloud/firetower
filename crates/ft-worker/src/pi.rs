@@ -363,7 +363,7 @@ where
             );
             anyhow::ensure!(
                 answer["data"]["cancelled"] != true,
-                "pi cancelled reopening this session. The conversation is still on disk."
+                "pi cancelled reopening this session"
             );
             let id = command_id();
             let opened = ask(
@@ -376,15 +376,21 @@ where
             )
             .await?;
             let now = opened["data"]["sessionFile"].as_str().unwrap_or_default();
-            anyhow::ensure!(
-                now == saved,
-                "pi did not reopen this session: it was asked for {saved} and opened {} \
-                 instead. The conversation is still on disk.",
-                match now.is_empty() {
-                    true => "nothing",
-                    false => now,
-                }
-            );
+            if now != saved {
+                // The two paths go here and not into the message. Somebody
+                // reading a failed turn cannot act on either of them; somebody
+                // debugging a host needs both.
+                tracing::warn!(
+                    session,
+                    asked_for = %saved,
+                    opened = %match now.is_empty() {
+                        true => "nothing",
+                        false => now,
+                    },
+                    "pi opened a different session than the one it was asked for"
+                );
+            }
+            anyhow::ensure!(now == saved, "pi did not reopen this session");
             resumed = true;
             state = Some(opened);
         } else {

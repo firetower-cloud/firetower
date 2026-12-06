@@ -1164,8 +1164,24 @@ pub(super) async fn answer_challenge(
     // right answer: the proof is about an address, and that is not this
     // person's address any more.
     match state.accounts.prove_email(&who, &answered.address).await {
-        Ok(true) => {}
-        Ok(false) => tracing::warn!(
+        // **And the membership an invitation was waiting to give them, in
+        // the same transaction.** `invitations::complete_for` is reached
+        // from inside `prove_email`, not from here, because proving an
+        // address and acting on that proof must not be two transactions —
+        // see its documentation. Said out loud because it is the only place
+        // in the product where somebody gains a membership with no
+        // administrator pressing anything.
+        Ok(proven) if proven.proven => {
+            for joined in &proven.joined {
+                tracing::info!(
+                    user = %user.username,
+                    org = %joined.org,
+                    role = %joined.role,
+                    "an invitation completed on a proven address"
+                );
+            }
+        }
+        Ok(_) => tracing::warn!(
             user = %user.username,
             "a sign-in code was answered for an address that has since changed, \
              so nothing was proven"
@@ -1445,6 +1461,9 @@ mod tests {
             .expect("the policy row the migration seeds");
 
         let state = AppState {
+            // Off, which is every deployment that has not set the variable.
+            provisioning: Default::default(),
+            invitations: crate::invitations::Invitations::new(db.pool().clone()),
             skills: crate::skills::Skills::new(db.pool().clone()),
             roles: crate::roles::Roles::new(db.pool().clone()),
             agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),

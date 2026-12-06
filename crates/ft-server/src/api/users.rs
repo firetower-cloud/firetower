@@ -32,7 +32,13 @@ fn acting_in(principal: &Principal) -> ApiResult<&crate::org::Org> {
 }
 
 /// The signed-in administrator, or a refusal.
-fn admin(principal: &Principal) -> ApiResult<&User> {
+///
+/// `pub(super)` so that `api::invitations` asks the same question in the same
+/// way. The role on a `Principal`'s user is `memberships.role` for **this
+/// request's organisation** since M3b, so this is a membership check and not
+/// a global one — somebody who administers one organisation and is an
+/// ordinary member of another is refused in the second.
+pub(super) fn admin(principal: &Principal) -> ApiResult<&User> {
     let user = principal
         .user
         .as_ref()

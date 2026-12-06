@@ -133,3 +133,121 @@ all happens at once.
 
 **No scheduling.** No "remove in 30 days". Disable does that job already, and a
 queue of pending deletions is a second source of truth about who exists.
+
+## And what a second organisation does to all of it
+
+**Everything above assumes removing somebody from *the* organisation is the
+same act as removing their account.** That was true for as long as a person
+belonged to one. M4 ends it: an invitation makes a membership, and somebody
+can now hold two.
+
+**Slice E is where that stops being hypothetical.** Until it, there was one
+organisation on every installation, so an invitation had nowhere to invite
+anybody *from* and the two acts below could not come apart in practice.
+`POST /api/v1/organizations` creates a second organisation, and from that
+moment an installation can hold somebody whose work is in one organisation
+and an administrator of another who can reach `DELETE /api/v1/users/{id}`.
+
+What makes it still *not* reachable today is narrower than it looks, and it
+is worth being exact: a person holds exactly one `principals` row, so slice E
+makes the first administrator of a new organisation a **new person** and
+invitations refuse an address filed elsewhere. Nobody is in two
+organisations, so the cascade below cannot cross one. The day a principal per
+organisation lands, it can — and that ticket's first job is the count in
+`accounts::delete_user_in`, which already refuses to remove an account
+belonging to more than one organisation for exactly this reason.
+
+So there are two acts where this document describes one, and only the second
+exists:
+
+| | what it means | what there is |
+|---|---|---|
+| **leaving one organisation** | the membership goes; the account, and every other organisation they are in, does not | **nothing** |
+| **removing the account** | the person is gone from this installation | `DELETE /api/v1/users/{id}` and the offboarding flow above |
+
+**The gap is not symmetric, and the sharp end is the second act and not the
+first.** A membership that cannot be taken away is half a feature. A removal
+that takes away *more than the organisation asking for it* is worse than
+half: `DELETE FROM users` cascades to sixteen tables — `memberships`,
+`sessions`, `agent_accounts`, `artifacts`, `schedules`, `team_members`,
+`repos` and the rest — and **none of those cascades is filtered by
+organisation, because a foreign key cannot be.** An administrator of one
+organisation removing somebody who is also in another destroys that person's
+work in the other one, silently, from a screen that says nothing about it.
+
+The sixteen were read off `pg_constraint` rather than counted by eye, which
+is the method `migrations/README.md` asks for and the third thing this
+programme has found that way.
+
+`accounts::delete_user_in` checks that the person is a member of the asking
+organisation, and that check is doing its job — it stops a stranger's id
+being enough. What it cannot do is narrow the delete, because the delete is
+of the row the other organisation's rows hang off.
+
+**M4 refuses it rather than fixing it**, which is the smallest honest answer:
+`delete_user_in` counts the person's memberships and refuses when there is
+more than one. It changes nothing on any installation that exists, because
+nobody on one is in two organisations. It leaves somebody in two
+organisations removable from neither, which is the half-feature stated out
+loud rather than a quiet data loss.
+
+### Switching somebody off is the same reach, and is not the way round it
+
+**`users.disabled` is a column on `users`, so it is the account's and not the
+membership's.** Switching somebody off in one organisation signs them out of
+every organisation they are in and keeps them out. It is reversible where a
+delete is not, so it is a smaller harm — but it is the same cross-organisation
+reach, through the control an administrator would try next.
+
+So the refusal above deliberately **does not recommend it**. A message that
+said *switch them off instead* would be sending somebody to lock a person out
+of a different company's Firetower, which is a worse surprise than being told
+no.
+
+Narrowing it belongs with the ticket below. It is a smaller question than the
+delete — a disabled membership is a column on `memberships`, nothing cascades
+— but it is the same product decision about what an existing control means.
+
+### What the real ticket should do, which is smaller than it looks
+
+**Removing somebody from an organisation is deleting their `memberships` row,
+not their `users` row.** Two facts make that cheaper than the rest of this
+document, and both were read off the catalogue rather than assumed:
+
+- **nothing in the product deletes a membership today.** The only
+  `DELETE FROM memberships` statements in the crate are in tests;
+- **a membership cascades to nothing.** No foreign key anywhere references
+  `memberships`, so removing one takes away their access here and touches
+  nothing of theirs anywhere.
+
+And the half that usually costs the most is already designed and already
+tested: **what happens to a session afterwards.** A session whose
+`current_org_id` names an organisation the person has left resolves to no
+`Org` and is refused at `api::access::acting_in`, with `/auth/me` and the
+switcher as the way out — `docs/org-scoping.md` argues it as state 2, and
+`isolation::resolution` already deletes a membership to prove it.
+
+What is left is the part that is a **product decision and not a patch**, which
+is why M4 did not do it:
+
+- **what the existing control means.** `DELETE /api/v1/users/{id}` is the
+  *Remove* button on People and has always meant "this person is gone".
+  Pointing it at a membership changes what a button has always done. The two
+  acts probably want two controls, and which one is the dangerous one wants
+  saying on the screen;
+- **what happens to their work here.** Everything above — their root, the
+  directories they were the last administrator of, their machines and secrets
+  — has to be asked again, of one organisation, for somebody whose account
+  continues to exist. "Destroy it" is not obviously right when the person is
+  not going;
+- **their principal.** `principals.id` is the primary key and a person has
+  exactly one row, in one organisation. Somebody invited into a second
+  organisation has no principal there, so no personal root, no slug and no
+  `filed_where` match — which means today they are a member who can see
+  nothing. That is the seam `20261208120000_memberships.sql` named for M4 and
+  the one piece of it M4 could not close: a second principal per person is a
+  change to the primary key of a table sixteen others reference, not a branch
+  in a handler. Until it is closed, "what happens to their work here" has no
+  work to be about, because there is none;
+- **the last administrator.** Already per organisation
+  (`accounts::active_admins`), and already the right question.

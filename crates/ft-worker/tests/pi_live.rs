@@ -58,15 +58,36 @@ fn a_key_is_present() -> bool {
 #[ignore = "downloads 48MB from GitHub"]
 async fn installs_into_an_empty_worker_root() {
     let root = tempfile::tempdir().unwrap();
+    let began = std::time::Instant::now();
+    // **No version requested, deliberately.** `install` names the directory
+    // from what the binary says it is, and the fallback behind that reads
+    // whatever was *asked for*. `None` leaves the fallback nothing to cover a
+    // failure with: if the version read times out, the directory is called
+    // `unknown`, and the assertion below says so instead of passing.
+    //
+    // That is not hypothetical. pi is ad-hoc signed with 25,107 page hashes
+    // over 103 MB, and the kernel validates all of them the first time an
+    // inode runs — 5.6 s on an idle machine and 21.5 s on a busy one, against
+    // a third of a second of our own CPU. A ten-second budget fit the first
+    // and not the second.
     let installed = ft_worker::runtime::install(root.path(), ft_core::Agent::Pi, None)
         .await
         .expect("installing pi");
     println!(
-        "installed pi {} into {}",
+        "installed pi {} into {} in {:.1}s",
         installed.version,
-        installed.bin.display()
+        installed.bin.display(),
+        began.elapsed().as_secs_f32()
     );
-    assert_eq!(installed.version, ft_core::releases::PI_VERSION);
+    assert_eq!(
+        installed.version,
+        ft_core::releases::PI_VERSION,
+        "the directory was not named from what the binary said"
+    );
+    assert_ne!(
+        installed.version, "unknown",
+        "the version read timed out and the fallback had nothing to offer"
+    );
 
     // `agents/<name>/<version>/bin/`, because that is the directory appended
     // to a session's PATH.

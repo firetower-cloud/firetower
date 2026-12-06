@@ -25,6 +25,7 @@ pub mod endpoint;
 pub mod fleet;
 pub mod forward;
 pub mod install;
+pub mod invitations;
 pub mod library;
 pub mod limits;
 /// Sending email: one SMTP transport, three layers of configuration, and the
@@ -37,6 +38,9 @@ pub mod org;
 pub mod preview;
 pub mod projects;
 pub mod providers;
+/// Who may create an organisation on this deployment, and the credential that
+/// does.
+pub mod provisioning;
 pub mod reclaim;
 pub mod roles;
 pub mod schedules;
@@ -87,6 +91,14 @@ pub struct AppState {
     pub pending: Arc<tokio::sync::RwLock<std::collections::HashMap<String, api::Pending>>>,
     /// Organisations, users, sessions and settings.
     pub accounts: accounts::Accounts,
+    /// Standing offers of membership, waiting on a proven address.
+    ///
+    /// Its own component rather than four more methods on [`AppState::accounts`]
+    /// because it owns a table, which is this crate's unit of ownership. The
+    /// one statement that turns an offer into a membership is reached from
+    /// `accounts::prove_email` as a free function, inside that transaction —
+    /// see `invitations::complete_for`.
+    pub invitations: invitations::Invitations,
     /// Every git host this Firetower can authorize against.
     ///
     /// Cached, because the answer is wanted per repository and per push and it
@@ -145,6 +157,20 @@ pub struct AppState {
     /// intersection of the two and computing it anywhere else would be a
     /// second place for the ordering to go wrong.
     pub sign_in: auth::SignIn,
+    /// Whether this deployment creates organisations, and the credential that
+    /// does.
+    ///
+    /// Beside `policy` and `mail` because it is the same kind of thing:
+    /// configuration read once at start-up, so a variable cannot change
+    /// meaning between two requests, and carried rather than read at the
+    /// point of use so a test can hand over an environment without setting
+    /// one.
+    ///
+    /// **Empty by default**, which is what makes this slice land quietly: a
+    /// deployment that sets no variable refuses every call to
+    /// `POST /api/v1/organizations` and is the Firetower it was before the
+    /// endpoint existed. See [`provisioning`] for who may and why.
+    pub provisioning: provisioning::Provisioning,
     /// What this deployment's environment says about sending email.
     ///
     /// Beside `policy` because it is the same kind of thing: configuration
@@ -235,6 +261,7 @@ impl AppState {
             db: self.db.as_org(org.clone()),
             fleet: self.fleet.as_org(org),
             accounts: self.accounts.as_org(org),
+            invitations: self.invitations.as_org(org),
             access: self.access.as_org(org),
             skills: self.skills.as_org(org),
             roles: self.roles.as_org(org),
@@ -274,6 +301,16 @@ impl AppState {
             // handlers that read and write it take the keyed state anyway,
             // because they reach `accounts` beside it.
             sign_in: self.sign_in.clone(),
+
+            // **Creating an organisation is not a thing done *in* an
+            // organisation**, which is the whole of why this does not move.
+            // It holds a credential read from the environment and no database
+            // handle at all, so there is no filter and no pool key for a
+            // request's organisation to set — and the one handler that reads
+            // it takes `State<AppState>` precisely because it has no
+            // organisation yet. A copy keyed to the caller would be the same
+            // credential wearing a tenant's name.
+            provisioning: self.provisioning.clone(),
 
             // Upgrading Firetower is the deployment's act and there is one
             // control plane. `update_checks`, `update_runs` and
@@ -317,6 +354,7 @@ impl AppState {
             ("db", self.db.pool()),
             ("fleet", self.fleet.db().pool()),
             ("accounts", self.accounts.pool()),
+            ("invitations", self.invitations.pool()),
             ("access", self.access.pool()),
             ("skills", self.skills.pool()),
             ("roles", self.roles.pool()),
@@ -381,6 +419,10 @@ pub async fn run(config: Config) -> Result<()> {
     // Before the database, because this is the check that can refuse to start
     // and it should refuse before it has done anything.
     let policy = auth::load()?;
+    // The same, and for the same reason: a provisioning credential too short
+    // to be one should stop the process rather than stand in front of the
+    // endpoint that creates organisations.
+    let provisioning = provisioning::Provisioning::load()?;
 
     if !config.bind.is_loopback() && policy.is_open() {
         anyhow::bail!(
@@ -497,11 +539,13 @@ pub async fn run(config: Config) -> Result<()> {
         vault,
         policy: policy.clone(),
         sign_in: sign_in.clone(),
+        provisioning: provisioning.clone(),
         key_source,
         home: config.home.clone(),
         pending: Default::default(),
         renewals: Default::default(),
         accounts: accounts.clone(),
+        invitations: invitations::Invitations::new(db_pool.clone()),
         connections,
         access: access::Access::new(db_pool.clone()),
         skills: skills::Skills::new(db_pool.clone()),
@@ -619,6 +663,18 @@ pub async fn run(config: Config) -> Result<()> {
         );
     }
 
+    // **Said at start-up and nowhere else.** An operator who sets the
+    // variable should see on the boot output that it took effect, rather
+    // than finding out by calling the endpoint; and a deployment that has
+    // one should be able to tell from its own log. It is deliberately not on
+    // `/bootstrap`, which is unauthenticated — see `Provisioning::is_on`.
+    if provisioning.is_on() {
+        tracing::info!(
+            "organisations: {} is set, so a request carrying it can create one",
+            provisioning::TOKEN_ENV
+        );
+    }
+
     announce(
         &sign_in.describe().await,
         admin.as_ref(),
@@ -661,24 +717,29 @@ async fn seed_builtin_skills(state: AppState) {
     // And turn each on for everybody the first time it ships — once, so that
     // somebody who turns it off does not find it back on after a restart.
     //
-    // Per organisation, and at start-up that is the installation's own —
-    // which is every organisation there is until one can be created. When
-    // that changes, a new organisation gets its built-ins offered when it is
-    // made, the way a new *person* already does in `offer_builtins_to`;
-    // start-up is not the place to discover organisations that appeared
-    // while it was running.
-    match state.accounts.org().await {
-        Ok(org) => {
-            if let Err(e) = state
-                .skills
-                .offer_builtins_once(&state.accounts, &org)
-                .await
-            {
-                tracing::warn!("offering built-in skills: {e:#}");
-            }
-        }
-        // First boot, before the first administrator. There is nobody to
-        // offer anything to yet.
+    // **In every organisation**, which this asked of the installation's alone
+    // until slice E. That was every organisation there was, so the two read
+    // the same; with two it is the defect `offer_builtins_once` records
+    // having already fixed one layer in. Its marker is per organisation now,
+    // so the flag was right — and the only caller still asked
+    // `accounts.org()`. A built-in shipping in a later release would be
+    // turned on for the first organisation's people and silently not for
+    // anybody else's, with the skill sitting in their library because
+    // `seed_builtins` does sweep.
+    //
+    // **A new organisation is still furnished where it is made** —
+    // `api::organizations::create_organization` — and this is the other
+    // question: the organisations already exist and the *release* is new, so
+    // boot is the only moment that sees both.
+    match state
+        .skills
+        .offer_builtins_everywhere(&state.accounts)
+        .await
+    {
+        Ok(0) => {}
+        Ok(n) => tracing::debug!("offered the built-in skills in {n} organisation(s)"),
+        // First boot, before there are any organisations at all. There is
+        // nobody to offer anything to yet.
         Err(e) => tracing::debug!("not offering built-in skills yet: {e:#}"),
     }
 

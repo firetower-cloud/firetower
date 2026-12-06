@@ -25,6 +25,67 @@ pi publishes no musl build, so **Install refuses on musl (Alpine)** rather than
 leaving a binary that cannot start. Its Windows assets are `.zip`; Firetower
 runs on neither platform and does not reach for them.
 
+## It is slow to say what it is
+
+**`pi` is 103 MB and `pi --version` is not a cheap question — and the reason is
+not what it looks like.** The release is an ad-hoc signed Mach-O
+(`Signature=adhoc`, `linker-signed`, no Developer ID; `spctl --assess` rejects
+it) whose code directory holds **25,107 page hashes**. The first execution of a
+given inode has all of them validated before the process runs, and the result
+is then cached against the vnode — so the cost lands on a freshly installed
+copy, and again after a reboot, and never on the run after.
+
+| | wall | our CPU |
+|---|---|---|
+| real worker, loaded | 21.5 s | 0.3 s |
+| laptop at load 115 | 22.4 s | 0.49 s |
+| the same laptop idle | 5.6 s | 0.21 s |
+| second run, same inode | 0.38 s | — |
+
+A real worker over 15 runs gave **0.7 s to 38 s**, seven over three seconds.
+`git --version` on the same machine in the same minute was 0.02 s.
+
+That ratio is the whole finding. Twenty seconds of wall clock against half a
+second of our own CPU is not this process reading a file — it is the kernel and
+`syspolicyd` doing it elsewhere, which also means its size is set by how busy
+the host is, not by the binary. Reading those numbers as "paging 103 MB in" is
+the natural guess and it is wrong; it was written here and in two code comments
+before the CPU figure settled it.
+
+Three probes ask that question — the Agents screen's, the readiness check that
+gates a relaunch, and the launch guard — and all three allowed three seconds,
+which pi fails warm under load and fails every time on a host that has just
+installed it. What that produced was the Agents screen reporting pi missing from
+the host it had just been put on, and a relaunch refused with "this environment
+is not ready", needing seven attempts to get through.
+
+**No per-agent timeout can fix that**, which is the thing worth knowing before
+changing any of it. The control plane bounds both probes at
+`fleet::PROBE_TIMEOUT`, thirty seconds, and that constant requires the worker to
+bound below it — so a number past pi's worst case would report the whole host as
+silent instead of one agent as slow. [`Agent::probe_patience`] is 20 s for pi,
+and the case that does not fit is closed by not needing the answer: a probe that
+times out falls back to the version recorded when Firetower installed the agent,
+which is read off the install directory's name and cannot time out.
+
+**That fallback is reached on silence only.** An agent that is missing, not
+executable, or that runs and exits non-zero has answered — badly — and still
+reports absent and still blocks a launch. The distinction is
+`agents::NoAnswer`, and the rule is `agents::settle`, in one place because the
+three probes have to agree. What it gives up: an installed binary that is
+*hung* reports its recorded version rather than absent.
+
+**The install is the one place this cannot be absorbed**, because it reads the
+version out of the binary to name the directory the agent lands in. At ten
+seconds that read timed out on every macOS install, and the fallback named the
+directory from whatever had been *asked for* — or `unknown` when nothing had.
+`runtime::INSTALL_PATIENCE` is 60 s, which fits inside the control plane's
+300 s `INSTALL_TIMEOUT` and leaves the rest for the fetch.
+
+**And a user-visible property of pi rather than a defect:** the first session on
+a host, and the first probe after a reboot, feel slow in a way no other harness
+does.
+
 ## How a session is driven
 
 The connection runs beneath the existing tmux supervisor, as a
@@ -195,8 +256,9 @@ A later connection reopens the session by its file, with `switch_session`.
 answers `success: true, cancelled: false` and quietly opens a fresh empty
 session with a new id — verified against v1.8.0. So the response alone is not
 evidence, and the bridge asks `get_state` afterwards and compares. A session
-that did not reopen is a failure, and the message says the conversation is still
-on disk.
+that did not reopen is a failure; which path it asked for and which it got go
+to the worker's log, where somebody debugging a host can use them, rather than
+into a message nobody can act on.
 
 A session file that has **gone** is a different case: the volume was wiped, or
 the host was replaced. That starts a fresh session carrying the previous
@@ -222,14 +284,21 @@ refusal is not a window, which is the distinction that field asks about.
 - **Approvals.** pi does not ask before a tool call by default. Routing one to a
   person goes through an extension's blocking `tool_call` hook and the
   `extension_ui_request` / `extension_ui_response` subprotocol.
-- **Skills, MCP and prompt templates.** pi reads `~/.pi/agent/mcp.json` in the
-  `mcpServers` shape Firetower already writes, which is where the agent
-  directory points, so a connector needs no new machinery. Skills are
-  discovered from a user directory, a project one, the `.agents/skills`
-  locations and a repeatable `--skill` — more than one shape would fit, and
-  pi's own reference does not name the user directory's path. So `skills_home`
-  and `plugins_home` answer `None` until a live session has shown a skill
-  listed on the first turn, which is the only thing that settles it.
+- **Skills, MCP and prompt templates.** `plugins_home` answers
+  `PluginsHome::Decomposed`, because every engine that runs an agent has to
+  name somewhere — `every_engine_has_an_answer_for_where_a_plugin_goes` allows
+  exactly one `None` and it is the shell. It is **inert for pi**: a decomposed
+  bundle's skills go where `skills_home` points, which is `None`, and its
+  connectors go to a per-agent MCP writer, which pi does not have. The same
+  position the two ACP harnesses are in.
+- **Skills, specifically.** `skills_home` stays `None` for two reasons. pi
+  discovers them from a user directory, a project one, the `.agents/skills`
+  locations and a repeatable `--skill`, and its own reference does not name the
+  user directory's path — so more than one shape would fit. And answering it
+  alone would land them half: a skill the model opened would draw as an
+  ordinary file read, because an item's kind is fixed from the tool's name when
+  the call opens (`read` → `FileRead`) and the `skill` key only arrives once
+  the arguments have streamed.
 - **The pi mark** in the three clients. `AgentMark` falls back to its generic
   glyph; `AGENT_LABEL` and `AGENT_SHORT` carry the name.
 - **Images on a prompt.** pi takes them; a prompt carrying one is refused rather
@@ -241,6 +310,8 @@ refusal is not a window, which is the distinction that field asks about.
 cargo test -p ft-core --test normalise_pi --locked
 cargo test -p ft-worker --test pi --locked
 cargo test -p ft-worker --lib runtime --locked
+# The probe: which answers are rescued by the recorded version, and which not.
+cargo test -p ft-worker --lib agents --locked
 cargo fmt --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 # Use a dedicated test database through DATABASE_URL.
