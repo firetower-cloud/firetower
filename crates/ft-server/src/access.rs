@@ -48,6 +48,32 @@ use utoipa::ToSchema;
 /// already reaching for this module.
 pub use ft_core::{Level, SubjectKind};
 
+/// Who a principal is being written for.
+///
+/// **Not [`SubjectKind`], which is the same distinction asked of a grant.**
+/// That one answers *what kind of thing holds this grant* and is a column on
+/// `grants`; this one answers *which row am I writing* and carries the id,
+/// because after `20261215120000_a_principal_is_a_membership.sql` a person's
+/// principal has two ids on it — `principals.id` and `principals.user_id` —
+/// and nothing may let them disagree.
+///
+/// Today they agree for everybody: the backfill set `user_id = id` and
+/// [`Access::provision_principal`] writes the account id into both. **That
+/// equality is an artefact, not a fact to read.** It means *the organisation
+/// this account was created in*, and a principal minted for a second
+/// organisation will have an id of its own — a third variant here, which is a
+/// compile error at `provision_principal`'s `match` until somebody writes the
+/// column it needs.
+#[derive(Debug, Clone, Copy)]
+pub enum Whose<'a> {
+    /// A person's own principal, in the organisation their account belongs to.
+    Person(&'a UserId),
+    /// A team's. It has no `user_id`, which is how `kind = 'user' AND user_id
+    /// IS NULL` comes to mean *a person whose account has been deleted*
+    /// rather than *a team*.
+    Team(&'a TeamId),
+}
+
 /// The same question as [`filed_where`], asked once instead of once per row.
 ///
 /// `filed_where` resolves a person's reach inside the predicate, so every row
@@ -742,7 +768,7 @@ impl Access {
         // The identity first: `teams.id` references it, and a team is a
         // principal like a person — it can be granted, it can be named in an
         // exception, and its name must never be reissued to a second team.
-        Self::provision_principal(tx.tx(), org, id.as_str(), SubjectKind::Team, &name).await?;
+        Self::provision_principal(tx.tx(), org, Whose::Team(&id), &name).await?;
 
         let done = sqlx::query(
             "INSERT INTO teams (id, org_id, name) VALUES ($1, $2, $3)
@@ -1577,13 +1603,29 @@ impl Access {
     /// index on `(org_id, slug)` is what decides, and a conflict simply costs
     /// another attempt. That index spans retired principals too, which is why a
     /// second Ana gets `ana_2` rather than the first Ana's access.
+    ///
+    /// **It takes a [`Whose`] rather than an id and a kind**, as of
+    /// `20261215120000_a_principal_is_a_membership.sql`. The two arguments it
+    /// replaces always said the same thing twice at a person's call sites —
+    /// `id.as_str()` beside `SubjectKind::Person` — and they are exactly the
+    /// two that come apart when somebody holds a principal in a second
+    /// organisation. One parameter that names both cannot be given a
+    /// `user_id` that disagrees with the id, and a further variant is a
+    /// compile error at the `match` below rather than a column somebody
+    /// forgot to fill in.
     pub async fn provision_principal(
         tx: &mut Transaction<'_, Postgres>,
         org: &OrgId,
-        id: &str,
-        kind: SubjectKind,
+        whose: Whose<'_>,
         name: &str,
     ) -> Result<String> {
+        // Exhaustive and with no catch-all, which is the whole point of the
+        // parameter: a principal that is neither of these is a decision
+        // somebody has to come here and make.
+        let (id, kind, person) = match whose {
+            Whose::Person(who) => (who.as_str(), "user", Some(who.as_str())),
+            Whose::Team(team) => (team.as_str(), "team", None),
+        };
         let base = ft_core::slug(name);
         for attempt in 0..20u32 {
             let slug = if attempt == 0 {
@@ -1592,17 +1634,21 @@ impl Access {
                 format!("{base}_{}", attempt + 1)
             };
             let done = sqlx::query(
-                "INSERT INTO principals (id, org_id, kind, slug, name)
-                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+                // `user_id` is written here rather than patched on afterwards,
+                // because the foreign key behind it is `DEFERRABLE INITIALLY
+                // DEFERRED` and the `users` row does not exist yet — the cycle
+                // between `users_are_principals` and
+                // `principals_person_is_a_user` is settled at commit, which is
+                // this transaction's commit and not a later one.
+                "INSERT INTO principals (id, org_id, kind, slug, name, user_id)
+                 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
             )
             .bind(id)
             .bind(org.as_str())
-            .bind(match kind {
-                SubjectKind::Person => "user",
-                SubjectKind::Team => "team",
-            })
+            .bind(kind)
             .bind(&slug)
             .bind(name)
+            .bind(person)
             .execute(&mut **tx)
             .await
             .context("writing an identity")?;
@@ -1642,7 +1688,7 @@ impl Access {
         org: &OrgId,
     ) -> Result<(TeamId, DirectoryId)> {
         let team = TeamId::new();
-        Self::provision_principal(tx, org, team.as_str(), SubjectKind::Team, "Everyone").await?;
+        Self::provision_principal(tx, org, Whose::Team(&team), "Everyone").await?;
         sqlx::query(
             "INSERT INTO teams (id, org_id, name, everyone) VALUES ($1, $2, 'Everyone', TRUE)",
         )
@@ -2563,6 +2609,143 @@ mod tests {
             .unwrap()
             .0
             .id
+    }
+
+    /// One principal's row, read outside everything under test.
+    async fn link_of(db: &Db, id: &str) -> Option<(String, Option<String>, String)> {
+        sqlx::query_as("SELECT kind, user_id, slug FROM principals WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&db.pool().unguarded())
+            .await
+            .expect("reading an identity")
+    }
+
+    /// **Every path that writes a principal names whose it is.**
+    ///
+    /// `principals.user_id` is what
+    /// `20261215120000_a_principal_is_a_membership.sql` adds, and a path that
+    /// left it null would be a person the read move cannot find — invisible
+    /// in their own organisation, which is the defect this whole programme is
+    /// about not shipping. There is no `NOT NULL` available to catch it,
+    /// because a team's is null on purpose, so this is the control instead.
+    ///
+    /// **Through the components rather than the SQL.** `provision_principal`
+    /// taking a [`Whose`] means a path cannot pass the wrong *kind*; what it
+    /// cannot stop is a path nobody wired up, which is what this asks.
+    #[tokio::test]
+    async fn every_path_that_writes_a_principal_names_whose_it_is() {
+        let (db, access, accounts, org, admin) = set_up().await;
+
+        // **The first administrator**, written by `create_first_admin` before
+        // the listener binds — the one path every installation has walked.
+        assert_eq!(
+            link_of(&db, admin.as_str()).await,
+            Some((
+                "user".into(),
+                Some(admin.as_str().to_string()),
+                "admin".into()
+            )),
+            "the account a first boot creates has no link to itself"
+        );
+
+        // **Somebody added by an administrator**, which is `POST /api/v1/users`.
+        let ana = person(&accounts, &org, "ana").await;
+        assert_eq!(
+            link_of(&db, ana.as_str()).await,
+            Some(("user".into(), Some(ana.as_str().to_string()), "ana".into()))
+        );
+
+        // **Somebody invited by address**, which is M4's path and the one that
+        // creates an account with no membership.
+        let invited = accounts
+            .create_invited_user(&org, "bo@example.test", "member")
+            .await
+            .expect("an invited account");
+        assert_eq!(
+            link_of(&db, &invited.id).await.expect("their identity").1,
+            Some(invited.id.clone()),
+            "an account created by an invitation has no link to itself"
+        );
+
+        // **A team**, which must have none — `kind = 'user' AND user_id IS
+        // NULL` is how a departed person is spelled, and a team with a link
+        // would make that reading wrong.
+        let team = access
+            .create_team(&org, "Engineering")
+            .await
+            .expect("a team");
+        assert_eq!(
+            link_of(&db, team.id.as_str()).await,
+            Some(("team".into(), None, "engineering".into())),
+            "a team was given an account"
+        );
+
+        // **And a new organisation's first administrator**, which is slice
+        // E's path. Unguarded for `create_organization`'s own reason.
+        let made = Accounts::new(db.pool().unguarded())
+            .create_organization("Second", "sam", "sam@next-door.test")
+            .await
+            .expect("an organisation next door");
+        assert_eq!(
+            link_of(&db, made.administrator.id.as_str())
+                .await
+                .expect("their identity")
+                .1,
+            Some(made.administrator.id.as_str().to_string()),
+            "the first administrator of a new organisation has no link to \
+             themselves"
+        );
+    }
+
+    /// **An account going away leaves the identity, and unlinks it.**
+    ///
+    /// Two halves, and the first is the one that already had to be true: a
+    /// principal outlives its account so the slug is never reissued, which is
+    /// what stops an exception written on somebody's resource landing on the
+    /// next colleague of the same name.
+    ///
+    /// The second is what `20261215120000` adds, and it is the referential
+    /// action rather than any statement in the crate: `ON DELETE SET NULL`.
+    /// It matters beyond tidiness — the backfilled `user_id` equals the id,
+    /// so without the action it would outlive the account and still name it,
+    /// and the release that rewrites `directory_access`'s person arm to join
+    /// `principals` would hand a departed colleague's grants back. Measured
+    /// while the migration was written; held here.
+    #[tokio::test]
+    async fn an_account_going_away_leaves_the_identity_and_unlinks_it() {
+        let (db, _access, accounts, org, _admin) = set_up().await;
+        let ana = person(&accounts, &org, "ana").await;
+
+        // The control: she is linked while she is here. Without it the
+        // assertion below is about a row that never had a link.
+        assert_eq!(
+            link_of(&db, ana.as_str()).await.expect("her identity").1,
+            Some(ana.as_str().to_string())
+        );
+
+        accounts
+            .delete_user(&org, &ana)
+            .await
+            .expect("removing somebody who is in one organisation");
+
+        assert_eq!(
+            link_of(&db, ana.as_str()).await,
+            Some(("user".into(), None, "ana".into())),
+            "removing an account either took the identity with it — freeing \
+             `ana` for the next person of that name, with whatever is still \
+             filed under it — or left it still naming an account that is gone"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users WHERE id = $1")
+                .bind(ana.as_str())
+                .fetch_one(&db.pool().unguarded())
+                .await
+                .expect("counting the account"),
+            0,
+            "the control on the control: the account really is gone, so the \
+             null above is the referential action and not a row that is still \
+             there"
+        );
     }
 
     /// The fast predicate and the per-row one answer the same question.
