@@ -4974,6 +4974,119 @@ mod progress_tests {
         assert!(again.send.is_empty(), "the opening prompt is spent");
     }
 
+    /// **A tool call pi is holding becomes a question the control plane can
+    /// put to somebody.**
+    ///
+    /// This is the seam nothing covered, and the gap is worth naming: the
+    /// bridge's own tests drive `ask → route → answer → execute` against a
+    /// real pi, and the broken-gate shapes all prove a session *refuses to
+    /// start*. Neither says that a journalled `extension_ui_request` becomes
+    /// an `AgentSpeech::Asks` — so a reader that never raised one would have
+    /// left every pi session stopped at its first tool call with nothing
+    /// reporting why, and every one of those tests would still have passed.
+    ///
+    /// The lines are the shapes the bridge really writes, epoch and all.
+    #[test]
+    fn a_tool_call_pi_is_holding_reaches_somebody() {
+        let epoch = "s_01m95gfbj9dmc6yexhzf0vhbgn";
+        let mut progress = Progress::for_agent(ft_core::Agent::Pi, String::new());
+
+        progress.read(&serde_json::json!({ "pi": "Started", "epoch": epoch }).to_string());
+        progress.read(
+            &serde_json::json!({
+                "pi": "Sent",
+                "message": { "id": "ft-5", "type": "prompt", "message": "delete the scratch file" },
+            })
+            .to_string(),
+        );
+
+        // The gate, asking. `message` is a JSON *string*, which is the only
+        // shape `confirm` can carry a payload in.
+        let asked = progress.read(
+            &serde_json::json!({
+                "pi": "Received",
+                "message": {
+                    "type": "extension_ui_request",
+                    "id": "6cbad1bc-63c7-488f-9ef7-cf2b709c5ed0",
+                    "method": "confirm",
+                    "title": format!("firetower:approve:{epoch}"),
+                    "message": r#"{"tool":"bash","input":{"command":"echo \"Hello from bash!\""}}"#,
+                },
+            })
+            .to_string(),
+        );
+
+        assert_eq!(asked.asks.len(), 1, "nobody was asked: {:?}", asked.asks);
+        let AgentSpeech::Asks {
+            req,
+            tool_name,
+            input,
+        } = &asked.asks[0]
+        else {
+            panic!("not a question: {:?}", asked.asks[0]);
+        };
+        // The key the browser hands back, which is what the bridge matches on.
+        assert_eq!(
+            req,
+            &format!("{epoch}:\"6cbad1bc-63c7-488f-9ef7-cf2b709c5ed0\"")
+        );
+        assert_eq!(tool_name, "bash");
+        // Flat, because `asking_about` looks in here for the command to put
+        // on the card and in the notification.
+        assert_eq!(input["command"], "echo \"Hello from bash!\"");
+
+        // And answering it clears the question rather than leaving a card
+        // nobody can get rid of.
+        // Built from the type the bridge writes, not from a guess at its
+        // shape — the two ends have to agree on this record or the card never
+        // clears, and a hand-written copy here could agree with neither.
+        let answered = progress.read(
+            &serde_json::to_string(&ft_core::pi::Record::Decided {
+                req: req.clone(),
+                decision: ft_core::turn::Decision::Allow,
+            })
+            .unwrap(),
+        );
+        assert_eq!(
+            answered.resolved,
+            vec![req.clone()],
+            "the card never cleared"
+        );
+    }
+
+    /// A dialog from a gate this connection does not know is **not** a
+    /// question for a person, and must not become one.
+    ///
+    /// The same line that carries a real approval carries these, and telling
+    /// them apart is the whole of the routing. One naming a connection that
+    /// has gone is the shape a stale answer would arrive in.
+    #[test]
+    fn a_dialog_from_somewhere_else_is_not_put_to_anybody() {
+        let mut progress = Progress::for_agent(ft_core::Agent::Pi, String::new());
+        progress.read(&serde_json::json!({ "pi": "Started", "epoch": "now" }).to_string());
+
+        for title in [
+            "firetower:approve:an-older-epoch",
+            "some other extension",
+            "firetower:probe:now",
+        ] {
+            let read = progress.read(
+                &serde_json::json!({
+                    "pi": "Received",
+                    "message": {
+                        "type": "extension_ui_request",
+                        "id": "x1",
+                        "method": "confirm",
+                        "title": title,
+                        "message": "{}",
+                    },
+                })
+                .to_string(),
+            );
+            assert!(read.asks.is_empty(), "{title} was put to somebody");
+        }
+    }
+
     /// A workspace made without a task, and every agent started from the `+`
     /// menu, has no opening prompt. Sending the empty string anyway opened the
     /// conversation with a turn — which drew a blank message bubble from

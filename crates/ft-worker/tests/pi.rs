@@ -632,34 +632,63 @@ async fn a_denied_tool_call_does_not_run_and_says_why() {
     peer.finish().await;
 }
 
-/// **A UI request arriving is not an approval being asked.**
+/// **A UI request arriving is not an approval being asked — and a dialog
+/// nobody can answer is let go of rather than left.**
 ///
-/// Five fire-and-forget methods share this channel and all of them carry an
-/// `id`; so does another extension's dialog, and so does one of ours written
-/// for a connection that has gone. Answering any of them would be writing an
-/// answer to a question nobody asked us.
+/// Two rules, and they pull in opposite directions until you separate the
+/// methods. Five of them are fire-and-forget and still carry an `id`:
+/// answering those would be writing replies to questions nobody asked. The
+/// other four block the agent until somebody answers, so *not* answering one
+/// stops the session for ever — and the gate carries no timeout by design.
+///
+/// So a blocking dialog this connection cannot route is cancelled, which
+/// fails closed, and written down with the title it came under. **That is the
+/// case that used to be silent**: the journal showed the request arriving and
+/// then nothing at all, which is a check that never ran looking exactly like
+/// a check that passed.
 #[tokio::test]
-async fn nothing_but_an_approval_is_ever_answered() {
+async fn a_dialog_nobody_can_answer_is_cancelled_rather_than_left() {
     let mut peer = Peer::start("ui-noise").await;
     peer.ready().await;
     peer.send(Input::Prompt { text: "go".into() }).await;
     let records = peer.through_the_turn().await;
 
+    // The two blocking ones: somebody else's dialog, and one of ours naming a
+    // connection that has gone. Both let go of, neither approved.
     let answers: Vec<_> = written(&records)
         .into_iter()
         .filter(|m| m["type"] == "extension_ui_response")
         .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
     assert!(
-        answers.is_empty(),
-        "spurious answers were sent: {answers:?}"
+        answers.iter().all(|m| m["cancelled"] == true),
+        "a dialog that is not ours was answered rather than dismissed: {answers:?}"
     );
-    // And every one of them is still in the journal, where somebody debugging
-    // a session can see what the agent actually said.
-    let seen = records
+    let dismissed: Vec<_> = answers.iter().map(|m| m["id"].clone()).collect();
+    assert_eq!(dismissed, vec!["n-4", "n-5"], "{answers:?}");
+
+    // And each is named where somebody reading the journal can see which gate
+    // it came from and which connection this one is.
+    let unrouted: Vec<String> = records
         .iter()
-        .filter(|r| matches!(r, Record::Received { message } if message["type"] == "extension_ui_request"))
-        .count();
-    assert_eq!(seen, 5, "records were dropped rather than passed over");
+        .filter_map(|r| match r {
+            Record::Unrouted { title, .. } => Some(title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        unrouted,
+        vec!["some other extension", "firetower:approve:an-older-epoch"]
+    );
+
+    // The fire-and-forget five are still left entirely alone, including one
+    // carrying our own title — a title is not a question.
+    assert!(
+        !dismissed
+            .iter()
+            .any(|id| id == "n-1" || id == "n-2" || id == "n-3"),
+        "something that wanted no answer got one: {answers:?}"
+    );
     peer.finish().await;
 }
 

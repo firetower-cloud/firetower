@@ -70,6 +70,16 @@ pub enum Record {
     /// not tell them apart — which is the difference between a session where
     /// somebody approved one command and one where they stopped being asked.
     Decided { req: String, decision: Decision },
+    /// A blocking dialog this connection could not route, and let go of
+    /// rather than leave pi waiting on.
+    ///
+    /// **A dropped dialog used to look exactly like no dialog at all.** The
+    /// journal showed it arriving and then nothing: pi blocks for ever on an
+    /// unanswered `confirm`, the gate carries no timeout on purpose, and the
+    /// session simply stopped with nothing anywhere saying why. That is a
+    /// check that never ran looking identical to a check that passed, and it
+    /// is the shape this record exists to make impossible.
+    Unrouted { title: String, epoch: String },
     /// The connection ended badly, with whatever it ended on.
     Failed { detail: String },
 }
@@ -208,6 +218,38 @@ pub fn approval_asked(message: &Value, epoch: &str) -> Option<Asked> {
             false => body["input"].clone(),
         },
     })
+}
+
+/// pi's dialog methods — the ones that block until somebody answers.
+///
+/// The other five on this channel (`notify`, `setStatus`, `setWidget`,
+/// `setTitle`, `set_editor_text`) are fire-and-forget: they want no answer and
+/// nothing waits on them. These four stop the agent until one arrives.
+const DIALOGS: [&str; 4] = ["select", "confirm", "input", "editor"];
+
+/// A blocking dialog that is **not** this connection's, and so cannot be put
+/// to anybody — its id, and the title it arrived under.
+///
+/// Ask this only after [`approval_asked`] and [`probe_answered`] have both
+/// declined it. What is left is a dialog from a gate this connection does not
+/// recognise: a version skew, or an extension Firetower did not load. Either
+/// way nothing here can answer it on its behalf, and leaving it is the one
+/// outcome that is worse than refusing it — pi waits for ever and the session
+/// stops with nothing reporting why.
+pub fn unrouted_dialog(message: &Value, epoch: &str) -> Option<(Value, String)> {
+    if message["type"] != "extension_ui_request" {
+        return None;
+    }
+    let method = message["method"].as_str()?;
+    if !DIALOGS.contains(&method) {
+        return None;
+    }
+    let title = message["title"].as_str().unwrap_or(method).to_string();
+    // Ours is handled elsewhere. Anything still here is not.
+    if ours(message, epoch, &[APPROVAL_TITLE, PROBE_TITLE]).is_some() {
+        return None;
+    }
+    Some((message.get("id")?.clone(), title))
 }
 
 /// Firetower's answer, in the shape pi's extension UI subprotocol takes.
@@ -450,6 +492,18 @@ impl PiNormaliser {
                     });
                 }
             }
+            // Kept where a journal read a second time still shows it. The
+            // tool it was holding reports refused, which is what somebody
+            // watching sees; this is what tells whoever reads the record
+            // *why* — the title that arrived and the connection it named.
+            Record::Unrouted { title, epoch } => events.push(TurnEvent::Raw {
+                source: RawSource::PiRpc,
+                payload: json!({
+                    "unrouted": title,
+                    "epoch": epoch,
+                    "expected": self.epoch,
+                }),
+            }),
             Record::Failed { detail } => {
                 if self.active.is_none() {
                     self.begin_turn(&mut events);

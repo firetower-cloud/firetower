@@ -380,6 +380,40 @@ impl Held {
             return write(stdin, &ft_core::pi::cancel(&id)).await;
         }
         let Some(asked) = ft_core::pi::approval_asked(message, &self.epoch) else {
+            // **A dialog nobody here can answer is let go of, not left.**
+            // pi blocks for ever on an unanswered one and the gate carries no
+            // timeout by design, so leaving it is a session that stops with
+            // nothing saying why — a check that never ran looking exactly
+            // like a check that passed. Cancelling fails closed: the tool is
+            // refused and reports it.
+            //
+            // What reaches here is a gate this connection does not recognise,
+            // which in practice means a version skew between the extension
+            // beside the binary and the bridge driving it. So the record
+            // names the title it saw and the epoch it wanted, because those
+            // two strings are the whole diagnosis.
+            if let Some((id, title)) = ft_core::pi::unrouted_dialog(message, &self.epoch) {
+                tracing::warn!(
+                    %title,
+                    expected = %self.epoch,
+                    "a blocking dialog this connection cannot route; cancelling it so the \
+                     session does not stop on it"
+                );
+                journal(out, message).await?;
+                record(
+                    out,
+                    Record::Unrouted {
+                        title,
+                        epoch: self.epoch.clone(),
+                    },
+                )
+                .await?;
+                // `send`, not `write`: this one goes in the journal. The
+                // auto-allowed case deliberately does not, because nobody was
+                // asked — here something went wrong, and being able to read
+                // back what was dismissed is the entire point.
+                return send(stdin, out, ft_core::pi::cancel(&id)).await;
+            }
             return journal(out, message).await;
         };
         // Already settled, so nobody is asked twice — which is what makes
