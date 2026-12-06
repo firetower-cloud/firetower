@@ -107,34 +107,29 @@ pub(super) async fn invite(
         if state.accounts.is_member(org, &who).await? {
             return Err(ApiError::new(ErrorCode::InvalidRequest, copy::ALREADY_HERE));
         }
-        // **The seam M4 could not close, refused rather than left to
-        // surprise somebody.** A person has exactly one `principals` row, in
-        // one organisation, and everything that decides what they may see is
-        // built from it. Writing the membership anyway would give them a
-        // switcher entry leading to an empty product, and would not even
-        // show them to the administrator who invited them —
-        // `Access::is_filed_in` carries the argument and
-        // `invitations::tests::a_membership_without_a_principal_is_an_organisation_you_cannot_use`
-        // measures all three.
+        // **The refusal that was here is gone, and this is the release that
+        // earned it.** It read, in full: an address whose account is filed in
+        // another organisation cannot be invited, because a person had exactly
+        // one `principals` row and a membership anywhere else was a switcher
+        // entry leading to an empty product — they saw nothing in it, had no
+        // personal root, and did not appear on its list of people.
         //
-        // The pattern is the one `accounts::delete_user_in` uses for the
-        // same reason: where the correct behaviour is undesigned, close the
-        // door loudly rather than leave a silent wrong answer.
+        // All three were true and all three are now false.
+        // `20261215120000_a_principal_is_a_membership.sql` made a principal
+        // per `(person, organisation)` possible, `invitations::seat` mints one
+        // alongside the membership, and `access::filed_where` takes the
+        // organisation from the request rather than from the asker's single
+        // principal. The question this asked was `Access::is_filed_in`, which
+        // is deleted rather than left unused — the last caller was here.
         //
-        // **It is reachable as of slice E**, which is the ticket this was
-        // written against being ambushed by. `POST /api/v1/organizations`
-        // creates a second organisation, so an administrator of it can now
-        // invite somebody whose account is filed in the first one and get
-        // this refusal. `api::organizations` refuses the mirror image — an
-        // existing address cannot be a new organisation's first
-        // administrator — so the two features agree about the one
-        // limitation rather than each discovering it separately.
-        if !state.access.is_filed_in(org, &account.id).await? {
-            return Err(ApiError::new(
-                ErrorCode::InvalidRequest,
-                copy::FILED_SOMEWHERE_ELSE,
-            ));
-        }
+        // **Nothing replaces it**, deliberately: inviting somebody who
+        // already has an account elsewhere is now an ordinary invitation and
+        // answers exactly as any other does. The only path that still refuses
+        // an existing address is `accounts::create_organization`, and for a
+        // different reason — that endpoint *mints* an administrator and says a
+        // password once, so it has no account to make and no password to say.
+        // Its copy says that now rather than asserting a limitation this
+        // release removes.
     }
 
     // **Before anything is written, and which question is asked depends on

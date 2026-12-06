@@ -1151,6 +1151,185 @@ relationship at all: it exists only in a string convention agreed between the
 writer and the reader. That is where step 2's team-clause leak came from, and
 it is why the list above has three rows rather than two.
 
+## A negative assertion needs bait
+
+**The companion to the rule above, found by asking the same question of a
+test rather than of a guard:**
+
+> A test that something **cannot** be seen must plant something that **would**
+> be seen if the code were wrong. Without it the assertion is not weak — it is
+> not an assertion.
+
+`access::tests::an_unknown_person_and_a_stranger_reach_nothing` is the worked
+example and it was worthless twice before it was worth anything.
+
+**The first version asserted through the guarded pool.** Removing
+`AND me.org_id = ${org}` from `filed_where`'s first clause left it passing,
+because the `org_isolation` policy on `principals` hides the other
+organisation's row before the clause can match it. Measured on 17.11 rather
+than reasoned:
+
+| | clause 1 unpinned | clause 1 pinned |
+|---|---|---|
+| **guarded** read | nothing | nothing |
+| **unguarded** read | **the row leaks** | nothing |
+
+So **the clause pinning is only observable with the policies off**, and a
+guarded assertion about it pins the policy — which `isolation::rls` already
+pins — rather than the predicate.
+
+**The second version read unguarded and was still worthless**, because there
+was nothing in the fixture the stranger would have reached. The assertion held
+for any predicate at all, including none. What fixed it is a **bait row**: one
+of *this* organisation's rows, filed under the stranger's slug and naming
+their `extra_perms` key, so an unpinned clause has something to wrongly match.
+With the bait, removing the pin from either `filed_where` or `reachable` makes
+the test red and names which path broke.
+
+## Your instrument inherits your assumptions
+
+**The three principles above and below are one meta-failure in three
+costumes**, and they are collected here because three worked examples in one
+place is worth more than three notes in three files:
+
+| the instrument | what it could not see | why |
+|---|---|---|
+| `every_org_bearing_table_is_under_a_policy` | two tables with no `org_id` | it selects on `a.attname = 'org_id'` — **the migration's own selector** |
+| `an_unknown_person_and_a_stranger_reach_nothing` | an unpinned clause | nothing in the fixture the stranger **would** have reached |
+| a grep for `FROM principals WHERE id = $n` | `vault::WHERE_A_NEW_SECRET_LANDS` | that statement is **aliased** — `FROM principals u WHERE u.id = $3` |
+
+> **Searching by the shape you expect finds the shapes you expected.**
+
+The third is the one worth dwelling on, because the first two were caught by
+asking *what would make this red?* and the third was not caught by asking
+anything — it fell out of a bind-count check written for an unrelated reason.
+What found it was a **different instrument**, not a better version of the same
+one.
+
+So: when a sweep comes back clean, the question is not "did I search
+carefully" but "what shape would this search have missed". The three
+instruments this programme now has — a catalogue audit over declared foreign
+keys, a bind-count check over `$n` placeholders, and prose searches by
+statement — have three different blind spots, and each has caught something
+the other two could not:
+
+- the **catalogue audit** found `invitations::outstanding`, which no grep for
+  `created_by` would reach because the column is `invited_by`;
+- the **bind-count check** found `consumption_totals` and `consumption_series`
+  binding six parameters where the SQL named seven — invisible to the
+  compiler, because a wrong `$n` compiles and fails at run time;
+- a **statement search** found the eight `JOIN principals p ON p.id = u.id`,
+  which carry no foreign key to audit and no placeholder to count.
+
+Keep all three. The argument for each is that it caught what the others
+could not.
+
+**Two of the three are gates now**, which is the only part of this that
+needed building rather than writing down: `isolation::joins` and
+`isolation::binds`. The third is a habit and cannot be one.
+
+And the bind-count check earned its promotion the hard way. Step 2 moved
+**64** predicate call sites and a sweep by hand reported them all moved; the
+rule, run afterwards, found **four that were not**. One of the four —
+`skills::first_of_that_name`'s `JOIN principals me ON me.id = $1` — was
+invisible to *both* of the other two instruments, because the right-hand side
+is a placeholder rather than a column, so there is no foreign key to audit,
+and because a grep for the id equality finds the shape you thought of
+(`p.id = u.id`) rather than the one in the code.
+
+### A relationship has a direction, and reading it backwards is silent
+
+**Two different tools made the same mistake in one afternoon**, which is what
+makes it a principle rather than a slip:
+
+| the tool | what it got backwards | what it reported |
+|---|---|---|
+| the join audit | "both columns reference the same table" treated as safe — but `users.id` references `principals(id)` and not the reverse | **zero findings** on a tree holding the defect it was written for |
+| the bind-count check | a predicate is interpolated into the statement *before* it in one shape and *after* it in the other | four correct sites wrong searching one way, twenty-nine the other |
+
+Neither failed loudly. The first was reassuring, which is worse than wrong.
+The second was noisy enough to be read, and reading one flagged site and
+finding nothing wrong with it is the only reason either was caught.
+
+> **A check whose rule has a direction must be run against a case you already
+> know the answer to, in both directions.**
+
+Both now carry one: `joins::the_rule_still_finds_the_defect_it_was_written_for`
+and `binds::the_rule_still_finds_a_short_bind`. The second holds **both**
+statement shapes, because a rule that handles one and not the other is the
+mistake it was written after.
+
+### A test checks what runs; a rule checks what exists
+
+**The complete answer to "do these rules not just duplicate the suite".** They
+do not, and the proof is the fourth thing `isolation::binds` found.
+
+`db::tx_overhead::query_for` was binding one parameter for a statement that
+names two. It is in a benchmark marked `#[ignore = "benchmark"]`, so **no
+suite runs it** — which means no amount of test coverage could ever have
+reached that statement. Not a better fixture, not another assertion, not the
+two-organisation surfaces fixture, not a hundred percent line coverage of
+everything CI executes. A test can only check code it executes. A static rule
+reads code whether anybody runs it or not.
+
+That is the region the suite cannot enter by construction, and it is larger
+than one benchmark: ignored tests, branches nothing reaches, code behind a
+feature nobody enables in CI, and the statement somebody adds next spring with
+no test beside it. Every one of those is invisible to the best test suite
+anybody could write and plainly visible to a rule that reads the source.
+
+So the two kinds of check are not redundant and neither replaces the other.
+Keep both, and when somebody proposes deleting `isolation::joins` or
+`isolation::binds` as covered by the tests, this is the paragraph to read
+them.
+
+### A detector needs a standing known-positive, not a one-off validation
+
+The bait principle, one level up, and it is the conclusion rather than a
+fourth example.
+
+**A healthy tree and a broken detector report the same thing: nothing.** That
+is not a weakness of a particular rule, it is the shape of every detector
+whose findings go to zero when the code is fixed — which is every detector
+worth having. The defect the join audit was written for was fixed in the
+release before the audit landed, so on the day it became a gate it reported
+zero, and would have gone on reporting zero through any rewrite of its rules.
+
+Checking a detector once, by hand, against a case you know, is **not
+sufficient**, because the check does not survive the next edit to the rule.
+Both detectors here were validated that way and both then had their rules
+changed — the bind check three times — and each change was checked against
+nothing until the known positive was made part of the suite.
+
+> **Build the case the detector must still flag, and run it on every build.**
+
+The shape is a synthetic input with the answer written down: a catalogue the
+rule must call a finding, a statement it must call short. It costs one test
+and it is the only thing standing between a rule and a silent zero.
+
+This generalises the earlier three rather than sitting beside them. "A
+negative assertion needs bait" is about a test that cannot fail; this is about
+a *detector* that cannot find. "A guard must not share a premise with the
+thing it guards" is why the premise has to come from outside; this is where
+that outside case lives.
+
+### Where a test runs decides whether it can fail
+
+The same lesson arrived three times in one day wearing three costumes, and
+they are worth listing together because only the third is written down
+anywhere:
+
+| | |
+|---|---|
+| as the database **owner** | row-level security is inert — `relforcerowsecurity` is false by design, so a measurement taken as the owner says nothing about the product |
+| through the **guarded** pool | the policy hides the row before the predicate can judge it, so a wrong predicate is invisible |
+| in `isolation::surfaces` | policies are **off on purpose** — which is this codebase having already learned the first two |
+
+The third is the resolution of the other two. An assertion about typed
+scoping belongs where the policies are off; an assertion about the policies
+belongs in `isolation::rls`; and one written in the wrong place is green
+either way.
+
 ## The inventory, and why it is derived rather than written
 
 Everything above is about *a query*. This is about *the set of tables*, which

@@ -73,28 +73,6 @@ pub const NO_WAY_IN_FOR_A_NEW_ACCOUNT: &str =
 /// An address that is already in this organisation.
 pub const ALREADY_HERE: &str = "That address is already in this organisation.";
 
-/// An address whose account is filed in another organisation.
-///
-/// **The seam M4 could not close, refused rather than left to surprise
-/// somebody.** A person has exactly one `principals` row, in one
-/// organisation, and everything that decides what they may see is built from
-/// it. A membership elsewhere is therefore a switcher entry leading to an
-/// empty product, and an administrator who invited them would not even see
-/// them arrive — `invitations::tests::a_membership_without_a_principal_is_an_organisation_you_cannot_use`
-/// measures all three.
-///
-/// **It discloses nothing new.** `users_by_email` is unique across the
-/// installation and `create_user` already answers "that address is already
-/// somebody's" to the same question, so an administrator could learn this by
-/// trying to add the account instead.
-///
-/// **It states what is true now rather than promising.** The limitation has
-/// a ticket behind it — a principal per organisation — and copy that said
-/// *not yet* would be making a commitment this release cannot keep.
-pub const FILED_SOMEWHERE_ELSE: &str =
-    "That address already has an account in another organisation, and somebody can only be in \
-     one organisation on this Firetower. Nothing was changed.";
-
 /// A role that is neither of the two.
 pub const NOT_A_ROLE: &str = "a role is admin or member";
 

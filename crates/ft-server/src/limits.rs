@@ -444,7 +444,7 @@ impl Limits {
         let visible: Vec<String> = sqlx::query_scalar(&format!(
             "SELECT a.id FROM agent_accounts a \
               WHERE a.id = ANY($3) AND a.org_id=$2 AND {visible}",
-            visible = filed_where("a", 1, Level::Viewer)
+            visible = filed_where("a", 1, 2, Level::Viewer)
         ))
         .bind(person)
         .bind(scoped.org_id())
@@ -492,7 +492,7 @@ impl Limits {
         Ok(sqlx::query_scalar::<_, bool>(&format!(
             "SELECT EXISTS(SELECT 1 FROM workspaces w \
               WHERE w.id=$1 AND w.org_id=$3 AND {visible})",
-            visible = filed_where("w", 2, at_least)
+            visible = filed_where("w", 2, 3, at_least)
         ))
         .bind(workspace_id)
         .bind(person)

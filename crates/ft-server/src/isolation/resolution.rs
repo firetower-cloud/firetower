@@ -139,17 +139,36 @@ impl Standing {
             .expect("a second organisation, through the supported path");
         let next_door = Org::resolved(made.organization.id.as_str());
 
-        // **Kevin's second membership is still planted by hand, and that is
-        // the ticket after this one rather than a concession.** What every
-        // test in this file needs is one person in two organisations: a
-        // session that *moves*. A person holds exactly one `principals` row,
-        // so the supported paths refuse to produce it —
-        // `api::organizations` makes a new administrator and `invitations`
-        // refuses an address filed elsewhere, both deliberately and both
-        // with tests of their own. Planting it here is modelling the state a
-        // principal per organisation would make reachable, and it is still
-        // planting data rather than bypassing the lookup under test: every
-        // assertion below goes through `auth::admit`.
+        // **Kevin's second membership, and now the identity that goes with
+        // it.** What every test in this file needs is one person in two
+        // organisations: a session that *moves*. That used to be a state no
+        // supported path could produce — `api::organizations` makes a new
+        // administrator and `invitations` refused an address filed elsewhere,
+        // both deliberately — so this stood in for a path that did not exist.
+        // It exists now: `invitations::seat` writes both of these, in this
+        // order. Still planted rather than invited, because what this file is
+        // about is the resolution path and an invitation would add a proven
+        // address and an acceptance to every fixture;
+        // `invitations::tests::an_organisation_you_can_use` is the one that
+        // walks it end to end. Planting data is not bypassing the lookup
+        // under test: every assertion below goes through `auth::admit`.
+        //
+        // **The identity is not optional and step 2 is where that became
+        // true.** `user_row_by_id` joined `principals ON p.id = u.id` and
+        // found the single principal a person had whichever organisation was
+        // asked about; it now joins on `(user_id, org_id)`, so a membership
+        // with no identity beside it resolves to no row and `auth::admit`
+        // refuses the request. Which is the right answer — an organisation
+        // you have no identity in is one you cannot act in — and it is why
+        // the five tests in this file went red the moment the read moved.
+        crate::access::Access::provision_principal_on(
+            &mut plain.acquire().await.expect("a connection"),
+            &ft_core::OrgId::from_stored(next_door.as_str().to_string()),
+            crate::access::Whose::PersonAlsoIn(&kevin.id),
+            "kevin",
+        )
+        .await
+        .expect("kevin's identity next door");
         let done = sqlx::query(
             "INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'member')",
         )
@@ -993,6 +1012,17 @@ const INSTALLATION_KEYED: &[(&str, usize, &str, &str)] = &[
          through Access::acting_in instead",
     ),
     (
+        "agent_teams.rs",
+        1,
+        "agent_teams",
+        "AgentTeams, which joined this list with step 2. Its `shareable` is \
+         `filed_where`'s shape and its paths are built from the same slugs, \
+         so it needs an organisation for the same reason Access does; what \
+         it had instead was a comment saying the installation's was `as_org` \
+         enough, which stopped being true when a person could hold a slug in \
+         two organisations",
+    ),
+    (
         "db.rs",
         2,
         "db",
@@ -1012,6 +1042,14 @@ const INSTALLATION_KEYED: &[(&str, usize, &str, &str)] = &[
         1,
         "projects",
         "Projects, same shape as Access",
+    ),
+    (
+        "roles.rs",
+        1,
+        "roles",
+        "Roles, which joined with step 2 beside AgentTeams and for the same \
+         reason: a role's path is `u.<slug>.<something>`, and a slug is \
+         unique within an organisation rather than across the installation",
     ),
     (
         "skills.rs",

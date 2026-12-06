@@ -829,14 +829,23 @@ async fn a_request_that_is_refused_leaves_nothing_behind() {
     assert_eq!(on.organisations().await, organisations + 1);
 }
 
-/// **The limitation invitations refuse, refused from this side too.**
+/// **This endpoint mints an administrator, so it has nothing to mint for an
+/// address that already has an account.**
 ///
-/// Somebody filed in one organisation cannot be the first administrator of
-/// another, because a person holds exactly one `principals` row and a
-/// membership without one is an organisation you can be in, cannot use, and
-/// nobody can see you in. `invitations::copy::FILED_SOMEWHERE_ELSE` is the
-/// same constraint met from the other direction, and this is the assertion
-/// that the two agree.
+/// **The refusal is kept and its reason has changed**, which is the whole
+/// of what step 2 did here. It used to be the mirror of
+/// `api::invitations::invite`'s: a person held exactly one `principals` row,
+/// so a membership elsewhere was an organisation you could be in, could not
+/// use, and nobody could see you in. That refusal is gone and
+/// `an_address_in_another_organisation_is_invited` is the proof.
+///
+/// What is left is narrower and is about this endpoint rather than about
+/// what a person may be: `POST /api/v1/organizations` creates an account and
+/// returns a temporary password **said once**. There is no account to create
+/// for an address that has one, and no password to say. Lifting it would
+/// mean teaching it to adopt an existing person and answer with no password,
+/// which is a change to `NewOrganization` and a decision of its own —
+/// `provisioning::copy::ADDRESS_IS_TAKEN` names the supported path instead.
 #[tokio::test]
 async fn an_existing_person_cannot_be_the_first_administrator_of_a_new_organisation() {
     let on = provisioning_on().await;

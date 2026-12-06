@@ -812,26 +812,38 @@ async fn membership_in(h: &Here, who: &UserId, org: &str) -> Option<String> {
     .expect("reading a membership")
 }
 
-/// **What a membership without a principal is actually worth, measured.**
+/// **An organisation you can use: one person, two organisations, reached
+/// through supported paths.**
 ///
-/// This is the seam `20261208120000_memberships.sql` named for M4 and the one
-/// piece of it M4 could not close. `principals.id` is a primary key and
-/// `users_id_is_a_principal` ties it to `users.id`, so a person has exactly
-/// **one** principal, in one organisation. A membership anywhere else is a
-/// row that says they belong and nothing that lets them act.
+/// **This test is the inverse of the one it replaces, and keeping the
+/// inversion rather than deleting it is the point.** It was
+/// `a_membership_without_a_principal_is_an_organisation_you_cannot_use`, and
+/// it measured four things that were all true: the switcher offered the
+/// organisation, the person saw nothing in it, had no personal root, and did
+/// not appear on its list of people — so the administrator who invited them
+/// never saw them arrive. Its own documentation said:
 ///
-/// So this drives it rather than arguing it, and the three answers below are
-/// the reason `api::invitations::invite` refuses an address whose account is
-/// filed in another organisation: **the switcher would offer an organisation
-/// that is empty, and the administrator who invited them would not see them
-/// arrive.** That looks like it worked, which is worse than a refusal.
+/// > The day a person can hold a principal per organisation, these assertions
+/// > stop being true, this fails, and whoever made it true is one screen away
+/// > from the refusal that should come out with it.
 ///
-/// **It is also the test that finds the refusal when the seam closes.** The
-/// day a person can hold a principal per organisation, these assertions stop
-/// being true, this fails, and whoever made it true is one screen away from
-/// the refusal that should come out with it.
+/// That is what happened. It went red on `["sam", "ana"]` — she appeared on
+/// the list — and the refusal in `api::invitations::invite` came out with it.
+/// A test whose *name* records a limitation is worth converting, because the
+/// converted version is the proof the limitation has gone.
+///
+/// Three changes together make it true, and no two of them would:
+/// `20261215120000_a_principal_is_a_membership.sql` lets a person hold a
+/// principal per organisation, `invitations::seat` mints one beside the
+/// membership, and `access::filed_where` takes the organisation from the
+/// request rather than from the asker's single principal.
+///
+/// **Every negative here has its positive beside it**, which is what stops
+/// this passing against a build that simply shows nothing: she sees the
+/// machine next door *and* not the one here, appears on that list *and* her
+/// own, has a root in each *and* they are different rows.
 #[tokio::test]
-async fn a_membership_without_a_principal_is_an_organisation_you_cannot_use() {
+async fn an_organisation_you_can_use() {
     let h = here().await;
 
     // Ana is a member here, with a principal here.
@@ -841,9 +853,7 @@ async fn a_membership_without_a_principal_is_an_organisation_you_cannot_use() {
         .await
         .expect("a member");
 
-    // A second organisation, provisioned the way a first boot provisions one
-    // — the everyone team and the shared directory — so what is measured
-    // below is a real organisation and not an empty row.
+    // A second organisation, provisioned the way a first boot provisions one.
     let next_door = Org::resolved("org_second");
     let plain = h.pool.unguarded();
     let mut tx = plain.begin().await.expect("a transaction");
@@ -859,20 +869,41 @@ async fn a_membership_without_a_principal_is_an_organisation_you_cannot_use() {
     .expect("the everyone team and the shared directory");
     tx.commit().await.expect("committing");
 
-    // Somebody who belongs there properly, and a machine of theirs — the
-    // control for every negative below. Without them this test would be
-    // about an organisation with nothing in it, which is the shape of
-    // check this programme has shipped more than ten of.
+    // Somebody who belongs there already, and a machine of theirs.
     let (sam, _) = h
         .accounts
         .create_user(&next_door, "sam", "sam@next-door.test", "admin")
         .await
         .expect("an administrator next door");
     let db_there = h.db.as_org(next_door.clone());
-    db_there
+    let theirs = db_there
         .ensure_test_host("fire-02", sam.id.as_str())
         .await
         .expect("a machine next door");
+    // **Filed in that organisation's shared directory, and it must not be
+    // "simplified" to a personal root.** `provision_organization` gives the
+    // everyone team a *writer* grant on `shared`, so this is what any member
+    // of that organisation can see, and it is the `directory_access` arm that
+    // reads `memberships` — the one a new member actually arrives through.
+    //
+    // The first version of this test left it at Sam's own root, where she
+    // correctly sees nothing, and the assertion below passed **for the wrong
+    // reason**: it was measuring the fixture rather than the feature. Moving
+    // it here is what makes the assertion about the path a real person takes.
+    // `docs/org-scoping.md`, "A negative assertion needs bait", is the same
+    // mistake one step earlier.
+    sqlx::query("UPDATE hosts SET path = 'd.shared.fire_02'::ltree WHERE id = $1")
+        .bind(theirs.id.as_str())
+        .execute(&h.pool.unguarded())
+        .await
+        .expect("filing it where that organisation shares things");
+
+    // And a machine of Ana's *here*, so "she sees that organisation's
+    // machines and nothing of the other's" has something to be wrong about
+    // in both directions.
+    h.db.ensure_test_host("fire-01", ana.id.as_str())
+        .await
+        .expect("a machine here");
 
     // It invites her, through the component the endpoint calls, and she
     // proves her address.
@@ -899,14 +930,8 @@ async fn a_membership_without_a_principal_is_an_organisation_you_cannot_use() {
         .await
         .expect("she proves it");
     assert_eq!(joined.joined.len(), 1, "the membership lands");
-    assert_eq!(
-        membership_in(&h, &ana.id, "org_second").await,
-        Some("member".to_string())
-    );
 
-    // **And the switcher would draw it**, which is what makes the rest of
-    // this a product problem rather than a curiosity. `memberships_of` is
-    // what `/auth/me` answers `organizations` with.
+    // ── 1. the switcher offers it ──────────────────────────────────────
     let belongs: Vec<String> = h
         .accounts
         .memberships_of(&ana.id)
@@ -916,69 +941,166 @@ async fn a_membership_without_a_principal_is_an_organisation_you_cannot_use() {
         .map(|m| m.id.as_str().to_string())
         .collect();
     assert!(
-        belongs.contains(&"org_second".to_string()),
-        "she is offered the organisation next door: {belongs:?}"
+        belongs.contains(&"org_second".to_string())
+            && belongs.contains(&h.org.as_str().to_string()),
+        "she is offered both organisations: {belongs:?}"
     );
 
-    // ── and now what she can actually do there ────────────────────────
-    //
-    // Every read below goes through handles keyed to the organisation next
-    // door, which is what `AppState::acting_in` hands a request of hers.
-    let accounts_there = h.accounts.as_org(&next_door);
-    let access_there = crate::access::Access::new(h.pool.clone()).as_org(&next_door);
-
-    // **The administrator who invited her cannot see that she arrived.**
-    // `users_of` joins `principals`, and hers is in the other organisation.
-    let people: Vec<String> = accounts_there
-        .users_of(&next_door)
-        .await
-        .expect("the people next door")
-        .into_iter()
-        .map(|u| u.username)
-        .collect();
-    assert!(
-        people.contains(&"sam".to_string()),
-        "the control: somebody whose principal is here is on the list — \
-         without this the assertion below is about an empty organisation: \
-         {people:?}"
+    // ── 2. she has a principal, and a different one, in each ───────────
+    let roots = |org: &str| {
+        let pool = h.pool.unguarded();
+        let org = org.to_string();
+        let who = ana.id.as_str().to_string();
+        async move {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT id, slug FROM principals WHERE user_id = $1 AND org_id = $2",
+            )
+            .bind(who)
+            .bind(org)
+            .fetch_optional(&pool)
+            .await
+            .expect("her identity there")
+        }
+    };
+    let here_root = roots(h.org.as_str()).await.expect("a principal here");
+    let there_root = roots("org_second").await.expect("a principal next door");
+    assert_ne!(
+        here_root.0, there_root.0,
+        "two organisations, two principals — and the ids have to differ, or \
+         `principals_person_per_org` would have refused one of them"
     );
-    assert!(
-        !people.contains(&"ana".to_string()),
-        "she is a member next door and is not on its list of people: {people:?}"
-    );
-
-    // **She has no personal root there**, so there is nowhere for anything
-    // of hers to be filed.
-    assert!(
-        access_there.personal_root(sam.id.as_str()).await.is_ok(),
-        "the control: he has one"
-    );
-    assert!(
-        access_there.personal_root(ana.id.as_str()).await.is_err(),
-        "a personal root is a slug in an organisation, and she has none here"
-    );
-
-    // **And she can see nothing**, because `filed_where`'s first clause pins
-    // every row to the organisation her *principal* is in, which is the
-    // other one.
-    let his = db_there
-        .hosts_for(sam.id.as_str(), crate::access::Level::Viewer)
-        .await
-        .expect("the machines he may see");
     assert_eq!(
-        his.len(),
-        1,
-        "the control: there is a machine next door and he can see it"
+        here_root.0,
+        ana.id.as_str(),
+        "her first organisation's principal keeps her account id, which is \
+         what makes this release invisible to installations that upgrade"
     );
-    let hers = db_there
+
+    // ── 3. a personal root in each, through the component ──────────────
+    let access_here = crate::access::Access::new(h.pool.clone()).as_org(&h.org);
+    let access_there = crate::access::Access::new(h.pool.clone()).as_org(&next_door);
+    assert_eq!(
+        access_here
+            .personal_root(ana.id.as_str())
+            .await
+            .expect("a root here"),
+        here_root.1
+    );
+    assert_eq!(
+        access_there
+            .personal_root(ana.id.as_str())
+            .await
+            .expect("a root next door — this is what used to be an error"),
+        there_root.1
+    );
+
+    // ── 4. she is on each organisation's list of people ────────────────
+    let people = |org: &crate::org::Org| {
+        let accounts = h.accounts.as_org(org);
+        let org = org.clone();
+        async move {
+            accounts
+                .users_of(&org)
+                .await
+                .expect("the people there")
+                .into_iter()
+                .map(|u| u.username)
+                .collect::<Vec<_>>()
+        }
+    };
+    let there = people(&next_door).await;
+    assert!(
+        there.contains(&"ana".to_string()) && there.contains(&"sam".to_string()),
+        "the administrator who invited her sees her arrive: {there:?}"
+    );
+    assert!(
+        people(&h.org).await.contains(&"ana".to_string()),
+        "and she is still on this organisation's list"
+    );
+
+    // ── 5. each organisation's machines, and none of the other's ───────
+    let hers_there = db_there
         .hosts_for(ana.id.as_str(), crate::access::Level::Viewer)
         .await
-        .expect("the machines she may see next door");
-    assert!(
-        hers.is_empty(),
-        "she is a member of this organisation and can see nothing in it, \
-         which is the whole finding: {hers:?}"
+        .expect("the machines she may see next door")
+        .into_iter()
+        .map(|x| x.name)
+        .collect::<Vec<_>>();
+    let hers_here =
+        h.db.hosts_for(ana.id.as_str(), crate::access::Level::Viewer)
+            .await
+            .expect("the machines she may see here")
+            .into_iter()
+            .map(|x| x.name)
+            .collect::<Vec<_>>();
+    assert_eq!(
+        hers_there,
+        vec!["fire-02".to_string()],
+        "acting next door she sees that organisation's machine and nothing of \
+         this one's"
     );
+    assert_eq!(
+        hers_here,
+        vec!["fire-01".to_string()],
+        "and acting here she sees this one's and nothing of next door's — the \
+         two halves together are what makes either mean anything"
+    );
+
+    // ── 6. and a session moves to it ───────────────────────────────────
+    //
+    // **The fourth supported step, and the one the five properties above do
+    // not reach.** Everything so far asked a component directly. This asks
+    // the lookup `auth::admit` makes on every authenticated request, which
+    // is where a membership without a principal stopped being merely useless
+    // and started refusing her outright: `user_row_by_id` joins `principals`
+    // on `(user_id, org_id)`, so before step 2 minted her identity next door
+    // this call answered `None` and she was signed out of everything rather
+    // than shown an empty organisation.
+    //
+    // One token, moved. Nothing about the account changes between the two
+    // halves, which is what makes the role answer mean something.
+    let token = h
+        .accounts
+        .open_session(&ana.id, Some(&h.org))
+        .await
+        .expect("a browser, signed in here");
+    let (_, looking_at) = h
+        .accounts
+        .session_holder(&token)
+        .await
+        .expect("checking the session")
+        .expect("admitted here");
+    assert_eq!(
+        looking_at.as_ref().map(|o| o.as_str()),
+        Some(h.org.as_str()),
+        "the control: the session starts in the organisation it was opened in"
+    );
+
+    assert!(
+        h.accounts
+            .switch_session_org(&token, &next_door)
+            .await
+            .expect("switching"),
+        "the switch did not take"
+    );
+    let (she, looking_at) = h
+        .accounts
+        .session_holder(&token)
+        .await
+        .expect("checking the session")
+        .expect(
+            "still admitted after the switch. `None` here is the whole defect              this release removes: a membership whose organisation she has no              principal in resolves to no `users` row and refuses the request",
+        );
+    assert_eq!(
+        looking_at.as_ref().map(|o| o.as_str()),
+        Some("org_second"),
+        "the request now acts next door"
+    );
+    assert_eq!(
+        she.role, "member",
+        "and with that organisation's role. She is `member` next door and          `member` here, so this is not the sharper assertion —          `accounts::tests::a_role_is_per_organisation_and_follows_the_session`          is, with an `admin` on one side"
+    );
+    assert_eq!(she.id, ana.id, "one account, not two");
 }
 
 /// **Removing an account that is in two organisations is refused.**

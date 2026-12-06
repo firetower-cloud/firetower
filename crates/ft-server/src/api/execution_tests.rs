@@ -15585,14 +15585,20 @@ fn bearing(token: &str) -> axum::http::HeaderMap {
 /// `Accounts::create_organization` — the same method
 /// `POST /api/v1/organizations` calls, with the rows a real organisation has.
 ///
-/// The membership is still a raw insert, and that is the ticket after this
-/// one rather than an omission: what every test below needs is **one person
-/// in two organisations**, which a person holding exactly one `principals`
-/// row makes unreachable. `api::organizations` creates a *new*
-/// administrator and `invitations` refuses an address filed elsewhere, both
-/// deliberately. So the fixture plants a state the product does not produce,
-/// which is the honest way round — it is modelling what a principal per
-/// organisation would make possible.
+/// The membership is still a raw insert, but **it is no longer a state the
+/// product cannot produce.** What every test below needs is one person in two
+/// organisations; that used to be unreachable, because a person held exactly
+/// one `principals` row and both supported paths refused to make a second.
+/// `invitations::invite` does not refuse any more, so this is now a shortcut
+/// past an invitation and a proven address rather than a stand-in for a path
+/// that does not exist.
+///
+/// **And the identity goes in beside it**, in `invitations::seat`'s order and
+/// with its two statements. Without it the membership resolves to no
+/// `principals` row in that organisation, `user_row_by_id` answers nothing,
+/// and `auth::admit` refuses the request — so a test acting next door would
+/// be refused rather than shown an empty organisation. Three other fixtures
+/// made the same assumption and went red together.
 async fn in_two_organisations(
     state: &AppState,
 ) -> (crate::auth::Principal, String, crate::org::Org, String) {
@@ -15622,6 +15628,14 @@ async fn in_two_organisations(
     let next_door = made.organization.id.as_str().to_string();
 
     let plain = state.db.pool().unguarded();
+    crate::access::Access::provision_principal_on(
+        &mut plain.acquire().await.expect("a connection"),
+        &ft_core::OrgId::from_stored(next_door.clone()),
+        crate::access::Whose::PersonAlsoIn(&user.id),
+        &user.username,
+    )
+    .await
+    .expect("their identity in the second organisation");
     let done =
         sqlx::query("INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'member')")
             .bind(user.id.as_str())
