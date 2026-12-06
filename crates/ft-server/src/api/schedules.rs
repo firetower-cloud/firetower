@@ -474,8 +474,17 @@ pub(crate) async fn write_one(
 /// the case a client hits by sending a stale `cadence` beside a new
 /// `github`, which is how an edit would otherwise convert a trigger into a
 /// clock without anybody asking for it.
+///
+/// **The clock is boxed, and `#[allow(clippy::large_enum_variant)]` is the
+/// wrong answer here.** A compiled `Clock` is at least 344 bytes against the
+/// repository arm's 56, and an unboxed enum is as large as its largest
+/// variant — so every `write_one`, of either kind, would carry the cron arm's
+/// footprint on the stack to save the cron arm one allocation. That is a cost
+/// paid on the common path to save one on the rare one, which is backwards.
+/// One allocation per schedule written down is not a number anything here can
+/// measure.
 enum Cause {
-    Clock(cadence::Clock),
+    Clock(Box<cadence::Clock>),
     Repository(crate::schedules::github::Watching),
 }
 
@@ -506,7 +515,7 @@ async fn cause_of(
             };
             // The floor, on write, with the reason in the refusal.
             cadence::Clock::of(cadence, timezone)
-                .map(Cause::Clock)
+                .map(|clock| Cause::Clock(Box::new(clock)))
                 .map_err(|refused| ApiError::new(ErrorCode::InvalidRequest, refused.0))
         }
         (None, Some(watching)) => Ok(Cause::Repository(
