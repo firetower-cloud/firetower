@@ -1361,10 +1361,9 @@ conflated them before**, so they are written out separately.
 
 A second organisation created through the supported path is **isolated** —
 `isolation/` proves it over every table carrying `org_id`, now against an
-organisation that arrived the way production makes one. It is **not usable
-for agent work.** In one sentence: somebody can create an organisation, its
-administrator can sign in, and the first thing they try to do in it will
-fail.
+organisation that arrived the way production makes one. It is **not yet usable
+for agent work**, and the list below is shorter than it was: the credential
+store has moved from the second table to the first.
 
 **What works**
 
@@ -1376,13 +1375,16 @@ fail.
   moment it is created;
 - inviting somebody — *subject to* one person holding one `principals` row,
   so only an address nobody on the installation has;
+- **the credential store.** A git token, an agent credential, a tracker key,
+  a connector authorization and an SSH identity can all be stored and read
+  back, because `Vault` opens each statement from the organisation on the
+  `Key`. See below;
 - isolation from every other organisation, in both layers.
 
 **What does not**
 
 | | |
 |---|---|
-| **the credential store, and it is first** | `Vault::put` opens its transaction from `self.pool`, which on the state a handler is handed is the **installation's**, and `secrets` carries `org_id` and the `org_isolation` policy — so the insert is refused by the `WITH CHECK`. No git token, no agent credential, no tracker key, no connector authorization, no SSH identity. Without those there is no repository to clone and no agent that can sign in, which is the whole of agent work |
 | background work on its sessions | `delegate`, `schedules::launch` and `schedules::settle` resolve `installation_org()` from the process's state. Recorded already under *what a request's organisation does not reach yet* |
 | preview hostnames | `preview::Names` derives one key at start-up, for the installation's organisation. `AppState::acting_in` has carried that note since M3 and slice E deliberately did not move it: changing the derivation invalidates every hostname in flight |
 | the organisation switcher | draws nothing, because one person is in one organisation. `desktop/src/ui/orgs.tsx` hides it below two. That is the principal-per-organisation ticket, not this one |
@@ -1392,52 +1394,127 @@ ticket* and *do not turn this on*: every one of those is a refused write or
 an empty read with an error, not a row filed in the wrong organisation and
 not a cross-tenant read.
 
-### The boundary the vault ticket needs
+### The boundary the vault ticket needed, and what it cost
 
-The fix for the first row above is one idea — **`Vault` opens its statements
-from a handle keyed to the organisation it already has in hand** — and the
-useful part is that it almost always has one. Of the thirteen statements in
-`vault.rs` that reach `self.pool`:
+**Landed.** `Vault` opens each statement from a handle keyed to the
+organisation it already has in hand — `Vault::keyed`, which is
+`self.pool.as_org(org)` and nothing more. Of the thirteen statements in
+`vault.rs` that reached `self.pool`:
 
-| | the organisation | what to do |
+| | the organisation | what happened |
 |---|---|---|
-| `put`, `hand_over`, `open`, `holds`, `forget`, `record` | on the `Key<'_>` — `key.org` | key the statement from it |
+| `put`, `hand_over`, `open`, `holds`, `forget`, `record` | on the `Key<'_>` — `key.org` | keyed from it |
 | `forget_all`, `names_for`, `owner_for`, `names_in`, `access` | an `&Org` parameter | the same |
-| `names`, `verify` | **none, and correctly** | deployment-wide sweeps — every secret name, and whether every row still opens. These are the two written opt-outs, in `DELIBERATELY_UNGUARDED`'s shape |
+| `names`, `verify` | **none, and correctly** | `Pool::unguarded()`, with a reason each, and an entry on `DELIBERATELY_UNGUARDED` |
 
-**And the boundary, which is the question to settle before touching any of
-them: `mail::secret_key` is the only caller that must stay on the
-installation's organisation.** Not "the only one found" — the set was
-enumerated by scope:
+**The boundary was enumerated by scope rather than by call site, and it held
+when it was checked.** `mail::secret_key` is the only caller that must stay on
+the installation's organisation, and it needs no special case because it names
+that organisation *on the key* — `where_the_secret_is_filed` is
+`org::of_installation`, and keying from the key is therefore right for mail
+too. `GIT`, `AGENT`, `TRACKER` and `CONNECTOR` are per person per
+organisation; `CONNECTOR_CLIENT`'s *owned by the installation* is about its
+empty **owner** column and both call sites pass the caller's organisation —
+the write from `acting_in`, the callback from what `connector_pending.org_id`
+wrote down; `firetower/ssh-identity` is a tenant's and `sshkey`'s own
+documentation says why. One rule, applied consistently, which is what turns
+`AppState::acting_in`'s sentence — *the vault's organisation is on the key,
+not on the handle* — from a convention into something the database enforces.
 
-- `GIT`, `AGENT`, `TRACKER`, `CONNECTOR` are per person per organisation;
-- `CONNECTOR_CLIENT` reads *owned by the installation, not by anybody* in its
-  own documentation, and that sentence is about the empty **owner** column
-  rather than the organisation: both call sites pass the caller's `org`,
-  which for the callback is the one `connector_pending.org_id` wrote down;
-- `firetower/ssh-identity` is explicitly a tenant's, and `sshkey`'s own
-  documentation says why in as many words — *resolving the installation
-  inside these functions would have been shorter and would have made every
-  one of them silently wrong the day a request can act in an organisation
-  other than the installation's own*;
-- `MAIL` is the deployment's. One relay sends for every organisation,
-  `mail_settings` is a singleton with no `org_id`, and
-  `where_the_secret_is_filed` already says plainly that the installation's
-  organisation is a **stand-in** for the deployment there — `secrets.org_id`
-  is `not null` and the vault seals an organisation into every secret's
-  associated data, so there is no slot for a secret belonging to no tenant.
+#### What the enumeration missed, which is the part worth reading
 
-Keying each statement from the organisation on its own key or parameter is
-therefore correct for mail as well, because mail names the installation's
-organisation *on the key*. That is what makes this one change rather than a
-special case: it turns `AppState::acting_in`'s sentence — *the vault's
-organisation is on the key, not on the handle* — from a convention into
-something the database enforces.
+**Counting the statements that reach `self.pool` was the right question and an
+incomplete one.** Keying a *transaction* changes what every statement inside
+it sees, including the ones that never mentioned `self.pool`:
+
+> `Vault::append` writes the audit log, inside the transaction `put`,
+> `forget`, `hand_over` and `record` open. The statement it took the previous
+> digest from — `SELECT digest FROM secret_access ORDER BY id DESC LIMIT 1` —
+> had **no organisation in it at all**, and a comment above it saying that was
+> deliberate: the chain was one chain across the installation, so taking the
+> previous digest from one organisation's entries alone would build a chain
+> `verify` could not walk. Both halves of that were true. The moment the
+> transaction was keyed to `key.org`, the `org_isolation` policy on
+> `secret_access` started answering that statement per organisation anyway —
+> and `verify`, now `unguarded`, still walked every row as one chain.
+
+Measured rather than argued: with one organisation's entry, then another's,
+then the first's again, `verify` answered `Broken { at: 2 }`. `GET
+/api/v1/secrets` fills `VaultView::intact` from that, so every administrator
+on every two-organisation installation would have been told the audit log of
+their credential store had been tampered with — permanently, and correctly as
+far as the code could tell.
+
+**The resolution is that the chain is per organisation and both ends say so.**
+`append` carries an explicit `WHERE org_id = $1` — which is not what changed
+the answer but what makes the answer visible on the line, the whole thesis of
+this document — and `verify` keeps one running digest per organisation. It
+still reads every row in `id` order, so `Broken` is still the first entry in
+the installation that does not follow from the one before it in its own chain.
+**On one organisation it is the same walk it always was**, down to the reported
+id, because every row carries the same `org_id` and the map holds one key.
+That is the owner's standing standard, and
+`the_chain_an_installation_already_has_verifies_unchanged` plants a chain
+before `vault_per_org` runs and holds both the verdict and the id.
+
+The general form, which is the third time this document has had to write one:
+**a written reason for an unfiltered statement is only half of it, and the
+other half is the handle.** `api::connectors::claim_pending` is the same
+lesson from the other direction — a statement with no organisation in it that
+was nonetheless held to one, by the pool key, with its own comment treating
+the absence of a filter as the end of the matter.
+
+#### Two corrections to what was written here
+
+- **`vault::names` has no callers.** Its doc comment claimed "re-sealing every
+  secret when the root key rotates, and the start-up sweep"; there is no
+  re-sealing pass and no start-up sweep over the vault anywhere in the crate,
+  and `grep -rn '\.names()'` over `crates/` answers nothing. It is the third
+  wrong sentence about that one method — B3 found it claiming it was "never
+  reachable from a request" while two handlers called it, and this is the same
+  sentence failing the other way once they stopped. It keeps its opt-out and
+  its entry, with the truth written on it, and
+  `the_deployment_wide_listing_sees_every_organisation` is now the only thing
+  exercising it. **An opt-out from the default with no caller behind it guards
+  nothing**, and taking a `pub` method out of the credential store is a
+  decision for its own ticket.
+- **`vault::verify` is reached from a request.** Its doc said it was
+  "something you run, not something a page calls"; `GET /api/v1/secrets` has
+  called it for as long as that handler has existed. Nothing of a secret
+  leaves it — a boolean and an entry id — so it is a cost question rather than
+  a disclosure one, but the sentence was wrong and is now right.
+
+#### The test that proved it, and the one that was deleted
 
 `api::organizations::tests::a_second_organisation_cannot_hold_a_credential_yet`
-holds the limitation and **fails the day it is fixed**, with the
-installation's own organisation succeeding beside it as the control. Whoever
-fixes it should delete that test.
+held the limitation and failed the day it was fixed, exactly as it was written
+to. It is replaced by
+`a_second_organisation_can_hold_a_credential`, which stores a credential in an
+organisation created through the supported path **and reads it back** — the
+half a refused-write assertion could never reach — with the installation's own
+organisation succeeding beside it as the control and a cross-organisation row
+count proving they are two rows and not one.
+
+The isolation property is
+`isolation::rls::a_credential_next_door_is_not_reachable_on_the_default_path`:
+`SELECT org_id FROM secrets`, no filter, on the default handle, as
+`firetower_tenant`, with both secrets planted by `Vault::put` rather than by a
+hand-rolled insert — which is itself something this ticket made possible. It
+is the only assertion about the vault in this programme that would fail with
+the policies dropped, and it carries its own policy-off control to prove that.
+
+`vault.rs`'s own test fixture stopped reaching for `db.pool().unguarded()`,
+which is the cheapest proof the change landed: all twenty-nine tests in that
+module now run through a keyed handle under the real policy, with no
+`installation` row to resolve, and putting `self.pool` back into any one of
+the eleven statements fails the test that exercises it.
+
+`tools/mutation/vault_keying.py` is the eleven-arm harness over all of it:
+eleven caught, none missed, none inconclusive. It has no arm for `append`'s
+`WHERE org_id = $1`, deliberately and with the reason written in its header —
+removing that clause is a mutation nothing can catch, because the policy
+already holds the statement, and the two are kept as genuinely different
+layers rather than one being removed.
 
 ### The fixture, which is worth more than the endpoint
 
@@ -1462,7 +1539,7 @@ is not laziness:
 
 | | why |
 |---|---|
-| `isolation::rls::an_installation_with_a_neighbour` | it writes the `installation` row itself, so that it can name the installation's organisation something awkward — `an_organisation_called_unknown_is_an_organisation`. The supported path requires that row to be there already |
+| `isolation::rls::an_installation_with_a_neighbour` | it writes the `installation` row itself, so that it can name the installation's organisation something awkward — `an_organisation_called_unknown_is_an_organisation`. The supported path requires that row to be there already. It is also what `a_credential_next_door_is_not_reachable_on_the_default_path` is built on, for the reason that test gives |
 | `accounts::tests::an_organisation_with_nobody_in_it` | an organisation with no members, which the supported path cannot produce and which those tests are about |
 | `accounts::tests::a_second_organisation_with` and the component fixtures in `invitations`, `skills`, `connectors`, `backfill` | they name their organisation with a greppable literal and are about one component's queries. Converting them is mechanical and changes no claim |
 
