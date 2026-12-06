@@ -56,10 +56,18 @@
  *    when the turn is aborted **stays blocked** — verified against v1.8.0 —
  *    so a stopped session would wait on a dialog for ever. With it the
  *    cancellation settles and the tool still does not run.
- * 5. **No state outside the handlers.** pi invokes this default export *again*
- *    on a session switch, so anything remembered between calls would be
- *    remembered twice or not at all. The standing "allow always" rules live
- *    on the Firetower side, which is the only side that outlives a switch.
+ * 5. **No state that could let a call through.** pi invokes this default
+ *    export *again* on a session switch, so anything remembered between calls
+ *    is remembered under conditions nothing here controls. The standing
+ *    "allow always" rules therefore live on the Firetower side, which is the
+ *    only side that outlives a switch and the only side that can safely say
+ *    yes.
+ *
+ *    [`COUNTED`] is the single exception and is not one in spirit: it can only
+ *    ever *withhold* the proof, never manufacture it, so the worst a confused
+ *    one does is refuse to start a session. That is the only direction state
+ *    in this file may fail in, and it is why this rule is written as "no
+ *    state that could let a call through" rather than "no state".
  * 6. **Only boolean `true` is an approval.** A truthy object, a string,
  *    `undefined`, or anything thrown and caught all block. **This is why a
  *    slow approver denies: the person who never answers and the person who
