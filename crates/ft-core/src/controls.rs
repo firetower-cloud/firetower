@@ -479,6 +479,38 @@ pub fn grants_more(agent: crate::Agent, kind: ControlKind, value: &str) -> bool 
         .any(|choice| choice.value == value && choice.caution == Some(Caution::Grants))
 }
 
+/// Whether a run of this harness can carry on with nobody there to answer it.
+///
+/// **A harness that cannot is marked as unable, not left to fail silently** —
+/// the same honest degradation Kimi Code and Cursor Agent already get for the
+/// limits they cannot report.
+///
+/// pi is the one that cannot. It has no permission modes at all: every tool
+/// call stops at Firetower's approval gate, the gate carries no timeout
+/// because waiting indefinitely is the house rule, and so a scheduled pi run
+/// would block at its first tool call for ever — holding a workspace, looking
+/// alive, and reporting nothing. That is the worst outcome available, and
+/// worse than any deadline that could be picked for it, so the run is refused
+/// where somebody can still do something about it.
+///
+/// Kimi Code and Cursor Agent answer `true` despite having no catalogue here:
+/// their permission options arrive from the agent over ACP, so this file
+/// cannot enumerate them and must not refuse on their behalf.
+///
+/// **Exhaustive on purpose.** A wildcard would let the next harness through
+/// unexamined, and the answer this question wants from a new one is a
+/// decision rather than a default.
+pub fn can_run_unattended(agent: crate::Agent) -> bool {
+    match agent {
+        crate::Agent::ClaudeCode
+        | crate::Agent::Codex
+        | crate::Agent::KimiCode
+        | crate::Agent::CursorAgent
+        | crate::Agent::Shell => true,
+        crate::Agent::Pi => false,
+    }
+}
+
 /// What an unattended run's sandbox may be, where the engine has one.
 ///
 /// `workspace+network` rather than `workspace`: a scheduled run clones,
