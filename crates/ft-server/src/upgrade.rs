@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 42] = [
+const THE_PROGRAMME: [i64; 43] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -625,6 +625,58 @@ const THE_PROGRAMME: [i64; 42] = [
     // catalogue at the moment it ran. `20261208120000_memberships.sql` did
     // the same, and the predicate is character-for-character the same one.
     20261214120000, // invitations                  a standing offer of membership
+    // a_principal_is_a_membership. The **expand** half of making a principal
+    // a person *in an organisation*: `principals.user_id`, backfilled to
+    // `principals.id` for every person, a foreign key behind it and one
+    // partial unique index. **Nothing reads the column in this release.**
+    //
+    // **Can it refuse?** The `ADD COLUMN` and the `CREATE INDEX` cannot: the
+    // column is nullable with no default, and the index is over
+    // `(user_id, org_id)` where the backfill has just written one distinct
+    // pair per person — a duplicate would need two `kind = 'user'`
+    // principals sharing an id, which `principals_pkey` forbids.
+    //
+    // The foreign key **can**, on a `kind = 'user'` principal whose id is
+    // not a `users` row. No release in this programme produces one —
+    // `delete_user_in` retires the principal rather than deleting it, and
+    // `users_are_principals` has always required the pair — but a database
+    // that predates `retire_principal` could hold one, so the backfill
+    // excludes exactly that case with an `exists` rather than leaving the
+    // constraint to find it. A refusal here is an unattended upgrade that
+    // stops with nobody at the keyboard.
+    //
+    // **What does it lock?** `AccessExclusive` on `principals` for the
+    // `ADD COLUMN` and for the constraint — the latter validating every
+    // existing row, with `ShareRowExclusive` on `users` beside it — then
+    // `RowExclusive` for the backfill and `Share` for the index build.
+    // **No read of `principals` is blocked by the last two**; writers wait
+    // for the index.
+    //
+    // Measured on 17.11 with a concurrent reader and a concurrent writer on
+    // `principals` throughout, as `psql` reports it: **19 ms in total at a
+    // thousand principals, and 26.2 s at a million.** The backfill is 23.1 s
+    // of that million-row figure and was the statement that looked cheapest
+    // — setting a value in a newly-added column rewrites every row version.
+    // The file carries the table and says why it is not batched: this table
+    // holds one row per person and per team, so hundreds on a large
+    // installation, where the whole file is under 20 ms.
+    //
+    // **May it share a transaction?** With itself, and it must — the
+    // constraint and the index both name the column the first statement
+    // adds, and the backfill has to run before the constraint validates.
+    // Nothing else in this release would want to.
+    //
+    // **It does not touch `directory_access`**, and that is the one thing
+    // worth knowing when reading it beside
+    // `20261213120100_everyone_is_the_memberships.sql`. That file argued the
+    // person arm should join `users` rather than `principals`, for
+    // *existence rather than organisation*, and the argument still holds
+    // while `grants.subject_id` is always a user id. The arm has to become a
+    // `principals` join in the release that makes it not one, and what makes
+    // that safe is this file's `ON DELETE SET NULL` — measured, because
+    // without it a departed person's backfilled `user_id` outlives their
+    // account and the rewritten arm hands their access back.
+    20261215120000, // a_principal_is_a_membership   a principal per (person, organisation)
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -839,6 +891,63 @@ async fn an_installation_in_use(pool: &sqlx::PgPool, org: &str, slug: &str) {
             .execute(pool)
             .await
             .unwrap_or_else(|e| panic!("seeding {org}: {sql}\n{e}"));
+    }
+}
+
+/// The sharing an organisation has set up: a team, the team that is
+/// everybody, a directory, and a grant of each kind.
+///
+/// **Its own helper rather than more rows on [`AN_INSTALLATION_IN_USE`]**,
+/// because several tests assert exact counts over that seed and a row added
+/// there changes what they are about. This is additive: a test asks for it
+/// when it needs the access graph to exist, and nothing that does not ask
+/// for it sees a different fixture than it saw before.
+///
+/// Everything here is a table that predates the programme —
+/// `20260929120000_people_teams_and_paths.sql` creates all four — so it can
+/// be planted before any of the migrations run, which is the whole point of
+/// it. `$1` is the organisation and `$2` the one person's slug, matching
+/// [`an_installation_in_use`], which has to have run first: the grants below
+/// name its principal.
+const AND_THE_SHARING_THEY_SET_UP: &[&str] = &[
+    // The team that is everybody, which every organisation has from its first
+    // boot. `teams.id` references `principals`, so the identity comes first.
+    "INSERT INTO principals (id, org_id, kind, slug, name) \
+     VALUES ($1 || '_everyone', $1, 'team', 'everyone', 'Everyone')",
+    "INSERT INTO teams (id, org_id, name, everyone) \
+     VALUES ($1 || '_everyone', $1, 'Everyone', TRUE)",
+    // And a team somebody made, with the one person in it — so the
+    // `team_members` arm of `directory_access` has a row and is not an empty
+    // join that would agree with anything.
+    "INSERT INTO principals (id, org_id, kind, slug, name) \
+     VALUES ($1 || '_eng', $1, 'team', 'engineering', 'Engineering')",
+    "INSERT INTO teams (id, org_id, name, everyone) \
+     VALUES ($1 || '_eng', $1, 'Engineering', FALSE)",
+    "INSERT INTO team_members (team_id, user_id) VALUES ($1 || '_eng', $1 || '_p')",
+    "INSERT INTO directories (id, org_id, name, slug, created_by) \
+     VALUES ($1 || '_dir', $1, 'Shared', 'shared', $1 || '_p')",
+    // One grant of each kind, so all three arms of `directory_access` are
+    // reached. The person grant is the one that matters here: its
+    // `subject_id` is a principal id that is also a user id, which is the
+    // equality `20261215120000_a_principal_is_a_membership.sql` leaves
+    // standing.
+    "INSERT INTO grants (directory_id, subject_kind, subject_id, level, granted_by) \
+     VALUES ($1 || '_dir', 'person', $1 || '_p', 'admin', $1 || '_p')",
+    "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+     VALUES ($1 || '_dir', 'team', $1 || '_eng', 'writer')",
+    "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+     VALUES ($1 || '_dir', 'team', $1 || '_everyone', 'viewer')",
+];
+
+/// Plant one organisation's sharing. [`an_installation_in_use`] first.
+async fn and_the_sharing_they_set_up(pool: &sqlx::PgPool, org: &str, slug: &str) {
+    for sql in AND_THE_SHARING_THEY_SET_UP {
+        sqlx::query(sql)
+            .bind(org)
+            .bind(slug)
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("seeding the sharing in {org}: {sql}\n{e}"));
     }
 }
 
@@ -2311,6 +2420,7 @@ fn a_published_migration_is_never_edited() {
         (20261213120100, "0.77.0"), // everyone_is_the_memberships
         (20261213120200, "0.77.0"), // users_carry_no_organisation
         (20261214120000, "0.77.0"), // invitations
+        (20261215120000, "0.77.0"), // a_principal_is_a_membership
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
@@ -4072,6 +4182,298 @@ async fn an_upgraded_installation_creates_no_organisations_until_its_operator_sa
             .collect::<Vec<_>>(),
         vec!["org_one".to_string()],
         "creating an organisation put somebody who was already here into it"
+    );
+}
+
+// ── M5: a principal becomes a membership, in the schema only ────────────
+
+/// **The expand half, proven as an upgrade: the shape arrives and nothing
+/// moves.**
+///
+/// `20261215120000_a_principal_is_a_membership.sql` adds
+/// `principals.user_id`, backfills it to `principals.id` for every person,
+/// and puts a foreign key and a partial unique index behind it. The owner's
+/// standing standard — *a user who upgrades does not have any issue or see
+/// any major difference* — is the whole of what this asks, and it is a live
+/// question rather than a formality because the backfill touches the row
+/// every path of every person's is built from.
+///
+/// So: an installation with history, including the **sharing** — teams, a
+/// directory and a grant of each kind — planted before any migration runs,
+/// then the whole programme, then every one of the four things that decide
+/// what somebody may see, read back.
+///
+/// **What makes the negatives mean anything** is the pair at the bottom. The
+/// schema now permits a principal in a second organisation and refuses a
+/// second one in the same organisation, and both are driven — because every
+/// assertion above would hold on a build where the migration did nothing at
+/// all, and those two would not.
+#[tokio::test]
+async fn a_principal_becomes_a_membership_and_nothing_moves() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    and_the_sharing_they_set_up(&pool, "org_one", "kevin").await;
+    an_installation_in_use(&pool, "org_two", "ana").await;
+    and_the_sharing_they_set_up(&pool, "org_two", "ana").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // **A person who left before `retire_principal` was how that happened:**
+    // a `kind = 'user'` principal with no `users` row behind it. No release in
+    // this programme can produce one, which is exactly why it is planted here
+    // rather than assumed away — it is the only thing the migration's foreign
+    // key can refuse on, and an upgrade that stops has nobody at the keyboard
+    // to read the hint.
+    //
+    // It is what makes the `exists` in the backfill load-bearing: without it
+    // this row is given `user_id = 'org_one_departed'`, the constraint
+    // validates against a `users` table that has no such id, and the whole
+    // upgrade refuses.
+    sqlx::query(
+        "INSERT INTO principals (id, org_id, kind, slug, name)
+         VALUES ('org_one_departed', 'org_one', 'user', 'jo', 'Jo')",
+    )
+    .execute(&pool)
+    .await
+    .expect("somebody who left a long time ago");
+
+    // **Control 1.** The column does not exist yet, asked of the catalogue
+    // rather than assumed, so what is asserted below is the result of an
+    // upgrade and not of a fresh schema that always had it.
+    let column: Option<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'principals' AND column_name = 'user_id'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        column.is_none(),
+        "`principals.user_id` already exists, so this installation is not \
+         older than the migration that adds it and this test cannot fail"
+    );
+
+    // Everything that decides what somebody may see, read before the
+    // upgrade. These are the four properties
+    // `invitations::tests::a_membership_without_a_principal_is_an_organisation_you_cannot_use`
+    // measures, asked of the installation that already works.
+    let principals = |pool: sqlx::PgPool| async move {
+        sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT id, org_id, kind, slug FROM principals ORDER BY 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("every identity")
+    };
+    let reach = |pool: sqlx::PgPool| async move {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT directory_id, user_id, level FROM directory_access ORDER BY 1, 2",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("who can reach which directory")
+    };
+    let identities_before = principals(pool.clone()).await;
+    let reach_before = reach(pool.clone()).await;
+    let sessions_before: Vec<(String, String)> =
+        sqlx::query_as("SELECT token_hash, user_id FROM user_sessions ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("the browsers that were open");
+
+    // **Control 2.** Each of the three is non-empty, so the comparisons
+    // below are between two populated sets rather than two empty ones. This
+    // is the shape of check this programme has shipped more than ten of, and
+    // `directory_access` is the one that would be empty if
+    // `and_the_sharing_they_set_up` had not run.
+    assert_eq!(
+        identities_before.len(),
+        7,
+        "two people and two teams each from the two seeds, plus the one who \
+         left: {identities_before:?}"
+    );
+    assert!(
+        reach_before.len() >= 2,
+        "the seed has to grant something, or every assertion about \
+         `directory_access` below passes against nothing: {reach_before:?}"
+    );
+    // **And specifically that the *person* arm has a row**, which is the one
+    // whose meaning step 2 changes: it is `join users u on u.id =
+    // g.subject_id` today and has to become a `principals` join when
+    // `subject_id` can be a principal id that is not a user id.
+    //
+    // A count is not enough and a mutation run is how that was found rather
+    // than by anybody noticing. Deleting the person grant from the fixture
+    // left this view with the same number of rows, because the two *team*
+    // grants reach the same person — so the check passed against a fixture
+    // with nothing in the arm it exists to cover.
+    //
+    // **The level is what distinguishes them.** The person grant is `admin`
+    // and the best team grant is `writer`, so `max(rank)` is 3 with the
+    // person arm and 2 without it. Nothing but that arm can produce `admin`
+    // here.
+    assert!(
+        reach_before.iter().any(|(_, _, level)| level == "admin"),
+        "no row in `directory_access` is at `admin`, and only the person arm \
+         can put one there — the team grants are `writer` and `viewer`. So \
+         the arm whose meaning this programme changes is empty and the \
+         comparison below would hold without covering it: {reach_before:?}"
+    );
+    assert_eq!(sessions_before.len(), 2, "two browsers, from the seed");
+
+    and_then_the_upgrade(&pool).await;
+
+    // ── nothing moved ──────────────────────────────────────────────────
+
+    // **Every identity is the one it was**, byte for byte. This is the
+    // assertion that the backfill is the identity function rather than
+    // something that happens to produce a working installation: a migration
+    // that reissued ids, or moved a slug, or retired a row would fail here.
+    assert_eq!(
+        principals(pool.clone()).await,
+        identities_before,
+        "the upgrade moved somebody's identity. Every path in the product is \
+         `u.<slug>` on one of these rows, so a slug that changed is work \
+         filed where nobody can reach it"
+    );
+
+    // **And `user_id` is their own id, for every person and no team.**
+    let links: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT id, kind, user_id FROM principals ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("the new column");
+    for (id, kind, user_id) in &links {
+        // The person who left has no account to be named, and the backfill
+        // had to leave them alone rather than refuse. Checked before the
+        // loop's `user` arm, which would otherwise demand a link they
+        // cannot have.
+        if id == "org_one_departed" {
+            assert_eq!(
+                user_id.as_deref(),
+                None,
+                "the backfill gave an account to somebody whose account is \
+                 gone. The foreign key validates against `users`, so the \
+                 whole upgrade would have refused — and the only reason it \
+                 did not is the `exists` in the backfill's `where`"
+            );
+            continue;
+        }
+        match kind.as_str() {
+            "user" => assert_eq!(
+                user_id.as_deref(),
+                Some(id.as_str()),
+                "{id} is a person and the backfill did not name their account. \
+                 Every existing principal has to come out of this release with \
+                 `user_id = id`, because that equality is what makes the \
+                 release invisible"
+            ),
+            "team" => assert_eq!(
+                user_id.as_deref(),
+                None,
+                "{id} is a team and has an account on it. `kind = 'user' AND \
+                 user_id IS NULL` is how a departed person is spelled, and a \
+                 team with a link would make that reading wrong"
+            ),
+            other => panic!("{id} is a {other}, which is not a kind this schema has"),
+        }
+    }
+    assert_eq!(
+        links.iter().filter(|(_, k, _)| k == "user").count(),
+        3,
+        "the two people the seed planted, and the one who left before it"
+    );
+
+    // **Who can reach what is unchanged.** `directory_access` is the view
+    // sixty-odd query sites reach through `access::filed_where`, and it is
+    // the one reader a `grep` of the crate cannot find.
+    assert_eq!(
+        reach(pool.clone()).await,
+        reach_before,
+        "the upgrade changed who can reach which directory"
+    );
+
+    // Nobody was signed out.
+    let sessions_after: Vec<(String, String)> =
+        sqlx::query_as("SELECT token_hash, user_id FROM user_sessions ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("the browsers that are still open");
+    assert_eq!(sessions_before, sessions_after);
+
+    // **And the product answers the same.** Read through the components a
+    // request reaches rather than off the rows, because the rows agreeing is
+    // half of it: `users_of` joins `principals` on `p.id = u.id`, which is
+    // the join the read move will change, and `personal_root` reads the slug
+    // the backfill touched.
+    let db = crate::db::Db::adopt(pool.clone());
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+    let access = crate::access::Access::new(db.pool().clone());
+    let org_one = crate::org::Org::resolved("org_one");
+    let people: Vec<String> = accounts
+        .users_of(&org_one)
+        .await
+        .expect("the people here")
+        .into_iter()
+        .map(|u| u.username)
+        .collect();
+    assert_eq!(
+        people,
+        vec!["kevin".to_string()],
+        "the one person this organisation has, still on its list of people"
+    );
+    assert_eq!(
+        access
+            .as_org(&org_one)
+            .personal_root("org_one_p")
+            .await
+            .expect("their own root"),
+        "kevin",
+        "and their personal root is the slug it has always been"
+    );
+
+    // ── and what the shape now permits, which is the control ───────────
+    //
+    // Everything above would hold on a build where the migration did
+    // nothing. These two would not, and they are the whole of what this
+    // release adds: the schema can hold a person's principal in a second
+    // organisation, and it refuses a second one in the same organisation.
+    //
+    // Straight at the schema, deliberately. No supported path mints either
+    // row — that is the read move, a release of its own — so driving this
+    // through a component would be asserting against a branch that does not
+    // exist yet.
+    sqlx::query(
+        "INSERT INTO principals (id, org_id, kind, slug, name, user_id)
+         VALUES ('org_two_p_in_one', 'org_one', 'user', 'ana', 'Ana', 'org_two_p')",
+    )
+    .execute(&pool)
+    .await
+    .expect(
+        "the schema has to permit a second principal for one person in a \
+         second organisation — that is the whole of what this migration is \
+         for, and without it the read move has nothing to read",
+    );
+
+    let refused = sqlx::query(
+        "INSERT INTO principals (id, org_id, kind, slug, name, user_id)
+         VALUES ('org_one_p_again', 'org_one', 'user', 'kevin_2', 'Kevin', 'org_one_p')",
+    )
+    .execute(&pool)
+    .await;
+    let Err(e) = refused else {
+        panic!(
+            "two principals for one person in one organisation were allowed. \
+             `access::personal_root` would then have two answers and no \
+             reason to prefer either, which is a person with two roots and \
+             their work split between them"
+        );
+    };
+    assert!(
+        e.to_string().contains("principals_person_per_org"),
+        "the second principal was refused by something other than the index \
+         that exists to refuse it, so this test is passing for the wrong \
+         reason: {e}"
     );
 }
 
