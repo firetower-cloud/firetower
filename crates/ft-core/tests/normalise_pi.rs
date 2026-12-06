@@ -507,3 +507,133 @@ fn ids_from_two_connections_do_not_collide() {
         "two connections reused a turn id: {turns:?}"
     );
 }
+
+/// What pi answered `get_available_models` with is what the picker offers.
+///
+/// A pi session reported no controls at all until this was read, so nothing
+/// ever said which model was running and the picker was drawn empty over a
+/// session that had run turns.
+#[test]
+fn the_models_pi_lists_are_the_ones_the_picker_offers() {
+    let mut reader = PiNormaliser::default();
+    push(&mut reader, Record::Started { epoch: "e".into() });
+    push(&mut reader, available());
+
+    let choices = reader.models();
+    assert_eq!(choices.len(), 2, "{choices:?}");
+    assert_eq!(choices[0].value, "openrouter/qwen/qwen3-30b-a3b");
+    assert_eq!(choices[0].label, "Qwen: Qwen3 30B A3B");
+    // A classifier is not something a session can be switched to, and pi
+    // lists both under the one command.
+    assert!(
+        !choices.iter().any(|c| c.value.contains("clef")),
+        "{choices:?}"
+    );
+}
+
+/// **The exact exchange from Kevin's session.**
+///
+/// He picked a Qwen model, pi answered `success: false`, and the bridge
+/// carried on into a whole conversation on `moonshotai/kimi-k2.7-code` with
+/// nobody told. Two things have to be true of that answer: the model showing
+/// is the one that is running, and the refusal is said in words somebody can
+/// act on.
+#[test]
+fn a_model_pi_refused_is_not_the_model_the_picker_shows() {
+    let mut reader = PiNormaliser::default();
+    push(&mut reader, Record::Started { epoch: "e".into() });
+    push(&mut reader, available());
+    push(
+        &mut reader,
+        Record::Received {
+            message: json!({"id":"ft-2","type":"response","command":"get_state","success":true,
+                            "data":{"model":{"id":"moonshotai/kimi-k2.7-code",
+                                             "provider":"openrouter"}}}),
+        },
+    );
+    push(
+        &mut reader,
+        Record::Received {
+            message: json!({"id":"ft-2","type":"response","command":"set_model","success":false,
+                            "error":"Model not found: openrouter/qwen/qwen4-35b-a3b"}),
+        },
+    );
+
+    assert_eq!(
+        reader.model_choice().as_deref(),
+        Some("openrouter/moonshotai/kimi-k2.7-code"),
+        "a refusal must leave the last accepted value showing"
+    );
+    let said = reader.take_refusals();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("Model not found: openrouter/qwen/qwen4-35b-a3b"),
+        "pi's own reason is the useful half: {}",
+        said[0]
+    );
+    assert!(
+        reader.take_refusals().is_empty(),
+        "one refusal is reported once"
+    );
+}
+
+/// And a model pi took is the model it then reports.
+#[test]
+fn a_model_pi_accepted_becomes_the_one_in_force() {
+    let mut reader = PiNormaliser::default();
+    push(&mut reader, Record::Started { epoch: "e".into() });
+    push(
+        &mut reader,
+        Record::Received {
+            message: json!({"id":"ft-pick-2","type":"response","command":"set_model",
+                            "success":true,
+                            "data":{"id":"qwen/qwen3-30b-a3b","provider":"openrouter",
+                                    "contextWindow":262144}}),
+        },
+    );
+    assert_eq!(
+        reader.model_choice().as_deref(),
+        Some("openrouter/qwen/qwen3-30b-a3b")
+    );
+    assert!(reader.take_refusals().is_empty());
+}
+
+/// A `message_end` names the model and not its provider, so the provider is
+/// looked up in what pi said it has.
+///
+/// Without that the picker has `qwen/qwen3-30b-a3b` and offers
+/// `openrouter/qwen/qwen3-30b-a3b`, which matches nothing and draws the empty
+/// picker this all started with.
+#[test]
+fn a_model_named_without_its_provider_is_still_found() {
+    let mut reader = PiNormaliser::default();
+    push(&mut reader, Record::Started { epoch: "e".into() });
+    push(&mut reader, available());
+    push(
+        &mut reader,
+        Record::Received {
+            message: json!({"type":"message_end",
+                            "message":{"role":"assistant","model":"qwen/qwen3-30b-a3b"}}),
+        },
+    );
+    assert_eq!(
+        reader.model_choice().as_deref(),
+        Some("openrouter/qwen/qwen3-30b-a3b")
+    );
+}
+
+/// pi's answer to `get_available_models`, abridged the way the bridge
+/// journals it — see `ft_worker::pi::journal`.
+fn available() -> Record {
+    Record::Received {
+        message: json!({"id":"ft-3","type":"response","command":"get_available_models",
+                        "success":true,
+                        "data":{"models":[
+                            {"type":"chat","id":"qwen/qwen3-30b-a3b",
+                             "name":"Qwen: Qwen3 30B A3B","provider":"openrouter"},
+                            {"type":"chat","id":"moonshotai/kimi-k2.7-code",
+                             "name":"MoonshotAI: Kimi K2.7 Code","provider":"openrouter"},
+                            {"type":"classifier","id":"cloudflare/clef",
+                             "name":"Cloudflare: Clef","provider":"openrouter"}]}}),
+    }
+}

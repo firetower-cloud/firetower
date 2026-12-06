@@ -68,6 +68,25 @@ pub struct Account {
     pub identity: Option<String>,
     pub revision: i64,
     pub credential_set: bool,
+    /// Which provider this connection is for, in pi's own spelling.
+    ///
+    /// Only pi has one. Every other harness authenticates as one account
+    /// against one provider, so the column would say the same thing its `kind`
+    /// already does.
+    pub provider: Option<String>,
+    /// Where to reach that provider, when it is not where the harness would
+    /// look. Required for a provider the harness has never heard of, which is
+    /// what makes a custom endpoint a custom endpoint.
+    pub base_url: Option<String>,
+    /// What a custom endpoint said it serves, when it was connected or last
+    /// tested.
+    ///
+    /// Absent for a provider the harness ships with — it brings its own
+    /// catalogue and its own prices, and a copy here would be a second list to
+    /// go stale. An empty list is an endpoint that was asked and offered
+    /// nothing, which is a different thing from never having been asked.
+    #[schema(value_type = Option<Vec<ft_core::connections::Model>>)]
+    pub models: Option<sqlx::types::Json<Vec<ft_core::connections::Model>>>,
     #[sqlx(skip)]
     pub limits: Vec<Limit>,
     /// Whether this engine can ever raise a limit signal.
@@ -93,6 +112,17 @@ pub struct Account {
     /// switch the server would never make.
     #[sqlx(skip)]
     pub switchable: bool,
+    /// The models this connection offers, as a picker's choices.
+    ///
+    /// **Computed here for the same reason `switchable` is**: it is derived
+    /// from `provider` and `models`, and a client deriving it again is a
+    /// client that can disagree with the server about what a model is called.
+    /// The value is `<provider>/<id>`, which is what the harness takes back.
+    ///
+    /// Empty for every account that is not a pi connection, and for a pi
+    /// connection nobody has asked yet.
+    #[sqlx(skip)]
+    pub model_choices: Vec<ft_core::controls::Choice>,
 }
 
 impl Account {
@@ -118,6 +148,20 @@ impl Account {
         })
     }
 
+    /// Fill in the models this connection offers.
+    ///
+    /// **Called by [`mine`] as well as by [`Account::decide_switchability`]**,
+    /// and that is the point: `decide_switchability` belongs to the reads
+    /// that load `limits`, and a mutation's response does not load them. An
+    /// account that reached a client without this is an account whose picker
+    /// is empty — which is the whole of what #658 was reopened for.
+    pub(crate) fn offer_models(&mut self) {
+        self.model_choices = self
+            .connection()
+            .map(|c| c.model_choices())
+            .unwrap_or_default();
+    }
+
     /// Fill in the two computed fields, once the limits are loaded.
     ///
     /// Called from every read that populates `limits`, so the two can never
@@ -125,6 +169,7 @@ impl Account {
     /// does not know can report nothing and is never a target.
     pub(crate) fn decide_switchability(&mut self) {
         let now = chrono::Utc::now().timestamp();
+        self.offer_models();
         match self.as_plan() {
             Some(plan) => {
                 self.can_report_limits = ft_core::switching::can_report_limits(plan.engine);
@@ -153,6 +198,26 @@ impl Account {
             &self.credential_key,
             self.credential_owner.as_deref().unwrap_or(&self.user_id),
         )
+    }
+
+    /// What this account is a connection *to*, for a harness whose models span
+    /// providers.
+    ///
+    /// `None` for a row with no provider on it, which is every account of
+    /// every other kind and a pi account connected before this column existed.
+    /// A session with no connection falls back to whatever key the host itself
+    /// has in its environment, which is how pi ran before #652.
+    pub(crate) fn connection(&self) -> Option<ft_core::connections::Connection> {
+        Some(ft_core::connections::Connection {
+            provider: self.provider.clone()?,
+            name: self.name.clone(),
+            base_url: self.base_url.clone(),
+            models: self
+                .models
+                .as_ref()
+                .map(|m| m.0.clone())
+                .unwrap_or_default(),
+        })
     }
 }
 
@@ -223,7 +288,7 @@ const ACCOUNT_COLUMNS: &str = "a.*, a.path::text AS path, \
 /// nothing more — renaming or disconnecting one is its owner's.
 pub(super) async fn mine(db: &crate::db::Db, owner: &str, id: &str) -> Result<Account, ApiError> {
     let scoped = db.scoped().await?;
-    sqlx::query_as::<_, Account>(&format!(
+    let mut account = sqlx::query_as::<_, Account>(&format!(
         "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a \
           WHERE a.user_id=$1 AND a.id=$2 AND a.org_id=$3"
     ))
@@ -232,7 +297,11 @@ pub(super) async fn mine(db: &crate::db::Db, owner: &str, id: &str) -> Result<Ac
     .bind(scoped.org_id())
     .fetch_optional(scoped.pool())
     .await?
-    .ok_or_else(|| ApiError::not_found("account"))
+    .ok_or_else(|| ApiError::not_found("account"))?;
+    // Every mutation answers with this, and a connection that came back
+    // without its models is a Model row that never appears.
+    account.offer_models();
+    Ok(account)
 }
 
 /// One account this person may be told exists, by id.
@@ -637,6 +706,90 @@ pub struct CreateAccount {
     pub name: String,
     pub mode: AgentMode,
     pub secret: Option<String>,
+    /// Which provider the key is for, for the harness whose models span
+    /// providers. Ignored by every other kind, which has one.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Where to reach it, when that is not where the harness would look.
+    /// Required for a provider the harness does not ship with.
+    #[serde(default)]
+    pub base_url: Option<String>,
+}
+
+/// The two columns a connection carries, checked against the agent asking for
+/// them.
+///
+/// Refused rather than ignored for an agent that has no use for them: a field
+/// quietly dropped is a connection somebody believes they configured.
+fn connection_fields(
+    kind: Agent,
+    req: &CreateAccount,
+) -> Result<(Option<String>, Option<String>), ApiError> {
+    let provider = req
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let base_url = req
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty());
+    if kind != Agent::Pi {
+        if provider.is_some() || base_url.is_some() {
+            return Err(invalid(format!(
+                "{} connects to one provider, so it takes neither a provider nor a base URL",
+                kind.label()
+            )));
+        }
+        return Ok((None, None));
+    }
+    let Some(provider) = provider else {
+        return Err(invalid("choose which provider this key is for"));
+    };
+    if !provider_id(provider) {
+        return Err(invalid(
+            "a provider is lower-case letters, digits, dots and dashes",
+        ));
+    }
+    if let Some(url) = base_url {
+        crate::endpoint::check_url(url).map_err(invalid)?;
+    }
+    // **A provider Firetower offers already has an address, so the form does
+    // not ask for one** — asking would be asking somebody to supply what we
+    // have, and it teaches them to reach for "custom endpoint" when the
+    // provider is right there.
+    //
+    // It is refused in the form and *accepted* here, which is deliberate and
+    // is the whole of what a **gateway** is: the same provider, reached
+    // somewhere else, keeping pi's own catalogue and prices. A regional
+    // OpenRouter endpoint is the worked example. Refusing it here would make
+    // one of Phase 0's three shapes unreachable.
+    //
+    // A provider Firetower has never heard of is nothing at all without an
+    // address, and would start a session whose model picker is empty for a
+    // reason nobody could see.
+    if !ft_core::connections::known_provider(provider) && base_url.is_none() {
+        return Err(invalid(
+            "name a base URL for a provider Firetower does not know",
+        ));
+    }
+    Ok((
+        Some(provider.to_string()),
+        base_url.map(|u| u.trim_end_matches('/').to_string()),
+    ))
+}
+
+/// Whether this is a provider id and not something that only looks like one.
+///
+/// It becomes a key in `models.json` and the name of a provider in a model
+/// reference, so the alphabet is deliberately small.
+fn provider_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
 }
 
 #[utoipa::path(post, path="/api/v1/agent-accounts", tag="accounts", request_body=CreateAccount, responses((status=200, body=Account)))]
@@ -649,7 +802,7 @@ pub(super) async fn create_account(
     let label = name(&req.name)?;
     if !matches!(
         req.kind,
-        Agent::ClaudeCode | Agent::Codex | Agent::KimiCode | Agent::CursorAgent
+        Agent::ClaudeCode | Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi
     ) || req.mode == AgentMode::NotNeeded
     {
         return Err(invalid(
@@ -659,6 +812,15 @@ pub(super) async fn create_account(
     if req.kind == Agent::CursorAgent && req.mode != AgentMode::Subscription {
         return Err(invalid("Cursor Agent requires subscription sign-in"));
     }
+    // pi's own sign-ins are Phase 1, with the vault round trip of its
+    // `auth.json`. Until then a connection is a key, a gateway or a custom
+    // endpoint, and all three are metered.
+    if req.kind == Agent::Pi && req.mode != AgentMode::ApiKey {
+        return Err(invalid(
+            "a pi connection is a key, a gateway or a custom endpoint",
+        ));
+    }
+    let (provider, base_url) = connection_fields(req.kind, &req)?;
     let secret = req
         .secret
         .as_deref()
@@ -691,8 +853,8 @@ pub(super) async fn create_account(
     // to read `u.org_id` out of the row — the organisation that account was
     // created in — which M3 takes away.
     let scoped = state.db.scoped().await?;
-    let result = sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path) SELECT $1,u.id,$8,$3,$4,$5,$6,'pending',$7::ltree FROM users u WHERE u.id=$2 AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.org_id=$8)")
-        .bind(&id).bind(owner).bind(format!("{:?}", req.kind)).bind(label).bind(format!("{:?}",req.mode)).bind(&key).bind(&path).bind(scoped.org_id()).execute(scoped.pool()).await;
+    let result = sqlx::query("INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path,provider,base_url) SELECT $1,u.id,$8,$3,$4,$5,$6,'pending',$7::ltree,$9,$10 FROM users u WHERE u.id=$2 AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.org_id=$8)")
+        .bind(&id).bind(owner).bind(format!("{:?}", req.kind)).bind(label).bind(format!("{:?}",req.mode)).bind(&key).bind(&path).bind(scoped.org_id()).bind(&provider).bind(&base_url).execute(scoped.pool()).await;
     if let Err(e) = result {
         if e.as_database_error()
             .is_some_and(|e| e.is_unique_violation())
@@ -714,6 +876,74 @@ pub(super) async fn create_account(
     Ok(Json(mine(&state.db, owner, &id).await?))
 }
 
+/// What makes two connections the same connection.
+///
+/// `unique(user_id, kind, fingerprint)` is how a duplicate is refused, and for
+/// every harness but one the credential alone is the right answer: one token
+/// is one account. **It is wrong for pi**, whose connection is a key *at a
+/// place* — the same OpenRouter key against the public endpoint and against a
+/// regional one are two connections somebody has a reason to hold at once, and
+/// digesting the key alone would have refused the second as a duplicate of the
+/// first.
+///
+/// So pi digests the provider, the base URL and the credential together.
+/// Connecting the same key to the same provider twice is still refused, which
+/// is the thing the constraint is for.
+fn fingerprint_of(account: &Account, identity: &str) -> String {
+    let mut hasher = Sha256::new();
+    if let Some(provider) = &account.provider {
+        hasher.update(provider.as_bytes());
+        hasher.update(b"\n");
+        hasher.update(account.base_url.as_deref().unwrap_or_default().as_bytes());
+        hasher.update(b"\n");
+    }
+    hasher.update(identity.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+/// Ask a connection's own endpoint what it serves.
+///
+/// **Every connection, not only one that named a URL.** A provider Firetower
+/// ships with has a known address ([`ft_core::connections::PROVIDERS`]), and
+/// its list is read from there for the same reason a custom endpoint's is: a
+/// pi session cannot start until somebody has picked a model, and pi reports
+/// its own models only once it is running. A connection with no models is a
+/// harness nobody can start.
+///
+/// Still not a catalogue. Nothing is written down here but the address, which
+/// does not churn; what churns is fetched from it, with this person's key, at
+/// the moment they connect.
+///
+/// **A refused key is a refused connection.** Everything else is not: an
+/// endpoint this machine cannot reach may be one the worker reaches perfectly
+/// well — a self-hosted server on the worker's own network is the ordinary
+/// case — so being unable to ask leaves the connection standing and its model
+/// list as it was.
+async fn discover(
+    account: &Account,
+    secret: &str,
+) -> Result<Option<Vec<ft_core::connections::Model>>, ApiError> {
+    let base = match account
+        .connection()
+        .and_then(|c| c.endpoint().map(str::to_string))
+    {
+        Some(base) => base,
+        None => return Ok(None),
+    };
+    let base = base.as_str();
+    match crate::endpoint::models(base, secret).await {
+        Ok(models) => Ok(Some(models)),
+        Err(crate::endpoint::Refused::Credential(why)) => Err(invalid(why)),
+        Err(why) => {
+            tracing::info!(
+                account = %account.id,
+                "could not read what {base} serves: {why}"
+            );
+            Ok(None)
+        }
+    }
+}
+
 /// Store first, then publish the connection. Serializing by owner also prevents
 /// concurrent sign-ins from both becoming the default or duplicating credentials.
 pub(super) async fn connect(
@@ -729,10 +959,11 @@ pub(super) async fn connect(
     let identity = parsed
         .pointer("/tokens/account_id")
         .and_then(|v| v.as_str());
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(identity.unwrap_or(secret).as_bytes())
-    );
+    let fingerprint = fingerprint_of(&a, identity.unwrap_or(secret));
+    // What the endpoint says it serves, asked once here rather than at every
+    // session start. See [`crate::endpoint`] for why this is the one outbound
+    // request in this file and what it will not fetch.
+    let discovered = discover(&a, secret).await?;
     // Legacy credentials keep their encrypted vault names during migration.
     // Compare them only when a person connects another account, never on list.
     let scoped = db.scoped().await?;
@@ -780,8 +1011,12 @@ pub(super) async fn connect(
             &format!("connecting {}", a.name),
         )
         .await?;
-    sqlx::query("UPDATE agent_accounts SET state='connected', enabled=true, revision=revision+1, fingerprint=$2, identity=$3, is_default=is_default OR NOT EXISTS(SELECT 1 FROM agent_accounts WHERE user_id=$4 AND kind=$5 AND org_id=$6 AND is_default) WHERE id=$1 AND org_id=$6")
-        .bind(id).bind(fingerprint).bind(identity).bind(owner).bind(&a.kind).bind(scoped.org_id()).execute(&mut *tx).await?;
+    sqlx::query("UPDATE agent_accounts SET state='connected', enabled=true, revision=revision+1, fingerprint=$2, identity=$3, models=COALESCE($7,models), is_default=is_default OR NOT EXISTS(SELECT 1 FROM agent_accounts WHERE user_id=$4 AND kind=$5 AND org_id=$6 AND is_default) WHERE id=$1 AND org_id=$6")
+        .bind(id).bind(fingerprint).bind(identity).bind(owner).bind(&a.kind).bind(scoped.org_id())
+        // `COALESCE`, because an endpoint this machine could not reach says
+        // nothing about what it serves. The list it last gave stands until
+        // something is actually told otherwise.
+        .bind(discovered.map(sqlx::types::Json)).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO agents(user_id,org_id,kind,mode,enabled) SELECT u.id,$4,$2,$3,true FROM users u WHERE u.id=$1 AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.org_id=$4) ON CONFLICT(user_id,kind) DO UPDATE SET enabled=true")
         .bind(owner).bind(&a.kind).bind(&a.mode).bind(scoped.org_id()).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -915,6 +1150,52 @@ pub struct UpdateAccount {
     pub enabled: Option<bool>,
     pub secret: Option<String>,
 }
+/// Ask a connection's endpoint what it serves now, and write down the answer.
+///
+/// The model list is read once, when a connection is made, so that starting a
+/// session never waits on somebody else's server. That leaves one question —
+/// *is it still right* — and this is where a person asks it. Venice's own
+/// documentation says to read `/models` at runtime because its models churn,
+/// which is exactly the case this exists for.
+///
+/// Every connection has an endpoint to ask: a provider Firetower ships with
+/// has a known address, and anything else named one when it was made.
+///
+/// Theirs to run, like every other mutation here: a grant to *use* a
+/// connection is not a grant to re-read it.
+#[utoipa::path(post, path="/api/v1/agent-accounts/{id}/test", tag="accounts", params(("id"=String,Path)), responses((status=200,body=Account)))]
+pub(super) async fn test_account(
+    Acting(state): Acting<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Account>> {
+    let owner = owner(&p)?;
+    let org = acting_in(&p)?;
+    let a = mine(&state.db, owner, &id).await?;
+    let endpoint = a
+        .connection()
+        .and_then(|c| c.endpoint().map(str::to_string))
+        .ok_or_else(|| invalid("only a pi connection can be tested"))?;
+    let Some(secret) = state
+        .vault
+        .get(a.credential(org), &format!("testing {}", a.name))
+        .await?
+    else {
+        return Err(invalid("this connection has no key stored"));
+    };
+    let models = crate::endpoint::models(&endpoint, &secret)
+        .await
+        .map_err(|why| invalid(why.to_string()))?;
+    let scoped = state.db.scoped().await?;
+    sqlx::query("UPDATE agent_accounts SET models=$2 WHERE id=$1 AND org_id=$3")
+        .bind(&id)
+        .bind(sqlx::types::Json(&models))
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await?;
+    Ok(Json(mine(&state.db, owner, &id).await?))
+}
+
 #[utoipa::path(put, path="/api/v1/agent-accounts/{id}", tag="accounts", params(("id"=String,Path)), request_body=UpdateAccount, responses((status=200,body=Account)))]
 pub(super) async fn update_account(
     Acting(state): Acting<AppState>,
@@ -1909,6 +2190,270 @@ mod tests {
             .unwrap();
     }
 
+    /// A pi connection, inserted the way `create_account` would.
+    ///
+    /// Direct SQL rather than the handler, which wants an axum `Extension` and
+    /// a principal. What is under test is `connect`, which is where the
+    /// fingerprint is decided.
+    async fn pi_account(
+        db: &Db,
+        owner: &str,
+        id: &str,
+        name: &str,
+        provider: &str,
+        base: Option<&str>,
+    ) {
+        let scoped = db.scoped().await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_accounts(id,user_id,org_id,kind,name,mode,credential_key,state,path,provider,base_url)              SELECT $1,u.id,m.org_id,'Pi',$3,'ApiKey',$1,'pending',                     ('u.' || (SELECT slug FROM principals WHERE id=$2) || '.' || $1)::ltree,$4,$5                FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id=$2",
+        )
+        .bind(id)
+        .bind(owner)
+        .bind(name)
+        .bind(provider)
+        .bind(base)
+        .execute(scoped.pool())
+        .await
+        .unwrap();
+    }
+
+    /// **"Run both at once on one machine" is a question about this
+    /// constraint.** `unique(user_id, kind, fingerprint)` refuses a duplicate,
+    /// and digesting the credential alone — which is right where one token is
+    /// one account — would have refused the same key at a second endpoint as a
+    /// duplicate of the first. pi digests the provider, the base URL and the
+    /// credential together.
+    ///
+    /// **Nothing here touches the network, and the shapes are chosen to keep
+    /// it that way.** The providers are ones Firetower does not ship with, so
+    /// a connection with no base URL has no address to ask; the base URLs are
+    /// `http://` on documentation addresses, which `endpoint::models` refuses
+    /// on the scheme before it looks anything up. Written with `openrouter`
+    /// once, this reached the real API on every run — and passed only because
+    /// its plain `/models` answers without a valid key, which `/models/user`
+    /// does not.
+    #[tokio::test]
+    async fn two_pi_connections_on_one_key_can_both_exist() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let vault = vault::Vault::new(db.pool().clone(), vault::crypto::RootKey::generate());
+        let org = org(&db).await;
+        let key = "sk-or-the-same-key";
+
+        pi_account(
+            &db,
+            &owner,
+            "public",
+            "Acme",
+            "acme",
+            Some("http://192.0.2.1/v1"),
+        )
+        .await;
+        connect(&db, &vault, &org, &owner, "public", key)
+            .await
+            .unwrap();
+
+        // The same key, at a different address. A person holds both when one
+        // endpoint is regional and the other is not.
+        pi_account(
+            &db,
+            &owner,
+            "regional",
+            "Acme EU",
+            "acme",
+            Some("http://192.0.2.9/v1"),
+        )
+        .await;
+        connect(&db, &vault, &org, &owner, "regional", key)
+            .await
+            .expect("the same key at another endpoint is another connection");
+
+        // And a different provider entirely, which is the ordinary case.
+        pi_account(
+            &db,
+            &owner,
+            "venice",
+            "Venice",
+            "venice",
+            Some("http://192.0.2.2/api/v1"),
+        )
+        .await;
+        connect(&db, &vault, &org, &owner, "venice", key)
+            .await
+            .unwrap();
+
+        // What the constraint is actually for: the same key, to the same
+        // place, twice.
+        pi_account(
+            &db,
+            &owner,
+            "again",
+            "Acme twice",
+            "acme",
+            Some("http://192.0.2.1/v1"),
+        )
+        .await;
+        let refused = connect(&db, &vault, &org, &owner, "again", key)
+            .await
+            .expect_err("the same key to the same place is one connection");
+        assert!(
+            refused.message.contains("already connected as Acme"),
+            "{}",
+            refused.message
+        );
+
+        let live: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_accounts WHERE user_id=$1 AND kind='Pi' AND state='connected'",
+        )
+        .bind(&owner)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(live, 3);
+    }
+
+    /// **A connection's models must not reach the session's environment.**
+    ///
+    /// This is the defect that stopped pi starting at all. A session's
+    /// variables are carried in tmux's command line **twice**, against a
+    /// 16 kB budget — so one OpenRouter key's 424 models, serialised into a
+    /// variable at 28.5 kB, made every launch fail with "its environment does
+    /// not fit in a tmux command line". The models go in a file now, which
+    /// travels as a field of the start frame and has no such ceiling.
+    ///
+    /// Asserted where the payload is built rather than where it is spent,
+    /// because the error it produced named tmux and not the cause.
+    #[tokio::test]
+    async fn a_connections_models_never_reach_the_session_environment() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let vault = std::sync::Arc::new(vault::Vault::new(
+            db.pool().clone(),
+            vault::crypto::RootKey::generate(),
+        ));
+        let state = bare_state(&db, vault).await;
+        let org = org(&db).await;
+
+        // A provider pi ships with, listing as many models as OpenRouter does.
+        let many: Vec<ft_core::connections::Model> = (0..424)
+            .map(|n| ft_core::connections::Model {
+                id: format!("vendor/some-fairly-long-model-name-{n}"),
+                name: format!("Vendor: Some Fairly Long Model Name {n}"),
+            })
+            .collect();
+        pi_account(&db, &owner, "big", "Open Rourou", "openrouter", None).await;
+        sqlx::query("UPDATE agent_accounts SET models=$2 WHERE id=$1")
+            .bind("big")
+            .bind(sqlx::types::Json(&many))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        // Connected by hand rather than through `connect`, which would ask
+        // OpenRouter what this key may use — a live request, from a unit
+        // test, with a key that is not one. What is under test is the size of
+        // what a launch carries, not how the list got there.
+        sqlx::query("UPDATE agent_accounts SET state='connected', fingerprint='big' WHERE id=$1")
+            .bind("big")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let account = mine(&db, &owner, "big").await.unwrap();
+        state
+            .vault
+            .put(account.credential(&org), "sk-not-a-real-key", "test setup")
+            .await
+            .unwrap();
+        ticked_everywhere(&db, &owner).await;
+        let id = session(&db, &owner).await;
+        running_on(&db, &id, "big").await;
+
+        let env = super::super::agents::agent_env(&state, &org, Agent::Pi, &id, &owner)
+            .await
+            .unwrap();
+        let carried: usize = env.iter().map(|(k, v)| k.len() + v.len() + 1).sum();
+        assert!(
+            carried < 1024,
+            "a session's environment carries {carried} bytes, and tmux takes it \
+             twice against 16 kB: {:?}",
+            env.iter().map(|(k, v)| (k, v.len())).collect::<Vec<_>>()
+        );
+        assert!(
+            !env.iter()
+                .any(|(_, v)| v.contains("some-fairly-long-model")),
+            "the model list is in the environment again"
+        );
+
+        // It is in the file instead — and for a provider pi lists for itself,
+        // not even there.
+        let files = super::super::agents::agent_config(&db, Agent::Pi, &id, &owner)
+            .await
+            .unwrap();
+        let (name, models) = files.first().expect("pi is told what it is connected to");
+        assert_eq!(name, "models.json");
+        assert!(
+            !models.contains("some-fairly-long-model"),
+            "pi was handed 424 models it lists for itself"
+        );
+        assert!(models.contains("!$FIRETOWER_PI_KEY_COMMAND"));
+    }
+
+    /// A key for a provider nobody named is a connection that cannot work, and
+    /// an address is what makes one that pi has never heard of into anything
+    /// at all.
+    #[test]
+    fn a_connection_says_which_provider_and_where() {
+        let asked = |provider: Option<&str>, base: Option<&str>| CreateAccount {
+            kind: Agent::Pi,
+            name: "Whatever".into(),
+            mode: AgentMode::ApiKey,
+            secret: Some("sk".into()),
+            provider: provider.map(str::to_string),
+            base_url: base.map(str::to_string),
+        };
+        assert!(connection_fields(Agent::Pi, &asked(Some("openrouter"), None)).is_ok());
+        assert!(connection_fields(Agent::Pi, &asked(None, None)).is_err());
+        // A provider Firetower ships with knows where it lives; one it does
+        // not would start a session whose model picker is empty for no
+        // visible reason.
+        assert!(connection_fields(Agent::Pi, &asked(Some("venice"), None)).is_err());
+        // **The same provider somewhere else is a gateway, and it stays
+        // reachable.** The form does not offer the field for a provider we
+        // have an address for, but refusing it here would delete one of
+        // Phase 0's three shapes.
+        assert!(connection_fields(
+            Agent::Pi,
+            &asked(Some("openrouter"), Some("https://us.openrouter.ai/api/v1"))
+        )
+        .is_ok());
+        assert!(connection_fields(
+            Agent::Pi,
+            &asked(Some("venice"), Some("https://api.venice.ai/api/v1"))
+        )
+        .is_ok());
+        // It becomes a key in `models.json` and a provider in a model
+        // reference, so the alphabet is small.
+        assert!(connection_fields(
+            Agent::Pi,
+            &asked(Some("Venice AI!"), Some("https://x.example"))
+        )
+        .is_err());
+        // A field that does nothing is a connection somebody believes they
+        // configured.
+        assert!(connection_fields(Agent::Codex, &asked(Some("openrouter"), None)).is_err());
+        assert_eq!(
+            connection_fields(Agent::Codex, &asked(None, None)).unwrap(),
+            (None, None)
+        );
+        // The trailing slash goes, so one address is one fingerprint.
+        assert_eq!(
+            connection_fields(
+                Agent::Pi,
+                &asked(Some("venice"), Some("https://api.venice.ai/api/v1/"))
+            )
+            .unwrap()
+            .1,
+            Some("https://api.venice.ai/api/v1".to_string())
+        );
+    }
+
     /// An exhausted account is usually holding the very things that used to be
     /// demanded first — a turn that cannot finish, a question that cannot be
     /// answered — so a switch that waited for them waited for the reset.
@@ -2123,6 +2668,14 @@ mod tests {
         //
         // The four satellite tables were recreated empty a moment ago, so
         // their `org_id` goes on with `NOT NULL` and nothing to backfill.
+        //
+        // `provider`, `base_url` and `models` are the same bookkeeping one
+        // ticket later (`20261214120100_pi_connections.sql`): a pi connection
+        // names which provider a key is for. Nothing here is about them — they
+        // are null on every row this test makes — but `ACCOUNT_COLUMNS`
+        // selects `a.*` into a struct that has them, so leaving them off turns
+        // this into a test that fails about a missing column instead of
+        // passing or failing about credentials.
         sqlx::raw_sql(
             // The ids this migration invents are `legacy:<user>:<kind>`, and a
             // colon is not a label — which is exactly why a path is slugged
@@ -2136,6 +2689,9 @@ mod tests {
              UPDATE agent_accounts a SET org_id = m.org_id \
                FROM memberships m WHERE m.user_id = a.user_id; \
              ALTER TABLE agent_accounts ALTER COLUMN org_id SET NOT NULL; \
+             ALTER TABLE agent_accounts ADD COLUMN provider text; \
+             ALTER TABLE agent_accounts ADD COLUMN base_url text; \
+             ALTER TABLE agent_accounts ADD COLUMN models   jsonb; \
              ALTER TABLE agent_account_limits   ADD COLUMN org_id text NOT NULL; \
              ALTER TABLE agent_account_switches ADD COLUMN org_id text NOT NULL; \
              ALTER TABLE agent_fallbacks        ADD COLUMN org_id text NOT NULL;",

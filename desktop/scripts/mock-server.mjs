@@ -215,7 +215,41 @@ const AGENTS = [
     latestVersion: "0.8.1",
     hosts: [{ hostId: "h_1", hostName: "this Mac", installed: true, coveredByToken: true, loggedIn: true, account: "kevin@acme.com", version: "0.8.1", behind: false, mayUpdate: true }],
   },
+  /* The fifth, and the only one that takes a base URL. It is here because it
+     is the only harness whose model list is the *connection's* rather than
+     ours: one OpenRouter key offers hundreds, which is the list the picker
+     has to be able to draw. See `PI_MODELS`. */
+  {
+    kind: "Pi",
+    label: "pi",
+    enabled: true,
+    supported: true,
+    needsCredential: true,
+    credentialSet: true,
+    latestVersion: "1.8.0",
+    takesABaseUrl: true,
+    providers: [
+      { id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+      { id: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+      { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com" },
+    ],
+    hosts: [{ hostId: "h_1", hostName: "this Mac", installed: true, coveredByToken: true, loggedIn: true, account: "kevin@acme.com", version: "1.8.0", behind: false, mayUpdate: true }],
+  },
 ];
+
+/* **What one OpenRouter key offers, at the size it actually comes back.**
+   369 is what `/models/user` returns once the models that report no
+   tool-calling are left out, and the number matters: it is the list that
+   broke the picker twice — once by being carried in the session's
+   environment, and once by making a pane taller than the window it hung in.
+   Generated rather than typed out, because only the count and the shape of a
+   row are being drawn. */
+const PI_MAKERS = ["openai", "anthropic", "google", "meta-llama", "mistralai", "qwen", "deepseek", "x-ai", "moonshotai", "z-ai", "nousresearch", "cohere"];
+const PI_MODELS = Array.from({ length: 369 }, (_, i) => {
+  const maker = PI_MAKERS[i % PI_MAKERS.length];
+  const id = `${maker}/${maker.slice(0, 4)}-${Math.floor(i / PI_MAKERS.length) + 1}.${i % 10}${i % 3 === 0 ? "-instruct" : ""}`;
+  return { label: id, value: `openrouter/${id}` };
+});
 
 /* What a Claude Code session's pickers hold. The agent lists none of this —
    it is told rather than asked — so the choices are Firetower's own and the
@@ -346,6 +380,11 @@ const ACCOUNTS = [
      meter would be is the finding, not a gap to fill. */
   { id: "a_3", kind: "ClaudeCode", name: "Acme · Ops", mode: "subscription", isDefault: false, enabled: true, state: "ready", revision: 1, credentialSet: true, identity: "ops@acme.com", path: "d/ops/acct_01m4anp9",
     limits: [{ observedAt: "2026-11-25T18:04:00Z", scope: "account", status: "allowed" }] },
+  /* A pi connection: a key on a provider, the models that key may run, and no
+     limits at all — a key reports none, which is why `canReportLimits` is
+     false on it and the plan row draws no meter rather than an empty one. */
+  { id: "a_4", kind: "Pi", name: "OpenRouter", mode: "ApiKey", provider: "openrouter", baseUrl: null, isDefault: true, enabled: true, state: "connected", revision: 1, credentialSet: true, identity: "sk-or-…4f2a", path: "u/kevin/perso_01m4anpa",
+    canReportLimits: false, modelChoices: PI_MODELS, limits: [] },
 ];
 
 /* ── What the fleet spent ─────────────────────────────────────────────

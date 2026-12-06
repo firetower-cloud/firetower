@@ -30,10 +30,43 @@ the whole feature.
   `credential_file` or `credential_bundle`, `home_var`, `api_key_var`,
   `token_setup`, `auth_status_command`, `first_run`, `hooks`, `hooks_file`,
   `opening`, `launch_headless`.
-- **Watch the `matches!` ones.** `needs_credential`, `signs_in_with_a_code` and
-  `credential_bundle` are written as `matches!(self, ...)` rather than an
-  exhaustive `match`, so a new variant compiles and quietly gets the wrong
-  answer. The compiler will not help. Grep for them.
+- **Sweep the wildcards, do not grep for three method names.** This section
+  used to name `needs_credential`, `signs_in_with_a_code` and
+  `credential_bundle` and say to grep for them. People did, and then four
+  different readers found eight more sites one at a time, and a sweep for pi
+  found eleven. The advice was followed and was not enough.
+
+  What to do instead: find **every `matches!` on `Agent`, every `_ =>` arm in a
+  match on `Agent` or `AgentMode`, and every `if` that lists agents by name**,
+  and **make each one exhaustive rather than adding an arm beside the
+  wildcard.** Six of the eleven are exhaustive now, so a sixth harness pays for
+  five rather than for eleven. An exhaustive match is the only version of this
+  rule that a compiler enforces for the next person.
+
+  **Sweep the file, not the line.** `rustfmt` breaks a long `matches!` across
+  lines, so `grep 'matches!.*Agent::'` misses it — which is how the one in
+  `api/accounts.rs` that refused to create a pi account at all went unfound by
+  three people, and how `describe.rs` went unfound by a fourth. Read each file
+  as one string.
+
+  The two worth knowing about, because they are what a silent default costs:
+  `normalise.rs`'s `_ => Reader::Claude(…)` handed a new harness Claude Code's
+  stream-json parser, so every transcript item, turn boundary and usage figure
+  was read by the wrong reader and nothing failed; and `entry.rs`'s
+  `if matches!(kind, KimiCode | CursorAgent)` launched a new harness with no
+  bridge process at all — no handshake, no journal, no turn boundary. Neither
+  is one of the three method names.
+- **Then check the answers that are legal and wrong**, which is a second class
+  and the one the sweep above cannot find. A method returning `Option`, `Vec`
+  or `bool` has a default that compiles, passes a wildcard hunt, and is still
+  untrue: pi answered `None` to `plugins_home` and `skills_home` while reading
+  both, so a session's skills were written where nothing looked for them and
+  nothing said so. **`None` is a claim that the agent has no such thing**, not
+  a note that nobody has checked. Go through `api_key_var`, `credential_file`,
+  `first_run`, `home_var`, `skills_home`, `plugins_home`, `token_setup`,
+  `hooks_file` and `auth_status_command` and say, for each, whether the answer
+  is *true* or merely *allowed* — and write the reason in the arm, because an
+  arm that says why is the only version of this somebody can check later.
 - The agents list the clients read is built from `Agent::all()` in
   `ft-server/src/api/agents.rs`. If a new agent does not appear in a client,
   check which build the *control plane* is running before looking anywhere
@@ -111,6 +144,15 @@ remember to prepare.
   nothing else matters.
 - `write_agent_home` writes `0600` files into a `0700` directory, allows nested
   relative paths, and refuses anything absolute or climbing out.
+- **Do not put a secret in the session's environment.** A session's variables
+  reach its pane as `tmux new-session … -e K=V … env 'K=V' …`, so every one of
+  them is in `argv` **twice** and in `ps` for the life of the session —
+  readable by anything on the machine, including whatever the agent in that
+  workspace decides to run. There was nowhere else to put a key until pi, whose
+  `models.json` takes `apiKey: "!command"`: its key stops at the worker daemon,
+  is served from memory over a 0700 socket, and what travels is the path of a
+  script. See `ft_worker::keyserver`, and `Agent::key_through_a_command` for
+  which harnesses can be handed a key that way.
 
 ## The transport
 
@@ -130,7 +172,16 @@ remember to prepare.
   implementation dropped it with a `_ => return None` — hiding a picker that
   worked.
 - A change is confirmed by the agent, never assumed. A refusal leaves the last
-  accepted value showing.
+  accepted value showing. **Say it as well as show it**: pi answered
+  `success: false, "Model not found: …"`, the bridge read nothing, and a
+  session ran a whole conversation on a model nobody picked. The person who
+  chose it has to be told, in the agent's own words — the refusal is the only
+  place the reason exists.
+- **A picker offering a list the agent did not write will eventually offer
+  something the agent refuses.** Two catalogues drift: the one a provider
+  serves today and the one a pinned harness ships. Offer the agent's own list
+  wherever there is a session to ask, and treat the other one as a starting
+  point that can be wrong.
 - If a change in flight blocks the next one, make sure the block can clear. An
   agent that never answers must not lock the pickers for the life of the
   connection.
@@ -417,6 +468,29 @@ the real thing with a real account:
 - Cancellation reports interrupted rather than failed
 - Restart and reconnect resumes without replaying history into the transcript
 - An unentitled or expired account gives a readable error rather than a hang
+
+### An absent signal reads as a positive one
+
+**The thing that goes wrong most often here is a check that passes because
+nothing happened.** Adding pi produced three of these in one feature, in three
+different layers, and they all look like success:
+
+- A test asserting a provider key is in no process argument **passed against a
+  dead pane**, twice — first because pi processes orphaned by an earlier run
+  satisfied "pi is running", then because the tmux environment read had errored
+  and `unwrap_or_default()` turned the error into an empty list, so the
+  assertion ran against nothing.
+- An approval test proved *a command is registered* rather than *the hook is
+  registered*, which is the same shape: the weaker fact is true whether or not
+  the stronger one is.
+- A watcher read a TLS timeout as "nothing pending".
+
+The rule, and it is cheap: **assert the positive before you assert the
+negative.** Prove the thing under test is actually running — tied to *this* run
+by pid, session id or parentage, never by a string that an earlier run could
+also match — and make the read that feeds your assertion loud, so an error
+cannot arrive as an empty collection. A negative result is only worth what its
+method is worth, so write the method down beside it.
 
 ## Things that will take a day from you
 

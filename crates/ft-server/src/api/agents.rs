@@ -53,10 +53,37 @@ pub(super) async fn agent_env(
         &format!("starting {session} with {}", kind.label()),
     )
     .await?;
+    // **Nothing about the connection goes in here.** It used to, and one
+    // OpenRouter key's model list made a session's environment 28.5 kB — which
+    // tmux carries twice, so no pi session started at all. What the harness
+    // needs is a file, and a file travels in the start frame: see
+    // [`agent_config`].
     Ok(carried
         .into_iter()
         .map(|(name, secret)| (name, secret.0))
         .collect())
+}
+
+/// What this session is connected *to*, as against what opens it.
+///
+/// **Not a credential**, which is why it is beside `agent_credential` rather
+/// than inside it: a provider name and a base URL are configuration, the vault
+/// is never opened for them, and they are wanted for a connection in every
+/// mode rather than only a subscription. The credential half of the same
+/// account travels as a variable the worker takes back out of the environment
+/// before the harness is started.
+///
+/// Carried in the session's environment, like
+/// [`ft_core::PREFERRED_ENV`] and for the same reason: the worker already
+/// inherits it, so there is no launch frame to version.
+pub(super) async fn agent_connection(
+    db: &crate::db::Db,
+    session: &SessionId,
+    owner: &str,
+) -> Result<Option<ft_core::connections::Connection>, ApiError> {
+    Ok(super::accounts::selected(db, owner, session)
+        .await?
+        .and_then(|account| account.connection()))
 }
 
 /// The variable this account's agent authenticates with, and its value.
@@ -138,14 +165,62 @@ pub(crate) async fn agent_credential(
 
 /// The files an agent needs in its own directory, with what goes in them.
 ///
-/// The other shape of the same thing `agent_env` returns. Which one an agent
-/// uses is the agent's business: Claude Code reads a variable, Codex reads
-/// `auth.json`, and both come from the same vault row.
+/// Two kinds, and they answer different questions. **Configuration** says what
+/// this session is pointed at and is written whatever the mode; a
+/// **credential** says who it is, and only a subscription keeps one in a file.
+/// Both land in the same per-session directory, so they are collected here.
+pub(super) async fn agent_home(
+    state: &AppState,
+    org: &crate::org::Org,
+    kind: Agent,
+    session: &SessionId,
+    owner: &str,
+) -> Result<Vec<(String, String)>, ApiError> {
+    let mut files = agent_config(&state.db, kind, session, owner).await?;
+    files.extend(credential_files(state, org, kind, session, owner).await?);
+    Ok(files)
+}
+
+/// What this session is pointed at, as the files the harness reads.
+///
+/// **Not a credential, and not gated like one.** `credential_files` below
+/// refuses anything that is not a subscription with a credential file, which
+/// is right for a secret and wrong for configuration — pi has no credential
+/// file, its mode is `ApiKey`, and it still needs to be told which provider it
+/// is talking to. This is the sibling that carries that.
+///
+/// **It travels in the start frame rather than the session's environment, and
+/// that is the whole point.** The connection used to be serialised into a
+/// variable, and a session's variables reach tmux's command line *twice* — so
+/// one OpenRouter key's 424 models came to 28.5 kB, doubled past a 16 kB
+/// budget, and no pi session would start at all. A file is sent as a field of
+/// `StartAgent` and written to disk, which has no such ceiling.
+///
+/// The key is not in here. `models.json` names `!$FIRETOWER_PI_KEY_COMMAND`,
+/// which the worker points at a script — see `ft_worker::keyserver`.
+pub(super) async fn agent_config(
+    db: &crate::db::Db,
+    kind: Agent,
+    session: &SessionId,
+    owner: &str,
+) -> Result<Vec<(String, String)>, ApiError> {
+    if kind != Agent::Pi {
+        return Ok(Vec::new());
+    }
+    let Some(connection) = agent_connection(db, session, owner).await? else {
+        return Ok(Vec::new());
+    };
+    let models = serde_json::to_string_pretty(&connection.models_json())
+        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
+    Ok(vec![("models.json".to_string(), models)])
+}
+
+/// The credential an agent reads out of a file, for the agents that do.
 ///
 /// Only for a subscription. An API key is a string and belongs in a variable;
 /// writing one into a file Codex expects to hold OAuth tokens would produce a
 /// worse error than not writing it at all.
-pub(super) async fn agent_home(
+async fn credential_files(
     state: &AppState,
     org: &crate::org::Org,
     kind: Agent,
@@ -249,6 +324,15 @@ pub struct AgentView {
     /// which machine is behind it. `None` means nobody has asked yet, or the
     /// publisher could not be reached — neither of which is "up to date".
     pub latest_version: Option<String>,
+    /// Which providers a connection for this agent can name.
+    ///
+    /// Empty for an agent that authenticates against one provider, which is
+    /// every one of them but pi. The list is the harness's own — see
+    /// [`ft_core::connections::PROVIDERS`] — and a connection is not limited
+    /// to it: anything else is a custom endpoint and needs a base URL.
+    pub providers: Vec<ft_core::connections::Provider>,
+    /// Whether a connection for this agent can name where to reach a provider.
+    pub takes_a_base_url: bool,
     pub hosts: Vec<AgentOnHost>,
 }
 
@@ -443,6 +527,18 @@ pub(super) async fn list_agents(
             token_command: kind.token_setup().map(|(cmd, _)| cmd.to_string()),
             signs_in_with_a_code: kind.signs_in_with_a_code(),
             latest_version: latest_version.clone(),
+            // pi's own list, and only pi's: every other harness authenticates
+            // against one provider, so offering it a choice would be offering
+            // it a choice of one.
+            providers: match kind {
+                Agent::Pi => ft_core::connections::providers(),
+                Agent::ClaudeCode
+                | Agent::Codex
+                | Agent::KimiCode
+                | Agent::CursorAgent
+                | Agent::Shell => Vec::new(),
+            },
+            takes_a_base_url: kind == Agent::Pi,
             hosts: hosts
                 .iter()
                 .map(|h| {

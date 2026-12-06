@@ -325,6 +325,90 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
       > => {
       return useMutation(getUpdateAccountMutationOptions(options), queryClient);
     }
+    export const getTestAccountUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/agent-accounts/${id}/test`
+}
+
+/**
+ * The model list is read once, when a connection is made, so that starting a
+ * session never waits on somebody else's server. That leaves one question —
+ * *is it still right* — and this is where a person asks it. Venice's own
+ * documentation says to read `/models` at runtime because its models churn,
+ * which is exactly the case this exists for.
+ *
+ * Every connection has an endpoint to ask: a provider Firetower ships with
+ * has a known address, and anything else named one when it was made.
+ *
+ * Theirs to run, like every other mutation here: a grant to *use* a
+ * connection is not a grant to re-read it.
+ * @summary Ask a connection's endpoint what it serves now, and write down the answer.
+ */
+export const testAccount = async (id: string, options?: Parameters<typeof http>[1]): Promise<Account> => {
+
+  return http<Account>(getTestAccountUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getTestAccountMutationKey = () => ['testAccount'] as const;
+
+export const getTestAccountMutationOptions = <TError = unknown,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof testAccount>>, TError,TestAccountMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof testAccount>>, TError,TestAccountMutationVariables, TContext> => {
+
+const mutationKey = getTestAccountMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof testAccount>>, TestAccountMutationVariables> = (props) => {
+          const {id} = props ?? {};
+
+          return  testAccount(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type TestAccountMutationResult = NonNullable<Awaited<ReturnType<typeof testAccount>>>
+
+    export type TestAccountMutationError = unknown
+    export type TestAccountMutationVariables = {id: string}
+
+    /**
+ * @summary Ask a connection's endpoint what it serves now, and write down the answer.
+ */
+export const useTestAccount = <TError = unknown,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof testAccount>>, TError,TestAccountMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof testAccount>>,
+        TError,
+        TestAccountMutationVariables,
+        TContext
+      > => {
+      return useMutation(getTestAccountMutationOptions(options), queryClient);
+    }
     export const getSessionAccountUrl = (id: string,) => {
 
 

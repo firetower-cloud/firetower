@@ -13,7 +13,8 @@ import { AgentMark } from "~/components/AgentMark";
 import { Icon } from "~/components/ui";
 import type { Account, AgentView, Updated } from "~/api/generated/model";
 import { getListAgentsQueryKey, useCheckAgents, useConfigureAgent, useForgetAgent, useInstallAgent, useUpdateAgent } from "~/api/generated/agents/agents";
-import { getListAccountsQueryKey, useUpdateAccount } from "~/api/generated/accounts/accounts";
+import { getListAccountsQueryKey, useTestAccount, useUpdateAccount } from "~/api/generated/accounts/accounts";
+import { ADD_A_CONNECTION, CONNECTIONS, ONLY_HARNESS_WITH_A_BASE_URL, TEST, WHY_FEWER_MODELS, connectionNote } from "~/ui/config/connections";
 import { quota } from "~/api/accounts";
 import { useAccounts, useAgents, useHosts } from "~/data";
 import { Group, Rows, Section, WhereTo } from "~/ui/config/bits";
@@ -89,6 +90,10 @@ function AgentDetail({ agent, accounts, onConnect }: { agent: AgentView; account
   const configure = useConfigureAgent();
   const forget = useForgetAgent();
   const change = useUpdateAccount();
+  const test = useTestAccount();
+  /* pi, and nothing else: a harness that authenticates against one provider
+     offers no choice of one. */
+  const connects = agent.providers.length > 0;
   const refresh = () => Promise.all([cache.invalidateQueries({ queryKey: getListAgentsQueryKey() }), cache.invalidateQueries({ queryKey: getListAccountsQueryKey() })]);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   // Hosts the control plane can say are behind — never a host whose version it
@@ -145,8 +150,8 @@ function AgentDetail({ agent, accounts, onConnect }: { agent: AgentView; account
       {agent.needsCredential && (
         <div>
           <div className="flex items-center gap-2">
-            <span className="text-meta text-dim">Accounts</span>
-            <button onClick={() => onConnect()} className="control ml-auto h-6 border border-line bg-raise text-micro text-bone hover:bg-overlay"><Icon of={Plus} size={12} />Connect an account</button>
+            <span className="text-meta text-dim">{connects ? CONNECTIONS : "Accounts"}</span>
+            <button onClick={() => onConnect()} className="control ml-auto h-6 border border-line bg-raise text-micro text-bone hover:bg-overlay"><Icon of={Plus} size={12} />{connects ? ADD_A_CONNECTION : "Connect an account"}</button>
           </div>
           <div className="mt-1.5 space-y-1">
             {accounts.map((a) => {
@@ -163,7 +168,14 @@ function AgentDetail({ agent, accounts, onConnect }: { agent: AgentView; account
                         {!a.enabled && <span className="ml-1.5 text-micro text-mute">· disabled</span>}
                       </span>
                       <span className={`block truncate text-micro ${connected ? "text-mute" : "text-kind-data"}`}>
-                        {connected ? [a.identity, quota(a)].filter(Boolean).join(" · ") : a.state === "connected" ? "no credential held" : a.state}
+                        {connected
+                          ? connects
+                            ? /* Nothing here is coloured: pi's options are pi's
+                                 own, and an unpriced endpoint says so rather
+                                 than showing a cost of zero. */
+                              [connectionNote(agent, a), a.baseUrl].filter(Boolean).join(" · ")
+                            : [a.identity, quota(a)].filter(Boolean).join(" · ")
+                          : a.state === "connected" ? "no credential held" : a.state}
                       </span>
                     </span>
                   )}
@@ -173,6 +185,15 @@ function AgentDetail({ agent, accounts, onConnect }: { agent: AgentView; account
                       whoever's subscription it is. */}
                   <WhoCanAccess look="chip" kind="agentAccount" id={a.id} path={a.path} />
                   {renaming?.id !== a.id && <button onClick={() => setRenaming({ id: a.id, name: a.name })} className="text-micro text-mute hover:text-bone">rename</button>}
+                  {/* Every connection has an endpoint to ask: one Firetower
+                      ships with has a known address, and anything else named
+                      one. The list is read once when the connection is made,
+                      because a session start that waits on somebody else's
+                      server fails for a reason nobody can see — so this is
+                      where "is it still right" is asked, and it is also how a
+                      connection made before Firetower fetched lists gets
+                      one. */}
+                  {a.provider && connected && <button disabled={test.isPending} onClick={() => test.mutate({ id: a.id }, { onSuccess: refresh })} className="text-micro text-mute hover:text-bone disabled:text-mute">{test.isPending ? "Testing…" : TEST}</button>}
                   <button onClick={() => onConnect(a)} className="text-micro text-mute hover:text-bone">{connected ? "reconnect" : "finish connecting"}</button>
                   {!a.isDefault && a.enabled && connected && <button onClick={() => change.mutate({ id: a.id, data: { isDefault: true } }, { onSuccess: refresh })} className="text-micro text-mute hover:text-bone">make default</button>}
                   {!a.isDefault && <button onClick={() => change.mutate({ id: a.id, data: { enabled: !a.enabled } }, { onSuccess: refresh })} className="text-micro text-mute hover:text-bone">{a.enabled ? "disable" : "enable"}</button>}
@@ -180,6 +201,11 @@ function AgentDetail({ agent, accounts, onConnect }: { agent: AgentView; account
               );
             })}
             {accounts.length === 0 && <p className="text-meta text-mute">None yet. A workspace needs one to run on.</p>}
+            {connects && <p className="text-meta text-mute">{ONLY_HARNESS_WITH_A_BASE_URL}</p>}
+            {/* Why a count here is smaller than the provider's own total. */}
+            {connects && accounts.some((a) => a.modelChoices.length > 0) && (
+              <p className="text-meta text-mute">{WHY_FEWER_MODELS}</p>
+            )}
           </div>
         </div>
       )}
