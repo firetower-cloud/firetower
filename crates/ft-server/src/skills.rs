@@ -2855,6 +2855,56 @@ impl Skills {
         Ok(())
     }
 
+    /// The same, for **every** organisation on the deployment.
+    ///
+    /// **The caller was the half still keyed to one organisation**, and it is
+    /// the defect `offer_builtins_once` above describes having already fixed
+    /// one layer in. That method's marker moved from the deployment's
+    /// settings to the organisation's, so the *flag* is per organisation —
+    /// but the only thing calling it at boot asked `accounts.org()`, the
+    /// installation's. With one organisation that was every organisation
+    /// there is. With two, a built-in shipping in a later release is turned
+    /// on for the first organisation's people and silently not for anybody
+    /// else's: the skill exists in their library, because `seed_builtins`
+    /// *does* sweep, and nothing has it switched on.
+    ///
+    /// Start-up is the right place for this and that is worth saying,
+    /// because `lib::seed_builtin_skills` argues the opposite for a
+    /// different question. A new organisation is furnished when it is made —
+    /// start-up should not go discovering organisations that appeared while
+    /// it was running. A new **built-in** is the other way round: the
+    /// organisations already exist, the release is what is new, and boot is
+    /// the only moment that sees both.
+    ///
+    /// Answers how many organisations had something turned on, for the log
+    /// line. One organisation's failure does not stop the others: a shelf
+    /// missing a default is worth a warning and not a refusal to start.
+    pub async fn offer_builtins_everywhere(
+        &self,
+        accounts: &crate::accounts::Accounts,
+    ) -> Result<usize> {
+        let orgs: Vec<String> = sqlx::query_scalar("SELECT id FROM organizations")
+            .fetch_all(&self.pool)
+            .await
+            .context("listing organisations to offer built-ins to")?;
+        let mut touched = 0;
+        for org in orgs {
+            // Resolved from the row that was just read, which is
+            // `seed_builtins`' and `marketplace::ensure_default`'s argument:
+            // this is a sweep over the deployment, so the organisations
+            // *are* the answer.
+            let org = crate::org::Org::resolved(org);
+            match self.offer_builtins_once(accounts, &org).await {
+                Ok(()) => touched += 1,
+                Err(e) => tracing::warn!(
+                    organization = %org,
+                    "offering the built-in skills to this organisation: {e:#}"
+                ),
+            }
+        }
+        Ok(touched)
+    }
+
     /// The same offer, for somebody who has just been created.
     pub async fn offer_builtins_to(&self, person: &str) -> Result<()> {
         sqlx::query(

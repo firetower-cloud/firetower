@@ -3978,11 +3978,29 @@ async fn an_upgraded_installation_creates_no_organisations_until_its_operator_sa
     };
 
     // An upgraded installation whose operator has set nothing.
-    assert_eq!(
-        asked(Default::default(), None).await,
-        axum::http::StatusCode::FORBIDDEN,
-        "an upgraded installation offered to create an organisation"
-    );
+    //
+    // **`from_env(None)` rather than `Default::default()`**, and a mutation
+    // run is why: `Default` is a fixture convenience and `from_env(None)` is
+    // the thing that actually means *the variable is unset*. A mutation that
+    // gave `Default` a credential left this passing, because the request sent
+    // none either — so it was asserting that a caller with no credential is
+    // refused, which is a different and weaker claim.
+    //
+    // The credential is sent as well, for the same reason: with nothing set,
+    // **no** value gets past, including the one another deployment uses.
+    // `provisioning::tests::the_default_is_a_deployment_that_set_nothing` is
+    // where the default itself is pinned, which is where that mutation now
+    // fails.
+    const CREDENTIAL: &str = "a-provisioning-credential-long-enough";
+    let off =
+        || crate::provisioning::Provisioning::from_env(None).expect("no variable is not an error");
+    for offered in [None, Some(CREDENTIAL)] {
+        assert_eq!(
+            asked(off(), offered).await,
+            axum::http::StatusCode::FORBIDDEN,
+            "an upgraded installation offered to create an organisation for {offered:?}"
+        );
+    }
     assert_eq!(
         count(&pool, "SELECT count(*) FROM organizations").await,
         1,
@@ -3991,7 +4009,6 @@ async fn an_upgraded_installation_creates_no_organisations_until_its_operator_sa
 
     // The control: the same database, the same request, with the credential
     // its operator chose.
-    const CREDENTIAL: &str = "a-provisioning-credential-long-enough";
     assert_eq!(
         asked(
             crate::provisioning::Provisioning::with_token(CREDENTIAL),

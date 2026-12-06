@@ -144,6 +144,16 @@ impl Fixture {
         (status, body)
     }
 
+    /// The skills component, as the process holds it.
+    ///
+    /// Installation-keyed, which is what a boot has: `offer_builtins_everywhere`
+    /// and `seed_builtins_for` each key themselves from the `Org` they
+    /// resolve or are handed, and handing over an already-keyed handle here
+    /// would be the fixture answering the question under test.
+    fn state_skills(&self) -> crate::skills::Skills {
+        crate::skills::Skills::new(self.db.pool().clone())
+    }
+
     /// Sign in the way a client does, through `POST /api/v1/auth/login`.
     ///
     /// **Not `open_session_for_test`**, which opens the session looking at
@@ -473,33 +483,72 @@ async fn it_answers_the_organisation_its_administrator_and_a_password_said_once(
 #[tokio::test]
 async fn creating_an_organisation_does_not_move_the_installation() {
     let on = provisioning_on().await;
-    let before = (
-        on.db.org().await.expect("the installation's organisation"),
-        on.accounts
-            .installation_id()
+
+    // **The installation names itself first, and that is not decoration.**
+    // `accounts::organization()` reads `installation JOIN organizations WHERE
+    // named_at IS NOT NULL`, which on an unnamed installation is `None` —
+    // so without this the before-and-after comparison below would be `None`
+    // against `None`, which is an assertion placed exactly where the two
+    // candidate behaviours coincide.
+    let here = crate::org::Org::resolved(on.here.clone());
+    on.accounts
+        .finish_setup(&here, "Westlabs")
+        .await
+        .expect("the installation names itself, as the first boot's wizard does");
+
+    // **Read straight at the pool, not through `Db::org`.**
+    //
+    // The first version of this test asked `on.db.org()` either side, and a
+    // mutation run said MISSED: `org::Home` *caches* the `installation` row
+    // on first use — deliberately, because a control plane belongs to one
+    // organisation for the life of its database — so the "before" read
+    // populated the cache and the "after" read returned it whatever the
+    // database then said. A statement that moved `installation.org_id`
+    // passed.
+    //
+    // Unguarded as well as direct, for `World::audit`'s reason: the thing
+    // being measured is a row the policies exclude by name.
+    let installation = || async {
+        sqlx::query_as::<_, (String, String)>("SELECT org_id, installation_id FROM installation")
+            .fetch_one(&on.db.pool().unguarded())
             .await
-            .expect("which Firetower this is"),
-        on.accounts.organization().await.expect("the setup answer"),
+            .expect("the installation row")
+    };
+    let before = installation().await;
+    assert_eq!(
+        before.0, on.here,
+        "the premise: the row names the organisation this fixture was built with"
     );
 
     let (status, body) = on.ask(Some(CREDENTIAL), Fixture::acme()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let made = body["organization"]["id"].as_str().expect("an id");
+    assert_ne!(
+        made, on.here,
+        "a new organisation is not the installation's"
+    );
 
-    let after = (
-        on.db.org().await.expect("the installation's organisation"),
-        on.accounts
-            .installation_id()
-            .await
-            .expect("which Firetower this is"),
-        on.accounts.organization().await.expect("the setup answer"),
-    );
-    assert_eq!(before.0, after.0, "installation.org_id moved");
-    assert_eq!(before.1, after.1, "installation_id moved");
+    let after = installation().await;
     assert_eq!(
-        before.2.map(|o| o.id.as_str().to_string()),
-        after.2.map(|o| o.id.as_str().to_string()),
-        "the organisation `/setup` reports moved"
+        after.0, before.0,
+        "`installation.org_id` moved. That is `/bootstrap`'s `serverId` and \
+         what every component's `org::Home` resolves, so moving it repoints \
+         the whole deployment at a tenant that was created a moment ago"
     );
+    assert_eq!(after.1, before.1, "`installation_id` moved");
+
+    // And what the product answers, which is the half a column comparison
+    // would miss: `/setup` and `/auth/me` both report the installation's
+    // organisation from this row.
+    let named = on
+        .accounts
+        .organization()
+        .await
+        .expect("the setup answer")
+        .expect("the installation has been named, so there is one");
+    assert_eq!(named.id.as_str(), on.here);
+    assert_eq!(named.name, "Westlabs");
+
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM installation")
             .fetch_one(&on.db.pool().unguarded())
@@ -942,4 +991,319 @@ async fn the_setup_screen_a_new_organisations_administrator_sees_is_their_own() 
         boot["serverId"], setup["organization"]["id"],
         "`serverId` became the organisation that was created last"
     );
+}
+
+/// **Creating one is the only thing on this path, and it has to stay that
+/// way.**
+///
+/// `auth::require`'s holes are exact *paths* and say nothing about methods,
+/// so every operation on `/api/v1/organizations` is outside the gate — this
+/// one deliberately, and any future one by accident. A `GET` added here to
+/// list organisations would be an unauthenticated read of every tenant on the
+/// deployment, and nothing on the line would say so.
+///
+/// Asked of the **serialised** document rather than of utoipa's own types,
+/// because that is what both clients are generated from and what a reviewer
+/// reads. The control is that the path is there at all — without it this
+/// would pass for a build where the route was never registered, which is
+/// exactly how the first version of this test failed: it asked
+/// `ApiDoc::openapi()`, whose `paths` are **empty**. The paths come from the
+/// router — `bin/gen-openapi.rs` merges `router().split_for_parts().1` into
+/// the derived document, and this takes the same half from the same place.
+#[test]
+fn creating_one_is_the_only_operation_on_a_path_that_is_outside_the_gate() {
+    let (_, api) = crate::api::router().split_for_parts();
+    let doc = serde_json::to_value(api).expect("the contract");
+    let path = doc["paths"]["/api/v1/organizations"]
+        .as_object()
+        .expect("the path is in the contract, or nothing here is about anything");
+
+    // Everything on a path item that is not an operation. From the
+    // specification rather than from what happens to be there, so a key
+    // utoipa starts emitting does not read as a method.
+    const NOT_A_METHOD: &[&str] = &["summary", "description", "servers", "parameters", "$ref"];
+    let mut methods: Vec<&str> = path
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !NOT_A_METHOD.contains(k))
+        .collect();
+    methods.sort_unstable();
+    assert_eq!(
+        methods,
+        vec!["post"],
+        "`/api/v1/organizations` carries {methods:?}. `auth::require` lets \
+         *every* method on this path past the gate, because its holes are \
+         paths — so a second operation here answers with no session and no \
+         principal. A `GET` listing organisations would be an \
+         unauthenticated read of every tenant on the deployment. If one \
+         belongs, it needs its own path or the gate needs to learn about \
+         methods; either way it is a decision rather than a line in a router"
+    );
+}
+
+/// **One product call site, and a second one is a failing test.**
+///
+/// `Accounts::create_organization` checks nothing about its caller, the way
+/// `create_first_admin` checks nothing about its own — who may is
+/// `crate::provisioning`'s question and this handler is where it is asked.
+/// That split is correct and it is also the one way this feature can quietly
+/// lose its boundary: a second caller, reached from a handler that forgot the
+/// credential, would be a tenant-facing way to mint tenants with nothing on
+/// the line to say so.
+///
+/// So the set of **product** call sites is pinned, in `Pool::unguarded`'s
+/// shape and for its reason — *the way a default dies is that its opt-out
+/// becomes the cheapest way to make a test pass, one reasonable call site at
+/// a time*.
+///
+/// Fixtures are excluded by the crate's own convention: everything from
+/// `mod tests {` down is test code, and the files that are test modules
+/// *entire* are listed, so a product call site added to one of them still
+/// counts.
+#[test]
+fn creating_an_organisation_has_one_product_call_site() {
+    /// Files that are `#[cfg(test)]` in their entirety, so there is no line
+    /// where their product code stops. `isolation/` is gated in `lib.rs`;
+    /// the two `tests.rs` files are test modules by their name.
+    const FIXTURES: &[&str] = &[
+        "api/execution_tests.rs",
+        "api/invitations/tests.rs",
+        "api/organizations/tests.rs",
+        "isolation.rs",
+        "isolation/resolution.rs",
+        "isolation/rls.rs",
+    ];
+    const TESTS_START_AT: &str = "\nmod tests {";
+
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut stack = vec![src.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("the crate's own source") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let name = path
+                .strip_prefix(&src)
+                .expect("under src")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let body = std::fs::read_to_string(&path).expect("a source file");
+            if FIXTURES.contains(&name.as_str()) {
+                continue;
+            }
+            let product = match body.find(TESTS_START_AT) {
+                Some(at) => &body[..at],
+                None => body.as_str(),
+            };
+            // `.create_organization(` rather than the bare name, so the
+            // definition in `accounts.rs` is not one of its own callers.
+            let calls = product.matches(".create_organization(").count();
+            if calls > 0 {
+                found.insert(name, calls);
+            }
+        }
+    }
+
+    assert_eq!(
+        found,
+        [("api/organizations.rs".to_string(), 1)]
+            .into_iter()
+            .collect::<std::collections::BTreeMap<String, usize>>(),
+        "the product calls `create_organization` from {found:?}. There is one \
+         place it may be called from, because `crate::provisioning` is where \
+         who-may is decided and `api::organizations::create_organization` is \
+         the only handler that asks. A second caller either has to ask the \
+         same question or it is a way to create a tenant that nobody \
+         authorised — and if the set is genuinely meant to grow, say in the \
+         pull request which caller and what stands in front of it, then move \
+         this list"
+    );
+}
+
+/// **A built-in shipping in a later release reaches every organisation, not
+/// only the installation's own.**
+///
+/// `lib::seed_builtin_skills` turns a new built-in on by calling
+/// `offer_builtins_once`, and until slice E it called it for
+/// `accounts.org()` — the installation's. With one organisation that was
+/// every organisation there is. With two, the second organisation's people
+/// would find the new default missing while the skill itself sat in their
+/// library, because `seed_builtins` *does* sweep — and nothing in a log
+/// would say so.
+///
+/// `offer_builtins_once`'s own documentation records having fixed this
+/// defect one layer in: its marker moved from the deployment's `settings` to
+/// the organisation's. The marker was fixed and the caller was not.
+///
+/// **The fixture is the state a new release is in**: the skills exist in
+/// every organisation and nobody's markers are set, which is exactly what
+/// `seed_builtins` leaves behind the first time a built-in ships. Both
+/// organisations are then asserted, and the installation's own is the
+/// control — a sweep that reached neither would fail on it.
+#[tokio::test]
+async fn a_built_in_that_ships_later_is_offered_in_every_organisation() {
+    let on = provisioning_on().await;
+    let here = crate::org::Org::resolved(on.here.clone());
+
+    let (_, made) = on.ask(Some(CREDENTIAL), Fixture::acme()).await;
+    let theirs = made["organization"]["id"]
+        .as_str()
+        .expect("an id")
+        .to_string();
+    let plain = on.db.pool().unguarded();
+
+    // The skills in both organisations, which is `seed_builtins`' half and
+    // is not what is under test here.
+    on.state_skills()
+        .seed_builtins_for(&here)
+        .await
+        .expect("the built-ins here");
+
+    // **Nobody has been offered anything yet**, which is what a release
+    // carrying a new built-in looks like. Cleared for both organisations, so
+    // the assertion below is about the sweep rather than about what
+    // `furnish` already did for the one it created.
+    for table in [
+        "DELETE FROM skill_defaults",
+        "DELETE FROM org_settings WHERE key LIKE 'offered_builtin:%'",
+    ] {
+        sqlx::query(table)
+            .execute(&plain)
+            .await
+            .unwrap_or_else(|e| panic!("{table}: {e}"));
+    }
+    let offered = |org: String| {
+        let plain = plain.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM skill_defaults sd JOIN skills k ON k.id = sd.skill_id \
+                   WHERE k.org_id = $1 AND k.path <@ 'd.firetower'::ltree",
+            )
+            .bind(org)
+            .fetch_one(&plain)
+            .await
+            .expect("counting what is turned on")
+        }
+    };
+    assert_eq!(
+        offered(on.here.clone()).await,
+        0,
+        "the premise: nothing is offered here"
+    );
+    assert_eq!(offered(theirs.clone()).await, 0, "nor next door");
+
+    // The sweep a boot runs.
+    let touched = on
+        .state_skills()
+        .offer_builtins_everywhere(&on.accounts)
+        .await
+        .expect("the sweep");
+    assert_eq!(
+        touched, 2,
+        "the sweep reached {touched} organisation(s) and this deployment holds two"
+    );
+
+    let ours = offered(on.here.clone()).await;
+    assert!(
+        ours > 0,
+        "the sweep offered nothing in the installation's own organisation, so \
+         the assertion below is not about the second one"
+    );
+    assert_eq!(
+        offered(theirs).await,
+        ours,
+        "the organisation created through the supported path was offered \
+         fewer built-ins than the installation's own. Its people would find \
+         the defaults missing with the skills sitting in their library"
+    );
+}
+
+// ── the limitation this makes reachable, and does not close ───────────
+
+/// **A second organisation cannot store a credential yet, and this is that
+/// written down as a failing-when-fixed test rather than as a paragraph.**
+///
+/// `AppState::acting_in` does not move `vault`, deliberately and with its
+/// reason on the line: *the organisation is on the `Key`, not on the handle*,
+/// and one caller names the **installation's** on purpose —
+/// `mail::where_the_secret_is_filed`. Keying the pool to the caller would
+/// hold that write to the wrong organisation and the database would refuse
+/// it.
+///
+/// The consequence slice E makes reachable is the mirror image.
+/// `Vault::put` opens its transaction from `self.pool`, which on the state a
+/// handler is handed is still the **installation's** — and `secrets` carries
+/// `org_id` and the `org_isolation` policy, so an insert naming a second
+/// organisation is refused by the `WITH CHECK`. A second organisation
+/// therefore cannot hold a git token, an agent credential or anything else
+/// the vault keeps.
+///
+/// **It fails closed**: a refused write with an error, not a leak and not a
+/// row filed in the wrong place. That is why this is reported rather than
+/// fixed here — the fix is for `Vault` to open its statements from a handle
+/// keyed to `key.org`, which is thirteen sites in the credential store and
+/// has to be checked against `mail`'s deliberate installation-organisation
+/// write. That is a decision to take with the list in front of you, which is
+/// this programme's own instinct about the inherited tables.
+///
+/// **When it is fixed this test fails**, and whoever fixes it should delete
+/// it. That is the point of writing it this way round: a paragraph in a pull
+/// request is not read again, and `Unproven` in `isolation::inventory` is the
+/// established shape for a gap that has to stay visible.
+#[tokio::test]
+async fn a_second_organisation_cannot_hold_a_credential_yet() {
+    let on = provisioning_on().await;
+    let (_, made) = on.ask(Some(CREDENTIAL), Fixture::acme()).await;
+    let theirs = crate::org::Org::resolved(made["organization"]["id"].as_str().expect("an id"));
+    let who = made["administrator"]["id"]
+        .as_str()
+        .expect("an id")
+        .to_string();
+
+    // The vault the process holds, which is what `acting_in` hands a handler
+    // — unmoved, by design.
+    let vault = std::sync::Arc::new(crate::vault::Vault::new(
+        on.db.pool().clone(),
+        crate::vault::crypto::RootKey::generate(),
+    ));
+
+    let refused = vault
+        .put(
+            crate::vault::Key::of(&theirs, "git", "github", &who),
+            "gho_a_token",
+            "a test",
+        )
+        .await;
+    assert!(
+        refused.is_err(),
+        "a second organisation can now hold a credential. If that is because \
+         `Vault` learned to open its statements from `key.org`, this test has \
+         done its job — delete it. If it is because `secrets` lost its \
+         `org_isolation` policy, that is the other way this assertion stops \
+         failing and it is a much worse one"
+    );
+
+    // **The control, and it is what makes this a claim about the second
+    // organisation rather than about the vault being broken.** The same call
+    // for the installation's own organisation, through the same handle,
+    // succeeds.
+    let here = crate::org::Org::resolved(on.here.clone());
+    let admin: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&on.db.pool().unguarded())
+        .await
+        .expect("the installation's own administrator");
+    vault
+        .put(
+            crate::vault::Key::of(&here, "git", "github", &admin),
+            "gho_a_token",
+            "a test",
+        )
+        .await
+        .expect("the installation's own organisation can hold a credential");
 }

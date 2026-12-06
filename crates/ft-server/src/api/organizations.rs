@@ -148,7 +148,17 @@ pub(super) async fn create_organization(
     // failure here is a shelf that fills within a restart rather than an
     // organisation that has to be created again — which is why none of it is
     // in the transaction that made the organisation.
-    furnish(&state, &made).await;
+    //
+    // **Resolved from the row that was just written**, which is the only
+    // honest source here: there is no request acting in this organisation,
+    // because this is the act that made one. `marketplace::ensure_default`
+    // resolves its organisations the same way and for the same reason, and
+    // `Org::resolved` is crate-visible for exactly this.
+    furnish(
+        &state,
+        &crate::org::Org::resolved(made.organization.id.as_str()),
+    )
+    .await;
 
     tracing::info!(
         organization = %made.organization.id,
@@ -162,65 +172,68 @@ pub(super) async fn create_organization(
 /// The shelf a new organisation starts with: Firetower's own skills, turned
 /// on for the one person in it, and the default marketplace.
 ///
-/// `lib::seed_builtin_skills` said in as many words that this is where it
-/// belongs — *"a new organisation gets its built-ins offered when it is made,
-/// the way a new person already does in `offer_builtins_to`; start-up is not
-/// the place to discover organisations that appeared while it was running"*.
+/// `lib::seed_builtin_skills` named this place before it existed:
+///
+/// > a new organisation gets its built-ins offered when it is made, the way a
+/// > new *person* already does in `offer_builtins_to`; start-up is not the
+/// > place to discover organisations that appeared while it was running
 ///
 /// Every failure is logged and swallowed, and each step is independent of the
-/// one before it so that one failing does not skip the rest.
-async fn furnish(state: &AppState, made: &NewOrganization) {
-    let org = &made.organization.id;
+/// one before it so that one failing does not skip the rest. The organisation
+/// stands either way — all three of these are things a boot sweep does for
+/// every organisation on the deployment, so the worst case is a shelf that
+/// fills at the next restart rather than an organisation to create again.
+async fn furnish(state: &AppState, resolved: &crate::org::Org) {
+    let org = resolved.as_str();
 
-    // **The organisation this handler is furnishing, and the only one it may
-    // touch.** `create_organization` just wrote it, so this is resolved from
-    // a row rather than from anything a caller sent —
-    // `marketplace::ensure_default` resolves its organisations the same way
-    // and for the same reason: this is not a request acting in an
-    // organisation, it is the act that made one.
-    let resolved = crate::org::Org::resolved(org.as_str());
-
-    // **Every call below goes through a handle keyed to it.** This handler
-    // takes `State<AppState>`, so `state.skills` resolves the
-    // *installation's* organisation — and every statement in this function
-    // writes rows under policies that are set from the pool key, so an
-    // unkeyed handle would silently write nothing for the organisation that
-    // has just been made. That is `AppState::acting_in` reached the one way
-    // available here, which is `api::connectors::finish`'s situation
-    // exactly.
-    let skills = state.skills.as_org(&resolved);
+    // **`state.skills` is not keyed here, and that is deliberate rather
+    // than an oversight.** This handler takes `State<AppState>`, so the
+    // handle on it resolves the *installation's* organisation — and every
+    // statement below writes rows under policies set from the pool key, so an
+    // unkeyed statement would silently write nothing for the organisation
+    // that has just been made.
+    //
+    // What makes that safe is that **each of the three is handed the `Org`
+    // and keys itself**, which is what `docs/org-scoping.md` requires of a
+    // method that takes one: *every component method that is handed an
+    // organisation runs through a `Scoped` keyed to it*.
+    // `skills::seed_builtins_for` and `skills::offer_builtins_once` were
+    // corrected to do that in this ticket, and
+    // `marketplace::ensure_default_for` always did.
+    //
+    // A `state.skills.as_org(&resolved)` here would read as the control and
+    // be none: a mutation run that removed it changed nothing, because the
+    // callees were already right. Redundancy no test can distinguish is the
+    // shape this programme has shipped more than ten of, so it is gone and
+    // the two mutations that *do* fail — one per callee's own keying — are
+    // what hold this.
 
     // The skills themselves, into the new organisation's own directory. The
     // boot sweep does this for every organisation; doing it here is what
     // makes the shelf full when the administrator first signs in rather than
     // after the next restart.
-    if let Err(e) = skills.seed_builtins_for(&resolved).await {
+    if let Err(e) = state.skills.seed_builtins_for(resolved).await {
         tracing::warn!(organization = %org, "seeding the built-in skills: {e:#}");
     }
 
-    // Turned on for everybody in the organisation, once. Keyed to the
-    // organisation rather than to the deployment, which `offer_builtins_once`
-    // records as a defect it already had to fix.
-    if let Err(e) = skills.offer_builtins_once(&state.accounts, &resolved).await {
-        tracing::warn!(organization = %org, "offering the built-in skills: {e:#}");
-    }
-
-    // And to the one person in it, for the account's own sake:
-    // `offer_builtins_once` writes a row per member and this writes the rows
-    // for a member, and only both together survive either arriving first.
-    // It takes no organisation at all — it joins `memberships` — so the
-    // keyed handle is the whole of what holds it to the right one.
-    if let Err(e) = skills
-        .offer_builtins_to(made.administrator.id.as_str())
+    // Turned on for everybody in the organisation, once — which here is the
+    // one person in it, so there is no second call for the administrator
+    // alone. `api::users::create_user` needs `offer_builtins_to` because it
+    // adds somebody to an organisation whose marker is already set; a
+    // new organisation's marker cannot be, so this covers its only member
+    // and a call beside it would write the same rows.
+    if let Err(e) = state
+        .skills
+        .offer_builtins_once(&state.accounts, resolved)
         .await
     {
-        tracing::warn!(organization = %org, "offering the built-ins to the administrator: {e:#}");
+        tracing::warn!(organization = %org, "offering the built-in skills: {e:#}");
     }
 
     // The source is added; the catalogue is not read. Booting must not depend
     // on reaching GitHub and neither must this — an installation behind a
     // firewall gets a new organisation with an empty shelf that says why.
-    if let Err(e) = crate::marketplace::ensure_default_for(state.skills.pool(), &resolved).await {
+    if let Err(e) = crate::marketplace::ensure_default_for(state.skills.pool(), resolved).await {
         tracing::warn!(organization = %org, "adding the Firetower marketplace: {e:#}");
     }
 }

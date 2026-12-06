@@ -716,24 +716,29 @@ async fn seed_builtin_skills(state: AppState) {
     // And turn each on for everybody the first time it ships — once, so that
     // somebody who turns it off does not find it back on after a restart.
     //
-    // Per organisation, and at start-up that is the installation's own —
-    // which is every organisation there is until one can be created. When
-    // that changes, a new organisation gets its built-ins offered when it is
-    // made, the way a new *person* already does in `offer_builtins_to`;
-    // start-up is not the place to discover organisations that appeared
-    // while it was running.
-    match state.accounts.org().await {
-        Ok(org) => {
-            if let Err(e) = state
-                .skills
-                .offer_builtins_once(&state.accounts, &org)
-                .await
-            {
-                tracing::warn!("offering built-in skills: {e:#}");
-            }
-        }
-        // First boot, before the first administrator. There is nobody to
-        // offer anything to yet.
+    // **In every organisation**, which this asked of the installation's alone
+    // until slice E. That was every organisation there was, so the two read
+    // the same; with two it is the defect `offer_builtins_once` records
+    // having already fixed one layer in. Its marker is per organisation now,
+    // so the flag was right — and the only caller still asked
+    // `accounts.org()`. A built-in shipping in a later release would be
+    // turned on for the first organisation's people and silently not for
+    // anybody else's, with the skill sitting in their library because
+    // `seed_builtins` does sweep.
+    //
+    // **A new organisation is still furnished where it is made** —
+    // `api::organizations::create_organization` — and this is the other
+    // question: the organisations already exist and the *release* is new, so
+    // boot is the only moment that sees both.
+    match state
+        .skills
+        .offer_builtins_everywhere(&state.accounts)
+        .await
+    {
+        Ok(0) => {}
+        Ok(n) => tracing::debug!("offered the built-in skills in {n} organisation(s)"),
+        // First boot, before there are any organisations at all. There is
+        // nobody to offer anything to yet.
         Err(e) => tracing::debug!("not offering built-in skills yet: {e:#}"),
     }
 

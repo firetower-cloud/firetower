@@ -278,6 +278,37 @@ mod tests {
         assert_eq!(on.permits(&offering("anything")), Permitted::Yes);
     }
 
+    /// **`Default` and "the variable is unset" are the same deployment**, and
+    /// nothing said so until a mutation run noticed.
+    ///
+    /// Every `AppState` fixture in this crate writes
+    /// `provisioning: Default::default()` — which is correct precisely
+    /// because the default is off. A `Default` that carried a credential
+    /// would quietly turn every one of those into a deployment that creates
+    /// organisations, and the test above would not see it: it asks
+    /// `from_env(None)`.
+    ///
+    /// So the two are held to the same answer here, which is the one place
+    /// that can notice them parting.
+    #[test]
+    fn the_default_is_a_deployment_that_set_nothing() {
+        let token = "x".repeat(MINIMUM_TOKEN);
+        for (what, it) in [
+            ("Default::default()", Provisioning::default()),
+            (
+                "from_env(None)",
+                Provisioning::from_env(None).expect("no variable is not an error"),
+            ),
+        ] {
+            assert!(!it.is_on(), "{what} is on");
+            assert_eq!(
+                it.permits(&offering(&token)),
+                Permitted::NotEnabled,
+                "{what} admitted a credential"
+            );
+        }
+    }
+
     /// Set to spaces is set to nothing, and is **off** rather than a
     /// credential of spaces.
     #[test]

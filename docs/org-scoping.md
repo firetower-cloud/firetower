@@ -1354,6 +1354,91 @@ creation path and trying to use it.
    finishing the first boot's wizard means and a created organisation is named
    when it is made.
 
+### What a second organisation can and cannot do
+
+**"Isolated" and "usable" are different claims and this programme has
+conflated them before**, so they are written out separately.
+
+A second organisation created through the supported path is **isolated** —
+`isolation/` proves it over every table carrying `org_id`, now against an
+organisation that arrived the way production makes one. It is **not usable
+for agent work.** In one sentence: somebody can create an organisation, its
+administrator can sign in, and the first thing they try to do in it will
+fail.
+
+**What works**
+
+- signing in, and every request on the session (slice E fixed the three
+  statements that refused them);
+- the organisation's own name, people, teams, directories, grants, projects
+  and settings;
+- the built-in skills and the Firetower marketplace, on the shelf from the
+  moment it is created;
+- inviting somebody — *subject to* one person holding one `principals` row,
+  so only an address nobody on the installation has;
+- isolation from every other organisation, in both layers.
+
+**What does not**
+
+| | |
+|---|---|
+| **the credential store, and it is first** | `Vault::put` opens its transaction from `self.pool`, which on the state a handler is handed is the **installation's**, and `secrets` carries `org_id` and the `org_isolation` policy — so the insert is refused by the `WITH CHECK`. No git token, no agent credential, no tracker key, no connector authorization, no SSH identity. Without those there is no repository to clone and no agent that can sign in, which is the whole of agent work |
+| background work on its sessions | `delegate`, `schedules::launch` and `schedules::settle` resolve `installation_org()` from the process's state. Recorded already under *what a request's organisation does not reach yet* |
+| preview hostnames | `preview::Names` derives one key at start-up, for the installation's organisation. `AppState::acting_in` has carried that note since M3 and slice E deliberately did not move it: changing the derivation invalidates every hostname in flight |
+| the organisation switcher | draws nothing, because one person is in one organisation. `desktop/src/ui/orgs.tsx` hides it below two. That is the principal-per-organisation ticket, not this one |
+
+**It fails closed**, and that is the difference between *wait for the next
+ticket* and *do not turn this on*: every one of those is a refused write or
+an empty read with an error, not a row filed in the wrong organisation and
+not a cross-tenant read.
+
+### The boundary the vault ticket needs
+
+The fix for the first row above is one idea — **`Vault` opens its statements
+from a handle keyed to the organisation it already has in hand** — and the
+useful part is that it almost always has one. Of the thirteen statements in
+`vault.rs` that reach `self.pool`:
+
+| | the organisation | what to do |
+|---|---|---|
+| `put`, `hand_over`, `open`, `holds`, `forget`, `record` | on the `Key<'_>` — `key.org` | key the statement from it |
+| `forget_all`, `names_for`, `owner_for`, `names_in`, `access` | an `&Org` parameter | the same |
+| `names`, `verify` | **none, and correctly** | deployment-wide sweeps — every secret name, and whether every row still opens. These are the two written opt-outs, in `DELIBERATELY_UNGUARDED`'s shape |
+
+**And the boundary, which is the question to settle before touching any of
+them: `mail::secret_key` is the only caller that must stay on the
+installation's organisation.** Not "the only one found" — the set was
+enumerated by scope:
+
+- `GIT`, `AGENT`, `TRACKER`, `CONNECTOR` are per person per organisation;
+- `CONNECTOR_CLIENT` reads *owned by the installation, not by anybody* in its
+  own documentation, and that sentence is about the empty **owner** column
+  rather than the organisation: both call sites pass the caller's `org`,
+  which for the callback is the one `connector_pending.org_id` wrote down;
+- `firetower/ssh-identity` is explicitly a tenant's, and `sshkey`'s own
+  documentation says why in as many words — *resolving the installation
+  inside these functions would have been shorter and would have made every
+  one of them silently wrong the day a request can act in an organisation
+  other than the installation's own*;
+- `MAIL` is the deployment's. One relay sends for every organisation,
+  `mail_settings` is a singleton with no `org_id`, and
+  `where_the_secret_is_filed` already says plainly that the installation's
+  organisation is a **stand-in** for the deployment there — `secrets.org_id`
+  is `not null` and the vault seals an organisation into every secret's
+  associated data, so there is no slot for a secret belonging to no tenant.
+
+Keying each statement from the organisation on its own key or parameter is
+therefore correct for mail as well, because mail names the installation's
+organisation *on the key*. That is what makes this one change rather than a
+special case: it turns `AppState::acting_in`'s sentence — *the vault's
+organisation is on the key, not on the handle* — from a convention into
+something the database enforces.
+
+`api::organizations::tests::a_second_organisation_cannot_hold_a_credential_yet`
+holds the limitation and **fails the day it is fixed**, with the
+installation's own organisation succeeding beside it as the control. Whoever
+fixes it should delete that test.
+
 ### The fixture, which is worth more than the endpoint
 
 `isolation::World::next_door` planted its second organisation with a raw
