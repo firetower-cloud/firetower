@@ -949,6 +949,42 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          the id their session or their password proved, and \
          accounts::memberships_of is where it is argued in full",
     ),
+    (
+        "vault.rs",
+        2,
+        "names and verify — the two statements in the credential store that \
+         have no organisation in them, and the only two. Slice E keyed the \
+         other eleven from the organisation already in hand: six off the \
+         `Key<'_>` a caller built with an `Org` (put, hand_over, open, holds, \
+         forget, record) and five off an `&Org` parameter (forget_all, \
+         names_for, owner_for, names_in, access). Those eleven were the \
+         defect rather than the exemption — they ran on the *installation's* \
+         handle, so an insert naming a second organisation was refused by the \
+         `org_isolation` WITH CHECK and a read of one intersected to nothing, \
+         and no second organisation could hold a git token at all. \
+         `mail::secret_key` is no special case: it names the installation's \
+         organisation *on the key*, so keying from the key is right for it \
+         too. What is left is: `names`, every row in every organisation — a \
+         per-organisation version would have to be called once per \
+         organisation and would miss any row whose organisation had been \
+         removed, which is the shape of question a whole-store maintenance \
+         pass asks. Its doc comment claimed a root-key rotation and a \
+         start-up sweep as its callers and **it has neither; it has none at \
+         all**, which is written up on the method and in the pull request: an \
+         opt-out with no caller behind it guards nothing, and this one is \
+         kept only because removing a `pub` method from the credential store \
+         is a separate decision from keying it. And `verify`, which walks the \
+         audit log's digest chain. \
+         `verify` is the sharper of the two, because being held to an \
+         organisation would not narrow it but make it *lie*: it would report \
+         the log intact while the half it could not see had been rewritten, \
+         which is a check that cannot fail over the only record this product \
+         keeps of a credential being touched. Both read names, never values, \
+         and `verify` returns a boolean and an entry id. \
+         `the_audit_chain_still_verifies_with_two_organisations_in_it` is \
+         what pins the second one: delete its `unguarded()` and the chain \
+         reads as broken on any installation holding two organisations",
+    ),
 ];
 
 /// Where the guard is off in a whole-file test module.
@@ -1592,6 +1628,147 @@ async fn an_unfiltered_read_is_refused_when_the_installation_row_cannot_be_read(
          and returned {rows:?}. An organisation that cannot be resolved has to \
          refuse the query: running it falls back to the owner, who bypasses \
          every policy in the schema"
+    );
+}
+
+// ── the credential store, on the default path ─────────────────────────
+
+/// **One organisation's credential is not reachable from another, asked with
+/// a statement that has no `org_id` in it, as the constrained role.**
+///
+/// The vault is the subsystem where being wrong matters most, and it is the
+/// one place in this suite where the two layers can be told apart over real
+/// data. `isolation::surfaces`'s `secrets` block asks `Vault::get`,
+/// `Vault::holds` and six more for the organisation next door's credential and
+/// is told nothing — and every one of those assertions would pass with every
+/// policy in the schema dropped, because the `WHERE org_id = $1` in the query
+/// is what answers them. It has to: that file runs with the policies switched
+/// off on purpose.
+///
+/// This one has no filter to answer it. `SELECT org_id FROM secrets` is the
+/// whole statement, on the **default handle** — nothing scoped, nothing
+/// `Db::as_org` keyed, an installation this process has to go and look up —
+/// which is the path a careless query actually takes.
+///
+/// **Built on `an_installation_with_a_neighbour` rather than on `World`**, for
+/// the reason that fixture exists: `World`'s tenants come from `Db::as_org`, a
+/// pool somebody has already keyed, so a test written on it never reaches
+/// installation resolution — which is where a security review found a
+/// fail-open returning every organisation's rows. `docs/org-scoping.md` has
+/// this as a rule because this programme has produced it three times.
+///
+/// **And the secrets are planted through the product**, which this ticket is
+/// what made possible. Before it, `Vault::put` could not write into a second
+/// organisation at all, so the only way to get a row next door was an
+/// `INSERT INTO secrets` with a hand-rolled ciphertext — a fixture that would
+/// have been testing the policy against SQL nobody ships. Both rows here are
+/// written by `Vault::put` on a guarded handle, so the planting is the same
+/// act a request performs.
+#[tokio::test]
+async fn a_credential_next_door_is_not_reachable_on_the_default_path() {
+    let it = an_installation_with_a_neighbour("org_here").await;
+    // The vault as the product holds it: the process's own handle, guarded,
+    // with no organisation keyed into it by anybody. The organisation arrives
+    // on each `Key`.
+    let vault = crate::vault::Vault::new(
+        it.db.pool().clone(),
+        crate::vault::crypto::RootKey::generate(),
+    );
+    let here = crate::org::Org::resolved(it.here.clone());
+    let next_door = crate::org::Org::resolved(NEXT_DOOR);
+
+    for (whose, value) in [(&here, "our-own-token"), (&next_door, "next-doors-token")] {
+        vault
+            .put(
+                crate::vault::Key::of(whose, crate::vault::GIT, "github", "u_ana"),
+                value,
+                "planting",
+            )
+            .await
+            .unwrap_or_else(|e| panic!("planting a credential for {whose}: {e}"));
+    }
+
+    // The premise, counted from outside both layers, for `World::audit`'s
+    // reason: every assertion below is a negative, and a negative passes
+    // against an empty table.
+    let plain = it.db.pool().unguarded();
+    for table in ["secrets", "secret_access"] {
+        let held: i64 =
+            sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE org_id = $1"))
+                .bind(NEXT_DOOR)
+                .fetch_one(&plain)
+                .await
+                .unwrap_or_else(|e| panic!("counting {table} next door: {e}"));
+        assert!(
+            held > 0,
+            "nothing was planted in {table} for the organisation next door, so \
+             an assertion that this organisation cannot see it proves nothing"
+        );
+    }
+
+    // ── the claim ──────────────────────────────────────────────────────
+    for table in ["secrets", "secret_access"] {
+        let got: Vec<String> = sqlx::query_scalar(&unfiltered(table))
+            .fetch_all(it.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("reading {table} with no filter at all: {e}"));
+        assert!(
+            !got.is_empty(),
+            "{table} came back empty, so this is passing because there is \
+             nothing there rather than because the policy held"
+        );
+        assert!(
+            got.iter().all(|org| org == &it.here),
+            "`{}` on the default path returned {got:?}, which is not only \
+             {}'s. A statement with no organisation in it reached another \
+             tenant's credentials",
+            unfiltered(table),
+            it.here
+        );
+    }
+
+    // ── and the same statement leaks with the policy off ───────────────
+    //
+    // Without this the two assertions above are sentences rather than
+    // results. A negative passes for any reason at all — a typo in a table
+    // name, a fixture that stopped planting, a handle that reads nothing —
+    // so the policy comes off one table at a time and the identical statement
+    // through the identical handle has to hand back the neighbour's rows.
+    for table in ["secrets", "secret_access"] {
+        sqlx::query(&format!("ALTER TABLE {table} DISABLE ROW LEVEL SECURITY"))
+            .execute(&plain)
+            .await
+            .unwrap_or_else(|e| panic!("taking the policy off {table}: {e}"));
+
+        let leaked: Vec<String> = sqlx::query_scalar(&unfiltered(table))
+            .fetch_all(it.db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("reading {table} with the policy off: {e}"));
+
+        sqlx::query(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+            .execute(&plain)
+            .await
+            .unwrap_or_else(|e| panic!("putting the policy back on {table}: {e}"));
+
+        assert!(
+            leaked.iter().any(|org| org == NEXT_DOOR),
+            "with the policy off, `{}` returned {leaked:?} and none of it is \
+             the organisation next door's. So the assertion above was not \
+             being answered by the policy, and this test proves nothing about \
+             row-level security",
+            unfiltered(table)
+        );
+    }
+
+    // And the policies really did go back on, so a later assertion in this
+    // process is not reading a database this test disarmed.
+    let got: Vec<String> = sqlx::query_scalar(&unfiltered("secrets"))
+        .fetch_all(it.db.pool())
+        .await
+        .expect("reading secrets again");
+    assert!(
+        got.iter().all(|org| org == &it.here),
+        "the policy did not go back on: {got:?}"
     );
 }
 

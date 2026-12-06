@@ -311,13 +311,44 @@ impl Vault {
         self.root.derive(&derived_purpose(org, purpose))
     }
 
+    /// The handle one organisation's statements run on.
+    ///
+    /// **This is the whole of the fix slice E needed here.** Every statement
+    /// below used to reach `self.pool` — the *installation's* handle — while
+    /// the organisation it was writing sat on the [`Key`] beside it. `secrets`
+    /// carries `org_id` and the `org_isolation` policy, and the policy is set
+    /// from the pool key rather than from anything on the line, so an insert
+    /// naming a second organisation was refused by the `WITH CHECK` and a read
+    /// of one intersected to nothing. `AppState::acting_in` deliberately does
+    /// not move `vault`, and that is right — the organisation belongs on the
+    /// key, not on the component. What was wrong is that the statements did
+    /// not use it.
+    ///
+    /// **`Pool::as_org` rather than [`crate::org::Scoped`]**, which is the
+    /// shape the rest of the crate reaches for. A `Scoped` needs an `Org`, and
+    /// what the vault has in hand is a `Key` — whose `org` is a `&str` only in
+    /// how it is *carried*. It is already proven: [`Key::of`] and
+    /// [`Key::shared`] take an `&Org`, which has no public constructor, so
+    /// nothing can arrive here with an organisation nobody resolved. The
+    /// methods that take an `&Org` parameter pass `org.as_str()` and are the
+    /// same fact said the other way round.
+    ///
+    /// The guard is **inherited**, not forced on — see `Pool::as_org` — so a
+    /// vault somebody deliberately built over an unguarded handle stays
+    /// unguarded. `isolation::World` is that caller and its reason is in
+    /// `World::bare`.
+    fn keyed(&self, org: &str) -> crate::db::Pool {
+        self.pool.as_org(org)
+    }
+
     /// Store a value, replacing whatever was there.
     ///
     /// Replacing bumps the version, and the version is sealed into the
     /// ciphertext — so a copy of the row taken before a rotation cannot be put
     /// back afterwards and pass as current.
     pub async fn put(&self, key: Key<'_>, value: &str, reason: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let here = self.keyed(key.org);
+        let mut tx = here.begin().await?;
         self.put_in(tx.tx(), key, value, reason).await?;
         tx.commit().await?;
         Ok(())
@@ -402,7 +433,8 @@ impl Vault {
     /// Logged, because the plaintext passes through memory here, and "who was
     /// this handed to, and when" is exactly the question the log exists for.
     pub async fn hand_over(&self, key: Key<'_>, to: &str, reason: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let here = self.keyed(key.org);
+        let mut tx = here.begin().await?;
         self.hand_over_in(tx.tx(), key, to, reason).await?;
         tx.commit().await?;
         Ok(())
@@ -517,6 +549,7 @@ impl Vault {
         action: &str,
         reason: &str,
     ) -> Result<Option<Zeroizing<String>>> {
+        let here = self.keyed(key.org);
         let Some(row) = sqlx::query(
             "SELECT version, wrapped_key, ciphertext, sealed_with
              FROM secrets
@@ -526,7 +559,7 @@ impl Vault {
         .bind(key.scope)
         .bind(key.name)
         .bind(key.owner)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&here)
         .await?
         else {
             return Ok(None);
@@ -586,7 +619,7 @@ impl Vault {
         .bind(key.scope)
         .bind(key.name)
         .bind(key.owner)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.keyed(key.org))
         .await?;
         Ok(row.is_some())
     }
@@ -597,7 +630,8 @@ impl Vault {
     /// removed is exactly what an audit wants; deleting the trail with the
     /// secret would defeat the point.
     pub async fn forget(&self, key: Key<'_>, reason: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let here = self.keyed(key.org);
+        let mut tx = here.begin().await?;
 
         let removed = sqlx::query(
             "DELETE FROM secrets
@@ -631,7 +665,7 @@ impl Vault {
         .bind(org.as_str())
         .bind(scope)
         .bind(name)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.keyed(org.as_str()))
         .await?;
 
         for owner in owners {
@@ -668,7 +702,7 @@ impl Vault {
         ))
         .bind(person)
         .bind(org.as_str())
-        .fetch_all(&self.pool)
+        .fetch_all(&self.keyed(org.as_str()))
         .await?;
         Ok(rows.iter().map(held_from_row).collect())
     }
@@ -699,7 +733,7 @@ impl Vault {
         .bind(scope)
         .bind(name)
         .bind(org.as_str())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.keyed(org.as_str()))
         .await?)
     }
 
@@ -722,31 +756,52 @@ impl Vault {
               ORDER BY s.scope, s.name, s.owner",
         )
         .bind(org.as_str())
-        .fetch_all(&self.pool)
+        .fetch_all(&self.keyed(org.as_str()))
         .await?;
         Ok(rows.iter().map(held_from_row).collect())
     }
 
     /// Every row in every organisation, whoever may see it.
     ///
-    /// **Deliberately not scoped**, which is the one exception the convention
-    /// in `docs/org-scoping.md` asks to be written down. Its callers are
-    /// maintenance over the whole store — re-sealing every secret when the
-    /// root key rotates, and the start-up sweep — and both are properties of
-    /// the installation rather than of anybody in it. A per-organisation
-    /// version would have to be called once per organisation and would miss
-    /// any row whose organisation had been removed.
+    /// **Deliberately not scoped**, and `unguarded()` is the half that used to
+    /// be missing. A written reason is only half of a deployment-wide read:
+    /// the `org_isolation` policy on `secrets` is set from the pool key rather
+    /// than from anything on the line, so a statement with no organisation in
+    /// it was still held to whichever one the handle had resolved. Every other
+    /// statement here is now keyed to the organisation on its key or its
+    /// parameter, which leaves this one — and [`Self::verify`] — as the two
+    /// that have none. A per-organisation version would have to be called once
+    /// per organisation and would miss any row whose organisation had been
+    /// removed, which is the shape of question a whole-store maintenance pass
+    /// asks.
     ///
-    /// Not reachable from a request: the two handlers that used to call it now
-    /// call [`Self::names_in`], which is the same question asked of one
-    /// organisation. `names_for` is what a screen calls to ask what somebody
-    /// may see.
+    /// ## What its callers are, which is nothing
+    ///
+    /// **This line said "its callers are maintenance over the whole store —
+    /// re-sealing every secret when the root key rotates, and the start-up
+    /// sweep". Neither exists.** There is no re-sealing pass and no start-up
+    /// sweep over the vault anywhere in the crate; `grep -rn '\.names()'`
+    /// over `crates/` answers nothing at all. The two handlers that did call
+    /// it moved to [`Self::names_in`], correctly, and the sentence describing
+    /// what was left behind was never true of this build.
+    ///
+    /// That is the third written claim about `vault::names` to be wrong about
+    /// the code it described — B3 found it saying it was "never reachable from
+    /// a request" while two handlers called it, and this is the same sentence
+    /// failing in the other direction once they stopped. It is kept rather
+    /// than deleted because the ticket that keyed the eleven statements around
+    /// it was scoped to the keying, and removing a `pub` method from the
+    /// credential store is a decision to take on its own; **but an opt-out
+    /// from the default with no caller behind it is a hole in the default
+    /// guarding nothing**, and the next person through here should either give
+    /// it the caller it is waiting for or take it out. Noted in the pull
+    /// request rather than only here.
     pub async fn names(&self) -> Result<Vec<Held>> {
         let rows = sqlx::query(
             "SELECT s.scope, s.name, s.owner, s.path::text AS path
                FROM secrets s ORDER BY s.scope, s.name, s.owner",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&self.pool.unguarded())
         .await?;
         Ok(rows.iter().map(held_from_row).collect())
     }
@@ -759,7 +814,7 @@ impl Vault {
         )
         .bind(limit.clamp(1, 500))
         .bind(org.as_str())
-        .fetch_all(&self.pool)
+        .fetch_all(&self.keyed(org.as_str()))
         .await?;
 
         Ok(rows
@@ -776,24 +831,49 @@ impl Vault {
             .collect())
     }
 
-    /// Walk the chain from the beginning and report the first link that doesn't
-    /// hold. Reads every row, so it is something you run, not something a page
-    /// calls.
-    /// **Deliberately not scoped.** The digest chain is one chain across the
-    /// whole installation — each entry's digest follows from the one before
-    /// it, whoever owned that one — so walking a per-organisation subset
-    /// would find a break at every point the other organisation wrote. The
-    /// chain is an installation-level artefact and this verifies all of it.
+    /// Walk the chain from the beginning and report the first link that
+    /// doesn't hold.
+    ///
+    /// **Deliberately not scoped, and `unguarded()` is what makes that true
+    /// rather than only written down.** This reads every entry in the store,
+    /// in every organisation, because "has the audit log been tampered with"
+    /// is a question about the installation and not about a tenant. Held to an
+    /// organisation it would answer about a subset and report *intact* for a
+    /// log whose other half had been rewritten — a check that cannot fail, on
+    /// the one record this product keeps of a credential being touched.
+    ///
+    /// **It reads every row, and it is reached from a request** — `GET
+    /// /api/v1/secrets` calls it to fill `VaultView::intact`. The line here
+    /// used to say it was "something you run, not something a page calls",
+    /// which was untrue for as long as that handler has existed. B3 found the
+    /// same shape of wrong sentence on [`Self::names`], and the lesson is the
+    /// one `docs/org-scoping.md` draws from it: a written reason has to be
+    /// checked against the code. Nothing of a secret leaves here — a boolean
+    /// and an entry id — so being reachable is a cost question rather than a
+    /// disclosure one.
     pub async fn verify(&self) -> Result<Verification> {
         let key = self.root.log_key();
         let rows = sqlx::query(
-            "SELECT id, scope, name, owner, action, reason, at, digest
+            "SELECT id, scope, name, owner, action, reason, at, digest, org_id
              FROM secret_access ORDER BY id ASC",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&self.pool.unguarded())
         .await?;
 
-        let mut previous: Option<Vec<u8>> = None;
+        // **One running digest per organisation**, because that is the shape
+        // [`Self::append`] writes and the two have to agree or this reports a
+        // break at every point another organisation wrote.
+        //
+        // Still every row, still in `id` order, so `Broken` is still the
+        // *first* entry in the installation that does not follow from the one
+        // before it in its own chain. **On one organisation this is the same
+        // walk it always was** — every row has the same `org_id`, so the map
+        // holds one key and the running digest is the global one, down to the
+        // id reported. That is what makes this invisible to an installation
+        // that upgrades, and
+        // `the_chain_an_installation_already_has_verifies_unchanged` is where
+        // it is measured rather than claimed.
+        let mut previous: std::collections::HashMap<String, Vec<u8>> = Default::default();
 
         for row in &rows {
             let (scope, name, owner, action, reason): (String, String, String, String, String) = (
@@ -812,13 +892,14 @@ impl Vault {
                 at: row.get("at"),
             };
 
-            let expected = entry.digest(&*key, previous.as_deref());
+            let org: String = row.get("org_id");
+            let expected = entry.digest(&*key, previous.get(&org).map(Vec::as_slice));
             let stored: Vec<u8> = row.get("digest");
 
             if stored != expected {
                 return Ok(Verification::Broken { at: row.get("id") });
             }
-            previous = Some(stored);
+            previous.insert(org, stored);
         }
 
         Ok(Verification::Intact {
@@ -829,7 +910,8 @@ impl Vault {
     /// Append outside any transaction of ours — used when the work being logged
     /// already happened and must be recorded regardless.
     async fn record(&self, key: Key<'_>, action: &str, reason: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let here = self.keyed(key.org);
+        let mut tx = here.begin().await?;
         self.append(tx.tx(), key, action, reason).await?;
         tx.commit().await?;
         Ok(())
@@ -848,19 +930,40 @@ impl Vault {
             .execute(&mut **tx)
             .await?;
 
-        // **Deliberately not scoped, and it has to match [`Self::verify`].**
-        // The digest chain is one chain across the whole installation: each
-        // entry follows from the one before it whoever owned that one. Taking
-        // the previous digest from this organisation's entries alone would
-        // build a chain `verify` cannot walk, because `verify` walks all of
-        // them in id order. The entry *written* below carries `org_id`, so the
-        // log can still answer whose a touch was; what is unscoped is only
-        // which link this one follows.
-        let previous: Option<Vec<u8>> =
-            sqlx::query("SELECT digest FROM secret_access ORDER BY id DESC LIMIT 1")
-                .fetch_optional(&mut **tx)
-                .await?
-                .map(|r| r.get("digest"));
+        // **One chain per organisation, and it has to match [`Self::verify`].**
+        //
+        // This statement had no organisation in it and a comment saying that
+        // was deliberate: the chain was one chain across the installation, so
+        // taking the previous digest from one organisation's entries alone
+        // would build a chain `verify` could not walk. Both halves of that
+        // were true, and the conclusion stopped being reachable the moment
+        // this ticket keyed the transaction it runs in.
+        //
+        // **The `WHERE` is not what changed the answer — it is what makes the
+        // answer visible.** `secret_access` carries `org_id` and therefore the
+        // `org_isolation` policy, and the policy is set from the pool key, so
+        // from the moment [`Self::put`] and the three beside it opened their
+        // transaction keyed to `key.org` this read saw only that
+        // organisation's entries whether or not a filter said so. Measured,
+        // not argued: without this clause the statement still answered
+        // per-organisation, and `verify` walking every row in id order
+        // reported `Broken` at the first entry the second organisation wrote.
+        // That is `docs/org-scoping.md`'s own warning about an unfiltered
+        // statement — it looks exactly like a statement that did not need a
+        // filter, and here it had acquired one from the handle.
+        //
+        // So the chain is per organisation, [`Self::verify`] walks it that
+        // way, and the shape is written down rather than inherited. On an
+        // installation with one organisation the two are the same chain, which
+        // is why nothing that already exists re-chains or re-verifies
+        // differently.
+        let previous: Option<Vec<u8>> = sqlx::query(
+            "SELECT digest FROM secret_access WHERE org_id = $1 ORDER BY id DESC LIMIT 1",
+        )
+        .bind(key.org)
+        .fetch_optional(&mut **tx)
+        .await?
+        .map(|r| r.get("digest"));
 
         // Postgres stores microseconds. Hash the timestamp that will actually
         // be stored, so reading an untouched audit entry verifies on Linux too.
@@ -902,22 +1005,48 @@ mod tests {
     use super::*;
     use crate::db::Db;
 
-    /// **Unguarded, and the reason is the finding rather than the fixture.**
-    /// These tests hand the vault an `Org` as an *argument* — `Key::of(&org,
-    /// …)` — while it runs on the installation's handle, and the
-    /// installation here has no organisation at all. Slice D holds a
-    /// statement to the organisation its handle resolved and refuses the ones
-    /// it cannot resolve, so this shape is refused.
+    /// **Guarded, and that is this ticket's doing.**
     ///
-    /// It is a shape no request produces: a request acts in the
-    /// installation's organisation, which is the handle's own. It will stop
-    /// being test-only when slice E lets a request act in another, and the
-    /// answer then is that these components take a `crate::org::Scoped`
-    /// rather than an `Org` beside a pool that knows nothing about it.
+    /// This fixture read `db.pool().unguarded()` for three slices, and the
+    /// comment above it said why: these tests hand the vault an `Org` as an
+    /// *argument* — `Key::of(&org, …)` — while every statement ran on the
+    /// installation's handle, and a test schema has no `installation` row at
+    /// all. Slice D refuses a guarded statement whose organisation it cannot
+    /// resolve, so the whole file had to opt out. The old comment ended by
+    /// naming the fix: *these components take the organisation on the handle
+    /// rather than beside a pool that knows nothing about it.*
+    ///
+    /// [`Vault::keyed`] is that, so the opt-out is gone — and **flipping this
+    /// line is the cheapest proof the ticket landed**. Every test in this
+    /// module now runs through a handle keyed from the organisation on its
+    /// own key, under the real `org_isolation` policy, with no `installation`
+    /// row to resolve. Put `self.pool` back into any one of the eleven
+    /// statements and the test exercising it fails with *could not work out
+    /// which organisation this query is for*, which is the refusal the guard
+    /// is for.
+    ///
+    /// This is `docs/org-scoping.md`'s rule about fixtures applied to the
+    /// fixture that was breaking it: a test about a mechanism must not reach
+    /// for the path that switches it off.
     async fn vault() -> Vault {
         let db = Db::open_for_test().await.unwrap();
-        Vault::new(db.pool().unguarded(), RootKey::generate())
+        Vault::new(db.pool().clone(), RootKey::generate())
     }
+
+    // ── Why every raw statement below reads `vault.pool.unguarded()` ──
+    //
+    // Two reasons, and they point the same way. The first is `World::audit`'s:
+    // each of these is checking what the product *did* — counting rows across
+    // organisations, editing an entry to see the audit chain notice it, moving
+    // a secret to another owner — and an assertion about a filter that is
+    // itself made through that filter is marking its own homework. The second
+    // is that since this ticket keyed the product's statements, `Vault::pool`
+    // is a bare `Key::Installation` handle that resolves nothing in a test
+    // schema, so it is also the only handle here that can run them at all.
+    //
+    // They are counted by nothing: `vault.rs` is not in
+    // `isolation::rls::FIXTURES`, so the ratchet reads this file only down to
+    // `mod tests {`, and the two it finds there are the product's.
 
     /// The organisation these tests act in.
     ///
@@ -1060,7 +1189,7 @@ mod tests {
             .unwrap();
 
         sqlx::query("UPDATE secrets SET owner = 'u_bob' WHERE owner = 'u_alice'")
-            .execute(&vault.pool)
+            .execute(&vault.pool.unguarded())
             .await
             .unwrap();
 
@@ -1119,7 +1248,7 @@ mod tests {
             .unwrap();
 
         let row = sqlx::query("SELECT wrapped_key, ciphertext FROM secrets")
-            .fetch_one(&vault.pool)
+            .fetch_one(&vault.pool.unguarded())
             .await
             .unwrap();
 
@@ -1156,7 +1285,7 @@ mod tests {
         );
         let version: i32 = sqlx::query("SELECT version FROM secrets WHERE scope = $1")
             .bind(GIT)
-            .fetch_one(&vault.pool)
+            .fetch_one(&vault.pool.unguarded())
             .await
             .unwrap()
             .get("version");
@@ -1175,7 +1304,7 @@ mod tests {
             .unwrap();
 
         let old = sqlx::query("SELECT wrapped_key, ciphertext FROM secrets")
-            .fetch_one(&vault.pool)
+            .fetch_one(&vault.pool.unguarded())
             .await
             .unwrap();
         let (key, value): (Vec<u8>, Vec<u8>) = (old.get("wrapped_key"), old.get("ciphertext"));
@@ -1189,7 +1318,7 @@ mod tests {
             .bind(&key)
             .bind(&value)
             .bind(GIT)
-            .execute(&vault.pool)
+            .execute(&vault.pool.unguarded())
             .await
             .unwrap();
 
@@ -1213,7 +1342,7 @@ mod tests {
             .unwrap();
 
         sqlx::query("UPDATE secrets SET name = 'Codex' WHERE name = 'ClaudeCode'")
-            .execute(&vault.pool)
+            .execute(&vault.pool.unguarded())
             .await
             .unwrap();
 
@@ -1226,14 +1355,14 @@ mod tests {
     #[tokio::test]
     async fn another_root_key_reads_nothing() {
         let db = Db::open_for_test().await.unwrap();
-        // Unguarded for `vault()`'s reason.
-        let ours = Vault::new(db.pool().unguarded(), RootKey::generate());
+        // Guarded, for `vault()`'s reason.
+        let ours = Vault::new(db.pool().clone(), RootKey::generate());
         let org = org();
         ours.put(Key::shared(&org, AGENT, "ClaudeCode"), "a-token", "pasted")
             .await
             .unwrap();
 
-        let theirs = Vault::new(db.pool().unguarded(), RootKey::generate());
+        let theirs = Vault::new(db.pool().clone(), RootKey::generate());
         assert!(theirs
             .get(Key::shared(&org, AGENT, "ClaudeCode"), "starting")
             .await
@@ -1382,14 +1511,14 @@ mod tests {
     #[tokio::test]
     async fn a_read_that_fails_is_still_recorded() {
         let db = Db::open_for_test().await.unwrap();
-        // Unguarded for `vault()`'s reason.
-        let ours = Vault::new(db.pool().unguarded(), RootKey::generate());
+        // Guarded, for `vault()`'s reason.
+        let ours = Vault::new(db.pool().clone(), RootKey::generate());
         let org = org();
         ours.put(Key::shared(&org, AGENT, "ClaudeCode"), "a-token", "pasted")
             .await
             .unwrap();
 
-        let theirs = Vault::new(db.pool().unguarded(), RootKey::generate());
+        let theirs = Vault::new(db.pool().clone(), RootKey::generate());
         let _ = theirs
             .get(
                 Key::shared(&org, AGENT, "ClaudeCode"),
@@ -1448,14 +1577,14 @@ mod tests {
             .unwrap();
 
         let id: i64 = sqlx::query("SELECT id FROM secret_access ORDER BY id ASC OFFSET 1 LIMIT 1")
-            .fetch_one(&vault.pool)
+            .fetch_one(&vault.pool.unguarded())
             .await
             .unwrap()
             .get("id");
 
         sqlx::query("UPDATE secret_access SET reason = 'something innocent' WHERE id = $1")
             .bind(id)
-            .execute(&vault.pool)
+            .execute(&vault.pool.unguarded())
             .await
             .unwrap();
 
@@ -1486,7 +1615,7 @@ mod tests {
             .unwrap();
 
         let ids: Vec<i64> = sqlx::query("SELECT id FROM secret_access ORDER BY id ASC")
-            .fetch_all(&vault.pool)
+            .fetch_all(&vault.pool.unguarded())
             .await
             .unwrap()
             .iter()
@@ -1510,8 +1639,8 @@ mod tests {
     #[tokio::test]
     async fn a_rewritten_chain_without_the_root_key_does_not_verify() {
         let db = Db::open_for_test().await.unwrap();
-        // Unguarded for `vault()`'s reason.
-        let ours = Vault::new(db.pool().unguarded(), RootKey::generate());
+        // Guarded, for `vault()`'s reason.
+        let ours = Vault::new(db.pool().clone(), RootKey::generate());
         let org = org();
         ours.put(Key::shared(&org, GIT, "github"), "a-token", "authorized")
             .await
@@ -1519,7 +1648,7 @@ mod tests {
 
         // An impostor appends a plausible entry, computing digests the only way
         // they can: with a key of their own.
-        let impostor = Vault::new(db.pool().unguarded(), RootKey::generate());
+        let impostor = Vault::new(db.pool().clone(), RootKey::generate());
         impostor
             .record(
                 Key::shared(&org, GIT, "github"),
@@ -1600,7 +1729,7 @@ mod tests {
         .bind(GIT)
         .bind("github")
         .bind("u_ana")
-        .fetch_one(&vault.pool)
+        .fetch_one(&vault.pool.unguarded())
         .await
         .unwrap();
         assert_eq!(rows, 2, "one row per organisation, not one shared");
@@ -1714,6 +1843,392 @@ mod tests {
         );
     }
 
+    /// **The audit chain survives a second organisation, and this is the
+    /// assertion that made this ticket bigger than it looked.**
+    ///
+    /// Keying the eleven statements is only the visible half. [`Self::append`]
+    /// runs *inside* the transaction [`Self::put`] opens, and the statement it
+    /// took the previous digest from had no organisation in it at all — so the
+    /// moment that transaction was keyed to `key.org`, the `org_isolation`
+    /// policy on `secret_access` started answering it per organisation while
+    /// [`Self::verify`] still walked every row as one chain. The result was
+    /// measured before it was fixed: entry 1 here, entry 2 next door chained
+    /// to nothing because this organisation's entry was invisible to it, and
+    /// `verify` reporting `Broken { at: 2 }`.
+    ///
+    /// That is not cosmetic. `GET /api/v1/secrets` fills `VaultView::intact`
+    /// from this, so every administrator on every installation holding two
+    /// organisations would have been told the audit log of their credential
+    /// store had been tampered with — permanently, and correctly as far as the
+    /// code could tell.
+    ///
+    /// **The fixture is an installation that really holds two organisations**
+    /// — `open_for_test_owned`, so the `installation` row is there and
+    /// resolves — rather than the schema-with-no-installation `vault()` gives.
+    /// That is what makes this test able to tell `verify`'s `unguarded()`
+    /// apart from a refusal: held to the installation's organisation, `verify`
+    /// does not fail, it *answers about half the log*. The entry count below
+    /// is what notices, and so is the second arm of the loop.
+    ///
+    /// **Three claims, because the first alone would pass for a build that had
+    /// stopped checking anything.** The log has to verify with two
+    /// organisations interleaved in it; `verify` has to be looking at both of
+    /// them; and a tampered entry has to still be found, in *each*
+    /// organisation separately.
+    #[tokio::test]
+    async fn the_audit_chain_still_verifies_with_two_organisations_in_it() {
+        let (db, _admin) = Db::open_for_test_owned().await.unwrap();
+        let vault = Vault::new(db.pool().clone(), RootKey::generate());
+        let here = crate::org::of_installation(db.pool()).await.unwrap();
+        let next_door = other_org();
+
+        // Interleaved on purpose. A chain written one organisation at a time
+        // would verify under the installation-wide walk too, so the entries
+        // have to alternate for the two shapes to disagree.
+        vault
+            .put(Key::shared(&here, GIT, "github"), "our-own", "ours first")
+            .await
+            .unwrap();
+        vault
+            .put(
+                Key::shared(&next_door, GIT, "github"),
+                "next-doors",
+                "theirs first",
+            )
+            .await
+            .unwrap();
+        vault
+            .get(Key::shared(&here, GIT, "github"), "we clone")
+            .await
+            .unwrap();
+        vault
+            .get(Key::shared(&next_door, GIT, "github"), "they clone")
+            .await
+            .unwrap();
+
+        // The premise: the entries really are interleaved, and really are
+        // both organisations'. Without this the assertion below passes for a
+        // log holding one organisation's entries in a row.
+        let whose: Vec<String> =
+            sqlx::query_scalar("SELECT org_id FROM secret_access ORDER BY id ASC")
+                .fetch_all(&vault.pool.unguarded())
+                .await
+                .unwrap();
+        assert_eq!(
+            whose,
+            vec![
+                here.as_str().to_string(),
+                next_door.as_str().to_string(),
+                here.as_str().to_string(),
+                next_door.as_str().to_string(),
+            ],
+            "the fixture has to interleave two organisations' entries, or the \
+             per-organisation chain and the installation-wide one agree and \
+             this test cannot tell them apart"
+        );
+
+        // **Four, not two.** The count is what pins `verify`'s `unguarded()`:
+        // held to the installation's organisation it would walk this
+        // organisation's two entries, find them consistent, and report
+        // `Intact { entries: 2 }` — an audit that says the log is whole while
+        // half of it is somewhere it cannot see.
+        assert_eq!(
+            vault.verify().await.unwrap(),
+            Verification::Intact { entries: 4 },
+            "the audit chain has to hold with two organisations writing into \
+             it, and `verify` has to be looking at all of it. `Broken` means \
+             `append` and `verify` disagree about whether the chain is per \
+             organisation — which a handler turns into \"your audit log has \
+             been tampered with\". `entries: 2` means `verify` lost its \
+             `unguarded()` and is auditing half the installation"
+        );
+
+        // ── and it is still a chain, in each organisation separately ──
+        //
+        // The control on the control. `Intact` is also what a `verify` that
+        // had stopped comparing anything would answer, so each organisation's
+        // chain is broken in turn and has to be found. The second pass is the
+        // other half of the `unguarded()` claim: an entry tampered with *next
+        // door* is one a `verify` held to this organisation cannot see.
+        for whose in [&here, &next_door] {
+            let ids: Vec<i64> = sqlx::query_scalar(
+                "SELECT id FROM secret_access WHERE org_id = $1 ORDER BY id ASC",
+            )
+            .bind(whose.as_str())
+            .fetch_all(&vault.pool.unguarded())
+            .await
+            .unwrap();
+            assert_eq!(ids.len(), 2, "two entries each");
+
+            let was: String = sqlx::query_scalar("SELECT reason FROM secret_access WHERE id = $1")
+                .bind(ids[0])
+                .fetch_one(&vault.pool.unguarded())
+                .await
+                .unwrap();
+            sqlx::query("UPDATE secret_access SET reason = $1 WHERE id = $2")
+                .bind("entirely routine, honest")
+                .bind(ids[0])
+                .execute(&vault.pool.unguarded())
+                .await
+                .unwrap();
+            assert_eq!(
+                vault.verify().await.unwrap(),
+                Verification::Broken { at: ids[0] },
+                "editing {whose}'s first entry has to be found. If this is \
+                 `Intact`, either this organisation's half of the log is not \
+                 chained at all or `verify` cannot see it"
+            );
+
+            // Put it back, so the next organisation's pass starts from an
+            // intact log rather than from this one's damage.
+            sqlx::query("UPDATE secret_access SET reason = $1 WHERE id = $2")
+                .bind(&was)
+                .bind(ids[0])
+                .execute(&vault.pool.unguarded())
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(
+            vault.verify().await.unwrap(),
+            Verification::Intact { entries: 4 },
+            "the repairs put the log back, so the arms above were about the \
+             edit rather than about the log never having verified"
+        );
+    }
+
+    /// **The deployment-wide listing sees every organisation**, which is what
+    /// [`Vault::names`]'s opt-out is for and the only thing holding it to
+    /// account.
+    ///
+    /// The mirror image of every other assertion in this file: `names` is one
+    /// of the two statements in the store with no organisation in it, so the
+    /// claim is that it comes back with *both* organisations' rows rather than
+    /// with neither. Delete its `unguarded()` and this is what notices — on
+    /// the fixture here it would be refused outright, and on an installation
+    /// it would quietly answer about one organisation.
+    ///
+    /// **It is also the method's only caller**, which is a finding rather than
+    /// a fixture and is written up on `names` itself: the doc comment claimed
+    /// a root-key rotation and a start-up sweep, and neither exists. A test is
+    /// not a substitute for the caller it is waiting for, but an opt-out from
+    /// the default with nothing exercising it is worse.
+    #[tokio::test]
+    async fn the_deployment_wide_listing_sees_every_organisation() {
+        let vault = vault().await;
+        let acme = org();
+        let globex = other_org();
+
+        vault
+            .put(Key::shared(&acme, GIT, "github"), "acme-token", "ours")
+            .await
+            .unwrap();
+        vault
+            .put(
+                Key::of(&globex, GIT, "gitlab", "u_bo"),
+                "globex-token",
+                "theirs",
+            )
+            .await
+            .unwrap();
+
+        let held = vault.names().await.unwrap();
+        assert_eq!(
+            held.len(),
+            2,
+            "the whole-store listing has to see every organisation's rows. \
+             One means it was held to an organisation; a refusal means it \
+             lost its `unguarded()` and there is no installation row here to \
+             resolve"
+        );
+        // Named rather than counted as well, so this cannot pass on two rows
+        // belonging to one organisation.
+        let names: Vec<&str> = held.iter().map(|h| h.name.as_str()).collect();
+        assert!(
+            names.contains(&"github") && names.contains(&"gitlab"),
+            "the listing came back as {names:?}, which is not one row from \
+             each organisation"
+        );
+
+        // And the scoped question beside it still answers about one, so this
+        // is a claim about `names` rather than about the filter having gone
+        // from `names_in` too.
+        assert_eq!(
+            vault.names_in(&acme).await.unwrap().len(),
+            1,
+            "`names_in` is the per-organisation question and has to stay one"
+        );
+    }
+
+    /// **The chain an installation already has verifies unchanged, and the
+    /// rows are planted before the migration runs.**
+    ///
+    /// The owner's standing standard applied to the one thing this ticket
+    /// changed about an existing installation's data. `verify` keeps a running
+    /// digest **per organisation** now rather than one for the whole log, and
+    /// the claim that makes that shippable is that the two are the same walk
+    /// when there is one organisation — every row carries the same `org_id`,
+    /// so the map holds one key.
+    ///
+    /// That is a claim about an installation that *upgrades*, so it is asked
+    /// of one: the schema is wound back to before `vault_per_org`, a chain is
+    /// planted the way the old code wrote one — no `org_id` column to write,
+    /// digests chained globally — and the real migration file is applied over
+    /// it. Nothing re-chains and nothing re-signs; the backfill fills in one
+    /// organisation and the walk has to come out identical.
+    ///
+    /// **Both arms are needed.** `Intact` alone would pass for a `verify`
+    /// that compared nothing, so the second arm deletes an entry from the
+    /// middle of the pre-migration chain and requires the break to be reported
+    /// at **the same id the installation-wide walk would have reported** —
+    /// which is the whole of "sees no change".
+    #[tokio::test]
+    async fn the_chain_an_installation_already_has_verifies_unchanged() {
+        let (db, _admin) = Db::open_for_test_owned().await.unwrap();
+        let root = RootKey::generate();
+        let vault = Vault::new(db.pool().clone(), root.clone());
+
+        // 1. Back to the schema as it was the moment before `vault_per_org`.
+        wound_back_to_before_vault_per_org(&db).await;
+
+        // 2. A chain as the old code path wrote one: each entry's digest over
+        //    the one before it, across the whole log, because there was no
+        //    organisation to chain within.
+        let key = root.log_key();
+        let mut previous: Option<Vec<u8>> = None;
+        let chain = [
+            ("Write", "authorized"),
+            ("Read", "cloning"),
+            ("Read", "cloning again"),
+            ("Delete", "signed out"),
+        ];
+        for (nth, (action, reason)) in chain.into_iter().enumerate() {
+            // Distinct timestamps, because `at` is hashed into the digest and
+            // two entries written in the same microsecond would be two
+            // identical links — which would make the walk below pass whether
+            // or not it was comparing anything.
+            let at = chrono::DateTime::from_timestamp_micros(
+                chrono::Utc::now().timestamp_micros() + nth as i64,
+            )
+            .unwrap();
+            let entry = log::Entry {
+                scope: GIT,
+                name: "github",
+                owner: "u_ana",
+                action,
+                reason,
+                at,
+            };
+            let digest = entry.digest(&*key, previous.as_deref());
+            sqlx::query(
+                "INSERT INTO secret_access
+                     (scope, name, owner, action, reason, at, previous, digest)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            )
+            .bind(GIT)
+            .bind("github")
+            .bind("u_ana")
+            .bind(action)
+            .bind(reason)
+            .bind(at)
+            .bind(previous.clone())
+            .bind(digest.as_slice())
+            .execute(&db.pool().unguarded())
+            .await
+            .unwrap();
+            previous = Some(digest.to_vec());
+        }
+
+        // 3. The migration itself, as it ships.
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/server/20261202140000_vault_per_org.sql"
+        ))
+        .execute(&db.pool().unguarded())
+        .await
+        .unwrap();
+
+        // The backfill attributed every entry to the installation's
+        // organisation — which is what makes the per-organisation walk and the
+        // installation-wide one the same walk here, and is the premise of both
+        // arms below.
+        let org = crate::org::of_installation(db.pool()).await.unwrap();
+        let whose: Vec<String> =
+            sqlx::query_scalar("SELECT org_id FROM secret_access ORDER BY id ASC")
+                .fetch_all(&db.pool().unguarded())
+                .await
+                .unwrap();
+        assert_eq!(
+            whose,
+            vec![org.as_str(); 4],
+            "the migration has to attribute every pre-existing entry to one \
+             organisation, or this test is not about an upgrade"
+        );
+
+        // 4. And the chain the old code wrote verifies under the new walk.
+        assert_eq!(
+            vault.verify().await.unwrap(),
+            Verification::Intact { entries: 4 },
+            "a chain written before this release has to keep verifying. If \
+             this is `Broken`, an installation that upgrades is told its \
+             credential audit log has been tampered with"
+        );
+
+        // 5. The arm that stops the one above being a check that cannot
+        //    fail — and that pins the reported id, not only the verdict.
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM secret_access ORDER BY id ASC")
+            .fetch_all(&db.pool().unguarded())
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM secret_access WHERE id = $1")
+            .bind(ids[1])
+            .execute(&db.pool().unguarded())
+            .await
+            .unwrap();
+        assert_eq!(
+            vault.verify().await.unwrap(),
+            Verification::Broken { at: ids[2] },
+            "the entry after the hole is where the chain stops holding, and it \
+             has to be the same id the installation-wide walk reported — \
+             `an_edited_entry_is_found` is the same claim over fresh data"
+        );
+    }
+
+    /// The schema as it was the moment before `vault_per_org`.
+    ///
+    /// Shared by the two upgrade tests below, so that "before this migration"
+    /// has one definition. They ask different questions of the same wound-back
+    /// database — one about a secret still opening, one about the audit chain
+    /// still verifying — and a second copy of this block is a second thing to
+    /// forget to keep in step with the migration it is the inverse of.
+    ///
+    /// The policies slice D put on these two tables depend on the columns
+    /// being removed, so they come off first. That is what winding the schema
+    /// back actually means here: before `vault_per_org` there was no `org_id`
+    /// to write a policy about. The migration being applied over the top puts
+    /// the columns back, and `20261206120000_row_level_security.sql` is what
+    /// put the policies there in the first place — which is why the tests that
+    /// use this reach for an unguarded handle afterwards rather than relying
+    /// on a policy that is no longer on the table.
+    async fn wound_back_to_before_vault_per_org(db: &Db) {
+        sqlx::raw_sql(
+            "ALTER TABLE secret_access DISABLE ROW LEVEL SECURITY; \
+             ALTER TABLE secrets        DISABLE ROW LEVEL SECURITY; \
+             DROP POLICY IF EXISTS org_isolation ON secret_access; \
+             DROP POLICY IF EXISTS org_isolation ON secrets; \
+             DROP INDEX IF EXISTS secret_access_by_secret; \
+             CREATE INDEX secret_access_by_secret \
+                       ON secret_access (scope, name, owner, id); \
+             ALTER TABLE secret_access DROP COLUMN org_id; \
+             ALTER TABLE secrets DROP CONSTRAINT secrets_pkey; \
+             ALTER TABLE secrets ADD PRIMARY KEY (scope, name, owner); \
+             ALTER TABLE secrets DROP COLUMN org_id; \
+             ALTER TABLE secrets DROP COLUMN sealed_with;",
+        )
+        .execute(&db.pool().unguarded())
+        .await
+        .expect("winding the schema back to before vault_per_org");
+    }
+
     /// A secret sealed before this release still opens after the migration.
     ///
     /// **The one that cannot be caught by a test over fresh data**, and the
@@ -1741,29 +2256,7 @@ mod tests {
         let vault = Vault::new(db.pool().clone(), root.clone());
 
         // 1. Back to the schema as it was the moment before this migration.
-        sqlx::raw_sql(
-            // The policies slice D put on these two tables depend on the
-            // column being removed, so they come off first. That is what
-            // winding the schema back actually means here: before
-            // `vault_per_org` there was no `org_id` to write a policy about.
-            // `20261206120000_row_level_security.sql` puts them back when it
-            // is reapplied below.
-            "ALTER TABLE secret_access DISABLE ROW LEVEL SECURITY; \
-             ALTER TABLE secrets        DISABLE ROW LEVEL SECURITY; \
-             DROP POLICY IF EXISTS org_isolation ON secret_access; \
-             DROP POLICY IF EXISTS org_isolation ON secrets; \
-             DROP INDEX IF EXISTS secret_access_by_secret; \
-             CREATE INDEX secret_access_by_secret \
-                       ON secret_access (scope, name, owner, id); \
-             ALTER TABLE secret_access DROP COLUMN org_id; \
-             ALTER TABLE secrets DROP CONSTRAINT secrets_pkey; \
-             ALTER TABLE secrets ADD PRIMARY KEY (scope, name, owner); \
-             ALTER TABLE secrets DROP COLUMN org_id; \
-             ALTER TABLE secrets DROP COLUMN sealed_with;",
-        )
-        .execute(&db.pool().unguarded())
-        .await
-        .unwrap();
+        wound_back_to_before_vault_per_org(&db).await;
 
         // 2. A secret as the old code path wrote one. `org: None` is the old
         //    associated data, and `crypto`'s own byte-for-byte test is what
