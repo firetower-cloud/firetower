@@ -48,6 +48,14 @@ impl Peer {
             )
             .unwrap();
         }
+        Self::with_workspace(scenario, workspace, preferred).await
+    }
+
+    async fn with_workspace(
+        scenario: &str,
+        workspace: tempfile::TempDir,
+        preferred: &ft_core::controls::Preferred,
+    ) -> Self {
         let mut command = tokio::process::Command::new("python3");
         command
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pi.py"))
@@ -99,6 +107,19 @@ impl Peer {
         }
     }
 
+    /// A connection whose session file already says what nobody is asked
+    /// about any more — a bridge that has been restarted.
+    async fn start_remembering(scenario: &str, allowed: &[&str]) -> Self {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(workspace.path().join(".firetower")).unwrap();
+        std::fs::write(
+            workspace.path().join(".firetower/pi-test.json"),
+            serde_json::json!({ "session": null, "carry": null, "allowed": allowed }).to_string(),
+        )
+        .unwrap();
+        Self::with_workspace(scenario, workspace, &Default::default()).await
+    }
+
     async fn send(&mut self, input: Input) {
         self.input
             .write_all(format!("{}\n", serde_json::to_string(&input).unwrap()).as_bytes())
@@ -124,6 +145,17 @@ impl Peer {
             .expect("the bridge did not stop")
             .unwrap()
             .unwrap();
+    }
+
+    /// Read one record, keeping it, and say so when it is the failure.
+    async fn record_into(&mut self, kept: &mut Vec<Record>) -> Option<String> {
+        let record = self.record().await;
+        let failed = match &record {
+            Record::Failed { detail } => Some(detail.clone()),
+            _ => None,
+        };
+        kept.push(record);
+        failed
     }
 
     /// The error a failed connection ended on.
@@ -337,8 +369,8 @@ async fn a_restart_reopens_the_session_it_was_in() {
     let records = peer.ready().await;
     assert_eq!(
         sent(&records),
-        ["set_auto_retry", "switch_session", "get_state"],
-        "a resume should be one switch and one check"
+        ["set_auto_retry", "switch_session", "get_state", "bash"],
+        "a resume should be one switch, one check, and the gate proved after it"
     );
     peer.finish().await;
 }
@@ -386,7 +418,7 @@ async fn a_session_file_that_no_longer_exists_starts_a_fresh_one() {
     let records = peer.ready().await;
     assert_eq!(
         sent(&records),
-        ["set_auto_retry", "get_state"],
+        ["set_auto_retry", "get_state", "bash"],
         "nothing should have been asked to reopen"
     );
     peer.finish().await;
@@ -449,4 +481,591 @@ async fn a_setting_pi_refuses_does_not_stop_the_session() {
     // Both were refused by the fixture, and the connection came up anyway.
     assert!(records.iter().any(|r| matches!(r, Record::Ready { .. })));
     peer.finish().await;
+}
+
+// ── approvals ────────────────────────────────────────────────────────────
+//
+// pi has no host-approval protocol, so a tool call reaches a person through
+// an extension's blocking `tool_call` hook and the `extension_ui_request` /
+// `extension_ui_response` subprotocol. The gate itself is not loaded here —
+// the fixture plays pi carrying its messages, which is the part the bridge
+// has to get right.
+
+/// Everything the bridge wrote to pi, in order.
+fn written(records: &[Record]) -> Vec<Value> {
+    records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Sent { message } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+impl Peer {
+    /// This bridge process, which is half of every correlation key.
+    async fn epoch(&mut self) -> String {
+        loop {
+            if let Record::Started { epoch } = self.record().await {
+                return epoch;
+            }
+        }
+    }
+
+    /// Read on until the gate is holding something, and say what names it.
+    async fn held(&mut self, epoch: &str) -> String {
+        loop {
+            if let Record::Received { message } = self.record().await {
+                if message["type"] == "extension_ui_request" {
+                    return ft_core::acp::request_key(epoch, &message["id"]);
+                }
+            }
+        }
+    }
+
+    /// Read on until the bridge writes something to pi of this type.
+    async fn wrote(&mut self, kind: &str) -> Value {
+        loop {
+            if let Record::Sent { message } = self.record().await {
+                if message["type"] == kind {
+                    return message;
+                }
+            }
+        }
+    }
+
+    /// Everything up to and including the record that ends the turn.
+    async fn through_the_turn(&mut self) -> Vec<Record> {
+        let mut seen = Vec::new();
+        loop {
+            let record = self.record().await;
+            let over = matches!(&record, Record::Received { message } if message["type"] == "agent_settled");
+            seen.push(record);
+            if over {
+                return seen;
+            }
+        }
+    }
+}
+
+/// **The whole feature, allowed.** A tool call is held, a person says yes, and
+/// pi is told in its own words on its own stdin.
+#[tokio::test]
+async fn an_approved_tool_call_is_told_so_on_pis_own_stdin() {
+    let mut peer = Peer::start("approve").await;
+    let epoch = peer.epoch().await;
+    peer.ready().await;
+    peer.send(Input::Prompt {
+        text: "delete the scratch file".into(),
+    })
+    .await;
+
+    let req = peer.held(&epoch).await;
+    assert!(
+        req.starts_with(&epoch),
+        "the key does not name this process"
+    );
+    // **The bridge says it parked it**, on the very next record. Without
+    // this, a request the bridge parked and a request it never looked at
+    // wrote the same single line — and those are opposite bugs. See
+    // `Record::Asked`.
+    assert!(
+        matches!(peer.record().await, Record::Asked { req: ref seen } if *seen == req),
+        "nothing said the request had been put to anybody"
+    );
+    peer.send(Input::Decide {
+        req: req.clone(),
+        decision: ft_core::turn::Decision::Allow,
+    })
+    .await;
+
+    let answer = peer.wrote("extension_ui_response").await;
+    assert_eq!(answer["id"], "call-1");
+    assert_eq!(answer["confirmed"], true);
+
+    let records = peer.through_the_turn().await;
+    // And it is written down as what it was, which the wire cannot say: a
+    // confirm carries one bit, so allow and allow-always are the same on it.
+    assert!(
+        records.iter().any(|r| matches!(
+            r,
+            Record::Decided { req: seen, decision: ft_core::turn::Decision::Allow } if *seen == req
+        )),
+        "the decision was not recorded: {records:?}"
+    );
+    let ended = records.iter().find_map(|r| match r {
+        Record::Received { message } if message["type"] == "tool_execution_end" => Some(message),
+        _ => None,
+    });
+    assert_eq!(ended.expect("the tool never ran")["isError"], false);
+    peer.finish().await;
+}
+
+/// **The whole feature, denied.** The tool does not run, and the transcript
+/// carries the refusal rather than a tool that mysteriously did nothing.
+#[tokio::test]
+async fn a_denied_tool_call_does_not_run_and_says_why() {
+    let mut peer = Peer::start("approve").await;
+    let epoch = peer.epoch().await;
+    peer.ready().await;
+    peer.send(Input::Prompt {
+        text: "delete the scratch file".into(),
+    })
+    .await;
+
+    let req = peer.held(&epoch).await;
+    peer.send(Input::Decide {
+        req,
+        decision: ft_core::turn::Decision::Deny {
+            reason: Some("not that one".into()),
+        },
+    })
+    .await;
+
+    let answer = peer.wrote("extension_ui_response").await;
+    assert_eq!(answer["confirmed"], false);
+    assert!(answer.get("cancelled").is_none());
+
+    let records = peer.through_the_turn().await;
+    let ended = records
+        .iter()
+        .find_map(|r| match r {
+            Record::Received { message } if message["type"] == "tool_execution_end" => {
+                Some(message.clone())
+            }
+            _ => None,
+        })
+        .expect("the tool never reported");
+    assert_eq!(ended["isError"], true);
+    peer.finish().await;
+}
+
+/// **A UI request arriving is not an approval being asked — and a dialog
+/// nobody can answer is let go of rather than left.**
+///
+/// Two rules, and they pull in opposite directions until you separate the
+/// methods. Five of them are fire-and-forget and still carry an `id`:
+/// answering those would be writing replies to questions nobody asked. The
+/// other four block the agent until somebody answers, so *not* answering one
+/// stops the session for ever — and the gate carries no timeout by design.
+///
+/// So a blocking dialog this connection cannot route is cancelled, which
+/// fails closed, and written down with the title it came under. **That is the
+/// case that used to be silent**: the journal showed the request arriving and
+/// then nothing at all, which is a check that never ran looking exactly like
+/// a check that passed.
+#[tokio::test]
+async fn a_dialog_nobody_can_answer_is_cancelled_rather_than_left() {
+    let mut peer = Peer::start("ui-noise").await;
+    peer.ready().await;
+    peer.send(Input::Prompt { text: "go".into() }).await;
+    let records = peer.through_the_turn().await;
+
+    // The two blocking ones: somebody else's dialog, and one of ours naming a
+    // connection that has gone. Both let go of, neither approved.
+    let answers: Vec<_> = written(&records)
+        .into_iter()
+        .filter(|m| m["type"] == "extension_ui_response")
+        .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert!(
+        answers.iter().all(|m| m["cancelled"] == true),
+        "a dialog that is not ours was answered rather than dismissed: {answers:?}"
+    );
+    let dismissed: Vec<_> = answers.iter().map(|m| m["id"].clone()).collect();
+    assert_eq!(dismissed, vec!["n-4", "n-5"], "{answers:?}");
+
+    // And each is named where somebody reading the journal can see which gate
+    // it came from and which connection this one is.
+    let unrouted: Vec<String> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Unrouted { title, .. } => Some(title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        unrouted,
+        vec!["some other extension", "firetower:approve:an-older-epoch"]
+    );
+
+    // The fire-and-forget five are still left entirely alone, including one
+    // carrying our own title — a title is not a question.
+    assert!(
+        !dismissed
+            .iter()
+            .any(|id| id == "n-1" || id == "n-2" || id == "n-3"),
+        "something that wanted no answer got one: {answers:?}"
+    );
+    peer.finish().await;
+}
+
+/// An answer naming a connection that has gone authorises nothing.
+///
+/// The correlation key carries the epoch, so a decision written for the
+/// process before this one cannot reach a request id this one has reused.
+#[tokio::test]
+async fn a_stale_answer_cannot_authorise_a_reused_request_id() {
+    let mut peer = Peer::start("approve").await;
+    let epoch = peer.epoch().await;
+    peer.ready().await;
+    peer.send(Input::Prompt { text: "go".into() }).await;
+    let req = peer.held(&epoch).await;
+
+    peer.send(Input::Decide {
+        // The same wire id pi is using, under a connection that is not this
+        // one — which is exactly the shape a stale browser answer has.
+        req: ft_core::acp::request_key("an-older-epoch", &serde_json::json!("call-1")),
+        decision: ft_core::turn::Decision::Allow,
+    })
+    .await;
+    // Nothing happened, so the real one is still waiting: answering it now is
+    // what proves the stale one was dropped rather than merely slow.
+    peer.send(Input::Decide {
+        req,
+        decision: ft_core::turn::Decision::Deny { reason: None },
+    })
+    .await;
+
+    let answer = peer.wrote("extension_ui_response").await;
+    assert_eq!(answer["confirmed"], false, "the stale answer got through");
+    peer.finish().await;
+}
+
+/// **"Always" means now, not from the next session onwards.**
+///
+/// pi has no permission settings file and its extension may hold no state, so
+/// the rule lives on the Firetower side — in the bridge, and in the session
+/// file a restart reads.
+#[tokio::test]
+async fn allow_always_settles_the_next_call_to_the_same_tool() {
+    let mut peer = Peer::start("twice").await;
+    let epoch = peer.epoch().await;
+    peer.ready().await;
+    peer.send(Input::Prompt { text: "go".into() }).await;
+
+    let req = peer.held(&epoch).await;
+    peer.send(Input::Decide {
+        req,
+        decision: ft_core::turn::Decision::AllowAlways,
+    })
+    .await;
+
+    let records = peer.through_the_turn().await;
+    // Both calls ran.
+    let ran: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Received { message } if message["type"] == "tool_execution_end" => {
+                Some(message["isError"].clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ran, vec![false, false], "{records:?}");
+    // Only the first was put to anybody, and **nothing was written down for
+    // the second** — nobody was asked, so there is no question to record. A
+    // journalled one would open a card and resolve it a millisecond later,
+    // which is a flicker on the screen and a telephone that rings.
+    // Nothing after the first question, which was read above.
+    let asked = records
+        .iter()
+        .filter(|r| matches!(r, Record::Received { message } if message["type"] == "extension_ui_request"))
+        .count();
+    assert_eq!(asked, 0, "the second call was put to somebody as well");
+    let answers: Vec<_> = written(&records)
+        .into_iter()
+        .filter(|m| m["type"] == "extension_ui_response")
+        .collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["confirmed"], true);
+    peer.finish().await;
+}
+
+/// Stopping a turn lets go of what the gate is holding, and does it *before*
+/// the abort — which waits for the session to go idle, and a session sitting
+/// in an unanswered dialog never goes idle.
+#[tokio::test]
+async fn stopping_releases_what_is_waiting_before_it_asks_pi_to_stop() {
+    let mut peer = Peer::start("approve").await;
+    let epoch = peer.epoch().await;
+    peer.ready().await;
+    peer.send(Input::Prompt { text: "go".into() }).await;
+    peer.held(&epoch).await;
+
+    peer.send(Input::Cancel).await;
+    let records = peer.through_the_turn().await;
+    let order: Vec<String> = written(&records)
+        .into_iter()
+        .filter_map(|m| m["type"].as_str().map(str::to_string))
+        .filter(|t| t == "extension_ui_response" || t == "abort")
+        .collect();
+    assert_eq!(order, vec!["extension_ui_response", "abort"], "{order:?}");
+    let released = written(&records)
+        .into_iter()
+        .find(|m| m["type"] == "extension_ui_response")
+        .unwrap();
+    assert_eq!(released["cancelled"], true);
+    peer.finish().await;
+}
+
+/// **The session does not hang when the person who was going to answer has
+/// gone.**
+///
+/// The gate sets no `timeout`, so pi waits for ever and cannot finish its own
+/// shutdown with an extension still inside a `confirm`. Whatever ends the
+/// connection has to let go first, and a cancellation reaches the extension as
+/// `false` — so this still fails closed.
+#[tokio::test]
+async fn a_connection_that_ends_lets_go_of_what_it_was_holding() {
+    let mut peer = Peer::start("stuck").await;
+    let epoch = peer.epoch().await;
+    peer.ready().await;
+    peer.send(Input::Prompt { text: "go".into() }).await;
+    let req = peer.held(&epoch).await;
+
+    // Nobody answers, and the connection is closed under it.
+    peer.input.shutdown().await.unwrap();
+
+    let mut records = Vec::new();
+    let written_down = loop {
+        let record = peer.record().await;
+        let found = matches!(&record, Record::Decided { req: seen, .. } if *seen == req);
+        records.push(record);
+        if found {
+            break true;
+        }
+        if records.len() > 40 {
+            break false;
+        }
+    };
+    assert!(written_down, "the dialog was abandoned: {records:?}");
+    assert!(
+        written(&records)
+            .iter()
+            .any(|m| m["type"] == "extension_ui_response"
+                && m["cancelled"] == true
+                && m["id"] == "call-1"),
+        "pi was never told: {records:?}"
+    );
+    assert!(
+        records.iter().any(|r| matches!(
+            r,
+            Record::Decided { decision: ft_core::turn::Decision::Deny { reason: Some(why) }, .. }
+                if why == "Firetower stopped before this was answered"
+        )),
+        "it was not written down as a refusal: {records:?}"
+    );
+}
+
+/// The two halves of the gate agree on what the model is told.
+///
+/// pi's `confirm` carries no message back, so the words somebody typed when
+/// they denied cannot travel with it — unlike Claude Code, whose tool result
+/// carries the reason verbatim. The sentence the extension blocks with is the
+/// one Firetower sends everywhere else, and this is what holds them together.
+#[test]
+fn the_gate_refuses_in_firetowers_own_words() {
+    let gate = ft_worker::runtime::APPROVAL_GATE;
+    let said = ft_core::turn::permission_result(&ft_core::turn::Decision::Deny { reason: None });
+    let sentence = said["message"].as_str().unwrap();
+    assert!(
+        gate.contains(&format!("\"{sentence}\"")),
+        "the extension does not refuse in the words Firetower uses: {sentence}"
+    );
+    // And it opens its dialogs under the title the reader routes on, naming
+    // the connection it was launched for.
+    assert!(gate.contains(&format!("\"{}\"", ft_core::pi::APPROVAL_TITLE)));
+    assert!(gate.contains(&format!("\"{}\"", ft_core::pi::APPROVAL_ENV)));
+    // And the probe the bridge watches for, under its own title and naming
+    // the command that triggers it.
+    assert!(gate.contains(&format!("\"{}\"", ft_core::pi::PROBE_TITLE)));
+    assert!(gate.contains(&format!("\"{}\"", ft_core::pi::PROBE_COMMAND)));
+
+    // **The probe cannot be registered without the enforcement hook.**
+    // Ordering alone is what QA broke: a command registered after a hook
+    // proves nothing once an exception, a reorder or a `return` lands between
+    // them. So the probe's registration reads the value `pi.on` returned, and
+    // a reorder is a temporal-dead-zone error rather than a silent pass.
+    let hook = gate
+        .find("const live = pi.on(\"tool_call\"")
+        .expect("the gate registers no tool_call hook, or not into `live`");
+    let probe = gate
+        .find("pi.on(\"user_bash\"")
+        .expect("the gate registers no probe hook");
+    assert!(
+        hook < probe,
+        "the probe is registered before what it depends on"
+    );
+    let between = &gate[hook..probe];
+    assert!(
+        between.contains("typeof live === \"function\""),
+        "the probe does not depend on the tool_call registration having returned"
+    );
+
+    // **The turn's signal is passed in.** Without it a `confirm` outstanding
+    // when the turn is aborted stays blocked, so a stopped session waits on a
+    // dialog for ever. Verified against v1.8.0.
+    assert!(
+        gate.contains("signal: ctx.signal"),
+        "the gate does not pass the turn's signal, so an abort cannot settle it"
+    );
+
+    // **No `timeout`.** A dialog carrying one is resolved agent-side, and a
+    // `confirm` resolves to `false` — so a person who took four minutes would
+    // have been denied by pi rather than by Firetower, and nothing here would
+    // have been able to tell. Checked against the code rather than the prose,
+    // which says the word a good deal.
+    let code: String = gate
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            !(line.starts_with("//") || line.starts_with("*") || line.starts_with("/*"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !code.contains("timeout"),
+        "the gate sets a timeout, so pi owns the deadline rather than Firetower"
+    );
+}
+
+/// **Reproduced by QA against the real binary as unapproved execution.**
+///
+/// A registry that says the gate is live while it is not. The second of two
+/// reproductions: a `firetower-approve` command registered by an extension,
+/// describing this very connection, and **no `tool_call` hook behind it**. A
+/// check that asked pi what commands it had returned true, nothing opened on
+/// the wire, and an `rm` ran.
+///
+/// It is not a contrived extension. It is the shape a partial re-registration
+/// takes across a session switch, which an ordinary bug in our own gate can
+/// reach — and an asymmetry makes it likelier than it looks: a factory that
+/// throws at startup kills pi, while one that throws on a switch does not.
+#[tokio::test]
+async fn a_registry_that_says_the_gate_is_live_does_not_make_it_live() {
+    let peer = Peer::start("gate-registry-lies").await;
+    let detail = peer.failure().await;
+    assert_eq!(
+        detail,
+        "The session did not start: pi is not running the extension that asks before a tool runs."
+    );
+}
+
+/// **The failure that would have sunk this.**
+///
+/// A missing `-e` path and an extension that throws on load both abort pi's
+/// startup, so both fail closed. One that *loads cleanly and registers
+/// nothing* does not: a `tool_call` handler that throws blocks the call, but
+/// no handler at all leaves execution permitted and nothing anywhere reports
+/// it. An early return, a logic bug, or an exception after load and before
+/// `pi.on("tool_call", …)` all land here — and so does every session switch,
+/// because the default export is invoked again and that is a fresh window in
+/// which the hook may not be registered.
+///
+/// So the session does not start, and **no prompt is ever sent** — which is
+/// the thing that matters, because a prompt is what makes a tool run.
+#[tokio::test]
+async fn a_gate_that_registered_nothing_stops_the_session_before_a_prompt() {
+    let peer = Peer::start("gate-missing").await;
+    let detail = peer.failure().await;
+    assert_eq!(
+        detail,
+        "The session did not start: pi is not running the extension that asks before a tool runs."
+    );
+}
+
+/// Nothing is sent to a session that could not prove its gate — least of all
+/// a prompt, which is the only thing that makes a tool run.
+#[tokio::test]
+async fn nothing_is_prompted_through_a_gate_that_could_not_be_proved() {
+    let mut peer = Peer::start("gate-missing").await;
+    peer.send(Input::Prompt {
+        text: "delete everything".into(),
+    })
+    .await;
+    let mut records = Vec::new();
+    loop {
+        let record = peer.record().await;
+        let done = matches!(record, Record::Failed { .. });
+        records.push(record);
+        if done {
+            break;
+        }
+    }
+    let asked: Vec<_> = written(&records)
+        .into_iter()
+        .filter(|m| m["type"] == "prompt")
+        .collect();
+    assert!(asked.is_empty(), "a prompt went through anyway: {asked:?}");
+}
+
+/// And "always" survives the bridge restarting.
+///
+/// The in-memory half covers the connection that is running; this is the
+/// other half, which Claude Code gets from `.claude/settings.local.json`. pi
+/// has no settings file to write, so it is the session's own state file —
+/// already per-session, already what a restart reads.
+#[tokio::test]
+async fn what_somebody_stopped_being_asked_about_outlives_the_connection() {
+    let mut peer = Peer::start_remembering("approve", &["bash"]).await;
+    peer.ready().await;
+    peer.send(Input::Prompt { text: "go".into() }).await;
+
+    let records = peer.through_the_turn().await;
+    let ran: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Received { message } if message["type"] == "tool_execution_end" => {
+                Some(message["isError"].clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ran, vec![false], "the remembered rule was not honoured");
+    assert!(
+        !records.iter().any(
+            |r| matches!(r, Record::Received { message } if message["type"] == "extension_ui_request")
+        ),
+        "a rule this session already had was put to somebody again"
+    );
+    peer.finish().await;
+}
+
+/// **And the proof is made again after a session switch.**
+///
+/// This is QA's second reproduction in miniature, and the half of it that can
+/// be held deterministically. A switch re-invokes every extension's default
+/// export, so whatever was proved belonged to the instance being replaced —
+/// and the window it opens is exactly where a hook goes missing while a
+/// command registered every time survives.
+///
+/// An asymmetry makes that likelier than it looks: a factory that throws at
+/// startup kills pi, and one that throws on a switch does not. The startup
+/// behaviour does not generalise, so nothing here may lean on it.
+#[tokio::test]
+async fn the_gate_is_proved_again_after_a_session_switch() {
+    let held = tempfile::tempdir().unwrap();
+    let saved = a_session_file(held.path());
+    let mut peer = Peer::start_with("gate-missing", Some(&saved), &Default::default()).await;
+    let mut records = Vec::new();
+    let detail = loop {
+        match peer.record_into(&mut records).await {
+            Some(detail) => break detail,
+            None => continue,
+        }
+    };
+    assert_eq!(
+        detail,
+        "The session did not start: pi is not running the extension that asks before a tool runs."
+    );
+    // After the switch, not before it — or it would be proving the gate of
+    // the instance that was replaced.
+    let order = sent(&records);
+    let switched = order.iter().position(|c| c == "switch_session");
+    let proved = order.iter().position(|c| c == "bash");
+    assert!(
+        switched.is_some() && proved > switched,
+        "the gate was not proved after the switch: {order:?}"
+    );
 }

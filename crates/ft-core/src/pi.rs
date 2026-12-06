@@ -20,7 +20,7 @@
 use crate::turn::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the bridge writes down, in both directions.
 ///
@@ -62,16 +62,252 @@ pub enum Record {
         session_tokens: Option<u64>,
         session_cost_usd: Option<f64>,
     },
+    /// A tool call pi's approval gate asked about, and what was answered.
+    ///
+    /// Written beside the wire response rather than instead of it. pi's
+    /// `confirm` carries one bit, so *allow* and *allow always* are the same
+    /// three bytes on the stream and a journal read back a second time could
+    /// not tell them apart — which is the difference between a session where
+    /// somebody approved one command and one where they stopped being asked.
+    Decided { req: String, decision: Decision },
+    /// A tool call this connection has put to somebody, and is waiting on.
+    ///
+    /// **Diagnostic, not a decision.** `RequestOpened` is still raised off
+    /// the `Received` record, so nothing about routing turns on this — it is
+    /// here because routing *successfully* was the one outcome the journal
+    /// did not record, which made "the bridge parked it and is waiting" and
+    /// "the bridge never looked at it" the same two lines on disk. Those are
+    /// opposite bugs and they cost a day to tell apart.
+    Asked { req: String },
+    /// A blocking dialog this connection could not route, and let go of
+    /// rather than leave pi waiting on.
+    ///
+    /// **A dropped dialog used to look exactly like no dialog at all.** The
+    /// journal showed it arriving and then nothing: pi blocks for ever on an
+    /// unanswered `confirm`, the gate carries no timeout on purpose, and the
+    /// session simply stopped with nothing anywhere saying why. That is a
+    /// check that never ran looking identical to a check that passed, and it
+    /// is the shape this record exists to make impossible.
+    Unrouted { title: String, epoch: String },
     /// The connection ended badly, with whatever it ended on.
     Failed { detail: String },
+}
+
+/// The dialog title Firetower's gate uses, and the first half of how one of
+/// its requests is told from everything else on the same channel.
+///
+/// `notify`, `setStatus`, `setWidget`, `setTitle` and `set_editor_text` are
+/// fire-and-forget and still arrive as `extension_ui_request` carrying an
+/// `id`, and any other extension's dialogs arrive the same way — so answering
+/// every request that turns up would mean writing answers to questions nobody
+/// asked us. Matched together with the method and the connection token; see
+/// [`approval_asked`].
+pub const APPROVAL_TITLE: &str = "firetower:approve";
+
+/// The title the gate's proof-of-life dialog carries.
+///
+/// **An extension that loads but registers no `tool_call` hook leaves
+/// execution permitted.** A handler that throws blocks the call; no handler
+/// at all means the tool simply runs, and nothing anywhere reports it. So
+/// passing `-e` and assuming is not a gate — and neither is asking whether
+/// the extension registered a *command*, which proves that a command was
+/// registered and nothing about a hook. An exception, a reorder, or a
+/// `return` added later breaks that inference silently, which is the class of
+/// failure this gate exists to prevent.
+///
+/// So the gate is made to **show itself**: a second hook, `user_bash`, which
+/// the bridge triggers with [`PROBE_COMMAND`] and watches arrive. Registering
+/// it is data-dependent on `pi.on("tool_call", …)` having returned, so it
+/// cannot exist without the enforcement hook existing first.
+///
+/// It proves a hook firing rather than a fact an extension asserts about
+/// itself. It is not a defence against a hostile extension — an agent running
+/// as the same user can defeat any same-user mechanism — and it is not meant
+/// to be. What it buys is that **Firetower never prompts a model while its own
+/// enforcement point might be absent.**
+pub const PROBE_TITLE: &str = "firetower:probe";
+
+/// What the bridge asks pi to run to make the gate show itself.
+///
+/// pi's RPC `bash` command fires the `user_bash` event — verified against
+/// v1.8.0 — which is the only hook a client can trigger without a model.
+/// Nothing executes it: the gate answers with a result, and pi records a
+/// finished command without running one. With no gate loaded it falls through
+/// to a shell, where it is an unknown command that does nothing, and the
+/// session does not start anyway.
+pub const PROBE_COMMAND: &str = "firetower-gate-probe";
+
+/// How the gate is told which connection it is gating for.
+///
+/// Set on pi's environment by the bridge that launches it, and read by
+/// `ft-approve.ts` each time its default export runs — which pi does again on
+/// a session switch, so nothing the gate reads is carried across one. It
+/// cannot change under a running process: the bridge sets it once, at spawn,
+/// from the epoch it had just minted.
+pub const APPROVAL_ENV: &str = "FIRETOWER_PI_APPROVAL";
+
+/// What the gate is asking about.
+pub struct Asked {
+    /// pi's own id for the dialog, which its answer has to carry back
+    /// unchanged. A string in every release seen, but kept as it arrived: an
+    /// id that is reshaped on the way through is an id that matches nothing.
+    pub id: Value,
+    /// Which tool is being held.
+    pub tool: String,
+    /// What it was called with.
+    pub input: Value,
+}
+
+/// The command that makes this connection's gate show itself.
+pub fn probe(id: &str) -> Value {
+    json!({
+        "id": id,
+        "type": "bash",
+        "command": PROBE_COMMAND,
+        // It is bookkeeping, not conversation. Without this the probe would
+        // be handed to the model on the next prompt as a command somebody ran.
+        "excludeFromContext": true,
+    })
+}
+
+/// A dialog on the extension UI channel, if it is one of this connection's.
+///
+/// Returns the title's own prefix — [`APPROVAL_TITLE`] or [`PROBE_TITLE`] —
+/// so the two are told apart by the same matcher rather than by two that can
+/// drift. The method has to be `confirm`, because the channel also carries
+/// five fire-and-forget methods wanting no answer; the title has to be one of
+/// ours, because another extension's dialog is not ours to answer; and the
+/// epoch has to be this bridge process's, so an answer written for the
+/// process before this cannot reach a request id this one reused.
+fn ours<'a>(message: &Value, epoch: &str, titles: &[&'a str]) -> Option<&'a str> {
+    if message["type"] != "extension_ui_request" || message["method"] != "confirm" {
+        return None;
+    }
+    let title = message["title"].as_str()?;
+    titles
+        .iter()
+        .copied()
+        .find(|prefix| title == format!("{prefix}:{epoch}"))
+}
+
+/// Whether this record is this connection's gate proving it is there.
+///
+/// The dialog's own id, which has to be answered like any other — it is a
+/// blocking `confirm`, and the gate is inside it. Nobody is asked: the answer
+/// is Firetower's own, and the only thing that matters is that it arrived.
+pub fn probe_answered(message: &Value, epoch: &str) -> Option<Value> {
+    ours(message, epoch, &[PROBE_TITLE])?;
+    message.get("id").filter(|id| !id.is_null()).cloned()
+}
+
+/// Whether this record is **this connection's** gate asking about a tool call.
+///
+/// Three things have to agree, and each of them rules out a different mistake:
+/// the **method**, because the channel also carries five fire-and-forget
+/// methods that want no answer at all; the **title**, because another
+/// extension's dialog is not ours to answer; and the **connection token**,
+/// which is the bridge's epoch — so an answer written for the process before
+/// this one cannot authorise a request id this one happens to have reused.
+///
+/// A body that does not parse is still one of ours and still has to be
+/// answered: the tool is blocked until it is. It is reported with what could
+/// be read, never dropped.
+pub fn approval_asked(message: &Value, epoch: &str) -> Option<Asked> {
+    ours(message, epoch, &[APPROVAL_TITLE])?;
+    let id = message.get("id").filter(|id| !id.is_null())?.clone();
+    let body: Value = message["message"]
+        .as_str()
+        .and_then(|body| serde_json::from_str(body).ok())
+        .unwrap_or_default();
+    Some(Asked {
+        id,
+        tool: body["tool"].as_str().unwrap_or("a tool").to_string(),
+        input: match body["input"].is_null() {
+            true => json!({}),
+            false => body["input"].clone(),
+        },
+    })
+}
+
+/// pi's dialog methods — the ones that block until somebody answers.
+///
+/// The other five on this channel (`notify`, `setStatus`, `setWidget`,
+/// `setTitle`, `set_editor_text`) are fire-and-forget: they want no answer and
+/// nothing waits on them. These four stop the agent until one arrives.
+const DIALOGS: [&str; 4] = ["select", "confirm", "input", "editor"];
+
+/// A blocking dialog that is **not** this connection's, and so cannot be put
+/// to anybody — its id, and the title it arrived under.
+///
+/// Ask this only after [`approval_asked`] and [`probe_answered`] have both
+/// declined it. What is left is a dialog from a gate this connection does not
+/// recognise: a version skew, or an extension Firetower did not load. Either
+/// way nothing here can answer it on its behalf, and leaving it is the one
+/// outcome that is worse than refusing it — pi waits for ever and the session
+/// stops with nothing reporting why.
+pub fn unrouted_dialog(message: &Value, epoch: &str) -> Option<(Value, String)> {
+    if message["type"] != "extension_ui_request" {
+        return None;
+    }
+    let method = message["method"].as_str()?;
+    if !DIALOGS.contains(&method) {
+        return None;
+    }
+    let title = message["title"].as_str().unwrap_or(method).to_string();
+    // Ours is handled elsewhere. Anything still here is not.
+    if ours(message, epoch, &[APPROVAL_TITLE, PROBE_TITLE]).is_some() {
+        return None;
+    }
+    Some((message.get("id")?.clone(), title))
+}
+
+/// Firetower's answer, in the shape pi's extension UI subprotocol takes.
+///
+/// The boolean analogue of ACP's `permission_outcome`, and it follows the same
+/// instinct: anything this does not map **cancels rather than allows**. pi
+/// delivers a cancellation to the extension as `false`, so the unmapped case
+/// fails closed.
+pub fn answer(id: &Value, decision: &Decision) -> Value {
+    match decision {
+        Decision::Allow | Decision::AllowAlways => {
+            json!({"type": "extension_ui_response", "id": id, "confirmed": true})
+        }
+        Decision::Deny { .. } => {
+            json!({"type": "extension_ui_response", "id": id, "confirmed": false})
+        }
+        Decision::Answered { .. } => cancel(id),
+    }
+}
+
+/// Dismiss a dialog nobody is going to answer.
+///
+/// The host's half of having set no `timeout`: pi auto-resolves a dialog that
+/// carries one, which would mean a person taking too long was denied by pi
+/// rather than by Firetower. With no timeout, something still has to resolve
+/// it when the approver has gone — and only Firetower knows whether anybody is
+/// there. `cancelled` delivers `false`, so this fails closed.
+pub fn cancel(id: &Value) -> Value {
+    json!({"type": "extension_ui_response", "id": id, "cancelled": true})
 }
 
 /// Commands from Firetower to the pi connection. Not pi's own wire commands.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "pi")]
 pub enum Input {
-    Prompt { text: String },
+    Prompt {
+        text: String,
+    },
     Cancel,
+    /// What somebody said about a tool call the gate is holding.
+    ///
+    /// Down the same pipe a prompt takes, because pi's answer is a wire record
+    /// written to its stdin rather than something said out of band — the same
+    /// shape ACP's and Codex's answers already have, and not the shape Claude
+    /// Code's has.
+    Decide {
+        req: String,
+        decision: Decision,
+    },
 }
 
 /// One thing somebody typed, in the shape the bridge reads.
@@ -170,6 +406,12 @@ pub struct PiNormaliser {
     tools: BTreeMap<String, ItemId>,
     /// Everything still open, so a turn that ends can close all of it.
     items: Vec<ItemId>,
+    /// Tool calls the gate is holding, by the key that correlates them.
+    ///
+    /// Kept so a second read of the same journal does not open a question
+    /// twice, and so a turn that ends with one still outstanding can close it
+    /// — a card nothing resolves sits on the screen for ever.
+    requests: BTreeSet<String>,
     /// What this turn has cost so far. pi reports per model call, and a turn
     /// with tool use is several, so they add up rather than replace.
     spent: Reported,
@@ -230,6 +472,7 @@ impl PiNormaliser {
                 self.session_file = None;
                 self.blocks.clear();
                 self.tools.clear();
+                self.requests.clear();
             }
             Record::Ready { session, file } => {
                 self.session = Some(session);
@@ -247,6 +490,33 @@ impl PiNormaliser {
                     self.context_window = context_window;
                 }
             }
+            Record::Decided { req, decision } => {
+                // Only a question this reader opened. A `Decided` for anything
+                // else belongs to a connection that is gone, and resolving a
+                // card nobody can see would be a no-op at best.
+                if self.requests.remove(&req) {
+                    events.push(TurnEvent::RequestResolved {
+                        req: RequestId::new(req),
+                        decision: Some(decision),
+                    });
+                }
+            }
+            // Kept where a journal read a second time still shows it. The
+            // tool it was holding reports refused, which is what somebody
+            // watching sees; this is what tells whoever reads the record
+            // *why* — the title that arrived and the connection it named.
+            // Deliberately nothing. The question was already raised off the
+            // record that carried it, and raising it twice would open a
+            // second card for one tool call.
+            Record::Asked { .. } => {}
+            Record::Unrouted { title, epoch } => events.push(TurnEvent::Raw {
+                source: RawSource::PiRpc,
+                payload: json!({
+                    "unrouted": title,
+                    "epoch": epoch,
+                    "expected": self.epoch,
+                }),
+            }),
             Record::Failed { detail } => {
                 if self.active.is_none() {
                     self.begin_turn(&mut events);
@@ -322,6 +592,7 @@ impl PiNormaliser {
                     self.add(usage);
                 }
             }
+            "extension_ui_request" => self.ui_request(message, events),
             "tool_execution_start" => self.tool_start(message, events),
             "tool_execution_update" => {}
             "tool_execution_end" => self.tool_end(message, events),
@@ -519,6 +790,36 @@ impl PiNormaliser {
         }
     }
 
+    /// A dialog on the extension UI channel.
+    ///
+    /// **A UI request arriving is not an approval being asked.** The same
+    /// channel carries five fire-and-forget methods and every other
+    /// extension's dialogs, all of them with an `id`. Only this connection's
+    /// gate opens a question; everything else is kept as it arrived, where
+    /// somebody debugging a session can see it.
+    fn ui_request(&mut self, message: &Value, events: &mut Vec<TurnEvent>) {
+        let Some(asked) = crate::pi::approval_asked(message, &self.epoch) else {
+            events.push(TurnEvent::Raw {
+                source: RawSource::PiRpc,
+                payload: message.clone(),
+            });
+            return;
+        };
+        let key = crate::acp::request_key(&self.epoch, &asked.id);
+        if !self.requests.insert(key.clone()) {
+            return;
+        }
+        events.push(TurnEvent::RequestOpened {
+            req: RequestId::new(key),
+            kind: RequestKind::Tool,
+            detail: asked.tool,
+            // The tool's own arguments, flat, because that is what the thing
+            // reading this looks in for a command or a path to put on the
+            // card and in the notification.
+            args: asked.input,
+        });
+    }
+
     fn tool_start(&mut self, message: &Value, events: &mut Vec<TurnEvent>) {
         let Some(turn) = self.active.clone() else {
             return;
@@ -673,6 +974,15 @@ impl PiNormaliser {
         };
         self.blocks.clear();
         self.tools.clear();
+        // Nothing is left waiting on a turn that is over. The gate's dialogs
+        // are cancelled on the wire by the bridge for the same reason; this is
+        // the reader saying so to whatever is drawing them.
+        for req in std::mem::take(&mut self.requests) {
+            events.push(TurnEvent::RequestResolved {
+                req: RequestId::new(req),
+                decision: None,
+            });
+        }
         let closing = match status {
             TurnStatus::Failed => ItemStatus::Failed,
             _ => ItemStatus::Completed,

@@ -10251,6 +10251,43 @@ async fn a_schedule_cannot_be_approved_on_a_setting_that_grants_more() {
     assert!(said.message.contains("bypassPermissions"));
 }
 
+/// **A harness that cannot run with nobody there is refused on write.**
+///
+/// pi stops and asks before every tool call and has nothing that turns that
+/// off, so a scheduled pi run would block at its first tool call for ever —
+/// holding a workspace, looking alive and reporting nothing. Refused where
+/// somebody can still act on it rather than given a deadline: the approval
+/// gate carries no timeout on purpose, and inventing one for unattended runs
+/// would be choosing silently to deny whatever a scheduled agent asked about.
+///
+/// The harnesses whose permission options arrive from the agent are **not**
+/// caught by this. Firetower cannot enumerate them here and must not refuse
+/// on their behalf.
+#[tokio::test]
+async fn a_schedule_cannot_be_approved_on_a_harness_that_cannot_run_unattended() {
+    let (state, principal, _, _, _) = fixture().await;
+
+    let mut pi = a_schedule("Nightly tidy", weekdays_at("08:30"));
+    pi.agent = Agent::Pi;
+    let refused = create(&state, &principal, pi)
+        .await
+        .expect_err("pi has no setting that lets a run carry on unasked");
+    assert!(matches!(refused.code, ErrorCode::InvalidRequest));
+    assert_eq!(
+        refused.message,
+        "pi cannot run unattended: it asks before every tool call, and no setting turns that off."
+    );
+
+    // And the refusal is this harness's, not a new rule for every harness
+    // whose options this file cannot enumerate.
+    let mut kimi = a_schedule("Nightly tidy", weekdays_at("08:30"));
+    kimi.agent = Agent::KimiCode;
+    assert!(
+        create(&state, &principal, kimi).await.is_ok(),
+        "a harness that reports its own permission options was refused too"
+    );
+}
+
 /// **The four control fields are pinned explicitly**, which is the
 /// `carry_preferences` trap: an unset field is filled from whatever that
 /// person was last working with, so `settings: {}` would mean "whatever they
