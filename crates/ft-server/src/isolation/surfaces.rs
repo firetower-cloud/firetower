@@ -2256,7 +2256,6 @@ fn waiting(id: &str) -> crate::invitations::Account {
         username: id.to_string(),
         email_proven: false,
         made_now: false,
-        password: None,
     }
 }
 

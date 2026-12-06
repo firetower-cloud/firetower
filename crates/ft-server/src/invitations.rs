@@ -69,27 +69,44 @@
 //! per person is a change to the primary key of a table sixteen others
 //! reference, not a branch in a handler.
 //!
-//! ## What the third case costs, and why it is not a link in disguise
+//! ## The third case, and the paradox that used to sit in it
 //!
 //! A brand-new person has no password, so they cannot sign in, so they cannot
 //! be sent a code, so they cannot prove the address. Something has to
 //! bootstrap them and proving the address cannot be it.
 //!
-//! What does it is the flow that already exists: the account is made here
-//! exactly as `POST /api/v1/users` makes one, and its temporary password is
-//! returned to the administrator who invited them, said once, to be passed on
-//! the way it is passed on today. Nothing new is put in a mailbox.
+//! **What used to do it was a password this module minted and an
+//! administrator read out.** The account was made here exactly as
+//! `POST /api/v1/users` makes one, and its temporary password came back on
+//! the response, said once, to be passed on by hand. Nothing was put in a
+//! mailbox — and a credential went through a chat window instead, and an
+//! administrator knew a password its owner had not yet changed.
 //!
-//! **What that buys over `POST /api/v1/users`, which is the whole of why this
-//! is worth having:** the same act, minus the premature membership. An
-//! administrator who mistypes an address gets an account that never becomes a
-//! member, rather than a member at an address nobody holds.
+//! **What does it now is [`crate::auth::policy::Way::CodeThenPassword`].**
+//! The account is created with no password at all. The person types their
+//! address, reads a code out of their own mailbox, and chooses their own
+//! password; the same request stamps `users.email_proven_at` and
+//! [`complete_for`] gives them the membership. **No credential passes through
+//! another person at any point**, which is the whole of what this closes.
 //!
-//! **What it does not buy, stated plainly:** "invite an address and they
-//! appear" is end to end only for somebody who can already sign in. The
-//! handoff of a first password is unchanged, and closing it needs a way in
-//! that an account with no password can walk — a new `Way`, with #644's whole
-//! treatment, and a ticket of its own.
+//! The safety of that rests on one fact, and it is a database fact rather
+//! than a rule here: `users.has_had_a_password` is true for every account
+//! that has ever held one, set by a trigger and refused back to false, so the
+//! way is unreachable for anybody except the account an invitation just made.
+//! `auth::policy::Step::Code` carries the argument in full.
+//!
+//! **What this still buys over `POST /api/v1/users`:** the same act, minus
+//! the premature membership. An administrator who mistypes an address gets an
+//! account that never becomes a member, rather than a member at an address
+//! nobody holds.
+//!
+//! **And `POST /api/v1/users` is deliberately left as it was.** It mints a
+//! password and hands it over, so an account made that way has had one and
+//! can never walk the code-first way. That is correct rather than an
+//! oversight: adding somebody directly is the answer on a deployment that
+//! cannot send email at all, and relaying the credential is the whole of what
+//! it is for. The two acts now differ in a way an administrator can see —
+//! invite, and nobody but them ever knows their password.
 //!
 //! ## A deployment that cannot prove an address is not offered this
 //!
@@ -187,17 +204,16 @@ pub enum InvitationOutcome {
 }
 
 /// An invitation, and what writing it did.
+///
+/// **There is no password on this any more, and its absence is the ticket.**
+/// It used to carry the temporary one `create_invited_user` minted, for the
+/// administrator to read out. An invited account now has no password at all
+/// and chooses its own through `Way::CodeThenPassword`, so there is nothing
+/// to carry — see this module's note on the third case.
 #[derive(Debug)]
 pub struct Written {
     pub invitation: Invitation,
     pub outcome: InvitationOutcome,
-    /// The temporary password of the account this call created, said once.
-    ///
-    /// `Some` only for [`InvitationOutcome::AccountCreated`]. There is deliberately no
-    /// way to ask for it again: `POST /api/v1/users/{id}/password` is how an
-    /// account that has lost its first password gets another, and it is the
-    /// same act with the same audit.
-    pub password: Option<String>,
 }
 
 /// An organisation somebody joined by proving an address.
@@ -366,7 +382,6 @@ impl Invitations {
                 expires_at: row.get("expires_at"),
             },
             outcome,
-            password: account.password.clone(),
         })
     }
 
@@ -411,8 +426,6 @@ pub struct Account {
     /// Whether this call made the account, which decides what the
     /// notification says.
     pub made_now: bool,
-    /// Its temporary password, if this call made it. Said once.
-    pub password: Option<String>,
 }
 
 /// Turn every outstanding invitation for this address into a membership.

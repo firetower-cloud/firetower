@@ -146,9 +146,16 @@ fn asking(email: &str, role: &str) -> NewInvitation {
 /// Both arms in one test, because the refusal alone would hold on a build
 /// that refuses every invitation. What differs between them is one thing:
 /// whether the door offers a way that proves an address.
+///
+/// **Which refusal depends on who is at the address**, and both are checked
+/// here rather than only the one the fixture happens to reach. An address
+/// with no account needs the way an account with no password can walk; an
+/// address that already has one needs a way *that* account can walk. On a
+/// deployment with no relay neither is offered, so both are refused — and a
+/// build that answered one sentence for both states would pass half of this.
 #[tokio::test]
 async fn a_deployment_that_cannot_prove_an_address_is_told_to_add_the_account() {
-    // No relay, so `password+code` cannot be completed and the door falls
+    // No relay, so neither code way can be completed and the door falls
     // back to a bare password — which proves nothing.
     let f = fixture_with(None).await;
     let refused = invite(
@@ -157,8 +164,37 @@ async fn a_deployment_that_cannot_prove_an_address_is_told_to_add_the_account() 
         Json(asking("sam@westlabs.com", "member")),
     )
     .await
+    .expect_err("nothing here can let a brand-new account in");
+    assert_eq!(refused.message, copy::NO_WAY_IN_FOR_A_NEW_ACCOUNT);
+
+    // And the other half: an address that *does* have an account, which
+    // needs the other way and gets the other sentence.
+    //
+    // Made with `create_user` and then taken off the membership roll
+    // directly, because the state this needs — a password, an unproven
+    // address, and not a member here — has no supported path that reaches
+    // it in one call. It is the state an invitation that was withdrawn
+    // leaves behind, and `somebody_who_already_has_an_account_is_told_to_
+    // sign_in` reaches it the long way round.
+    let (sam, _) = f
+        .state
+        .accounts
+        .create_user(&f.org, "sam", "sam-with-an-account@westlabs.com", "member")
+        .await
+        .expect("somebody with a password and an unproven address");
+    sqlx::query("DELETE FROM memberships WHERE user_id = $1")
+        .bind(sam.id.as_str())
+        .execute(&f.state.db.pool().unguarded())
+        .await
+        .expect("so that inviting him is not `already here`");
+    let also_refused = invite(
+        Acting(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(asking("sam-with-an-account@westlabs.com", "member")),
+    )
+    .await
     .expect_err("nothing here can prove an address");
-    assert_eq!(refused.message, copy::NO_WAY_TO_PROVE_AN_ADDRESS);
+    assert_eq!(also_refused.message, copy::NO_WAY_TO_PROVE_AN_ADDRESS);
     assert!(
         f.state
             .invitations
@@ -509,11 +545,21 @@ async fn a_way_that_is_offered_and_cannot_be_walked_does_not_prove_an_address() 
     )
     .await
     .expect_err("nobody can sign in here at all, so nobody can prove anything");
-    assert_eq!(refused.message, copy::NO_WAY_TO_PROVE_AN_ADDRESS);
+    // The address has no account, so it is the first-sign-in way that is
+    // missing. `code+password` is not in this operator's ceiling at all, and
+    // it would need the same absent relay if it were.
+    assert_eq!(refused.message, copy::NO_WAY_IN_FOR_A_NEW_ACCOUNT);
 
     // The control: the same ceiling, with a relay.
+    //
+    // **`code+password` is in it too**, and that is not padding. The address
+    // below has no account, so what has to be walkable is the way the
+    // account this is about to make can walk — and an operator who narrows
+    // to `password+code` alone has not permitted it.
+    // `an_operator_who_permits_only_password_code_cannot_invite_a_stranger`
+    // is that state on its own.
     let mut f = fixture().await;
-    f.state.policy = crate::auth::Policy::permitting(&[Way::PasswordCode]);
+    f.state.policy = crate::auth::Policy::permitting(&[Way::PasswordCode, Way::CodeThenPassword]);
     f.state.sign_in = SignIn::opened(f.state.policy.clone(), f.state.db.pool().clone())
         .await
         .expect("the policy row");
@@ -595,11 +641,14 @@ async fn an_invitation_stands_when_the_message_cannot_be_sent() {
 
 /// What reaches the mailbox, read off the bytes that went down the wire.
 ///
-/// **And what does not.** The temporary password this call minted is
-/// compared against the message, because the whole design turns on nothing
-/// in a mailbox being a credential — a secret link under another name is the
-/// shape the owner rejected, and an email carrying the password would be
-/// one.
+/// **And what does not, which is now two things rather than one.** The
+/// message has never carried a credential — a secret link under another name
+/// is the shape the owner rejected — and as of this release it does not tell
+/// anybody to go and ask for one either. The sentence *Ask {inviter} for its
+/// password* was the credential relay this ticket closes, and it is asserted
+/// absent by name: a build that stopped returning the password on the
+/// response but left the mail saying to ask for it would be worse than
+/// either half alone.
 #[tokio::test]
 async fn the_message_says_who_invited_them_and_carries_no_password() {
     let sink = Sink::open().await;
@@ -612,10 +661,13 @@ async fn the_message_says_who_invited_them_and_carries_no_password() {
     )
     .await
     .expect("an invitation");
-    let password = written
-        .password
-        .clone()
-        .expect("an account was made, so there is a password");
+    assert_eq!(written.outcome, InvitationOutcome::AccountCreated);
+    assert!(
+        written.password.is_none(),
+        "an invited account has no password to hand over any more. This is \
+         the field the clients open their hand-over panel on, so this is \
+         what makes that panel stop appearing"
+    );
 
     let one = sink.only();
     assert_eq!(one.rcpt_to, vec!["sam@westlabs.com".to_string()]);
@@ -625,24 +677,233 @@ async fn the_message_says_who_invited_them_and_carries_no_password() {
         "the organisation has not been named yet, so the message says \
          Firetower rather than inventing one"
     );
-    let body = one.body();
+    // Soft line breaks taken out: the transport encodes the body as
+    // quoted-printable, so a sentence that runs past the limit arrives split
+    // with a `=` at the join. Asserting on the raw bytes would make these
+    // cases depend on where a word happens to fall.
+    let body = one.body().replace("=\r\n", "").replace("=\n", "");
     assert!(body.contains("as an administrator"), "{body}");
     assert!(
-        body.contains("Ask admin for its password"),
-        "an account was made for him and he cannot get in without it: {body}"
+        !body.contains("password."),
+        "the message must not tell him to ask anybody for a password. That \
+         sentence was the credential relay this ticket closes: {body}"
     );
     assert!(
-        body.contains("https://ft.westlabs.com"),
-        "the link is built from the public address: {body}"
+        !body.to_lowercase().contains("ask admin"),
+        "nor name the person to ask: {body}"
     );
     assert!(
-        body.contains("sign-in code"),
+        body.contains("Set up your account at https://ft.westlabs.com"),
+        "it sends him to the product, at the public address: {body}"
+    );
+    assert!(
+        body.contains("choose your\nown password") || body.contains("choose your own password"),
+        "and says the password will be his own: {body}"
+    );
+    assert!(
+        body.contains("code to confirm this address"),
         "what adds him is confirming the address: {body}"
     );
+}
+
+/// **The ticket, in one test: invitation to signed-in, with no credential
+/// passing through another human.**
+///
+/// Everything else in this file and in `crate::invitations::tests` checks a
+/// part. This is the whole act, through the handlers a client calls, in the
+/// order a client calls them — and the thing it is really asserting is a
+/// negative: at no point does a password exist anywhere except in the head
+/// of the person it belongs to.
+///
+/// So it checks the three places one used to be, and would be again if any
+/// part of this were half-done:
+///
+/// 1. the **response** to the administrator who invited them. This is the
+///    field both clients open their hand-over panel on, so an absent
+///    password here is what makes that panel stop appearing;
+/// 2. the **message** that reaches the mailbox, which must neither carry a
+///    password nor tell anybody to go and ask for one;
+/// 3. the **row**, which must hold no hash at all — a password that is
+///    minted and merely not returned shuts the very door this feature
+///    needs, and would leave it inert in a way that looks like it works.
+///
+/// And then it walks the way in and comes out the other side with a session,
+/// a membership, and a proven address.
+#[tokio::test]
+async fn an_invited_person_gets_in_with_no_credential_through_anybody_else() {
+    let sink = Sink::open().await;
+    let f = fixture_with(Some(&format!("127.0.0.1:{}", sink.port))).await;
+    // The relay has to be *proved* for `code+password` to be completable,
+    // which is `mail::available`'s stricter question. The environment arm
+    // takes an operator at their word, so this fixture already satisfies it.
+    let there = Reachable::of(&f.state).await;
     assert!(
-        !one.carries(&password),
-        "the temporary password must not be anywhere in the message"
+        f.state.sign_in.can_walk_a_first_signin(&there).await,
+        "the premise: this deployment can let a brand-new account in"
     );
+
+    // ── 1. the administrator invites, and is handed nothing ──────────
+    let written = invite(
+        Acting(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(asking("sam@westlabs.com", "member")),
+    )
+    .await
+    .expect("an invitation");
+    assert_eq!(written.outcome, InvitationOutcome::AccountCreated);
+    assert!(
+        written.password.is_none(),
+        "the administrator is given no password to pass on. That is the ticket"
+    );
+
+    // ── 2. the message says to set it up, and names no credential ────
+    let delivered = sink.only();
+    let body = delivered.body().replace("=\r\n", "").replace("=\n", "");
+    assert!(!body.to_lowercase().contains("ask admin"), "{body}");
+    assert!(body.contains("Set up your account at"), "{body}");
+
+    // ── 3. and the row holds no password at all ──────────────────────
+    let sam = f
+        .state
+        .accounts
+        .account_at("sam@westlabs.com")
+        .await
+        .unwrap()
+        .expect("an account was made");
+    let who = ft_core::UserId::from_stored(sam.id.clone());
+    let hash: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(&sam.id)
+        .fetch_one(&f.state.db.pool().unguarded())
+        .await
+        .expect("the row");
+    assert_eq!(
+        hash, None,
+        "no password was minted. One that exists and is never said still \
+         shuts the only door this account has"
+    );
+    assert!(
+        !f.state.accounts.is_member(&f.org, &who).await.unwrap(),
+        "and no membership yet: it follows a proven address"
+    );
+
+    // ── the way in, as a client walks it ─────────────────────────────
+    let _ = crate::api::auth::first_signin(
+        axum::extract::State(f.state.clone()),
+        Json(crate::api::auth::FirstSignIn {
+            email: "sam@westlabs.com".into(),
+        }),
+    )
+    .await
+    .expect("asking for a code");
+
+    let code: String = sink.delivered()[1]
+        .body()
+        .lines()
+        .map(|l| l.chars().filter(char::is_ascii_digit).collect::<String>())
+        .find(|digits| digits.len() == 8)
+        .expect("the code, on a line of its own");
+
+    let accepted = crate::api::auth::answer_first_code(
+        axum::extract::State(f.state.clone()),
+        Json(crate::api::auth::FirstCodeAnswer {
+            email: "sam@westlabs.com".into(),
+            code: code.clone(),
+        }),
+    )
+    .await
+    .expect("the code out of his own mailbox")
+    .0;
+
+    let inside = crate::api::auth::choose_first_password(
+        axum::extract::State(f.state.clone()),
+        Json(crate::api::auth::FirstPasswordChoice {
+            setup: accepted.setup,
+            password: "a-password-nobody-else-knows".into(),
+        }),
+    )
+    .await
+    .expect("his own password")
+    .0;
+
+    // ── and he is in, with the membership the invitation was for ─────
+    assert!(!inside.token.is_empty(), "a session");
+    assert!(
+        inside.user.email_proven,
+        "the address is proven, which is what completes the invitation"
+    );
+    assert!(
+        f.state.accounts.is_member(&f.org, &who).await.unwrap(),
+        "and the membership exists, written in the same transaction"
+    );
+    assert!(
+        f.state
+            .invitations
+            .outstanding(&f.org)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the invitation is accepted rather than left standing"
+    );
+
+    // **The negative, stated once more against the bytes.** Neither message
+    // that reached the mailbox carries the password he chose, and neither
+    // carries a password at all.
+    for message in sink.delivered() {
+        assert!(
+            !message.carries("a-password-nobody-else-knows"),
+            "nothing he chose went into a mailbox"
+        );
+    }
+}
+
+/// **An operator who narrows to `password+code` cannot invite a stranger**,
+/// and is told which way is missing.
+///
+/// `FIRETOWER_AUTH_METHODS` is a ceiling the administrator cannot step
+/// outside, so a deployment that permits only `password+code` has no way in
+/// that an account with no password can walk — and the account an invitation
+/// would make has none. Refused rather than written and stranded.
+///
+/// The control is the same ceiling with `code+password` in it.
+#[tokio::test]
+async fn an_operator_who_permits_only_password_code_cannot_invite_a_stranger() {
+    let mut f = fixture().await;
+    f.state.policy = crate::auth::Policy::permitting(&[Way::PasswordCode]);
+    f.state.sign_in = SignIn::opened(f.state.policy.clone(), f.state.db.pool().clone())
+        .await
+        .expect("the policy row");
+
+    let refused = invite(
+        Acting(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(asking("sam@westlabs.com", "member")),
+    )
+    .await
+    .expect_err("the account this would make could never get in");
+    assert_eq!(refused.message, copy::NO_WAY_IN_FOR_A_NEW_ACCOUNT);
+    assert!(
+        f.state
+            .accounts
+            .account_at("sam@westlabs.com")
+            .await
+            .unwrap()
+            .is_none(),
+        "and no account was made for somebody who could never use it"
+    );
+
+    // The control: the ceiling an operator who wants invitations sets.
+    let mut f = fixture().await;
+    f.state.policy = crate::auth::Policy::permitting(&[Way::PasswordCode, Way::CodeThenPassword]);
+    f.state.sign_in = SignIn::opened(f.state.policy.clone(), f.state.db.pool().clone())
+        .await
+        .expect("the policy row");
+    let _ = invite(
+        Acting(f.state.clone()),
+        Extension(f.admin.clone()),
+        Json(asking("sam@westlabs.com", "member")),
+    )
+    .await
+    .expect("with both ways permitted, a stranger can be invited");
 }
 
 /// Somebody who already has an account is told to sign in, and no password

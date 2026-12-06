@@ -193,6 +193,16 @@ fn held() -> &'static Mutex<HashMap<String, Guessing>> {
     HELD.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// How long a code is good for.
+///
+/// Published so that an endpoint which answers **before** deciding whether
+/// to send one can still say it. `POST /auth/first-signin` returns the same
+/// body for an address it found and one it did not, so the figure cannot
+/// come off an [`Opened`] — there may not be one.
+pub const fn good_for() -> Duration {
+    GOOD_FOR
+}
+
 /// Open a challenge for this account, replacing any it already had.
 ///
 /// **Replacing rather than returning the old one**, so that a second request
@@ -263,6 +273,51 @@ pub fn answer(id: &str, code: &str) -> Result<Answered, Refused> {
         return Err(Refused::Unknown);
     };
 
+    answer_held(&mut held, user_id, code)
+}
+
+/// Answer the live challenge of **this account**, with no handle.
+///
+/// **For [`crate::auth::policy::Way::CodeThenPassword`], which has no
+/// earlier step for a handle to come out of.** `password+code` hands back an
+/// unguessable id because the password step has already happened and the id
+/// is what proves it did; the first sign-in of an account with no password
+/// has nothing before the code, so an id minted at the first step would be
+/// handed to whoever typed the address — which is whoever is guessing — and
+/// would protect nothing.
+///
+/// What is left is the code, which is what the limits in this module are
+/// sized for: five guesses at eight digits inside a [`WINDOW`], counted
+/// against the account rather than against the attempt. Those are the same
+/// numbers `password+code` relies on and they are not weakened here.
+///
+/// **It also removes an oracle rather than adding one.** With no handle,
+/// `POST /auth/first-signin` has nothing account-shaped to return, so it can
+/// answer an address that has an account waiting and one that has never
+/// existed with the same body — and an address with no entry here refuses
+/// exactly as a wrong code does.
+///
+/// Every other property is this module's, unchanged: the counters are the
+/// account's, a correct code consumes the challenge, and an expired one is
+/// refused without costing a guess.
+pub fn answer_as(user_id: &str, code: &str) -> Result<Answered, Refused> {
+    let mut held = held().lock().unwrap();
+    if !held.get(user_id).is_some_and(|g| g.live.is_some()) {
+        return Err(Refused::Unknown);
+    }
+    answer_held(&mut held, user_id.to_string(), code)
+}
+
+/// The half both of the above share, with the account already found.
+///
+/// One copy, because the four limits in this module's table are four
+/// statements about *this* function, and a second copy would be four
+/// statements that have to stay true twice.
+fn answer_held(
+    held: &mut HashMap<String, Guessing>,
+    user_id: String,
+    code: &str,
+) -> Result<Answered, Refused> {
     let entry = held.get_mut(&user_id).expect("just found it");
     let live = entry.live.as_ref().expect("just matched on it");
 
@@ -290,6 +345,105 @@ pub fn answer(id: &str, code: &str) -> Result<Answered, Refused> {
     Err(Refused::Wrong)
 }
 
+/// A mailbox proved, waiting for the password that finishes the way.
+///
+/// **The second half of [`crate::auth::policy::Way::CodeThenPassword`],
+/// and why there is a handle here and not at the first step.** The code step
+/// has nothing before it, so a handle minted there would be handed to
+/// whoever typed an address — see [`answer_as`]. By the time one of these
+/// exists a correct code has come back out of a mailbox, so the handle
+/// stands for something that was actually demonstrated, which is exactly
+/// what `password+code`'s challenge id stands for one step earlier.
+///
+/// It is what stops `POST /auth/first-signin/password` being reachable by
+/// anybody who did not read the code: 24 bytes of randomness, from
+/// [`mint_id`], the same place a session token comes from.
+///
+/// In memory and lost on a restart, for this module's reason. What that
+/// costs is one more code for somebody who was choosing a password at the
+/// moment of an upgrade.
+struct Proved {
+    user_id: String,
+    /// The address the code went to. Carried, rather than read off the row
+    /// when the password arrives, for [`Live::address`]'s reason — and
+    /// `accounts::set_first_password` writes nothing if the row no longer
+    /// holds it.
+    address: String,
+    expires: Instant,
+}
+
+/// What the client holds between the code and the password.
+pub struct Claim {
+    pub handle: String,
+    pub good_for: Duration,
+}
+
+/// Every proved mailbox waiting for a password, by handle.
+///
+/// A second map rather than a field on [`Guessing`], because a correct code
+/// **consumes** the challenge — that is the third of this module's four
+/// limits — so there is no entry left to hang it on. Keyed by the handle
+/// rather than by the account, so claiming one is a lookup rather than a
+/// scan and so an account cannot be named by anybody who has not got one.
+fn proved() -> &'static Mutex<HashMap<String, Proved>> {
+    static PROVED: OnceLock<Mutex<HashMap<String, Proved>>> = OnceLock::new();
+    PROVED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Record that this mailbox has been proved, and hand back the handle.
+///
+/// **Any earlier one for the same account goes.** Two live handles for one
+/// account would mean a code answered twice leaves a spare, and the person
+/// who read the older message over somebody's shoulder should have nothing.
+/// It is `open`'s rule, one step along.
+///
+/// The same [`GOOD_FOR`] the code gets: long enough to choose a password,
+/// short enough that a tab left open overnight is not a credential.
+pub fn prove(user_id: &str, address: &str) -> Claim {
+    let mut proved = proved().lock().unwrap();
+    proved.retain(|_, p| p.user_id != user_id && Instant::now() < p.expires);
+
+    let handle = mint_id();
+    proved.insert(
+        handle.clone(),
+        Proved {
+            user_id: user_id.to_string(),
+            address: address.to_string(),
+            expires: Instant::now() + GOOD_FOR,
+        },
+    );
+    Claim {
+        handle,
+        good_for: GOOD_FOR,
+    }
+}
+
+/// Spend a handle. `Ok` is whose mailbox it was, and the handle is gone.
+///
+/// **Consumed whether or not what follows succeeds**, which is the opposite
+/// of a retry loop and is deliberate: the handle stands for one proof of one
+/// mailbox, and the act it authorises — choosing the first password this
+/// account has ever had — happens once. Somebody whose password was refused
+/// for being too short asks for another code, which costs them an email and
+/// nobody anything else.
+///
+/// [`Refused::Unknown`] for a handle that never existed, has been spent, or
+/// was replaced; [`Refused::Expired`] for one past its ten minutes. The
+/// caller collapses both into one sentence — see `auth::copy`.
+pub fn claim(handle: &str) -> Result<Answered, Refused> {
+    let mut proved = proved().lock().unwrap();
+    let Some(entry) = proved.remove(handle) else {
+        return Err(Refused::Unknown);
+    };
+    if Instant::now() >= entry.expires {
+        return Err(Refused::Expired);
+    }
+    Ok(Answered {
+        user_id: entry.user_id,
+        address: entry.address,
+    })
+}
+
 /// Forget everything about this account's attempts, challenge and counters
 /// alike.
 ///
@@ -306,6 +460,10 @@ pub fn answer(id: &str, code: &str) -> Result<Answered, Refused> {
 /// Tests also use it to put the process-wide store back between cases.
 pub fn forget(user_id: &str) {
     held().lock().unwrap().remove(user_id);
+    // And any mailbox this account had proved but not yet turned into a
+    // password. Nothing is spent by a send that failed, and a proof left
+    // behind would outlive the attempt it belonged to.
+    proved().lock().unwrap().retain(|_, p| p.user_id != user_id);
 }
 
 /// A code with every space taken out of it.
@@ -596,6 +754,157 @@ mod tests {
         // And the real one still opens it, so the two refusals above were
         // about the codes and not about the challenge having gone.
         assert_eq!(answer(&opened.id, &opened.code), opens(&who));
+    }
+
+    /* ── Answering without a handle, for the first sign-in ─────────── */
+
+    /// **The same code, the same limits, reached by the account instead of
+    /// by a handle.**
+    ///
+    /// `answer_as` exists so that `POST /auth/first-signin` can answer an
+    /// address it knows and one it does not with the same body. What it must
+    /// not do is be a second, weaker door: every property the table at the
+    /// top of this module claims is a property of `answer_held`, which both
+    /// paths go through, and this is that driven rather than asserted.
+    #[test]
+    fn a_code_answered_by_account_is_the_same_code_with_the_same_limits() {
+        let who = somebody();
+        let opened = open(&who, AT).expect("a code");
+
+        // The right code opens it once, and the challenge is consumed.
+        assert_eq!(answer_as(&who, &opened.code), opens(&who));
+        assert_eq!(
+            answer_as(&who, &opened.code),
+            Err(Refused::Unknown),
+            "a code that has been used is worth nothing, by either route"
+        );
+
+        // Five wrong guesses end the attempt, counted against the account.
+        let opened = open(&who, AT).expect("another code");
+        let wrong = wrong_code(&opened.code);
+        for n in 1..WRONG {
+            assert_eq!(answer_as(&who, &wrong), Err(Refused::Wrong), "guess {n}");
+        }
+        assert_eq!(answer_as(&who, &wrong), Err(Refused::OutOfGuesses));
+        assert_eq!(
+            answer_as(&who, &opened.code),
+            Err(Refused::Unknown),
+            "the real code stops working too — the attempt is over"
+        );
+        forget(&who);
+    }
+
+    /// **An account with no live code is refused as `Unknown`**, which is
+    /// what lets the first-sign-in endpoint answer an address it has never
+    /// heard of identically to one it has.
+    ///
+    /// The whole point is that nothing here distinguishes *there is no
+    /// account* from *there is no code for that account*: the caller has no
+    /// account at all in the first case, so the lookup upstream hands this
+    /// nothing, and this answers the same thing it would for a stranger.
+    #[test]
+    fn an_account_with_no_live_code_is_refused_like_any_other() {
+        let who = somebody();
+        assert_eq!(answer_as(&who, "12345678"), Err(Refused::Unknown));
+
+        // And a wrong guess against a stranger costs nothing, so there is no
+        // counter to read a difference out of either.
+        assert_eq!(answer_as(&who, "87654321"), Err(Refused::Unknown));
+        let opened = open(&who, AT).expect("a code");
+        assert_eq!(
+            answer_as(&who, &opened.code),
+            opens(&who),
+            "the guesses that reached nothing were not spent against them"
+        );
+    }
+
+    /// The two routes reach one store, so a code opened for a handle can be
+    /// answered without one and the other way round.
+    ///
+    /// **A control on the split**, rather than a behaviour anything relies
+    /// on: if `answer_as` had been written against a second map, every
+    /// assertion in the test above would still pass and the limits would be
+    /// counted twice over.
+    #[test]
+    fn both_routes_reach_the_one_challenge() {
+        let who = somebody();
+        let opened = open(&who, AT).expect("a code");
+        let wrong = wrong_code(&opened.code);
+
+        assert_eq!(answer_as(&who, &wrong), Err(Refused::Wrong));
+        assert_eq!(
+            answer(&opened.id, &opened.code),
+            opens(&who),
+            "the handle still answers the challenge the account route guessed at"
+        );
+    }
+
+    /* ── The handle between the code and the password ──────────────── */
+
+    /// **A proof is spent once**, which is what stops one code becoming two
+    /// first passwords.
+    #[test]
+    fn a_proved_mailbox_is_claimed_once() {
+        let who = somebody();
+        let claimed = prove(&who, AT);
+        assert_eq!(
+            claim(&claimed.handle).map(|a| (a.user_id, a.address)),
+            Ok((who.clone(), AT.to_string()))
+        );
+        assert_eq!(
+            claim(&claimed.handle).err(),
+            Some(Refused::Unknown),
+            "the handle is gone, so the second attempt reaches nothing"
+        );
+    }
+
+    /// A handle nobody was given reaches nothing, even while a live one
+    /// exists for that very account.
+    #[test]
+    fn a_proof_cannot_be_claimed_without_its_handle() {
+        let who = somebody();
+        let _live = prove(&who, AT);
+        assert_eq!(claim(&mint_id()).err(), Some(Refused::Unknown));
+    }
+
+    /// **A second proof replaces the first**, so answering a code twice does
+    /// not leave a spare handle behind.
+    ///
+    /// `open`'s rule, one step along, and for its reason: whoever read the
+    /// older message over somebody's shoulder should have nothing.
+    #[test]
+    fn a_new_proof_replaces_the_one_before_it() {
+        let who = somebody();
+        let first = prove(&who, AT);
+        let second = prove(&who, AT);
+        assert_ne!(first.handle, second.handle);
+        assert_eq!(claim(&first.handle).err(), Some(Refused::Unknown));
+        assert!(claim(&second.handle).is_ok());
+    }
+
+    /// A send that failed takes the proof with it, along with the challenge.
+    ///
+    /// `forget`'s one caller is a send that never reached a mailbox, so
+    /// nothing should be left standing from the attempt — including a proof
+    /// from an earlier code in the same window.
+    #[test]
+    fn forgetting_an_account_takes_its_proof_too() {
+        let who = somebody();
+        let claimed = prove(&who, AT);
+        forget(&who);
+        assert_eq!(claim(&claimed.handle).err(), Some(Refused::Unknown));
+    }
+
+    /// The handle lives exactly as long as a code does.
+    ///
+    /// Read off [`GOOD_FOR`] rather than written down, so a change to how
+    /// long a code is worth moves both and this keeps saying the same thing.
+    #[test]
+    fn a_proof_is_worth_what_a_code_is_worth() {
+        let who = somebody();
+        assert_eq!(prove(&who, AT).good_for, GOOD_FOR);
+        assert_eq!(good_for(), GOOD_FOR);
+        forget(&who);
     }
 
     #[test]
