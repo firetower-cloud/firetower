@@ -174,11 +174,22 @@ and `users_by_email (lower(email))`, in
 | `users` | `users_by_email` | The same, one act along. An address that reaches two accounts cannot say which person it is for, and every path that would resolve one — a password reset, an invitation — has to pick. Case-folded, as it already was. |
 
 **It changed nothing on real data**, which is what made it safe to do rather
-than something to stage. `create_first_admin` is the only statement in the
-crate that writes `organizations` and it is gated on `users` being empty, so
-every installation holds exactly one organisation — and
+than something to stage. `create_first_admin` was the only statement in the
+crate that wrote `organizations` and it is gated on `users` being empty, so
+every installation held exactly one organisation — and
 `unique (org_id, username)` over one organisation already *is*
 `unique (username)`.
+
+**Slice E adds the second such statement**, `accounts::create_organization`,
+and these two indexes are what it has to satisfy rather than what it
+threatens: a new organisation's first administrator is refused a username or
+an address somebody already has, anywhere on the installation. That refusal
+is the product of this table rather than a check somebody remembered —
+`copy::ADDRESS_IS_TAKEN` says so to whoever asked, and it is the same
+limitation `invitations::copy::FILED_SOMEWHERE_ELSE` states from the other
+direction. The claim above is about the moment the migration ran, which is
+unaffected: nothing could create a second organisation before this release,
+and this release adds no migration.
 `migrations/server/20261210120100_identity_is_already_a_persons.sql` checks
 that on every installation before anything is built, and refuses with the
 accounts named rather than letting the index build fail two files later.

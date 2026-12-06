@@ -170,12 +170,20 @@ is the index, which allows at most one row, where the filter it replaced
 existed because the column allowed several and "whichever the planner
 returned first" is cross-tenant authentication.
 
-**On real data it changed nothing.** `create_first_admin` is the only
-statement in the crate that writes `organizations` and it is gated on `users`
-being empty, so every installation holds exactly one organisation and both
+**On real data it changed nothing.** `create_first_admin` was the only
+statement in the crate that wrote `organizations` and it is gated on `users`
+being empty, so every installation held exactly one organisation and both
 columns were already globally unique.
 `20261210120100_identity_is_already_a_persons.sql` checks that rather than
 assuming it, before anything is built.
+
+**Slice E adds the second such statement** — `accounts::create_organization`,
+below — and that does not weaken any of this. What the migration needed was
+true *at the moment it ran*, and it still is: an installation arriving at that
+file has one organisation, because nothing could give it two until this
+release and this release adds no migration. What a second organisation lands
+*on* is a schema whose indexes are already global, which is the claim these
+two sentences were making about the future.
 
 **What it cost is a test, and it is worth naming.** `user_by_name` is
 organisation-scoped precisely because a username could collide across
@@ -1214,6 +1222,164 @@ deciding what to do about them are two decisions, and the second is worth
 making with the list in front of you —
 `cargo test -p ft-server --lib inventory::tests::the_inventory -- --nocapture`
 prints it.
+
+## Who may create an organisation
+
+Everything above is about a query, a key, a name or a sweep. This is the
+ticket that made any of it reachable: until slice E **nothing in the product
+created a second organisation**, so `org::Home`, `Scoped`, the policies and
+all 237 keyed handlers were correct by vacuity and every isolation guarantee
+was proven against a hand-planted row.
+
+`accounts::create_organization` is the path, and
+`POST /api/v1/organizations` is the request. The question the ticket turned
+on is who may make it, and the answer is **somebody holding a credential this
+deployment's operator put in the environment**:
+
+```
+FIRETOWER_PROVISIONING_TOKEN=<32+ random characters>
+```
+
+presented as `X-Firetower-Provisioning`. **Unset is the default and means
+off**, so an installation that upgrades into this release creates no
+organisations for anybody until somebody who can restart the container acts.
+
+`crates/ft-server/src/provisioning.rs` holds the argument in full. The short
+version of each alternative:
+
+| | why not |
+|---|---|
+| an administrator of an existing organisation | every tenant could mint tenants. There is no quota in this product and nothing in the schema to hang one on, so one customer creating a thousand organisations is a supported sequence of requests. It is also the wrong shape: on a hosted deployment the first organisation is a *customer*, which is the distinction `installation_id` was added to make |
+| a setting in `settings`, off by default | right instinct, wrong storage. `settings` is a table the product writes — `api::telemetry::set_telemetry_settings` reaches `set_deployment_setting` from an organisation administrator's request — so the boundary would sit one `INSERT` away from a tenant-facing handler for ever. `auth::policy` settled the general question: *a floor folded into storage would survive a restart that removed it from the environment* |
+
+The variable chosen is **both halves at once** — the switch and the
+credential — so there is one thing to get right rather than two that can
+disagree, and the off state is the absence of a value rather than a flag
+somebody has to set correctly.
+
+**It is not a way in.** It opens no session, names no person and reaches no
+organisation's rows. A request carrying it can do one thing. So it is not a
+`Way`, `FIRETOWER_AUTH_METHODS` says nothing about it, and `auth::require`
+lists its path beside `connectors/callback`'s — authorized by a credential
+rather than by a session, which is the shape that already existed.
+
+### What an organisation is made of
+
+The same six rows a first boot writes, in one transaction, because an
+organisation missing any of them is a shape production never has:
+
+| | |
+|---|---|
+| `organizations` | the row, with the name given |
+| `principals` | the first administrator's identity, which every path of theirs is built from |
+| `users` | the account, with a minted password and `must_change_password` |
+| `memberships` | `admin`, so the one account in it can administer it |
+| `teams` | the everyone team |
+| `directories` + `grants` | the shared directory, open to everybody |
+
+And three things afterwards, best effort and outside the transaction, because
+a boot sweep already does them for every organisation and a failure is a
+shelf that fills at the next restart: the built-in skills
+(`skills::seed_builtins_for`), those skills turned on for the one person in
+it, and the default marketplace (`marketplace::ensure_default_for`).
+
+**`installation` is not touched.** That row is which organisation *this
+Firetower* is — `/bootstrap`'s `serverId`, and what every component's
+`org::Home` resolves — so a second organisation moving it would repoint the
+whole deployment at a tenant that had just been created.
+
+**And the gate is the mirror image of `create_first_admin`'s.** That one
+refuses once anybody exists; this refuses *until* the `installation` row
+does. Leaving it out looks harmless and is the sharpest failure in the
+ticket: on an unclaimed deployment it would write a user, `deployment_claimed`
+would answer `true` for ever, `ensure_admin` would never create the first
+administrator, and `installation` would never be written at all — a control
+plane that comes up unable to resolve an organisation for anything, with no
+error at the moment the damage was done.
+
+### One person, one organisation
+
+**The first administrator of a new organisation is a new person**, and that
+is a constraint rather than a choice. A person holds exactly one `principals`
+row; giving them one per organisation is a primary-key change on a table
+sixteen others reference, and it is its own ticket.
+
+So an address that already has an account anywhere on the installation is
+**refused** — `provisioning::copy::ADDRESS_IS_TAKEN` — which is the same
+limitation `invitations::copy::FILED_SOMEWHERE_ELSE` refuses from the other
+direction. The two agree by construction: both rest on `users_by_email` being
+unique across the installation, which `docs/global-uniques.md` records.
+
+**An address is required**, where `create_first_admin`'s is not. The reason is
+in `auth::policy::SignIn::would_not_prove`, which rests on
+`create_first_admin` being *the only path in the product that can produce an
+addressless account*. An organisation whose administrator had no address
+would make that written claim false and would be an organisation nobody can
+sign in to on a deployment configured for `password+code`.
+
+### What this made reachable, which is the point of it
+
+Three defects existed in shipped code and none of them could fire while an
+installation held one organisation. All three were found by writing the
+creation path and trying to use it.
+
+1. **`accounts::user_row_by_id`** reads a person's row and joins `principals`
+   for their slug. `users` left the perimeter in M3b; `principals` did not.
+   Running through the installation-keyed handle, the handle's organisation
+   decided whether somebody's own identity row was visible — so a new
+   organisation's administrator was refused at the door, refused on every
+   request once signed in, and read as an ordinary `member` rather than an
+   administrator. It is the fourth shape now: a question about a person,
+   filtered by the id their session or their password proved, with the role's
+   organisation bound into `role_in`'s subquery.
+
+   **Keying the handle to the request's organisation instead is wrong in the
+   other direction** and is worth knowing, because it looks right: it refuses
+   the person acting in an organisation their *identity* is not filed in, who
+   is precisely the person `/auth/me` and `/auth/logout` exist for. Both
+   mutations are held by a test.
+
+2. **`skills::seed_builtins`** looked every organisation up and then wrote
+   through `self.pool`, which resolves the installation's — the shape this
+   document names as *binding the id into the `WHERE` and reaching for
+   `self.pool`*. A second organisation's shelf stayed empty, with the first
+   refusal swallowed by a `warn` at boot and the rest of the sweep abandoned.
+   `offer_builtins_once` had the same shape one method along.
+
+3. **`/api/v1/setup`'s `organization`** was the installation's, and the
+   clients draw *"&lt;name&gt; is set up"* from it — so the first screen a
+   second organisation's administrator ever saw carried the *first*
+   organisation's name. It is the request's organisation now.
+   `needs_organization` stays the installation's, because naming *it* is what
+   finishing the first boot's wizard means and a created organisation is named
+   when it is made.
+
+### The fixture, which is worth more than the endpoint
+
+`isolation::World::next_door` planted its second organisation with a raw
+`INSERT INTO organizations` **because there was no other way**, and the
+module documentation said so for three slices. It calls
+`accounts::create_organization` now — the same method the endpoint calls — so
+the whole suite is a test of the product rather than a test of SQL: anything
+a later ticket adds to what an organisation *is* arrives in the fixture
+without anybody remembering to copy it, and anything it forgets shows up as
+an organisation these tests cannot stand up.
+
+`isolation::resolution::Standing` and `api::execution_tests::in_two_organisations`
+moved the same way. Both keep **one** raw insert, and it is the same one: a
+second `memberships` row for a person who already has a principal elsewhere.
+That is the state this release deliberately refuses to create, and both
+fixtures need it because they are about a session *moving*. It is written on
+the line in each, as the ticket after this one rather than as an omission.
+
+Three fixtures still plant an organisation by hand and each has a reason that
+is not laziness:
+
+| | why |
+|---|---|
+| `isolation::rls::an_installation_with_a_neighbour` | it writes the `installation` row itself, so that it can name the installation's organisation something awkward — `an_organisation_called_unknown_is_an_organisation`. The supported path requires that row to be there already |
+| `accounts::tests::an_organisation_with_nobody_in_it` | an organisation with no members, which the supported path cannot produce and which those tests are about |
+| `accounts::tests::a_second_organisation_with` and the component fixtures in `invitations`, `skills`, `connectors`, `backfill` | they name their organisation with a greppable literal and are about one component's queries. Converting them is mechanical and changes no claim |
 
 ## One code path
 
