@@ -44,12 +44,18 @@ const LONG = 12;
 /**
  * How tall a scrolling list of choices may be.
  *
- * Inside the panel's own `min(26rem,60vh)` with room for the header and the
- * search above it, so the rows scroll and the panel does not: two nested
- * scrollbars are worse than one. Exported because every pane in the picker
- * wants the same bound — `Connection` grows with the number of accounts and
- * would have reached this eventually, and fixing only the pane that grew
- * first is how it comes back.
+ * **A preference, not the thing that keeps the pane on screen.** That is
+ * `Pop`, which measures the gap between the trigger and the window edge at
+ * render and caps the whole card at it; this list is a `min-h-0` flex child
+ * inside that cap, so it gives way to whatever room the window actually has
+ * and scrolls the rest. A constant cannot do that job: the one that used to
+ * try was taller than the content it was capping, so it never fired and the
+ * card hung off the top of the window instead.
+ *
+ * What it does do is stop a 369-model list being as tall as a large monitor
+ * allows. Exported because every pane in the picker wants the same bound —
+ * `Connection` grows with the number of accounts, and fixing only the pane
+ * that grew first is how this comes back.
  */
 export const PANE = "max-h-[min(19rem,44vh)]";
 
@@ -101,11 +107,15 @@ export function ControlOptions({
      key is 369 — and a pane that grows with the list runs off the screen with
      no way to reach either. So the header is pinned, the rows are the only
      thing that scrolls, and the whole pane is bounded well inside the
-     viewport. `PANE` is below the panel's own cap, so nothing ever ends up
-     with two scrollbars. */
+     viewport.
+
+     `min-h-0` twice: this is one flex child inside `Pop`'s capped card and
+     the rows are one inside this. A flex item will not shrink below its own
+     content without it, which is the rule in STYLE.md and the reason the card
+     would otherwise overflow rather than the list giving way. */
   return (
     <div
-      className="flex flex-col"
+      className="flex min-h-0 flex-col"
       data-testid={control.kind === "model" ? "model-menu" : undefined}
     >
       <button
