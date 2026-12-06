@@ -354,15 +354,46 @@ one organisation the only way to separate the two ids is a vestigial
 `id = <user id>, user_id = NULL` principal beside a freshly-ided real one.
 That is exactly the state step 3 produces, and it is the fixture to build.
 
-**And the dependency is structural rather than scattered.** The eight
-`JOIN principals p ON p.id = u.id` statements in `accounts.rs` are the whole
-account-read layer — `users_of`, `user_by_name`, `user_of`, `user_row_by_id`,
-`authenticate`, `set_role`, `set_disabled`, `delete_user_in`. `authenticate`
-is on the sign-in path, so separating the ids without moving those eight first
-fails essentially every test that signs anybody in. The number is therefore
-not a useful measure of risk: it is one layer, counted many times. What
-matters is that the layer is enumerable, it is item 2 of step 2, and nothing
-outside it turned up.
+### Measured: 61 of 1 542 tests
+
+`provision_principal` was patched to mint a **fresh** principal id for every
+person, with a vestigial `id = <user id>, user_id = NULL` row beside it to keep
+`users_are_principals` true, and the whole lib suite run with
+`--no-fail-fast`. **1 476 passed, 61 failed.**
+
+The 61 decompose, and the decomposition is the useful part:
+
+| | |
+|---|---|
+| **23** | `isolation::surfaces::*::nothing_of_the_organisation_next_door`, every one of them failing at **one** assertion — `surfaces.rs:207`, the fixture's own control that the two organisations' administrators slug the same. One site, counted once per surface |
+| **10** | `isolation::rls::*`, the same fixture one layer down |
+| **2** | this release's own new tests, which assert the equality on purpose |
+| **26** | product reads that resolve a **slug or a path** from a principal — `everybody_has_a_root_of_their_own_and_one_they_share`, `two_people_never_share_a_root`, `where_it_is_filed_is_who_can_reach_it`, `a_slug_is_never_issued_twice`, and the repos, skills, projects and profiles path tests |
+
+**Nothing outside that set.** No sign-in failure, no `authenticate`, no
+surprise module — which is the reassuring half, and it confirms the 24-method
+list above rather than adding to it.
+
+**What the 61 do not cover, which matters more than the number.** The
+vestigial row keeps `p.id = u.id` satisfiable, so every join that needs only
+*a row* still finds one — it finds the vestigial principal, whose slug is
+wrong. So what this measured is **who depends on the slug being the person's**,
+which is step 2's surface. The other class — who depends on a principal id
+*existing in `users`* — stays masked, because the vestigial row is exactly
+what masks it, and removing it is impossible while `users_are_principals`
+exists. **61 is a floor on step 2 and says nothing about step 3.**
+
+`invitations::outstanding` is in that masked class and was found by the
+catalogue audit instead, which is the argument for having the audit at all.
+
+### The dependency is structural rather than scattered
+
+The eight `JOIN principals p ON p.id = u.id` statements in `accounts.rs` are
+the whole account-read layer — `users_of`, `user_by_name`, `user_of`,
+`user_row_by_id`, `authenticate`, `set_role`, `set_disabled`,
+`delete_user_in`. They all kept working under the experiment, because the
+vestigial row answers them; what they would return is the wrong *slug*. That
+is the layer to move in step 2's item 2, and it is enumerable.
 
 ### The shape of test that will look fine and prove nothing
 
