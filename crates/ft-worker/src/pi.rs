@@ -433,8 +433,13 @@ impl Held {
             !self.pending.contains_key(&key),
             "pi's approval gate reused an outstanding request ID"
         );
-        self.pending.insert(key, (asked.id, asked.tool));
-        journal(out, message).await
+        self.pending.insert(key.clone(), (asked.id, asked.tool));
+        journal(out, message).await?;
+        // Said out loud, because the alternative was silence: a request the
+        // bridge parked and a request the bridge never saw wrote the same
+        // single line, and telling those apart is the difference between
+        // "waiting for a person" and "nobody will ever be asked".
+        record(out, Record::Asked { req: key }).await
     }
 
     /// Answer one, and say whether it changed what is allowed from now on.

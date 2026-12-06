@@ -70,6 +70,15 @@ pub enum Record {
     /// not tell them apart — which is the difference between a session where
     /// somebody approved one command and one where they stopped being asked.
     Decided { req: String, decision: Decision },
+    /// A tool call this connection has put to somebody, and is waiting on.
+    ///
+    /// **Diagnostic, not a decision.** `RequestOpened` is still raised off
+    /// the `Received` record, so nothing about routing turns on this — it is
+    /// here because routing *successfully* was the one outcome the journal
+    /// did not record, which made "the bridge parked it and is waiting" and
+    /// "the bridge never looked at it" the same two lines on disk. Those are
+    /// opposite bugs and they cost a day to tell apart.
+    Asked { req: String },
     /// A blocking dialog this connection could not route, and let go of
     /// rather than leave pi waiting on.
     ///
@@ -496,6 +505,10 @@ impl PiNormaliser {
             // tool it was holding reports refused, which is what somebody
             // watching sees; this is what tells whoever reads the record
             // *why* — the title that arrived and the connection it named.
+            // Deliberately nothing. The question was already raised off the
+            // record that carried it, and raising it twice would open a
+            // second card for one tool call.
+            Record::Asked { .. } => {}
             Record::Unrouted { title, epoch } => events.push(TurnEvent::Raw {
                 source: RawSource::PiRpc,
                 payload: json!({

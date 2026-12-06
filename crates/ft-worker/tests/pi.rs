@@ -565,6 +565,14 @@ async fn an_approved_tool_call_is_told_so_on_pis_own_stdin() {
         req.starts_with(&epoch),
         "the key does not name this process"
     );
+    // **The bridge says it parked it**, on the very next record. Without
+    // this, a request the bridge parked and a request it never looked at
+    // wrote the same single line — and those are opposite bugs. See
+    // `Record::Asked`.
+    assert!(
+        matches!(peer.record().await, Record::Asked { req: ref seen } if *seen == req),
+        "nothing said the request had been put to anybody"
+    );
     peer.send(Input::Decide {
         req: req.clone(),
         decision: ft_core::turn::Decision::Allow,
