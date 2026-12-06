@@ -38,14 +38,29 @@ pub struct Invited {
     pub invitation: Invitation,
     /// What writing it did: `joined`, `waiting`, or `accountCreated`.
     pub outcome: InvitationOutcome,
-    /// The temporary password of the account this created, said once and
-    /// never again.
+    /// **Always absent, and kept so that its absence is the only change a
+    /// client has to notice.**
     ///
-    /// Present only for `accountCreated`. Pass it to the person the way a
-    /// password from `POST /api/v1/users` is passed on; nothing emails it,
-    /// deliberately — a credential in a mailbox is the secret link this
-    /// design rejected. `POST /api/v1/users/{id}/password` is how an account
-    /// that has lost it gets another.
+    /// It used to carry the temporary password of an account this call
+    /// created, for the administrator to read out to the person it belonged
+    /// to. That hand-over is what this release removes: an invited account
+    /// is created with no password at all and chooses its own through
+    /// `code+password`, so there is no longer a password here to return,
+    /// for any outcome.
+    ///
+    /// **The field stays rather than going.** Dropping a response field is a
+    /// narrowing, which `.github/scripts/additive-only.mjs` refuses, and the
+    /// clients were already written to open the hand-over panel on a
+    /// password being *present* rather than on the outcome being named
+    /// `accountCreated` — exactly so that this change makes the panel stop
+    /// opening with nothing redrawn. A client that switched on the outcome
+    /// instead would now show an empty panel, which is why they do not.
+    ///
+    /// `POST /api/v1/users` still answers with a password, and
+    /// `POST /api/v1/users/{id}/password` still resets one. Both are
+    /// deliberate: they are how somebody is added on a deployment that
+    /// cannot send email, and how an invitation is rescued when a relay is
+    /// not delivering.
     pub password: Option<String>,
 }
 
@@ -73,17 +88,6 @@ pub(super) async fn invite(
         copy::ONLY_AN_ADMINISTRATOR_MAY_INVITE,
     ))?;
     let org = super::access::acting_in(&principal)?;
-
-    // **Before anything is written.** An invitation on a deployment that
-    // cannot prove an address would wait for ever and say nothing, so it is
-    // refused rather than accepted and silently stranded.
-    let there = Reachable::of(&state).await;
-    if !state.sign_in.can_prove_an_address(&there).await {
-        return Err(ApiError::new(
-            ErrorCode::InvalidRequest,
-            copy::NO_WAY_TO_PROVE_AN_ADDRESS,
-        ));
-    }
 
     let email = crate::accounts::check_address(&request.email)
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?
@@ -128,12 +132,49 @@ pub(super) async fn invite(
         // release removes.
     }
 
+    // **Before anything is written, and which question is asked depends on
+    // who is at this address.** An invitation completes when the address is
+    // proven, so a deployment where nobody could ever prove it would accept
+    // the invitation and strand it for ever with nothing to say so. That is
+    // refused rather than written.
+    //
+    // The two questions are different and reading one for both is wrong in
+    // both directions — `SignIn::can_walk_a_first_signin` carries the table.
+    // In short: an address with **no account** needs the way an account with
+    // no password can walk, because that is the account this is about to
+    // make; an address on an account that **already has a password** needs a
+    // way that proves an address and that such an account can walk.
+    //
+    // An address already proven needs neither: the membership is written
+    // when this answers and nobody has to go anywhere.
+    let there = Reachable::of(&state).await;
+    match &found {
+        Some(account) if account.email_proven => {}
+        Some(_) => {
+            if !state.sign_in.can_prove_an_address(&there).await {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    copy::NO_WAY_TO_PROVE_AN_ADDRESS,
+                ));
+            }
+        }
+        None => {
+            if !state.sign_in.can_walk_a_first_signin(&there).await {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    copy::NO_WAY_IN_FOR_A_NEW_ACCOUNT,
+                ));
+            }
+        }
+    }
+
     // **The account is made before the invitation, in its own transaction.**
     // It has to be: `invitations::invite` needs something for the membership
-    // to land on, and the password it mints is returned here and nowhere
-    // else. An account left behind by an invitation that then fails is an
-    // account with no membership, which is exactly the state an outstanding
-    // invitation puts one in anyway — so there is nothing stranded.
+    // to land on. An account left behind by an invitation that then fails is
+    // an account with no membership, which is exactly the state an
+    // outstanding invitation puts one in anyway — so there is nothing
+    // stranded, and it has no password either, so there is nothing to strand
+    // *with* it.
     let account = match found {
         Some(account) => account,
         None => state
@@ -175,7 +216,8 @@ pub(super) async fn invite(
     Ok(Json(Invited {
         invitation: written.invitation,
         outcome: written.outcome,
-        password: written.password,
+        // **Never a password, for any outcome.** See the field.
+        password: None,
     }))
 }
 

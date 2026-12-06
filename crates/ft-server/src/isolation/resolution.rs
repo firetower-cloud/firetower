@@ -1231,6 +1231,33 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
          after it has run",
     ),
     (
+        "api/auth.rs",
+        "first_signin",
+        "The first step of `code+password`, which is the one way in that \
+         carries no credential at all at its first step. There is no \
+         principal, no session and no organisation — the account it is for \
+         has no membership yet, because membership follows the proven \
+         address this way is on its way to proving. `auth::require` lists \
+         the path beside `login`'s",
+    ),
+    (
+        "api/auth.rs",
+        "answer_first_code",
+        "The same door, one step along. It answers a code and hands back a \
+         handle rather than a session, so there is still nothing that could \
+         have recorded an organisation",
+    ),
+    (
+        "api/auth.rs",
+        "choose_first_password",
+        "The step that finishes it. **This is the request that *creates* the \
+         membership** — `accounts::set_first_password` proves the address \
+         and `invitations::complete_for` seats them, in one transaction — so \
+         there is no organisation to act in until after it has run, and the \
+         ones it writes are whichever were waiting on the address. \
+         `answer_challenge` is the same shape for the same reason",
+    ),
+    (
         "api/setup.rs",
         "setup_state",
         "Answers before there is an organisation — first boot, between the \

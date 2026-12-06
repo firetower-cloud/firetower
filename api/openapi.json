@@ -1225,6 +1225,152 @@
         }
       }
     },
+    "/api/v1/auth/first-signin": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Email a code to an account that has never had a password.",
+        "description": "**Answers 200 whatever it finds**, including for an address this\nFiretower has never heard of. See the note above this group.",
+        "operationId": "first_signin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirstSignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "A code is on its way, if that address has an account that has never had a password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstCodeSent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an address, or this deployment does not offer a first sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/first-signin/answer": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Answer a first-sign-in code, and earn the right to set a password.",
+        "description": "**No session opens here.** The way is not finished until a password has\nbeen chosen, and a session on an account that still has no password is\nthe half-walked state this design does not have.",
+        "operationId": "answer_first_code",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirstCodeAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstCodeAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "This deployment does not offer a first sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/first-signin/password": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Choose the first password this account has ever had, and be signed in.",
+        "description": "**This is where the way finishes**: the password is written, the address\nis proven, and every invitation waiting on it becomes a membership — all\nin one transaction, in `accounts::set_first_password`.",
+        "operationId": "choose_first_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirstPasswordChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Too short, or this account has a password now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "That setup has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -14873,6 +15019,86 @@
           }
         }
       },
+      "FirstCodeAccepted": {
+        "type": "object",
+        "description": "A mailbox proved, and the right to set one password.",
+        "required": [
+          "setup",
+          "expiresInSeconds"
+        ],
+        "properties": {
+          "expiresInSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long there is to choose a password before it has to start again.",
+            "minimum": 0
+          },
+          "setup": {
+            "type": "string",
+            "description": "Sent back with the password. 24 bytes of randomness, so the endpoint\nthat sets a first password cannot be reached by somebody who did not\nread the code. Spent on first use."
+          }
+        }
+      },
+      "FirstCodeAnswer": {
+        "type": "object",
+        "description": "The address and the code that went to it.",
+        "required": [
+          "email",
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Eight digits. Whitespace anywhere in it is ignored, so a code pasted\nout of the message is accepted whatever came with it."
+          },
+          "email": {
+            "type": "string"
+          }
+        }
+      },
+      "FirstCodeSent": {
+        "type": "object",
+        "description": "What asking for a first-sign-in code gets, whatever was found.\n\n**One field, and deliberately nothing that depends on the address.** No\nhandle, no masked address, no account. See the note above this group: the\nbody is identical for an address with an invited account waiting and for\none that has never existed.",
+        "required": [
+          "expiresInSeconds"
+        ],
+        "properties": {
+          "expiresInSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long a code is good for, if one went. A constant, so it says\nnothing about whether one did.",
+            "minimum": 0
+          }
+        }
+      },
+      "FirstPasswordChoice": {
+        "type": "object",
+        "description": "The handle, and the password to set.",
+        "required": [
+          "setup",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "setup": {
+            "type": "string"
+          }
+        }
+      },
+      "FirstSignIn": {
+        "type": "object",
+        "description": "Where to send the code. Nothing else identifies anybody.",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          }
+        }
+      },
       "Folder": {
         "type": "object",
         "description": "One artifact folder a session has written, and whether it has changed.",
@@ -15677,7 +15903,7 @@
               "string",
               "null"
             ],
-            "description": "The temporary password of the account this created, said once and\nnever again.\n\nPresent only for `accountCreated`. Pass it to the person the way a\npassword from `POST /api/v1/users` is passed on; nothing emails it,\ndeliberately — a credential in a mailbox is the secret link this\ndesign rejected. `POST /api/v1/users/{id}/password` is how an account\nthat has lost it gets another."
+            "description": "**Always absent, and kept so that its absence is the only change a\nclient has to notice.**\n\nIt used to carry the temporary password of an account this call\ncreated, for the administrator to read out to the person it belonged\nto. That hand-over is what this release removes: an invited account\nis created with no password at all and chooses its own through\n`code+password`, so there is no longer a password here to return,\nfor any outcome.\n\n**The field stays rather than going.** Dropping a response field is a\nnarrowing, which `.github/scripts/additive-only.mjs` refuses, and the\nclients were already written to open the hand-over panel on a\npassword being *present* rather than on the outcome being named\n`accountCreated` — exactly so that this change makes the panel stop\nopening with nothing redrawn. A client that switched on the outcome\ninstead would now show an empty panel, which is why they do not.\n\n`POST /api/v1/users` still answers with a password, and\n`POST /api/v1/users/{id}/password` still resets one. Both are\ndeliberate: they are how somebody is added on a deployment that\ncannot send email, and how an invitation is rescued when a relay is\nnot delivering."
           }
         }
       },
@@ -23550,7 +23776,8 @@
         "enum": [
           "password",
           "password+code",
-          "google"
+          "google",
+          "code+password"
         ]
       },
       "Weekday": {

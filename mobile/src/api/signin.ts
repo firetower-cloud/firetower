@@ -39,10 +39,12 @@ import {
   CHALLENGE_UNKNOWN,
   CODE_EXPIRED,
   COULD_NOT_SEND,
+  FIRST_SIGNIN_OVER,
   NEEDS_A_CODE,
   NO_ADDRESS_TO_SEND_TO,
   NO_CODE_NEEDED,
   OUT_OF_GUESSES,
+  PASSWORDS_DIFFER,
   TOO_MANY_CODES,
   WRONG_CODE,
 } from "~/ui/signin-copy";
@@ -120,6 +122,35 @@ export type Door =
    * one step where two were asked for.
    */
   | { at: "cannot-send"; said: string }
+  /**
+   * The address, for an account that has never had a password.
+   *
+   * Where `code+password` starts. Reached from the password form rather than
+   * replacing it: somebody who has signed in before is in the right place
+   * already, and somebody who has not was sent here by an email.
+   */
+  | { at: "first-address"; said?: string }
+  /**
+   * The code, for a first sign-in.
+   *
+   * **Its own state rather than `code` with a flag**, because what it holds
+   * is different: an address instead of a challenge handle, since
+   * `POST /auth/first-signin` deliberately hands back nothing that depends
+   * on the address it was given. The *field* is the same field — `CodeBoxes`
+   * draws both.
+   *
+   * There is no `left`. The server answers every refusal on this path with
+   * one sentence, so there is no count to keep.
+   */
+  | { at: "first-code"; email: string; expiresInSeconds: number; said?: string }
+  /**
+   * The password, once the code has come back.
+   *
+   * `setup` is the handle from `POST /auth/first-signin/answer`, spent on
+   * first use. Without it the endpoint that writes a first password cannot
+   * be reached.
+   */
+  | { at: "first-password"; setup: string; expiresInSeconds: number; said?: string }
   /** In. */
   | { at: "in"; token: string; user: string; mustChangePassword: boolean };
 
@@ -135,9 +166,32 @@ export const AT_THE_PASSWORD: Door = { at: "password" };
 /** The code form, narrowed. The two controls on it both need one. */
 export type CodeDoor = Extract<Door, { at: "code" }>;
 
+/** The first-sign-in code form, narrowed. */
+export type FirstCodeDoor = Extract<Door, { at: "first-code" }>;
+
+/** The first-sign-in password form, narrowed. */
+export type FirstPasswordDoor = Extract<Door, { at: "first-password" }>;
+
 /** Whether this deployment asks for a code after the password. */
 export function asksForACode(boot: Pick<Bootstrap, "authModes">): boolean {
   return boot.authModes.includes("password+code");
+}
+
+/**
+ * Whether this deployment lets an account that has never had a password set
+ * one up with an emailed code.
+ *
+ * A named function beside [`asksForACode`], which is the established shape
+ * for reading `authModes`. It decides one thing: whether the password form
+ * draws a way into [`firstAddress`].
+ *
+ * **It says nothing about the person in front of it**, and cannot. Who may
+ * walk the way is `users.has_had_a_password`, which is a database fact the
+ * client never sees — so the control is drawn for everybody and the server
+ * answers everybody the same.
+ */
+export function canSetUpAnAccount(boot: Pick<Bootstrap, "authModes">): boolean {
+  return boot.authModes.includes("code+password");
 }
 
 /**
@@ -148,8 +202,23 @@ export function asksForACode(boot: Pick<Bootstrap, "authModes">): boolean {
  * state.
  */
 export function pastThePassword(door: Door): boolean {
-  return door.at === "code" || door.at === "no-address" || door.at === "cannot-send";
+  return (
+    door.at === "code" ||
+    door.at === "no-address" ||
+    door.at === "cannot-send" ||
+    settingUp(door)
+  );
 }
+
+/** Whether the door is somewhere in the first sign-in. */
+export function settingUp(door: Door): boolean {
+  return (
+    door.at === "first-address" || door.at === "first-code" || door.at === "first-password"
+  );
+}
+
+/** Where the first sign-in starts. */
+export const AT_THE_ADDRESS: Door = { at: "first-address" };
 
 /** How long a code is worth, as the sentence under the field says it. */
 export const minutes = (seconds: number) => Math.max(1, Math.round(seconds / 60));
@@ -264,6 +333,104 @@ export async function onward(url: string, username: string, password: string): P
   return out.ok ? admitted(out) : { at: "password", said: out.why };
 }
 
+/**
+ * Ask for a first-sign-in code.
+ *
+ * **A success here says nothing about whether a code went.** The server
+ * answers the same body for an address with an invited account waiting and
+ * for one it has never heard of, so this moves to the code form either way
+ * and the sentence under it is conditional. Anything else would make this
+ * endpoint a way to ask which addresses exist.
+ */
+export async function askForAFirstCode(url: string, email: string): Promise<Door> {
+  const typed = email.trim();
+  const out = await post(url, "/api/v1/auth/first-signin", { email: typed });
+  if (!out.ok) return { at: "first-address", said: out.why };
+  const body = out.body as { expiresInSeconds?: number };
+  return { at: "first-code", email: typed, expiresInSeconds: body?.expiresInSeconds ?? 0 };
+}
+
+/**
+ * Answer a first-sign-in code.
+ *
+ * **Every refusal keeps the form**, which is the opposite of [`answer`]'s
+ * three-of-four. There the sentence said whether the attempt was over; here
+ * the server deliberately will not, so the only honest thing to do is leave
+ * somebody where the remedy is — the *Send another code* control is on this
+ * screen.
+ */
+export async function answerFirstCode(
+  url: string,
+  door: FirstCodeDoor,
+  code: string,
+): Promise<Door> {
+  const out = await post(url, "/api/v1/auth/first-signin/answer", {
+    email: door.email,
+    code: code.trim(),
+  });
+  if (!out.ok) return { ...door, said: out.why };
+
+  const body = out.body as { setup?: string; expiresInSeconds?: number };
+  if (!body?.setup) return { ...door, said: NO_SETUP };
+  return {
+    at: "first-password",
+    setup: body.setup,
+    expiresInSeconds: body.expiresInSeconds ?? 0,
+  };
+}
+
+/**
+ * Choose the first password, and be signed in.
+ *
+ * **The handle is spent whether or not this works**, so a refusal that is
+ * not about the password itself ends the attempt and goes back to the
+ * address. A password the server would not take — too short — is refused
+ * before the handle is touched, so that one stays on the form.
+ *
+ * **The two fields are compared here**, before anything is sent. The server
+ * is never given the second one, so this is the only thing between a typo
+ * and an account whose password nobody knows. It lives in the sequencer
+ * rather than in the card for this file's whole reason: a rule in here is a
+ * pure function a test can drive, and a rule in a handler is a thing
+ * somebody has to click.
+ */
+export async function chooseFirstPassword(
+  url: string,
+  door: FirstPasswordDoor,
+  password: string,
+  again: string,
+): Promise<Door> {
+  if (password !== again) return { ...door, said: PASSWORDS_DIFFER };
+
+  const out = await post(url, "/api/v1/auth/first-signin/password", {
+    setup: door.setup,
+    password,
+  });
+
+  if (out.ok) {
+    const body = out.body as SignedIn;
+    if (!body?.token) return { at: "password", said: NO_TOKEN };
+    return {
+      at: "in",
+      token: body.token,
+      user: body.user?.username ?? "",
+      // Never true on this path: the password was chosen by the person it
+      // belongs to, so there is nothing to replace. Read off the response
+      // rather than assumed, because assuming it would be a second place
+      // that has to agree with the server.
+      mustChangePassword: !!body.user?.mustChangePassword,
+    };
+  }
+
+  // The handle has gone: spent, expired, or lost to a restart. Starting
+  // again is the remedy and it begins at the address.
+  if (out.why === FIRST_SIGNIN_OVER) return { at: "first-address", said: out.why };
+
+  // Anything else — too short, the two differ, the account changed under
+  // them — leaves the fields where they are with the reason under them.
+  return { ...door, said: out.why };
+}
+
 /** The password check and the send, as a door state and what answered it. */
 async function askForACode(
   url: string,
@@ -320,6 +487,7 @@ const admitted = (out: {
  */
 const NO_TOKEN = "no token came back";
 const NO_CHALLENGE = "no challenge came back";
+const NO_SETUP = "no setup handle came back";
 
 type Answered = { ok: true; body: unknown } | { ok: false; why: string; status?: number };
 

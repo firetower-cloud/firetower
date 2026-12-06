@@ -530,16 +530,24 @@ describe("the card's handlers", () => {
   it("all end at the one function that moves the door", () => {
     expect(source).toContain("const apply = (next: Door) => {");
     expect(source).toContain("setDoor(next);");
-    // go, send, resend, anyway. A fifth that forgot to `apply` would show up
-    // here as a count that no longer matches.
-    expect([...source.matchAll(/\n    apply\(next\);/g)]).toHaveLength(4);
+    // go, send, resend, anyway, and the first sign-in's three: ask for a
+    // code, answer it, choose a password. An eighth that forgot to `apply`
+    // would show up here as a count that no longer matches.
+    expect([...source.matchAll(/\n    apply\(next\);/g)]).toHaveLength(7);
   });
 
   it("moves the door nowhere else", () => {
-    // `apply`, and the way back to the password. Any third writer is a second
-    // idea about what the card is showing.
-    expect([...source.matchAll(/setDoor\(/g)]).toHaveLength(2);
+    // `apply`, and the two moves that are not answers to anything: into the
+    // first sign-in, and back out of it to the password. Any fourth writer
+    // is a second idea about what the card is showing.
+    //
+    // **Both of the other two are named**, so a count that still says three
+    // cannot be three of something else. The rule they are an exception to
+    // is that a door the *server* moved goes through `apply`; these two move
+    // it without asking anybody.
+    expect([...source.matchAll(/setDoor\(/g)]).toHaveLength(3);
     expect(source).toContain("setDoor(AT_THE_PASSWORD);");
+    expect(source).toContain("setDoor(AT_THE_ADDRESS);");
   });
 
   it("asks each endpoint through the sequencer, with the door it is holding", () => {

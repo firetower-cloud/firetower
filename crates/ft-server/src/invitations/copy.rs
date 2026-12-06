@@ -50,6 +50,26 @@ pub const NO_WAY_TO_PROVE_AN_ADDRESS: &str =
     "Invitations need a way of signing in that proves an email address, and this Firetower \
      has none. Add the account in People instead.";
 
+/// An address with no account, on a deployment that cannot let a new one in.
+///
+/// **A different refusal from [`NO_WAY_TO_PROVE_AN_ADDRESS`], and which one
+/// is given depends on who is at the address.** That one is for an address
+/// that already has an account: the person has a password, and what is
+/// missing is a way for them to prove their address. This one is for an
+/// address with no account at all: the account this would make has no
+/// password, so what is missing is the one way in that an account with no
+/// password can walk.
+///
+/// A deployment can be in one state and not the other — an administrator who
+/// forbids `code+password` keeps the first and loses this — so one sentence
+/// for both would be wrong half the time.
+///
+/// It names the same remedy, because it is the same remedy: adding the
+/// account directly works, and hands over a password.
+pub const NO_WAY_IN_FOR_A_NEW_ACCOUNT: &str =
+    "Inviting somebody who has no account needs a first sign-in by email code, and this \
+     Firetower has none. Add the account in People instead.";
+
 /// An address that is already in this organisation.
 pub const ALREADY_HERE: &str = "That address is already in this organisation.";
 
@@ -89,14 +109,21 @@ pub struct Invited {
 /// Build it.
 ///
 /// Three outcomes and three bodies, because each ends in a different
-/// instruction: ask your administrator for a password, sign in, or nothing.
-/// Folding them into one would mean telling two thirds of the recipients to
-/// do something that does not apply to them.
+/// instruction: set up your account, sign in, or nothing. Folding them into
+/// one would mean telling two thirds of the recipients to do something that
+/// does not apply to them.
 ///
-/// **It names a sign-in code, which is true of every deployment that can
-/// reach this.** `Way::PasswordCode` is the only implemented way that proves
-/// an address, and an invitation is refused where no such way is offered. The
-/// day Google is wired, this sentence is one of the places that has to change.
+/// **The third no longer says to ask anybody for a password.** It said *an
+/// account has been set up for you, ask {inviter} for its password*, which
+/// was a credential travelling through a chat window and an administrator
+/// who knew a password before its owner had changed it. An invited account
+/// now has no password at all and chooses its own, so the message sends
+/// them to the product rather than to a person.
+///
+/// **It names a code, which is true of every deployment that can reach
+/// this.** An invitation is refused where no way that proves an address is
+/// offered — `api::invitations::invite` asks before anything is written. The
+/// day Google is wired, this is one of the places that has to change.
 pub fn invited(
     outcome: InvitationOutcome,
     organization: Option<&str>,
@@ -146,9 +173,9 @@ pub fn invited(
             subject: format!("{inviter} invited you to {whose}"),
             body: format!(
                 "{inviter} invited you to {whose} as {what}.\n\n\
-                 An account has been set up for you. Ask {inviter} for its password.\n\n\
-                 Sign in at {origin}\n\n\
-                 You join {here} when you confirm this address with a sign-in code.\n\n\
+                 Set up your account at {origin}\n\n\
+                 Firetower emails you a code to confirm this address. You choose your \
+                 own password, and you join {here} when you do.\n\n\
                  The invitation expires on {expires_on}.\n"
             ),
         },

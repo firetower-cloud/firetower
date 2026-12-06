@@ -198,10 +198,6 @@ async fn an_invitation_waits_for_the_address_to_be_proven() {
     let h = here().await;
     let written = h.invite("ana@westlabs.com", "member").await;
     assert_eq!(written.outcome, InvitationOutcome::AccountCreated);
-    assert!(
-        written.password.is_some(),
-        "the account this made has a temporary password, said once"
-    );
 
     let ana = h.who("ana@westlabs.com").await;
     assert_eq!(
@@ -550,10 +546,6 @@ async fn a_second_invitation_to_one_address_is_the_same_offer() {
         .await
         .expect("inviting her again");
     assert_eq!(second.outcome, InvitationOutcome::Waiting);
-    assert!(
-        second.password.is_none(),
-        "no account was made this time, so there is no password to say"
-    );
 
     let outstanding = h.invitations.outstanding(&h.org).await.unwrap();
     assert_eq!(

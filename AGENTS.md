@@ -47,26 +47,36 @@ the migration fails to do what it just did, and it was green over a live
 cross-tenant write on a table that has no such column.
 `docs/org-scoping.md` has the whole of it.
 
-Two corollaries from the same document, both earned:
+More corollaries of the same question, each paid for:
 
 - **a negative assertion needs bait.** "They reach nothing" passes against a
   fixture holding nothing for them to reach. Plant the row the broken build
   would have returned;
+- **ask a guard for one good thing, not for the absence of the bad ones.** A
+  condition written as *none of the bad things are here* becomes true by
+  accident the moment a new kind of thing appears, and the sets it is about
+  are usually enums anybody can add to. `api::auth::change_sign_in_policy`
+  asked *are all the standing ways ones only a brand-new account can walk*,
+  and a review defeated it by **permitting `google` as well** — not one of
+  those, so the answer was false; unwired, so it stood without opening
+  anybody's door. It now asks for at least one standing way that is **both**
+  finishable here **and** walkable by an account that has a password, and
+  each half has its own test because one could not tell them apart;
 - **a rule with a direction must be checked against a known answer, both
   ways.** `users.id` references `principals(id)` and not the reverse; a join
   audit that treated the relationship as symmetric reported **zero findings**
   on a tree holding the defect it was written for. Confident, reassuring, and
   worthless;
-- **a test checks what runs; a rule checks what exists.** The fourth defect
-  `isolation::binds` found was in a benchmark marked `#[ignore]`, so no suite
-  runs it and no amount of coverage could have reached the statement. That is
-  the region a static rule covers and a test cannot enter by construction —
-  the answer to "do these not duplicate the suite";
 - **a detector needs a standing known-positive, not a one-off validation.** A
   healthy tree and a broken detector both report nothing. Build the case the
   rule must still flag and run it on every build —
   `isolation::joins::the_rule_still_finds_the_defect_it_was_written_for` and
-  `isolation::binds::the_rule_still_finds_a_short_bind` are the two here.
+  `isolation::binds::the_rule_still_finds_a_short_bind` are the two here;
+- **a test checks what runs; a rule checks what exists.** The fourth defect
+  `isolation::binds` found was in a benchmark marked `#[ignore]`, so no suite
+  runs it and no amount of coverage could have reached the statement. That is
+  the region a static rule covers and a test cannot enter by construction —
+  the answer to "do these not duplicate the suite".
 
 ## Before you push
 

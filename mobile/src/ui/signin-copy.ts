@@ -73,6 +73,34 @@ export const COULD_NOT_SEND =
 export const NO_CODE_NEEDED = "This Firetower signs in with a password. There is no code.";
 
 /**
+ * A code that will not open a first sign-in.
+ *
+ * **One sentence for seven states**, which is the server's decision and not
+ * this file's: no account at that address, an account that already has a
+ * password, an account switched off, no live code, an expired code, a wrong
+ * code, and the last wrong code. Anything that varied between them would say
+ * whether the address is one this Firetower knows.
+ *
+ * It is why the first-sign-in code form has no *tries left* counter. There
+ * is nothing to count: the server will not say whether a guess was spent.
+ */
+export const NOT_THE_FIRST_CODE = "That code is wrong or has expired. Send another code.";
+
+/** The ten minutes between the code and the password have run out. */
+export const FIRST_SIGNIN_OVER = "This sign-in has expired. Start again with your email address.";
+
+/**
+ * An administrator changed the account while somebody was choosing a
+ * password for it.
+ */
+export const ALREADY_HAS_A_PASSWORD =
+  "This account has changed since your code was sent. Ask an administrator to set it up again.";
+
+/** A first sign-in asked for on a deployment that does not offer one. */
+export const NO_FIRST_SIGNIN_HERE =
+  "This Firetower doesn't set up accounts with a code. Ask an administrator for a password.";
+
+/**
  * A password sent to `POST /auth/login` where the deployment wants a code.
  *
  * **The sentence this ticket exists to stop anybody seeing.** It is read
@@ -182,3 +210,87 @@ export const ANOTHER_CODE_SENT = "A new code is on its way. The last one has sto
  * that does it should not be called something else.
  */
 export const BACK_TO_PASSWORD = "Enter your password again";
+
+/* ── Setting up an invited account ────────────────────────────────────── */
+
+/**
+ * The way in to the first sign-in, under the password form.
+ *
+ * **It asks the question before it offers the answer**, because the people
+ * who should press it have been sent here by an email and the people who
+ * should not have a password and will read past it. The sibling line beside
+ * it — *Forgotten it? Ask an administrator to reset it* — has the same
+ * shape.
+ */
+export const FIRST_TIME_HERE = "First time here? Set up your account";
+
+/**
+ * The heading over the address field, and the words the invitation email
+ * uses for the same act.
+ *
+ * `invitations::copy::invited` says *Set up your account at {origin}*, so
+ * somebody arriving from that message is looking for these four words.
+ */
+export const SET_UP_YOUR_ACCOUNT = "Set up your account";
+
+/** Which address, and what pressing the button does. */
+export const WHERE_TO_SEND = "Firetower sends a code to the address you were invited at.";
+
+/** The address field. */
+export const EMAIL_FIELD = "Email address";
+
+/** Ask for the code. */
+export const SEND_A_CODE = "Send a code";
+
+/**
+ * What the server will say about a code it may or may not have sent.
+ *
+ * **The conditional is the honest sentence and it is not hedging.**
+ * `POST /auth/first-signin` answers identically for an address with an
+ * account waiting and for one this Firetower has never heard of, so that
+ * nobody can learn which addresses have been invited by typing them in. A
+ * client that wrote *a code is on its way* would be stating something the
+ * response does not say.
+ *
+ * The expiry is read from the response rather than written down, so a server
+ * that changes how long a code lives changes this sentence with it.
+ */
+export const codeMaybeSent = (minutes: number) =>
+  `If that address has an account waiting, a code is on its way. It expires in ${minutes} minutes.`;
+
+/**
+ * What answering the code does.
+ *
+ * Not *Sign in*, which is what the same control says on the `password+code`
+ * form: this one confirms the address and moves on to choosing a password.
+ * Nobody is signed in until that is done.
+ */
+export const CONFIRM_THIS_ADDRESS = "Confirm this address";
+
+/** The heading over the password fields. */
+export const CHOOSE_YOUR_PASSWORD = "Choose your password";
+
+/**
+ * The two fields, and their hints.
+ *
+ * The same four words `NewPassword` uses on the password-replacement screen,
+ * because they are the same two fields asking the same thing. *New* is left
+ * off: there is no old one.
+ */
+export const PASSWORD_FIELD = "Password";
+export const PASSWORD_AGAIN = "Password, again";
+export const AT_LEAST = "At least 5 characters";
+export const THE_SAME_AGAIN = "The same again";
+
+/**
+ * The two did not match.
+ *
+ * Checked here rather than at the server, which never sees the second one.
+ */
+export const PASSWORDS_DIFFER = "The two passwords differ.";
+
+/** Set it, and be signed in. `ReplacePassword` names its button the same. */
+export const CHOOSE_THIS_PASSWORD = "Choose this password";
+
+/** The way out of setting up, back to the password form. */
+export const BACK_TO_SIGN_IN = "Sign in with a password";
