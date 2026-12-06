@@ -133,6 +133,17 @@ pub enum ErrorCode {
     ConnectorNeedsClient,
     /// The host tried and it didn't work — nothing to commit, push rejected.
     ActionFailed,
+    /// The repository is at GitHub's ceiling of twenty hooks per event.
+    ///
+    /// **Its own code because the sheet answers it with a different
+    /// sentence.** Registering a hook refuses five ways and the create sheet
+    /// has to say "Nothing was created." about each, which means discarding
+    /// the draft a `Create and turn on` has already written — so the client
+    /// chooses the sentence, and it was choosing it by reading the server's
+    /// prose. That works until somebody rewords the prose. It is also the one
+    /// refusal in this feature that sends a person to github.com, because
+    /// Firetower cannot delete a hook it does not own.
+    HookLimitReached,
     /// Something else moved while a switch was being arranged.
     ///
     /// **Its own code because the automatic switcher reads it.** Both of the
@@ -192,6 +203,7 @@ impl ErrorCode {
             | Self::ProviderNotConnected
             | Self::RepoAccessDenied
             | Self::SwitchRaced
+            | Self::HookLimitReached
             | Self::ActionFailed => StatusCode::CONFLICT,
             Self::ProviderBusy => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
@@ -852,6 +864,11 @@ async fn credential_on(
         ft_core::schedule::ScheduleRun,
         ft_core::schedule::Trigger,
         ft_core::schedule::TriggerKind,
+        ft_core::schedule::TriggerRepo,
+        ft_core::schedule::TriggerEvent,
+        ft_core::schedule::TriggerHook,
+        ft_core::schedule::TriggerDelivery,
+        ft_core::schedule::TriggerDeliveries,
         ft_core::schedule::Cadence,
         ft_core::schedule::MonthlyOn,
         ft_core::schedule::Weekday,
@@ -862,6 +879,9 @@ async fn credential_on(
         ft_core::schedule::PausedReason,
         ft_core::schedule::Provenance,
         schedules::NewSchedule,
+        schedules::NewGithubTrigger,
+        schedules::Reachability,
+        schedules::HookCheck,
         schedules::CadenceQuestion,
         schedules::CadenceAnswer,
         schedules::RunOf,
@@ -1018,6 +1038,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(schedules::resume_schedule))
         .routes(routes!(schedules::run_schedule_now))
         .routes(routes!(schedules::schedule_runs))
+        .routes(routes!(schedules::schedule_deliveries))
+        .routes(routes!(schedules::check_hook))
+        .routes(routes!(schedules::trigger_reachability))
         .routes(routes!(schedules::all_runs))
         .routes(routes!(schedules::read_cadence))
         .routes(routes!(
@@ -1168,6 +1191,7 @@ mod tests {
             ErrorCode::RepoUnusable,
             ErrorCode::RepoInUse,
             ErrorCode::ActionFailed,
+            ErrorCode::HookLimitReached,
             ErrorCode::PasswordChangeRequired,
             ErrorCode::Forbidden,
             ErrorCode::Internal,

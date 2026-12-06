@@ -34,7 +34,7 @@ import { COLUMN } from "~/ui/measure";
 import { Waiting } from "~/ui/Waiting";
 import { useTheme } from "~/design/theme";
 import { size } from "~/design/tokens.generated";
-import { RunMark, runLine, says, stillMoving, tagOf } from "~/ui/schedules";
+import { RunMark, runLine, says, saysWhen, stillMoving, tagOf } from "~/ui/schedules";
 
 /**
  * One schedule, as a screen on a phone and as the right pane on a Duo in
@@ -106,7 +106,7 @@ export function Detail({ id, framed }: { id: string; framed?: boolean }) {
             {it.name}
           </Text>
           <Text className="px-5 pt-1 font-sans text-mute" style={{ fontSize: size.body }}>
-            {it.triggers[0]?.reads} {it.triggers[0]?.timezone}
+            {saysWhen(it)}
           </Text>
           {tagOf(it) ? (
             <Text className="px-5 pt-2 font-sans" style={{ fontSize: size.meta, color: color["ember-ink"] }}>

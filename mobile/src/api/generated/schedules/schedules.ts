@@ -31,12 +31,16 @@ import type {
   ApproveScheduleParams,
   CadenceAnswer,
   CadenceQuestion,
+  HookCheck,
   NewSchedule,
+  Reachability,
   RunOf,
   Schedule,
+  ScheduleDeliveriesParams,
   ScheduleRun,
   ScheduleRunsParams,
-  StartedRun
+  StartedRun,
+  TriggerDeliveries
 } from '../model';
 
 import { http } from '../../../client/http';
@@ -868,7 +872,230 @@ export const useApproveSchedule = <TError = ApiError,
       > => {
       return useMutation(getApproveScheduleMutationOptions(options), queryClient);
     }
-    export const getPauseScheduleUrl = (id: string,) => {
+    export const getCheckHookUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/schedules/${id}/check-hook`
+}
+
+/**
+ * **The whole of pass one's health story, and somebody has to press it.**
+ * There is nothing periodic behind it — that is a later pass — so this is
+ * the only path by which a hook an organisation disabled, or a repository
+ * administrator removed by hand, ever becomes visible. Anyone deciding
+ * whether to leave a trigger switched on unattended should know that.
+ *
+ * **It reads and writes nothing.** A hook the host does not have is not
+ * forgotten here: the row is what makes the hook addressable, and the way
+ * out of that state is `Delete trigger`, which is beside the sentence. It
+ * also does not touch `listening_at`, which is proven by a delivery and by
+ * nothing else.
+ * @summary Ask the host whether it still has this trigger's hook.
+ */
+export const checkHook = async (id: string, options?: Parameters<typeof http>[1]): Promise<HookCheck> => {
+
+  return http<HookCheck>(getCheckHookUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getCheckHookMutationKey = () => ['checkHook'] as const;
+
+export const getCheckHookMutationOptions = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof checkHook>>, TError,CheckHookMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+): UseMutationOptions<Awaited<ReturnType<typeof checkHook>>, TError,CheckHookMutationVariables, TContext> => {
+
+const mutationKey = getCheckHookMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof checkHook>>, CheckHookMutationVariables> = (props) => {
+          const {id} = props ?? {};
+
+          return  checkHook(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CheckHookMutationResult = NonNullable<Awaited<ReturnType<typeof checkHook>>>
+
+    export type CheckHookMutationError = ApiError
+    export type CheckHookMutationVariables = {id: string}
+
+    /**
+ * @summary Ask the host whether it still has this trigger's hook.
+ */
+export const useCheckHook = <TError = ApiError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof checkHook>>, TError,CheckHookMutationVariables, TContext>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof checkHook>>,
+        TError,
+        CheckHookMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCheckHookMutationOptions(options), queryClient);
+    }
+    export const getScheduleDeliveriesUrl = (id: string,
+    params?: ScheduleDeliveriesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/schedules/${id}/deliveries?${stringifiedParams}` : `/api/v1/schedules/${id}/deliveries`
+}
+
+/**
+ * **One trigger, which is what a schedule has.** The path is the schedule's
+ * because that is what a client holds and what the screen is about; a
+ * schedule with no GitHub trigger answers an empty page rather than a 404,
+ * because "nothing arrived" is the true answer and a missing resource is
+ * not.
+ * @summary What arrived at this schedule's trigger, newest first.
+ */
+export const scheduleDeliveries = async (id: string,
+    params?: ScheduleDeliveriesParams, options?: Parameters<typeof http>[1]): Promise<TriggerDeliveries> => {
+
+  return http<TriggerDeliveries>(getScheduleDeliveriesUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getScheduleDeliveriesQueryKey = (id: string,
+    params?: ScheduleDeliveriesParams,) => {
+    return [
+    `/api/v1/schedules/${id}/deliveries`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getScheduleDeliveriesQueryOptions = <TData = Awaited<ReturnType<typeof scheduleDeliveries>>, TError = ApiError>(id: string,
+    params?: ScheduleDeliveriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof scheduleDeliveries>>, TError, TData>>, request?: SecondParameter<typeof http>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getScheduleDeliveriesQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof scheduleDeliveries>>> = ({ signal }) => scheduleDeliveries(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof scheduleDeliveries>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ScheduleDeliveriesQueryResult = NonNullable<Awaited<ReturnType<typeof scheduleDeliveries>>>
+export type ScheduleDeliveriesQueryError = ApiError
+
+
+export function useScheduleDeliveries<TData = Awaited<ReturnType<typeof scheduleDeliveries>>, TError = ApiError>(
+ id: string,
+    params: undefined |  ScheduleDeliveriesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof scheduleDeliveries>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof scheduleDeliveries>>,
+          TError,
+          Awaited<ReturnType<typeof scheduleDeliveries>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useScheduleDeliveries<TData = Awaited<ReturnType<typeof scheduleDeliveries>>, TError = ApiError>(
+ id: string,
+    params?: ScheduleDeliveriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof scheduleDeliveries>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof scheduleDeliveries>>,
+          TError,
+          Awaited<ReturnType<typeof scheduleDeliveries>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useScheduleDeliveries<TData = Awaited<ReturnType<typeof scheduleDeliveries>>, TError = ApiError>(
+ id: string,
+    params?: ScheduleDeliveriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof scheduleDeliveries>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary What arrived at this schedule's trigger, newest first.
+ */
+
+export function useScheduleDeliveries<TData = Awaited<ReturnType<typeof scheduleDeliveries>>, TError = ApiError>(
+ id: string,
+    params?: ScheduleDeliveriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof scheduleDeliveries>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getScheduleDeliveriesQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+/**
+ * @summary What arrived at this schedule's trigger, newest first.
+ */
+export const useSetScheduleDeliveriesQueryData = () => {
+  const queryClient = useQueryClient();
+  return (id: string,
+    params: ScheduleDeliveriesParams | undefined,updater: Awaited<ReturnType<typeof scheduleDeliveries>> | undefined | ((old: Awaited<ReturnType<typeof scheduleDeliveries>> | undefined) => Awaited<ReturnType<typeof scheduleDeliveries>> | undefined), $exactMatch: boolean = true) => {
+    queryClient.setQueriesData<Awaited<ReturnType<typeof scheduleDeliveries>>>({ exact: $exactMatch, queryKey: getScheduleDeliveriesQueryKey(id,params) }, updater);
+  };
+}
+
+/**
+ * @summary What arrived at this schedule's trigger, newest first.
+ */
+export const useGetScheduleDeliveriesQueryData = () => {
+  const queryClient = useQueryClient();
+  return (id: string,
+    params?: ScheduleDeliveriesParams,) =>
+    queryClient.getQueryData<Awaited<ReturnType<typeof scheduleDeliveries>>>(getScheduleDeliveriesQueryKey(id,params));
+}
+
+
+export const getPauseScheduleUrl = (id: string,) => {
 
 
 
@@ -1226,6 +1453,123 @@ export const useGetScheduleRunsQueryData = () => {
   return (id: string,
     params?: ScheduleRunsParams,) =>
     queryClient.getQueryData<Awaited<ReturnType<typeof scheduleRuns>>>(getScheduleRunsQueryKey(id,params));
+}
+
+
+export const getTriggerReachabilityUrl = () => {
+
+
+
+
+  return `/api/v1/triggers/reachability`
+}
+
+/**
+ * @summary Whether a git host could post to this Firetower.
+ */
+export const triggerReachability = async ( options?: Parameters<typeof http>[1]): Promise<Reachability> => {
+
+  return http<Reachability>(getTriggerReachabilityUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getTriggerReachabilityQueryKey = () => {
+    return [
+    `/api/v1/triggers/reachability`
+    ] as const;
+    }
+
+
+export const getTriggerReachabilityQueryOptions = <TData = Awaited<ReturnType<typeof triggerReachability>>, TError = unknown>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof triggerReachability>>, TError, TData>>, request?: SecondParameter<typeof http>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getTriggerReachabilityQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof triggerReachability>>> = ({ signal }) => triggerReachability({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof triggerReachability>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type TriggerReachabilityQueryResult = NonNullable<Awaited<ReturnType<typeof triggerReachability>>>
+export type TriggerReachabilityQueryError = unknown
+
+
+export function useTriggerReachability<TData = Awaited<ReturnType<typeof triggerReachability>>, TError = unknown>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof triggerReachability>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof triggerReachability>>,
+          TError,
+          Awaited<ReturnType<typeof triggerReachability>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useTriggerReachability<TData = Awaited<ReturnType<typeof triggerReachability>>, TError = unknown>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof triggerReachability>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof triggerReachability>>,
+          TError,
+          Awaited<ReturnType<typeof triggerReachability>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useTriggerReachability<TData = Awaited<ReturnType<typeof triggerReachability>>, TError = unknown>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof triggerReachability>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Whether a git host could post to this Firetower.
+ */
+
+export function useTriggerReachability<TData = Awaited<ReturnType<typeof triggerReachability>>, TError = unknown>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof triggerReachability>>, TError, TData>>, request?: SecondParameter<typeof http>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getTriggerReachabilityQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+/**
+ * @summary Whether a git host could post to this Firetower.
+ */
+export const useSetTriggerReachabilityQueryData = () => {
+  const queryClient = useQueryClient();
+  return (updater: Awaited<ReturnType<typeof triggerReachability>> | undefined | ((old: Awaited<ReturnType<typeof triggerReachability>> | undefined) => Awaited<ReturnType<typeof triggerReachability>> | undefined), $exactMatch: boolean = true) => {
+    queryClient.setQueriesData<Awaited<ReturnType<typeof triggerReachability>>>({ exact: $exactMatch, queryKey: getTriggerReachabilityQueryKey() }, updater);
+  };
+}
+
+/**
+ * @summary Whether a git host could post to this Firetower.
+ */
+export const useGetTriggerReachabilityQueryData = () => {
+  const queryClient = useQueryClient();
+  return () =>
+    queryClient.getQueryData<Awaited<ReturnType<typeof triggerReachability>>>(getTriggerReachabilityQueryKey());
 }
 
 

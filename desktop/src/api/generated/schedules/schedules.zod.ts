@@ -49,9 +49,9 @@ export const listSchedulesResponseStreakQuestionsMin = 0;
 
 export const listSchedulesResponseStreakUnreachableMin = 0;
 
-export const listSchedulesResponseTriggersItemCadenceFourOnOneDayMin = 0;
+export const listSchedulesResponseTriggersItemOneCadenceFourOnOneDayMin = 0;
 
-export const listSchedulesResponseTriggersItemCadenceFourOnTwoNthMin = 0;
+export const listSchedulesResponseTriggersItemOneCadenceFourOnTwoNthMin = 0;
 
 export const listSchedulesResponseWorkspacesKeptMin = 0;
 
@@ -121,7 +121,7 @@ export const ListSchedulesResponseItem = zod.object({
   "questions": zod.int().min(listSchedulesResponseStreakQuestionsMin).describe('Of those, the ones that stopped to ask.'),
   "unreachable": zod.int().min(listSchedulesResponseStreakUnreachableMin).describe('Runs that joined without being either: a machine that could not be\nreached says nothing about the schedule\'s health, so it contributes to\nthe five and not to the three.')
 }).describe('The streak, counted off the run history at read time.\n\n**Derived, never stored.** A column would have had three writers and would\nhave needed a backfill, all to cache an answer an append-only table already\nholds. This is what lets one rule read three ways: `five_runs` is neither\n*kept failing* nor *kept needing you*, and the page says which by counting.\n\nZero everywhere is a schedule with nothing against it, which is the\nordinary case and is what a healthy schedule reports.'),
-  "triggers": zod.array(zod.object({
+  "triggers": zod.array(zod.union([zod.object({
   "cadence": zod.union([zod.object({
   "at": zod.string(),
   "kind": zod.enum(['daily'])
@@ -136,12 +136,12 @@ export const ListSchedulesResponseItem = zod.object({
   "at": zod.string(),
   "kind": zod.enum(['monthly']),
   "on": zod.union([zod.object({
-  "day": zod.int().min(listSchedulesResponseTriggersItemCadenceFourOnOneDayMin),
+  "day": zod.int().min(listSchedulesResponseTriggersItemOneCadenceFourOnOneDayMin),
   "kind": zod.enum(['day'])
 }).describe('The 1st, the 15th, the last.'),zod.object({
   "day": zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']),
   "kind": zod.enum(['nth']),
-  "nth": zod.int().min(listSchedulesResponseTriggersItemCadenceFourOnTwoNthMin)
+  "nth": zod.int().min(listSchedulesResponseTriggersItemOneCadenceFourOnTwoNthMin)
 }).describe('The first Monday, the third Friday.')]).describe('Which day of the month, for a monthly cadence.')
 }).describe('One day a month, by date or by weekday.'),zod.object({
   "expr": zod.string(),
@@ -150,12 +150,28 @@ export const ListSchedulesResponseItem = zod.object({
   "enabled": zod.boolean(),
   "expr": zod.string().describe('The compiled expression, for somebody who wants to see it.'),
   "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
-  "kind": zod.enum(['cron', 'github']).describe('What kind of thing starts a run.\n\nTwo now. The rest are the stated future, and they are in this enum rather\nthan in a comment because `schedule_runs.source` records which kind fired\na run and the history has to be able to say so about a kind this build\ndoes not have yet.\n\n**A host is a kind, not a parameter inside one.** `Github` rather than a\n`Webhook` carrying a host name, because GitLab verifies a webhook with a\nshared-secret header where GitHub signs the body — so verification is a\nper-kind arm, and one kind would have to hold both models in one config\nwith nothing to say which it meant. GitLab and Gitea join this list.'),
+  "kind": zod.enum(['cron']),
   "nextFireAt": zod.iso.datetime({"offset":true}).nullish(),
-  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is off\nor the trigger is disabled: there is no next run to name.'),
+  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is\noff or the trigger is disabled: there is no next run to name.'),
   "reads": zod.string().describe('What the cadence means, in words. Written by the server — see\n[`Cadence`].'),
   "timezone": zod.string().describe('An IANA name, never an offset: an offset is wrong twice a year.')
-}).describe('One trigger, with everything the row needs to render it.')),
+}).describe('A clock. Every field here is the shape it had before there was a\nsecond kind.\n\n**`rename_all` on each arm and not only on the enum.** On an enum it\nrenames the *variants*; the fields inside a struct variant keep their\nRust spelling, which turned `nextFireAt` and `nextFires` into\n`next_fire_at` and `next_fires` — a removed response field twice over,\ncaught by the contract gate rather than by review.'),zod.object({
+  "base": zod.string().nullish().describe('The branch a merge has to land on. `None` is every branch.\n\nAbsent rather than `"*"`: a wildcard is a pattern language the\nmoment it appears, with somebody having to learn what escapes it.'),
+  "enabled": zod.boolean(),
+  "event": zod.enum(['pullRequestMerged']).describe('What Firetower starts a run for.\n\nOne, and short on purpose rather than on schedule: only write-gated\ntransitions are here, because each requires commit access to cause. `push`\nand `workflow_run` are a later pass, and the events anybody can author are\nout until there is an authorisation model for untrusted authors.'),
+  "hook": zod.union([zod.null(),zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "listeningAt": zod.iso.datetime({"offset":true}).nullish().describe('When the host last proved it is listening.\n\n**Proven, not asserted.** GitHub sends a delivery the moment a hook is\ncreated, and with nothing polling behind the webhook it is the only\nthing that will ever say a trigger is alive. Null is registered and\nnever heard from, which is a different state from listening and\nwaiting — collapsing the two into one grey row is the failure this\nexists to prevent.')
+}).describe('The registration on the host, while there is one.')]).optional(),
+  "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
+  "kind": zod.enum(['github']),
+  "reads": zod.string().describe('What this trigger watches, in words, as a row says it —\nrepository first, cause second. **Written by the server**, for\n[`Cadence`]\'s reason: one string with one author, so a list and a\nread-back cannot disagree about what a trigger does.'),
+  "repo": zod.object({
+  "id": zod.int().describe('The host\'s own id for it.'),
+  "name": zod.string().describe('`owner/name`, validated on write.')
+}).describe('The repository a GitHub trigger watches, as a client reads it.\n\n**The id is the identity and the name is not.** A repository can be\nrenamed and GitHub addresses a hook by its numeric id, so delivery\nsurvives a rename and the name is the thing the rename updates. A screen\ndraws the name; nothing addresses anything by it.'),
+  "says": zod.string().describe('The same cause as a sentence, which is what a page and a\nread-back show. The other half of one author.')
+}).describe('A GitHub event, delivered to a hook Firetower registered.\n\nNo `nextFireAt`, and that is the shape of the whole feature: a merge\nis not an occurrence, so there is no next one to name and nothing here\ninvents one.')]).describe('One trigger, with everything the row needs to render it.\n\n**A tagged union, because every field below the kind used to be a fact\nabout a clock.** `cadence`, `timezone`, `expr` and the next three fire\ntimes are true of a cron and meaningless for a merge, and a shape that\nmade them non-optional could say nothing truthful about a second kind.\n\n**The cron arm is frozen.** `api/openapi.json` is additive-only against\nthe merge base — `.github/scripts/additive-only.mjs` fails on a removed\nresponse field, with no allowlist and no override — and `fields()` there\nflattens across `oneOf`, so a union whose cron arm still carries every\nfield at its current path reports every one of those paths as present.\nThat is what makes this survivable: adding to this arm\'s requirements,\nrenaming one of its fields or taking one away is the change that cannot\nland, and putting a new field on the GitHub arm is the change that can.')),
   "updatedAt": zod.iso.datetime({"offset":true}),
   "workspacesKept": zod.int().min(listSchedulesResponseWorkspacesKeptMin).describe('How many of this schedule\'s runs are still holding a workspace.\n\nDrawn in both switch states. With no cap this is the only thing that\nsays whether somebody\'s machines are filling.')
 }).describe('A schedule, as a client reads it.')
@@ -178,9 +194,9 @@ export const ListSchedulesResponse = zod.array(ListSchedulesResponseItem)
  * One path activates, and it is one an agent has no door to.
  * @summary Write one down. **Inactive and unapproved, whoever asked.**
  */
-export const createScheduleBodyCadenceFourOnOneDayMin = 0;
+export const createScheduleBodyCadenceTwoFourOnOneDayMin = 0;
 
-export const createScheduleBodyCadenceFourOnTwoNthMin = 0;
+export const createScheduleBodyCadenceTwoFourOnTwoNthMin = 0;
 
 
 
@@ -188,7 +204,7 @@ export const CreateScheduleBody = zod.object({
   "accountId": zod.string().nullish(),
   "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).optional().describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "base": zod.string().nullish().describe('The branch each run starts from. Only meaningful with a repository.'),
-  "cadence": zod.union([zod.object({
+  "cadence": zod.union([zod.null(),zod.union([zod.object({
   "at": zod.string(),
   "kind": zod.enum(['daily'])
 }).describe('Every day at `at`, which is `HH:MM` on a 24-hour clock.\n\nA string rather than two integers because it is what the control sends\nand what the row renders, and because "07:00" survives a round trip\nthrough JSON without a leading zero going missing.'),zod.object({
@@ -202,19 +218,24 @@ export const CreateScheduleBody = zod.object({
   "at": zod.string(),
   "kind": zod.enum(['monthly']),
   "on": zod.union([zod.object({
-  "day": zod.int().min(createScheduleBodyCadenceFourOnOneDayMin),
+  "day": zod.int().min(createScheduleBodyCadenceTwoFourOnOneDayMin),
   "kind": zod.enum(['day'])
 }).describe('The 1st, the 15th, the last.'),zod.object({
   "day": zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']),
   "kind": zod.enum(['nth']),
-  "nth": zod.int().min(createScheduleBodyCadenceFourOnTwoNthMin)
+  "nth": zod.int().min(createScheduleBodyCadenceTwoFourOnTwoNthMin)
 }).describe('The first Monday, the third Friday.')]).describe('Which day of the month, for a monthly cadence.')
 }).describe('One day a month, by date or by weekday.'),zod.object({
   "expr": zod.string(),
   "kind": zod.enum(['custom'])
-}).describe('A cron expression, written by hand.\n\nFive fields, the form everybody writes. Validated on write, and refused\nwhen it would fire more often than every fifteen minutes.')]).describe('How often a schedule runs, as the person expressed it.\n\nKept beside the cron expression it compiles to rather than derived back out\nof it: "every weekday at 08:30" and `30 8 * * 1-5` are the same instruction,\nand only one of them is a control an edit form can redraw. Reversing a cron\nexpression into a cadence is guesswork that gets it wrong for the\nexpressions a person wrote by hand.\n\n**No client parses cron.** The server compiles this, computes the next\nthree fire times and writes the plain-English read-back, so there is one\ncron implementation in the product rather than two that disagree about\ndaylight saving in March.'),
+}).describe('A cron expression, written by hand.\n\nFive fields, the form everybody writes. Validated on write, and refused\nwhen it would fire more often than every fifteen minutes.')]).describe('The clock, for a schedule whose cause is one.\n\n**Optional now, and exactly one of this and [`Self::github`] is\ngiven.** It was required, which was the whole of "a trigger is a\ncron": a request that could only carry a cadence could only write a\nclock. Relaxing a required request field is additive — every existing\ncaller still sends it — and refusing the pair is what keeps "exactly\none cause" a rule rather than a default, in the same shape the schema\nholds for the claim (`num_nonnulls(fire_at, dedupe_key) = 1`).')]).optional(),
   "deleteCleanRuns": zod.boolean().optional().describe('Whether a clean run\'s workspace is deleted. Ignored without a\nrepository, where nothing is ever deleted automatically.'),
   "fromSessionId": zod.string().nullish().describe('The conversation that asked for this, when an agent did.'),
+  "github": zod.union([zod.null(),zod.object({
+  "base": zod.string().nullish().describe('The branch a merge has to land on. Omit to watch every branch.'),
+  "event": zod.enum(['pullRequestMerged']).describe('Which event starts a run. One today.'),
+  "repo": zod.string().describe('`owner/name` of the repository Firetower watches.\n\n**Not the repository each run checks out**, which is `repoIds`. The\ntwo default to the same thing and may legitimately diverge — a release\ntrigger can watch the product repository and do its work in the docs\none — so they are two fields rather than one.')
+}).describe('The repository and event, for a schedule whose cause is a merge.\n\nExactly one of this and [`Self::cadence`].')]).optional(),
   "hostId": zod.union([zod.null(),zod.string().describe('**Which machine each run starts on.**\n\nA schedule used to pin a policy — any machine that is free — and never\na host, because a pinned machine that is retired is a schedule that\nfails every morning. Reversed deliberately: a schedule names one\nmachine, the same way starting work does, because "it ran somewhere"\nis not an answer somebody can act on at 9am.\n\nStill optional on the wire, so a proposal that names none is a\nschedule the scheduler places. The create sheet always names one.')]).optional(),
   "name": zod.string(),
   "profile": zod.string().nullish(),
@@ -229,7 +250,7 @@ export const CreateScheduleBody = zod.object({
 }).optional().describe('Model, effort, permissions and sandbox. **Pinned explicitly** — see\n[`pins_for`].'),
   "skills": zod.array(zod.string()).nullish().describe('The skills each run reads. `null` takes the repository\'s defaults *at\ncreation* and pins the result.'),
   "team": zod.string().nullish().describe('The agent team to start, by id.\n\n**The whole tree is pinned at approval, not the id.** A team id\nresolved at run time would let an edit between approval and 9am change\nhow many agents start with nobody watching — which is the mistake\npinning a profile\'s composed persona already exists to prevent, with a\nlarger blast radius. Editing a pinned team clears the approval, so the\nnext run is refused until somebody looks.'),
-  "timezone": zod.string().describe('An IANA name. Required, and not defaulted to the server\'s own zone:\n"09:00" means nothing without saying whose nine.')
+  "timezone": zod.string().nullish().describe('An IANA name, with a cadence. Not defaulted to the server\'s own zone:\n"09:00" means nothing without saying whose nine.\n\nAbsent for a GitHub cause, which has no clock to be in a zone.')
 }).describe('What the API accepts to write one down.')
 
 export const createScheduleResponseRunsTotalMin = 0;
@@ -242,9 +263,9 @@ export const createScheduleResponseStreakQuestionsMin = 0;
 
 export const createScheduleResponseStreakUnreachableMin = 0;
 
-export const createScheduleResponseTriggersItemCadenceFourOnOneDayMin = 0;
+export const createScheduleResponseTriggersItemOneCadenceFourOnOneDayMin = 0;
 
-export const createScheduleResponseTriggersItemCadenceFourOnTwoNthMin = 0;
+export const createScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin = 0;
 
 export const createScheduleResponseWorkspacesKeptMin = 0;
 
@@ -314,7 +335,7 @@ export const CreateScheduleResponse = zod.object({
   "questions": zod.int().min(createScheduleResponseStreakQuestionsMin).describe('Of those, the ones that stopped to ask.'),
   "unreachable": zod.int().min(createScheduleResponseStreakUnreachableMin).describe('Runs that joined without being either: a machine that could not be\nreached says nothing about the schedule\'s health, so it contributes to\nthe five and not to the three.')
 }).describe('The streak, counted off the run history at read time.\n\n**Derived, never stored.** A column would have had three writers and would\nhave needed a backfill, all to cache an answer an append-only table already\nholds. This is what lets one rule read three ways: `five_runs` is neither\n*kept failing* nor *kept needing you*, and the page says which by counting.\n\nZero everywhere is a schedule with nothing against it, which is the\nordinary case and is what a healthy schedule reports.'),
-  "triggers": zod.array(zod.object({
+  "triggers": zod.array(zod.union([zod.object({
   "cadence": zod.union([zod.object({
   "at": zod.string(),
   "kind": zod.enum(['daily'])
@@ -329,12 +350,12 @@ export const CreateScheduleResponse = zod.object({
   "at": zod.string(),
   "kind": zod.enum(['monthly']),
   "on": zod.union([zod.object({
-  "day": zod.int().min(createScheduleResponseTriggersItemCadenceFourOnOneDayMin),
+  "day": zod.int().min(createScheduleResponseTriggersItemOneCadenceFourOnOneDayMin),
   "kind": zod.enum(['day'])
 }).describe('The 1st, the 15th, the last.'),zod.object({
   "day": zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']),
   "kind": zod.enum(['nth']),
-  "nth": zod.int().min(createScheduleResponseTriggersItemCadenceFourOnTwoNthMin)
+  "nth": zod.int().min(createScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin)
 }).describe('The first Monday, the third Friday.')]).describe('Which day of the month, for a monthly cadence.')
 }).describe('One day a month, by date or by weekday.'),zod.object({
   "expr": zod.string(),
@@ -343,12 +364,28 @@ export const CreateScheduleResponse = zod.object({
   "enabled": zod.boolean(),
   "expr": zod.string().describe('The compiled expression, for somebody who wants to see it.'),
   "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
-  "kind": zod.enum(['cron', 'github']).describe('What kind of thing starts a run.\n\nTwo now. The rest are the stated future, and they are in this enum rather\nthan in a comment because `schedule_runs.source` records which kind fired\na run and the history has to be able to say so about a kind this build\ndoes not have yet.\n\n**A host is a kind, not a parameter inside one.** `Github` rather than a\n`Webhook` carrying a host name, because GitLab verifies a webhook with a\nshared-secret header where GitHub signs the body — so verification is a\nper-kind arm, and one kind would have to hold both models in one config\nwith nothing to say which it meant. GitLab and Gitea join this list.'),
+  "kind": zod.enum(['cron']),
   "nextFireAt": zod.iso.datetime({"offset":true}).nullish(),
-  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is off\nor the trigger is disabled: there is no next run to name.'),
+  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is\noff or the trigger is disabled: there is no next run to name.'),
   "reads": zod.string().describe('What the cadence means, in words. Written by the server — see\n[`Cadence`].'),
   "timezone": zod.string().describe('An IANA name, never an offset: an offset is wrong twice a year.')
-}).describe('One trigger, with everything the row needs to render it.')),
+}).describe('A clock. Every field here is the shape it had before there was a\nsecond kind.\n\n**`rename_all` on each arm and not only on the enum.** On an enum it\nrenames the *variants*; the fields inside a struct variant keep their\nRust spelling, which turned `nextFireAt` and `nextFires` into\n`next_fire_at` and `next_fires` — a removed response field twice over,\ncaught by the contract gate rather than by review.'),zod.object({
+  "base": zod.string().nullish().describe('The branch a merge has to land on. `None` is every branch.\n\nAbsent rather than `"*"`: a wildcard is a pattern language the\nmoment it appears, with somebody having to learn what escapes it.'),
+  "enabled": zod.boolean(),
+  "event": zod.enum(['pullRequestMerged']).describe('What Firetower starts a run for.\n\nOne, and short on purpose rather than on schedule: only write-gated\ntransitions are here, because each requires commit access to cause. `push`\nand `workflow_run` are a later pass, and the events anybody can author are\nout until there is an authorisation model for untrusted authors.'),
+  "hook": zod.union([zod.null(),zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "listeningAt": zod.iso.datetime({"offset":true}).nullish().describe('When the host last proved it is listening.\n\n**Proven, not asserted.** GitHub sends a delivery the moment a hook is\ncreated, and with nothing polling behind the webhook it is the only\nthing that will ever say a trigger is alive. Null is registered and\nnever heard from, which is a different state from listening and\nwaiting — collapsing the two into one grey row is the failure this\nexists to prevent.')
+}).describe('The registration on the host, while there is one.')]).optional(),
+  "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
+  "kind": zod.enum(['github']),
+  "reads": zod.string().describe('What this trigger watches, in words, as a row says it —\nrepository first, cause second. **Written by the server**, for\n[`Cadence`]\'s reason: one string with one author, so a list and a\nread-back cannot disagree about what a trigger does.'),
+  "repo": zod.object({
+  "id": zod.int().describe('The host\'s own id for it.'),
+  "name": zod.string().describe('`owner/name`, validated on write.')
+}).describe('The repository a GitHub trigger watches, as a client reads it.\n\n**The id is the identity and the name is not.** A repository can be\nrenamed and GitHub addresses a hook by its numeric id, so delivery\nsurvives a rename and the name is the thing the rename updates. A screen\ndraws the name; nothing addresses anything by it.'),
+  "says": zod.string().describe('The same cause as a sentence, which is what a page and a\nread-back show. The other half of one author.')
+}).describe('A GitHub event, delivered to a hook Firetower registered.\n\nNo `nextFireAt`, and that is the shape of the whole feature: a merge\nis not an occurrence, so there is no next one to name and nothing here\ninvents one.')]).describe('One trigger, with everything the row needs to render it.\n\n**A tagged union, because every field below the kind used to be a fact\nabout a clock.** `cadence`, `timezone`, `expr` and the next three fire\ntimes are true of a cron and meaningless for a merge, and a shape that\nmade them non-optional could say nothing truthful about a second kind.\n\n**The cron arm is frozen.** `api/openapi.json` is additive-only against\nthe merge base — `.github/scripts/additive-only.mjs` fails on a removed\nresponse field, with no allowlist and no override — and `fields()` there\nflattens across `oneOf`, so a union whose cron arm still carries every\nfield at its current path reports every one of those paths as present.\nThat is what makes this survivable: adding to this arm\'s requirements,\nrenaming one of its fields or taking one away is the change that cannot\nland, and putting a new field on the GitHub arm is the change that can.')),
   "updatedAt": zod.iso.datetime({"offset":true}),
   "workspacesKept": zod.int().min(createScheduleResponseWorkspacesKeptMin).describe('How many of this schedule\'s runs are still holding a workspace.\n\nDrawn in both switch states. With no cap this is the only thing that\nsays whether somebody\'s machines are filling.')
 }).describe('A schedule, as a client reads it.')
@@ -359,14 +396,14 @@ export const CreateScheduleResponse = zod.object({
  * told.
  * @summary What a cadence would do.
  */
-export const readCadenceBodyCadenceFourOnOneDayMin = 0;
+export const readCadenceBodyCadenceTwoFourOnOneDayMin = 0;
 
-export const readCadenceBodyCadenceFourOnTwoNthMin = 0;
+export const readCadenceBodyCadenceTwoFourOnTwoNthMin = 0;
 
 
 
 export const ReadCadenceBody = zod.object({
-  "cadence": zod.union([zod.object({
+  "cadence": zod.union([zod.null(),zod.union([zod.object({
   "at": zod.string(),
   "kind": zod.enum(['daily'])
 }).describe('Every day at `at`, which is `HH:MM` on a 24-hour clock.\n\nA string rather than two integers because it is what the control sends\nand what the row renders, and because "07:00" survives a round trip\nthrough JSON without a leading zero going missing.'),zod.object({
@@ -380,24 +417,29 @@ export const ReadCadenceBody = zod.object({
   "at": zod.string(),
   "kind": zod.enum(['monthly']),
   "on": zod.union([zod.object({
-  "day": zod.int().min(readCadenceBodyCadenceFourOnOneDayMin),
+  "day": zod.int().min(readCadenceBodyCadenceTwoFourOnOneDayMin),
   "kind": zod.enum(['day'])
 }).describe('The 1st, the 15th, the last.'),zod.object({
   "day": zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']),
   "kind": zod.enum(['nth']),
-  "nth": zod.int().min(readCadenceBodyCadenceFourOnTwoNthMin)
+  "nth": zod.int().min(readCadenceBodyCadenceTwoFourOnTwoNthMin)
 }).describe('The first Monday, the third Friday.')]).describe('Which day of the month, for a monthly cadence.')
 }).describe('One day a month, by date or by weekday.'),zod.object({
   "expr": zod.string(),
   "kind": zod.enum(['custom'])
-}).describe('A cron expression, written by hand.\n\nFive fields, the form everybody writes. Validated on write, and refused\nwhen it would fire more often than every fifteen minutes.')]).describe('How often a schedule runs, as the person expressed it.\n\nKept beside the cron expression it compiles to rather than derived back out\nof it: "every weekday at 08:30" and `30 8 * * 1-5` are the same instruction,\nand only one of them is a control an edit form can redraw. Reversing a cron\nexpression into a cadence is guesswork that gets it wrong for the\nexpressions a person wrote by hand.\n\n**No client parses cron.** The server compiles this, computes the next\nthree fire times and writes the plain-English read-back, so there is one\ncron implementation in the product rather than two that disagree about\ndaylight saving in March.'),
-  "timezone": zod.string()
-}).describe('What a cadence would do, before anything is written down.\n\nThe create form needs the read-back and the next three fire times while\nsomebody is still typing, and it must not compute them itself.')
+}).describe('A cron expression, written by hand.\n\nFive fields, the form everybody writes. Validated on write, and refused\nwhen it would fire more often than every fifteen minutes.')]).describe('How often a schedule runs, as the person expressed it.\n\nKept beside the cron expression it compiles to rather than derived back out\nof it: "every weekday at 08:30" and `30 8 * * 1-5` are the same instruction,\nand only one of them is a control an edit form can redraw. Reversing a cron\nexpression into a cadence is guesswork that gets it wrong for the\nexpressions a person wrote by hand.\n\n**No client parses cron.** The server compiles this, computes the next\nthree fire times and writes the plain-English read-back, so there is one\ncron implementation in the product rather than two that disagree about\ndaylight saving in March.')]).optional(),
+  "github": zod.union([zod.null(),zod.object({
+  "base": zod.string().nullish().describe('The branch a merge has to land on. Omit to watch every branch.'),
+  "event": zod.enum(['pullRequestMerged']).describe('Which event starts a run. One today.'),
+  "repo": zod.string().describe('`owner/name` of the repository Firetower watches.\n\n**Not the repository each run checks out**, which is `repoIds`. The\ntwo default to the same thing and may legitimately diverge — a release\ntrigger can watch the product repository and do its work in the docs\none — so they are two fields rather than one.')
+}).describe('The repository and event, for a cause that is a merge.')]).optional(),
+  "timezone": zod.string().nullish()
+}).describe('What a cause would do, before anything is written down.\n\nThe create form needs the read-back — and, for a clock, the next three\nfire times — while somebody is still typing, and **it must not compose\neither itself**. That was already true of a cadence and is true of a\nrepository for the same reason: the row, the page and this read-back show\none sentence, so there is one author for it and a client that wrote its\nown would be a second, free to disagree.\n\nExactly one of the two, as [`NewSchedule`] takes them. Both optional for\n`NewSchedule::cadence`\'s reason — relaxing a required request field is\nadditive, and every caller that sends a cadence still works.')
 
 export const ReadCadenceResponse = zod.object({
-  "expr": zod.string(),
-  "nextFires": zod.array(zod.iso.datetime({"offset":true})),
-  "reads": zod.string()
+  "expr": zod.string().describe('The compiled cron expression. Empty for a cause that is not a clock,\nwhich has nothing to compile.'),
+  "nextFires": zod.array(zod.iso.datetime({"offset":true})).describe('Empty for a cause that is not a clock. A merge is not an occurrence,\nso there is no next one to name and nothing here invents one.'),
+  "reads": zod.string().describe('**The read-back, as the sheet shows it.** For a clock that is what the\ncadence means; for a repository it is the sentence form —\n`Trigger::Github::says` — rather than the row form, because this is\nthe sheet and the sheet draws a sentence.')
 }).describe('The answer: what it means, and when it would fire.')
 
 /**
@@ -417,9 +459,9 @@ export const oneScheduleResponseStreakQuestionsMin = 0;
 
 export const oneScheduleResponseStreakUnreachableMin = 0;
 
-export const oneScheduleResponseTriggersItemCadenceFourOnOneDayMin = 0;
+export const oneScheduleResponseTriggersItemOneCadenceFourOnOneDayMin = 0;
 
-export const oneScheduleResponseTriggersItemCadenceFourOnTwoNthMin = 0;
+export const oneScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin = 0;
 
 export const oneScheduleResponseWorkspacesKeptMin = 0;
 
@@ -489,7 +531,7 @@ export const OneScheduleResponse = zod.object({
   "questions": zod.int().min(oneScheduleResponseStreakQuestionsMin).describe('Of those, the ones that stopped to ask.'),
   "unreachable": zod.int().min(oneScheduleResponseStreakUnreachableMin).describe('Runs that joined without being either: a machine that could not be\nreached says nothing about the schedule\'s health, so it contributes to\nthe five and not to the three.')
 }).describe('The streak, counted off the run history at read time.\n\n**Derived, never stored.** A column would have had three writers and would\nhave needed a backfill, all to cache an answer an append-only table already\nholds. This is what lets one rule read three ways: `five_runs` is neither\n*kept failing* nor *kept needing you*, and the page says which by counting.\n\nZero everywhere is a schedule with nothing against it, which is the\nordinary case and is what a healthy schedule reports.'),
-  "triggers": zod.array(zod.object({
+  "triggers": zod.array(zod.union([zod.object({
   "cadence": zod.union([zod.object({
   "at": zod.string(),
   "kind": zod.enum(['daily'])
@@ -504,12 +546,12 @@ export const OneScheduleResponse = zod.object({
   "at": zod.string(),
   "kind": zod.enum(['monthly']),
   "on": zod.union([zod.object({
-  "day": zod.int().min(oneScheduleResponseTriggersItemCadenceFourOnOneDayMin),
+  "day": zod.int().min(oneScheduleResponseTriggersItemOneCadenceFourOnOneDayMin),
   "kind": zod.enum(['day'])
 }).describe('The 1st, the 15th, the last.'),zod.object({
   "day": zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']),
   "kind": zod.enum(['nth']),
-  "nth": zod.int().min(oneScheduleResponseTriggersItemCadenceFourOnTwoNthMin)
+  "nth": zod.int().min(oneScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin)
 }).describe('The first Monday, the third Friday.')]).describe('Which day of the month, for a monthly cadence.')
 }).describe('One day a month, by date or by weekday.'),zod.object({
   "expr": zod.string(),
@@ -518,12 +560,28 @@ export const OneScheduleResponse = zod.object({
   "enabled": zod.boolean(),
   "expr": zod.string().describe('The compiled expression, for somebody who wants to see it.'),
   "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
-  "kind": zod.enum(['cron', 'github']).describe('What kind of thing starts a run.\n\nTwo now. The rest are the stated future, and they are in this enum rather\nthan in a comment because `schedule_runs.source` records which kind fired\na run and the history has to be able to say so about a kind this build\ndoes not have yet.\n\n**A host is a kind, not a parameter inside one.** `Github` rather than a\n`Webhook` carrying a host name, because GitLab verifies a webhook with a\nshared-secret header where GitHub signs the body — so verification is a\nper-kind arm, and one kind would have to hold both models in one config\nwith nothing to say which it meant. GitLab and Gitea join this list.'),
+  "kind": zod.enum(['cron']),
   "nextFireAt": zod.iso.datetime({"offset":true}).nullish(),
-  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is off\nor the trigger is disabled: there is no next run to name.'),
+  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is\noff or the trigger is disabled: there is no next run to name.'),
   "reads": zod.string().describe('What the cadence means, in words. Written by the server — see\n[`Cadence`].'),
   "timezone": zod.string().describe('An IANA name, never an offset: an offset is wrong twice a year.')
-}).describe('One trigger, with everything the row needs to render it.')),
+}).describe('A clock. Every field here is the shape it had before there was a\nsecond kind.\n\n**`rename_all` on each arm and not only on the enum.** On an enum it\nrenames the *variants*; the fields inside a struct variant keep their\nRust spelling, which turned `nextFireAt` and `nextFires` into\n`next_fire_at` and `next_fires` — a removed response field twice over,\ncaught by the contract gate rather than by review.'),zod.object({
+  "base": zod.string().nullish().describe('The branch a merge has to land on. `None` is every branch.\n\nAbsent rather than `"*"`: a wildcard is a pattern language the\nmoment it appears, with somebody having to learn what escapes it.'),
+  "enabled": zod.boolean(),
+  "event": zod.enum(['pullRequestMerged']).describe('What Firetower starts a run for.\n\nOne, and short on purpose rather than on schedule: only write-gated\ntransitions are here, because each requires commit access to cause. `push`\nand `workflow_run` are a later pass, and the events anybody can author are\nout until there is an authorisation model for untrusted authors.'),
+  "hook": zod.union([zod.null(),zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "listeningAt": zod.iso.datetime({"offset":true}).nullish().describe('When the host last proved it is listening.\n\n**Proven, not asserted.** GitHub sends a delivery the moment a hook is\ncreated, and with nothing polling behind the webhook it is the only\nthing that will ever say a trigger is alive. Null is registered and\nnever heard from, which is a different state from listening and\nwaiting — collapsing the two into one grey row is the failure this\nexists to prevent.')
+}).describe('The registration on the host, while there is one.')]).optional(),
+  "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
+  "kind": zod.enum(['github']),
+  "reads": zod.string().describe('What this trigger watches, in words, as a row says it —\nrepository first, cause second. **Written by the server**, for\n[`Cadence`]\'s reason: one string with one author, so a list and a\nread-back cannot disagree about what a trigger does.'),
+  "repo": zod.object({
+  "id": zod.int().describe('The host\'s own id for it.'),
+  "name": zod.string().describe('`owner/name`, validated on write.')
+}).describe('The repository a GitHub trigger watches, as a client reads it.\n\n**The id is the identity and the name is not.** A repository can be\nrenamed and GitHub addresses a hook by its numeric id, so delivery\nsurvives a rename and the name is the thing the rename updates. A screen\ndraws the name; nothing addresses anything by it.'),
+  "says": zod.string().describe('The same cause as a sentence, which is what a page and a\nread-back show. The other half of one author.')
+}).describe('A GitHub event, delivered to a hook Firetower registered.\n\nNo `nextFireAt`, and that is the shape of the whole feature: a merge\nis not an occurrence, so there is no next one to name and nothing here\ninvents one.')]).describe('One trigger, with everything the row needs to render it.\n\n**A tagged union, because every field below the kind used to be a fact\nabout a clock.** `cadence`, `timezone`, `expr` and the next three fire\ntimes are true of a cron and meaningless for a merge, and a shape that\nmade them non-optional could say nothing truthful about a second kind.\n\n**The cron arm is frozen.** `api/openapi.json` is additive-only against\nthe merge base — `.github/scripts/additive-only.mjs` fails on a removed\nresponse field, with no allowlist and no override — and `fields()` there\nflattens across `oneOf`, so a union whose cron arm still carries every\nfield at its current path reports every one of those paths as present.\nThat is what makes this survivable: adding to this arm\'s requirements,\nrenaming one of its fields or taking one away is the change that cannot\nland, and putting a new field on the GitHub arm is the change that can.')),
   "updatedAt": zod.iso.datetime({"offset":true}),
   "workspacesKept": zod.int().min(oneScheduleResponseWorkspacesKeptMin).describe('How many of this schedule\'s runs are still holding a workspace.\n\nDrawn in both switch states. With no cap this is the only thing that\nsays whether somebody\'s machines are filling.')
 }).describe('A schedule, as a client reads it.')
@@ -551,9 +609,9 @@ export const UpdateScheduleParams = zod.object({
   "id": zod.string().describe('Schedule id')
 })
 
-export const updateScheduleBodyCadenceFourOnOneDayMin = 0;
+export const updateScheduleBodyCadenceTwoFourOnOneDayMin = 0;
 
-export const updateScheduleBodyCadenceFourOnTwoNthMin = 0;
+export const updateScheduleBodyCadenceTwoFourOnTwoNthMin = 0;
 
 
 
@@ -561,7 +619,7 @@ export const UpdateScheduleBody = zod.object({
   "accountId": zod.string().nullish(),
   "agent": zod.enum(['ClaudeCode', 'Codex', 'KimiCode', 'CursorAgent', 'Shell']).optional().describe('Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer\'s casing, an enum value stays the symbol it is.'),
   "base": zod.string().nullish().describe('The branch each run starts from. Only meaningful with a repository.'),
-  "cadence": zod.union([zod.object({
+  "cadence": zod.union([zod.null(),zod.union([zod.object({
   "at": zod.string(),
   "kind": zod.enum(['daily'])
 }).describe('Every day at `at`, which is `HH:MM` on a 24-hour clock.\n\nA string rather than two integers because it is what the control sends\nand what the row renders, and because "07:00" survives a round trip\nthrough JSON without a leading zero going missing.'),zod.object({
@@ -575,19 +633,24 @@ export const UpdateScheduleBody = zod.object({
   "at": zod.string(),
   "kind": zod.enum(['monthly']),
   "on": zod.union([zod.object({
-  "day": zod.int().min(updateScheduleBodyCadenceFourOnOneDayMin),
+  "day": zod.int().min(updateScheduleBodyCadenceTwoFourOnOneDayMin),
   "kind": zod.enum(['day'])
 }).describe('The 1st, the 15th, the last.'),zod.object({
   "day": zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']),
   "kind": zod.enum(['nth']),
-  "nth": zod.int().min(updateScheduleBodyCadenceFourOnTwoNthMin)
+  "nth": zod.int().min(updateScheduleBodyCadenceTwoFourOnTwoNthMin)
 }).describe('The first Monday, the third Friday.')]).describe('Which day of the month, for a monthly cadence.')
 }).describe('One day a month, by date or by weekday.'),zod.object({
   "expr": zod.string(),
   "kind": zod.enum(['custom'])
-}).describe('A cron expression, written by hand.\n\nFive fields, the form everybody writes. Validated on write, and refused\nwhen it would fire more often than every fifteen minutes.')]).describe('How often a schedule runs, as the person expressed it.\n\nKept beside the cron expression it compiles to rather than derived back out\nof it: "every weekday at 08:30" and `30 8 * * 1-5` are the same instruction,\nand only one of them is a control an edit form can redraw. Reversing a cron\nexpression into a cadence is guesswork that gets it wrong for the\nexpressions a person wrote by hand.\n\n**No client parses cron.** The server compiles this, computes the next\nthree fire times and writes the plain-English read-back, so there is one\ncron implementation in the product rather than two that disagree about\ndaylight saving in March.'),
+}).describe('A cron expression, written by hand.\n\nFive fields, the form everybody writes. Validated on write, and refused\nwhen it would fire more often than every fifteen minutes.')]).describe('The clock, for a schedule whose cause is one.\n\n**Optional now, and exactly one of this and [`Self::github`] is\ngiven.** It was required, which was the whole of "a trigger is a\ncron": a request that could only carry a cadence could only write a\nclock. Relaxing a required request field is additive — every existing\ncaller still sends it — and refusing the pair is what keeps "exactly\none cause" a rule rather than a default, in the same shape the schema\nholds for the claim (`num_nonnulls(fire_at, dedupe_key) = 1`).')]).optional(),
   "deleteCleanRuns": zod.boolean().optional().describe('Whether a clean run\'s workspace is deleted. Ignored without a\nrepository, where nothing is ever deleted automatically.'),
   "fromSessionId": zod.string().nullish().describe('The conversation that asked for this, when an agent did.'),
+  "github": zod.union([zod.null(),zod.object({
+  "base": zod.string().nullish().describe('The branch a merge has to land on. Omit to watch every branch.'),
+  "event": zod.enum(['pullRequestMerged']).describe('Which event starts a run. One today.'),
+  "repo": zod.string().describe('`owner/name` of the repository Firetower watches.\n\n**Not the repository each run checks out**, which is `repoIds`. The\ntwo default to the same thing and may legitimately diverge — a release\ntrigger can watch the product repository and do its work in the docs\none — so they are two fields rather than one.')
+}).describe('The repository and event, for a schedule whose cause is a merge.\n\nExactly one of this and [`Self::cadence`].')]).optional(),
   "hostId": zod.union([zod.null(),zod.string().describe('**Which machine each run starts on.**\n\nA schedule used to pin a policy — any machine that is free — and never\na host, because a pinned machine that is retired is a schedule that\nfails every morning. Reversed deliberately: a schedule names one\nmachine, the same way starting work does, because "it ran somewhere"\nis not an answer somebody can act on at 9am.\n\nStill optional on the wire, so a proposal that names none is a\nschedule the scheduler places. The create sheet always names one.')]).optional(),
   "name": zod.string(),
   "profile": zod.string().nullish(),
@@ -602,7 +665,7 @@ export const UpdateScheduleBody = zod.object({
 }).optional().describe('Model, effort, permissions and sandbox. **Pinned explicitly** — see\n[`pins_for`].'),
   "skills": zod.array(zod.string()).nullish().describe('The skills each run reads. `null` takes the repository\'s defaults *at\ncreation* and pins the result.'),
   "team": zod.string().nullish().describe('The agent team to start, by id.\n\n**The whole tree is pinned at approval, not the id.** A team id\nresolved at run time would let an edit between approval and 9am change\nhow many agents start with nobody watching — which is the mistake\npinning a profile\'s composed persona already exists to prevent, with a\nlarger blast radius. Editing a pinned team clears the approval, so the\nnext run is refused until somebody looks.'),
-  "timezone": zod.string().describe('An IANA name. Required, and not defaulted to the server\'s own zone:\n"09:00" means nothing without saying whose nine.')
+  "timezone": zod.string().nullish().describe('An IANA name, with a cadence. Not defaulted to the server\'s own zone:\n"09:00" means nothing without saying whose nine.\n\nAbsent for a GitHub cause, which has no clock to be in a zone.')
 }).describe('What the API accepts to write one down.')
 
 export const updateScheduleResponseRunsTotalMin = 0;
@@ -615,9 +678,9 @@ export const updateScheduleResponseStreakQuestionsMin = 0;
 
 export const updateScheduleResponseStreakUnreachableMin = 0;
 
-export const updateScheduleResponseTriggersItemCadenceFourOnOneDayMin = 0;
+export const updateScheduleResponseTriggersItemOneCadenceFourOnOneDayMin = 0;
 
-export const updateScheduleResponseTriggersItemCadenceFourOnTwoNthMin = 0;
+export const updateScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin = 0;
 
 export const updateScheduleResponseWorkspacesKeptMin = 0;
 
@@ -687,7 +750,7 @@ export const UpdateScheduleResponse = zod.object({
   "questions": zod.int().min(updateScheduleResponseStreakQuestionsMin).describe('Of those, the ones that stopped to ask.'),
   "unreachable": zod.int().min(updateScheduleResponseStreakUnreachableMin).describe('Runs that joined without being either: a machine that could not be\nreached says nothing about the schedule\'s health, so it contributes to\nthe five and not to the three.')
 }).describe('The streak, counted off the run history at read time.\n\n**Derived, never stored.** A column would have had three writers and would\nhave needed a backfill, all to cache an answer an append-only table already\nholds. This is what lets one rule read three ways: `five_runs` is neither\n*kept failing* nor *kept needing you*, and the page says which by counting.\n\nZero everywhere is a schedule with nothing against it, which is the\nordinary case and is what a healthy schedule reports.'),
-  "triggers": zod.array(zod.object({
+  "triggers": zod.array(zod.union([zod.object({
   "cadence": zod.union([zod.object({
   "at": zod.string(),
   "kind": zod.enum(['daily'])
@@ -702,12 +765,12 @@ export const UpdateScheduleResponse = zod.object({
   "at": zod.string(),
   "kind": zod.enum(['monthly']),
   "on": zod.union([zod.object({
-  "day": zod.int().min(updateScheduleResponseTriggersItemCadenceFourOnOneDayMin),
+  "day": zod.int().min(updateScheduleResponseTriggersItemOneCadenceFourOnOneDayMin),
   "kind": zod.enum(['day'])
 }).describe('The 1st, the 15th, the last.'),zod.object({
   "day": zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']),
   "kind": zod.enum(['nth']),
-  "nth": zod.int().min(updateScheduleResponseTriggersItemCadenceFourOnTwoNthMin)
+  "nth": zod.int().min(updateScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin)
 }).describe('The first Monday, the third Friday.')]).describe('Which day of the month, for a monthly cadence.')
 }).describe('One day a month, by date or by weekday.'),zod.object({
   "expr": zod.string(),
@@ -716,12 +779,28 @@ export const UpdateScheduleResponse = zod.object({
   "enabled": zod.boolean(),
   "expr": zod.string().describe('The compiled expression, for somebody who wants to see it.'),
   "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
-  "kind": zod.enum(['cron', 'github']).describe('What kind of thing starts a run.\n\nTwo now. The rest are the stated future, and they are in this enum rather\nthan in a comment because `schedule_runs.source` records which kind fired\na run and the history has to be able to say so about a kind this build\ndoes not have yet.\n\n**A host is a kind, not a parameter inside one.** `Github` rather than a\n`Webhook` carrying a host name, because GitLab verifies a webhook with a\nshared-secret header where GitHub signs the body — so verification is a\nper-kind arm, and one kind would have to hold both models in one config\nwith nothing to say which it meant. GitLab and Gitea join this list.'),
+  "kind": zod.enum(['cron']),
   "nextFireAt": zod.iso.datetime({"offset":true}).nullish(),
-  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is off\nor the trigger is disabled: there is no next run to name.'),
+  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is\noff or the trigger is disabled: there is no next run to name.'),
   "reads": zod.string().describe('What the cadence means, in words. Written by the server — see\n[`Cadence`].'),
   "timezone": zod.string().describe('An IANA name, never an offset: an offset is wrong twice a year.')
-}).describe('One trigger, with everything the row needs to render it.')),
+}).describe('A clock. Every field here is the shape it had before there was a\nsecond kind.\n\n**`rename_all` on each arm and not only on the enum.** On an enum it\nrenames the *variants*; the fields inside a struct variant keep their\nRust spelling, which turned `nextFireAt` and `nextFires` into\n`next_fire_at` and `next_fires` — a removed response field twice over,\ncaught by the contract gate rather than by review.'),zod.object({
+  "base": zod.string().nullish().describe('The branch a merge has to land on. `None` is every branch.\n\nAbsent rather than `"*"`: a wildcard is a pattern language the\nmoment it appears, with somebody having to learn what escapes it.'),
+  "enabled": zod.boolean(),
+  "event": zod.enum(['pullRequestMerged']).describe('What Firetower starts a run for.\n\nOne, and short on purpose rather than on schedule: only write-gated\ntransitions are here, because each requires commit access to cause. `push`\nand `workflow_run` are a later pass, and the events anybody can author are\nout until there is an authorisation model for untrusted authors.'),
+  "hook": zod.union([zod.null(),zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "listeningAt": zod.iso.datetime({"offset":true}).nullish().describe('When the host last proved it is listening.\n\n**Proven, not asserted.** GitHub sends a delivery the moment a hook is\ncreated, and with nothing polling behind the webhook it is the only\nthing that will ever say a trigger is alive. Null is registered and\nnever heard from, which is a different state from listening and\nwaiting — collapsing the two into one grey row is the failure this\nexists to prevent.')
+}).describe('The registration on the host, while there is one.')]).optional(),
+  "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
+  "kind": zod.enum(['github']),
+  "reads": zod.string().describe('What this trigger watches, in words, as a row says it —\nrepository first, cause second. **Written by the server**, for\n[`Cadence`]\'s reason: one string with one author, so a list and a\nread-back cannot disagree about what a trigger does.'),
+  "repo": zod.object({
+  "id": zod.int().describe('The host\'s own id for it.'),
+  "name": zod.string().describe('`owner/name`, validated on write.')
+}).describe('The repository a GitHub trigger watches, as a client reads it.\n\n**The id is the identity and the name is not.** A repository can be\nrenamed and GitHub addresses a hook by its numeric id, so delivery\nsurvives a rename and the name is the thing the rename updates. A screen\ndraws the name; nothing addresses anything by it.'),
+  "says": zod.string().describe('The same cause as a sentence, which is what a page and a\nread-back show. The other half of one author.')
+}).describe('A GitHub event, delivered to a hook Firetower registered.\n\nNo `nextFireAt`, and that is the shape of the whole feature: a merge\nis not an occurrence, so there is no next one to name and nothing here\ninvents one.')]).describe('One trigger, with everything the row needs to render it.\n\n**A tagged union, because every field below the kind used to be a fact\nabout a clock.** `cadence`, `timezone`, `expr` and the next three fire\ntimes are true of a cron and meaningless for a merge, and a shape that\nmade them non-optional could say nothing truthful about a second kind.\n\n**The cron arm is frozen.** `api/openapi.json` is additive-only against\nthe merge base — `.github/scripts/additive-only.mjs` fails on a removed\nresponse field, with no allowlist and no override — and `fields()` there\nflattens across `oneOf`, so a union whose cron arm still carries every\nfield at its current path reports every one of those paths as present.\nThat is what makes this survivable: adding to this arm\'s requirements,\nrenaming one of its fields or taking one away is the change that cannot\nland, and putting a new field on the GitHub arm is the change that can.')),
   "updatedAt": zod.iso.datetime({"offset":true}),
   "workspacesKept": zod.int().min(updateScheduleResponseWorkspacesKeptMin).describe('How many of this schedule\'s runs are still holding a workspace.\n\nDrawn in both switch states. With no cap this is the only thing that\nsays whether somebody\'s machines are filling.')
 }).describe('A schedule, as a client reads it.')
@@ -755,9 +834,9 @@ export const approveScheduleResponseStreakQuestionsMin = 0;
 
 export const approveScheduleResponseStreakUnreachableMin = 0;
 
-export const approveScheduleResponseTriggersItemCadenceFourOnOneDayMin = 0;
+export const approveScheduleResponseTriggersItemOneCadenceFourOnOneDayMin = 0;
 
-export const approveScheduleResponseTriggersItemCadenceFourOnTwoNthMin = 0;
+export const approveScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin = 0;
 
 export const approveScheduleResponseWorkspacesKeptMin = 0;
 
@@ -827,7 +906,7 @@ export const ApproveScheduleResponse = zod.object({
   "questions": zod.int().min(approveScheduleResponseStreakQuestionsMin).describe('Of those, the ones that stopped to ask.'),
   "unreachable": zod.int().min(approveScheduleResponseStreakUnreachableMin).describe('Runs that joined without being either: a machine that could not be\nreached says nothing about the schedule\'s health, so it contributes to\nthe five and not to the three.')
 }).describe('The streak, counted off the run history at read time.\n\n**Derived, never stored.** A column would have had three writers and would\nhave needed a backfill, all to cache an answer an append-only table already\nholds. This is what lets one rule read three ways: `five_runs` is neither\n*kept failing* nor *kept needing you*, and the page says which by counting.\n\nZero everywhere is a schedule with nothing against it, which is the\nordinary case and is what a healthy schedule reports.'),
-  "triggers": zod.array(zod.object({
+  "triggers": zod.array(zod.union([zod.object({
   "cadence": zod.union([zod.object({
   "at": zod.string(),
   "kind": zod.enum(['daily'])
@@ -842,12 +921,12 @@ export const ApproveScheduleResponse = zod.object({
   "at": zod.string(),
   "kind": zod.enum(['monthly']),
   "on": zod.union([zod.object({
-  "day": zod.int().min(approveScheduleResponseTriggersItemCadenceFourOnOneDayMin),
+  "day": zod.int().min(approveScheduleResponseTriggersItemOneCadenceFourOnOneDayMin),
   "kind": zod.enum(['day'])
 }).describe('The 1st, the 15th, the last.'),zod.object({
   "day": zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']),
   "kind": zod.enum(['nth']),
-  "nth": zod.int().min(approveScheduleResponseTriggersItemCadenceFourOnTwoNthMin)
+  "nth": zod.int().min(approveScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin)
 }).describe('The first Monday, the third Friday.')]).describe('Which day of the month, for a monthly cadence.')
 }).describe('One day a month, by date or by weekday.'),zod.object({
   "expr": zod.string(),
@@ -856,15 +935,107 @@ export const ApproveScheduleResponse = zod.object({
   "enabled": zod.boolean(),
   "expr": zod.string().describe('The compiled expression, for somebody who wants to see it.'),
   "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
-  "kind": zod.enum(['cron', 'github']).describe('What kind of thing starts a run.\n\nTwo now. The rest are the stated future, and they are in this enum rather\nthan in a comment because `schedule_runs.source` records which kind fired\na run and the history has to be able to say so about a kind this build\ndoes not have yet.\n\n**A host is a kind, not a parameter inside one.** `Github` rather than a\n`Webhook` carrying a host name, because GitLab verifies a webhook with a\nshared-secret header where GitHub signs the body — so verification is a\nper-kind arm, and one kind would have to hold both models in one config\nwith nothing to say which it meant. GitLab and Gitea join this list.'),
+  "kind": zod.enum(['cron']),
   "nextFireAt": zod.iso.datetime({"offset":true}).nullish(),
-  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is off\nor the trigger is disabled: there is no next run to name.'),
+  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is\noff or the trigger is disabled: there is no next run to name.'),
   "reads": zod.string().describe('What the cadence means, in words. Written by the server — see\n[`Cadence`].'),
   "timezone": zod.string().describe('An IANA name, never an offset: an offset is wrong twice a year.')
-}).describe('One trigger, with everything the row needs to render it.')),
+}).describe('A clock. Every field here is the shape it had before there was a\nsecond kind.\n\n**`rename_all` on each arm and not only on the enum.** On an enum it\nrenames the *variants*; the fields inside a struct variant keep their\nRust spelling, which turned `nextFireAt` and `nextFires` into\n`next_fire_at` and `next_fires` — a removed response field twice over,\ncaught by the contract gate rather than by review.'),zod.object({
+  "base": zod.string().nullish().describe('The branch a merge has to land on. `None` is every branch.\n\nAbsent rather than `"*"`: a wildcard is a pattern language the\nmoment it appears, with somebody having to learn what escapes it.'),
+  "enabled": zod.boolean(),
+  "event": zod.enum(['pullRequestMerged']).describe('What Firetower starts a run for.\n\nOne, and short on purpose rather than on schedule: only write-gated\ntransitions are here, because each requires commit access to cause. `push`\nand `workflow_run` are a later pass, and the events anybody can author are\nout until there is an authorisation model for untrusted authors.'),
+  "hook": zod.union([zod.null(),zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "listeningAt": zod.iso.datetime({"offset":true}).nullish().describe('When the host last proved it is listening.\n\n**Proven, not asserted.** GitHub sends a delivery the moment a hook is\ncreated, and with nothing polling behind the webhook it is the only\nthing that will ever say a trigger is alive. Null is registered and\nnever heard from, which is a different state from listening and\nwaiting — collapsing the two into one grey row is the failure this\nexists to prevent.')
+}).describe('The registration on the host, while there is one.')]).optional(),
+  "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
+  "kind": zod.enum(['github']),
+  "reads": zod.string().describe('What this trigger watches, in words, as a row says it —\nrepository first, cause second. **Written by the server**, for\n[`Cadence`]\'s reason: one string with one author, so a list and a\nread-back cannot disagree about what a trigger does.'),
+  "repo": zod.object({
+  "id": zod.int().describe('The host\'s own id for it.'),
+  "name": zod.string().describe('`owner/name`, validated on write.')
+}).describe('The repository a GitHub trigger watches, as a client reads it.\n\n**The id is the identity and the name is not.** A repository can be\nrenamed and GitHub addresses a hook by its numeric id, so delivery\nsurvives a rename and the name is the thing the rename updates. A screen\ndraws the name; nothing addresses anything by it.'),
+  "says": zod.string().describe('The same cause as a sentence, which is what a page and a\nread-back show. The other half of one author.')
+}).describe('A GitHub event, delivered to a hook Firetower registered.\n\nNo `nextFireAt`, and that is the shape of the whole feature: a merge\nis not an occurrence, so there is no next one to name and nothing here\ninvents one.')]).describe('One trigger, with everything the row needs to render it.\n\n**A tagged union, because every field below the kind used to be a fact\nabout a clock.** `cadence`, `timezone`, `expr` and the next three fire\ntimes are true of a cron and meaningless for a merge, and a shape that\nmade them non-optional could say nothing truthful about a second kind.\n\n**The cron arm is frozen.** `api/openapi.json` is additive-only against\nthe merge base — `.github/scripts/additive-only.mjs` fails on a removed\nresponse field, with no allowlist and no override — and `fields()` there\nflattens across `oneOf`, so a union whose cron arm still carries every\nfield at its current path reports every one of those paths as present.\nThat is what makes this survivable: adding to this arm\'s requirements,\nrenaming one of its fields or taking one away is the change that cannot\nland, and putting a new field on the GitHub arm is the change that can.')),
   "updatedAt": zod.iso.datetime({"offset":true}),
   "workspacesKept": zod.int().min(approveScheduleResponseWorkspacesKeptMin).describe('How many of this schedule\'s runs are still holding a workspace.\n\nDrawn in both switch states. With no cap this is the only thing that\nsays whether somebody\'s machines are filling.')
 }).describe('A schedule, as a client reads it.')
+
+/**
+ * **The whole of pass one's health story, and somebody has to press it.**
+ * There is nothing periodic behind it — that is a later pass — so this is
+ * the only path by which a hook an organisation disabled, or a repository
+ * administrator removed by hand, ever becomes visible. Anyone deciding
+ * whether to leave a trigger switched on unattended should know that.
+ *
+ * **It reads and writes nothing.** A hook the host does not have is not
+ * forgotten here: the row is what makes the hook addressable, and the way
+ * out of that state is `Delete trigger`, which is beside the sentence. It
+ * also does not touch `listening_at`, which is proven by a delivery and by
+ * nothing else.
+ * @summary Ask the host whether it still has this trigger's hook.
+ */
+export const CheckHookParams = zod.object({
+  "id": zod.string().describe('Schedule id')
+})
+
+export const CheckHookResponse = zod.object({
+  "found": zod.boolean().describe('Whether the host still has this trigger\'s hook.\n\n`false` for a trigger that has never been turned on, which has no hook\nfor a host to have.')
+}).describe('What asking the host about a trigger\'s hook found.')
+
+/**
+ * **One trigger, which is what a schedule has.** The path is the schedule's
+ * because that is what a client holds and what the screen is about; a
+ * schedule with no GitHub trigger answers an empty page rather than a 404,
+ * because "nothing arrived" is the true answer and a missing resource is
+ * not.
+ * @summary What arrived at this schedule's trigger, newest first.
+ */
+export const ScheduleDeliveriesParams = zod.object({
+  "id": zod.string().describe('Schedule id')
+})
+
+export const ScheduleDeliveriesQueryParams = zod.object({
+  "limit": zod.int().nullish().describe('How many to return. Ten is what the page draws.'),
+  "before": zod.iso.datetime({"offset":true}).nullish().describe('Only deliveries older than this moment. Omit for the newest page.\n\n**Carried with [`Self::beforeId`] and useless without it.**\n`received_at` is not unique within a trigger — two deliveries\ndescribing one event arrive together — so a cursor on the moment alone\nwould skip or repeat whatever fell across the seam.'),
+  "beforeId": zod.string().nullish().describe('The id of the last row on the previous page, as the cursor\'s\ntie-break.'),
+  "only": zod.string().nullish().describe('Which of the screen\'s three filters. Omit for all of them.')
+})
+
+export const scheduleDeliveriesResponseTotalMin = 0;
+
+
+
+export const ScheduleDeliveriesResponse = zod.object({
+  "deliveries": zod.array(zod.object({
+  "deliveryId": zod.string().describe('The host\'s own id for the transmission. **Evidence, never the key** — a\nredelivery reuses it, which is how a catch-up tells itself apart from\na duplicate, and it is attacker-mutable, which is why a receiver keyed\non it launched twice.'),
+  "detail": zod.string().nullish().describe('The sentence a person reads. Written once, by the server.'),
+  "event": zod.string().describe('The event, read from inside the signed body. Never from a header.'),
+  "id": zod.string().describe('Identifies one delivery a git host made to a trigger. **Firetower\'s row, not the host\'s delivery id** — that one is attacker-mutable, is reused by a redelivery, and is recorded as evidence beside this rather than being it.'),
+  "number": zod.int().nullish().describe('The request this delivery was about, by number.\n\n**The only identifier a declined delivery has, and the row is built on\nit.** The record of what arrived holds the derived key, the host\'s own\ndelivery id, the outcome and a timestamp, and nothing else — no\npayload, and no sentence composed out of one. So there is no author\nlogin, no branch and **no title** on a row that never launched, and\nnone on one that did either: rendering a title would mean storing one,\nand storing it is what was decided against. Anyone who wants the prose\nfollows [`Self::url`] to the host, where it arrives as something they\nwent and got — which is the same discipline the prompt applies to an\nagent, applied to a person.\n\n`None` for a delivery whose event has no request number, which today\nis the one that proves a hook is listening.'),
+  "outcome": zod.string().describe('What became of it, in one word.\n\n**An open vocabulary, deliberately.** The column carries no check\nconstraint for the same reason: the words belong to the receiver that\nwrites them and the screen that reads them, and a client must tolerate\none it does not know rather than render `undefined`.'),
+  "receivedAt": zod.iso.datetime({"offset":true}).describe('When Firetower had it. **Not when the host says it sent it**: that\ntimestamp is unsigned, so a withheld delivery can be released much\nlater and still verify.'),
+  "run": zod.union([zod.null(),zod.object({
+  "detail": zod.string().nullish().describe('The sentence a person reads. Written once.'),
+  "endedAt": zod.iso.datetime({"offset":true}).nullish(),
+  "errorCode": zod.string().nullish().describe('The `ErrorCode`, verbatim, when a launch failed or was refused.'),
+  "fireAt": zod.iso.datetime({"offset":true}).describe('Which occurrence this is.'),
+  "hostName": zod.string().nullish().describe('Where it ran. Copied, so the history can still say so after the machine\nhas been retired.'),
+  "id": zod.string().describe('Identifies one occurrence of a schedule. Append-only: the history outlives the workspace.'),
+  "launchedAt": zod.iso.datetime({"offset":true}).nullish(),
+  "outcome": zod.union([zod.null(),zod.enum(['clean', 'kept', 'needs_you', 'overran', 'unknown']).describe('How a finished run ended.\n\n**Four, not three.** `Unknown` is "could not tell": classifying a run needs\na live round trip to the machine, and one that went away after the run\nfinished cannot be asked. The workspace is kept either way — that is the\nright action — but the history line must not claim it was kept *because*\nsomething was uncommitted, which would be a guess stated as a fact.')]).optional(),
+  "revision": zod.int().describe('Which approved revision ran. "Why did it do that" is asked after the\nschedule has been changed, so the answer has to be on the run.'),
+  "scheduleId": zod.string().describe('Identifies a schedule — a durable authorization to start an agent with nobody present.'),
+  "sessionId": zod.union([zod.null(),zod.string().describe('The workspace, while there is one to open.')]).optional(),
+  "source": zod.enum(['cron', 'github', 'manual']).describe('What started a run.'),
+  "state": zod.enum(['claimed', 'running', 'finished', 'skipped', 'refused', 'failed', 'missed', 'lost']).describe('What a run is, and how it ended.\n\nEight states rather than three, because "nothing was started" is several\ndifferent sentences and a person reads the sentence rather than the word.\n\n**Not `RunState`.** `updates::RunState` already owns that name in the\ncontract, and two schemas of one name there means the second quietly\nbecomes the first — the generated clients would have typed a schedule\'s\nrun with an upgrade\'s states and nothing would have said so.'),
+  "summary": zod.string().nullish().describe('The agent\'s own summary, copied before the workspace was torn down.'),
+  "workspaceKept": zod.boolean().describe('Whether this run is still holding a workspace.\n\nA real field rather than `session_id.is_some()`: that goes null the\nmoment `reclaim` purges a deleted run, so a count reading it would\nquietly fall to zero exactly as the real number climbed.')
+}).describe('The run this delivery started, when it started one.\n\n**Read the outcome through here, not off [`Self::outcome`].** A\ndelivery that was admitted says `started` whatever became of the run,\nso a run the capacity gate refused — or one that failed — has a\ndelivery row claiming it started. The run is the only honest answer to\n"and what did it do".')]).optional(),
+  "url": zod.string().nullish().describe('Where that request lives, for somebody to follow.\n\n**Constructed from the configured repository and the number**, exactly\nas the block of identifiers a run is told builds its own. Never a\npayload field.')
+}).describe('One delivery a git host made, and what became of it.\n\n**The record of what arrived, and not the run history.** A redelivery\ncarries the same derived key as the delivery that already ran, so it could\nnot be written as a run row at all — the claim\'s unique index would refuse\nit — and a duplicate that cannot be recorded is a duplicate the screen\ncannot explain. One host counts hundreds of these against a handful of\nruns.\n\n**There is no payload here, and there is none in the column either.** Not\neven for debugging: a webhook payload carries branch names, pull request\ntitles, author logins and repository metadata, and discarding plaintext\nafter receiving it is retention rather than confidentiality.')),
+  "total": zod.int().min(scheduleDeliveriesResponseTotalMin)
+}).describe('One page of what arrived, with the total under the same filter.\n\nA wrapper rather than a bare list, because the screen says *10 of 214* and\na page cannot count what is behind it. The total is counted under the\nfilter the page was read with, so the two halves of that sentence are\nabout the same set.')
 
 /**
  * @summary Stop future runs. **Never touches a run in flight** — that is a separate
@@ -884,9 +1055,9 @@ export const pauseScheduleResponseStreakQuestionsMin = 0;
 
 export const pauseScheduleResponseStreakUnreachableMin = 0;
 
-export const pauseScheduleResponseTriggersItemCadenceFourOnOneDayMin = 0;
+export const pauseScheduleResponseTriggersItemOneCadenceFourOnOneDayMin = 0;
 
-export const pauseScheduleResponseTriggersItemCadenceFourOnTwoNthMin = 0;
+export const pauseScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin = 0;
 
 export const pauseScheduleResponseWorkspacesKeptMin = 0;
 
@@ -956,7 +1127,7 @@ export const PauseScheduleResponse = zod.object({
   "questions": zod.int().min(pauseScheduleResponseStreakQuestionsMin).describe('Of those, the ones that stopped to ask.'),
   "unreachable": zod.int().min(pauseScheduleResponseStreakUnreachableMin).describe('Runs that joined without being either: a machine that could not be\nreached says nothing about the schedule\'s health, so it contributes to\nthe five and not to the three.')
 }).describe('The streak, counted off the run history at read time.\n\n**Derived, never stored.** A column would have had three writers and would\nhave needed a backfill, all to cache an answer an append-only table already\nholds. This is what lets one rule read three ways: `five_runs` is neither\n*kept failing* nor *kept needing you*, and the page says which by counting.\n\nZero everywhere is a schedule with nothing against it, which is the\nordinary case and is what a healthy schedule reports.'),
-  "triggers": zod.array(zod.object({
+  "triggers": zod.array(zod.union([zod.object({
   "cadence": zod.union([zod.object({
   "at": zod.string(),
   "kind": zod.enum(['daily'])
@@ -971,12 +1142,12 @@ export const PauseScheduleResponse = zod.object({
   "at": zod.string(),
   "kind": zod.enum(['monthly']),
   "on": zod.union([zod.object({
-  "day": zod.int().min(pauseScheduleResponseTriggersItemCadenceFourOnOneDayMin),
+  "day": zod.int().min(pauseScheduleResponseTriggersItemOneCadenceFourOnOneDayMin),
   "kind": zod.enum(['day'])
 }).describe('The 1st, the 15th, the last.'),zod.object({
   "day": zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']),
   "kind": zod.enum(['nth']),
-  "nth": zod.int().min(pauseScheduleResponseTriggersItemCadenceFourOnTwoNthMin)
+  "nth": zod.int().min(pauseScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin)
 }).describe('The first Monday, the third Friday.')]).describe('Which day of the month, for a monthly cadence.')
 }).describe('One day a month, by date or by weekday.'),zod.object({
   "expr": zod.string(),
@@ -985,12 +1156,28 @@ export const PauseScheduleResponse = zod.object({
   "enabled": zod.boolean(),
   "expr": zod.string().describe('The compiled expression, for somebody who wants to see it.'),
   "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
-  "kind": zod.enum(['cron', 'github']).describe('What kind of thing starts a run.\n\nTwo now. The rest are the stated future, and they are in this enum rather\nthan in a comment because `schedule_runs.source` records which kind fired\na run and the history has to be able to say so about a kind this build\ndoes not have yet.\n\n**A host is a kind, not a parameter inside one.** `Github` rather than a\n`Webhook` carrying a host name, because GitLab verifies a webhook with a\nshared-secret header where GitHub signs the body — so verification is a\nper-kind arm, and one kind would have to hold both models in one config\nwith nothing to say which it meant. GitLab and Gitea join this list.'),
+  "kind": zod.enum(['cron']),
   "nextFireAt": zod.iso.datetime({"offset":true}).nullish(),
-  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is off\nor the trigger is disabled: there is no next run to name.'),
+  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is\noff or the trigger is disabled: there is no next run to name.'),
   "reads": zod.string().describe('What the cadence means, in words. Written by the server — see\n[`Cadence`].'),
   "timezone": zod.string().describe('An IANA name, never an offset: an offset is wrong twice a year.')
-}).describe('One trigger, with everything the row needs to render it.')),
+}).describe('A clock. Every field here is the shape it had before there was a\nsecond kind.\n\n**`rename_all` on each arm and not only on the enum.** On an enum it\nrenames the *variants*; the fields inside a struct variant keep their\nRust spelling, which turned `nextFireAt` and `nextFires` into\n`next_fire_at` and `next_fires` — a removed response field twice over,\ncaught by the contract gate rather than by review.'),zod.object({
+  "base": zod.string().nullish().describe('The branch a merge has to land on. `None` is every branch.\n\nAbsent rather than `"*"`: a wildcard is a pattern language the\nmoment it appears, with somebody having to learn what escapes it.'),
+  "enabled": zod.boolean(),
+  "event": zod.enum(['pullRequestMerged']).describe('What Firetower starts a run for.\n\nOne, and short on purpose rather than on schedule: only write-gated\ntransitions are here, because each requires commit access to cause. `push`\nand `workflow_run` are a later pass, and the events anybody can author are\nout until there is an authorisation model for untrusted authors.'),
+  "hook": zod.union([zod.null(),zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "listeningAt": zod.iso.datetime({"offset":true}).nullish().describe('When the host last proved it is listening.\n\n**Proven, not asserted.** GitHub sends a delivery the moment a hook is\ncreated, and with nothing polling behind the webhook it is the only\nthing that will ever say a trigger is alive. Null is registered and\nnever heard from, which is a different state from listening and\nwaiting — collapsing the two into one grey row is the failure this\nexists to prevent.')
+}).describe('The registration on the host, while there is one.')]).optional(),
+  "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
+  "kind": zod.enum(['github']),
+  "reads": zod.string().describe('What this trigger watches, in words, as a row says it —\nrepository first, cause second. **Written by the server**, for\n[`Cadence`]\'s reason: one string with one author, so a list and a\nread-back cannot disagree about what a trigger does.'),
+  "repo": zod.object({
+  "id": zod.int().describe('The host\'s own id for it.'),
+  "name": zod.string().describe('`owner/name`, validated on write.')
+}).describe('The repository a GitHub trigger watches, as a client reads it.\n\n**The id is the identity and the name is not.** A repository can be\nrenamed and GitHub addresses a hook by its numeric id, so delivery\nsurvives a rename and the name is the thing the rename updates. A screen\ndraws the name; nothing addresses anything by it.'),
+  "says": zod.string().describe('The same cause as a sentence, which is what a page and a\nread-back show. The other half of one author.')
+}).describe('A GitHub event, delivered to a hook Firetower registered.\n\nNo `nextFireAt`, and that is the shape of the whole feature: a merge\nis not an occurrence, so there is no next one to name and nothing here\ninvents one.')]).describe('One trigger, with everything the row needs to render it.\n\n**A tagged union, because every field below the kind used to be a fact\nabout a clock.** `cadence`, `timezone`, `expr` and the next three fire\ntimes are true of a cron and meaningless for a merge, and a shape that\nmade them non-optional could say nothing truthful about a second kind.\n\n**The cron arm is frozen.** `api/openapi.json` is additive-only against\nthe merge base — `.github/scripts/additive-only.mjs` fails on a removed\nresponse field, with no allowlist and no override — and `fields()` there\nflattens across `oneOf`, so a union whose cron arm still carries every\nfield at its current path reports every one of those paths as present.\nThat is what makes this survivable: adding to this arm\'s requirements,\nrenaming one of its fields or taking one away is the change that cannot\nland, and putting a new field on the GitHub arm is the change that can.')),
   "updatedAt": zod.iso.datetime({"offset":true}),
   "workspacesKept": zod.int().min(pauseScheduleResponseWorkspacesKeptMin).describe('How many of this schedule\'s runs are still holding a workspace.\n\nDrawn in both switch states. With no cap this is the only thing that\nsays whether somebody\'s machines are filling.')
 }).describe('A schedule, as a client reads it.')
@@ -1015,9 +1202,9 @@ export const resumeScheduleResponseStreakQuestionsMin = 0;
 
 export const resumeScheduleResponseStreakUnreachableMin = 0;
 
-export const resumeScheduleResponseTriggersItemCadenceFourOnOneDayMin = 0;
+export const resumeScheduleResponseTriggersItemOneCadenceFourOnOneDayMin = 0;
 
-export const resumeScheduleResponseTriggersItemCadenceFourOnTwoNthMin = 0;
+export const resumeScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin = 0;
 
 export const resumeScheduleResponseWorkspacesKeptMin = 0;
 
@@ -1087,7 +1274,7 @@ export const ResumeScheduleResponse = zod.object({
   "questions": zod.int().min(resumeScheduleResponseStreakQuestionsMin).describe('Of those, the ones that stopped to ask.'),
   "unreachable": zod.int().min(resumeScheduleResponseStreakUnreachableMin).describe('Runs that joined without being either: a machine that could not be\nreached says nothing about the schedule\'s health, so it contributes to\nthe five and not to the three.')
 }).describe('The streak, counted off the run history at read time.\n\n**Derived, never stored.** A column would have had three writers and would\nhave needed a backfill, all to cache an answer an append-only table already\nholds. This is what lets one rule read three ways: `five_runs` is neither\n*kept failing* nor *kept needing you*, and the page says which by counting.\n\nZero everywhere is a schedule with nothing against it, which is the\nordinary case and is what a healthy schedule reports.'),
-  "triggers": zod.array(zod.object({
+  "triggers": zod.array(zod.union([zod.object({
   "cadence": zod.union([zod.object({
   "at": zod.string(),
   "kind": zod.enum(['daily'])
@@ -1102,12 +1289,12 @@ export const ResumeScheduleResponse = zod.object({
   "at": zod.string(),
   "kind": zod.enum(['monthly']),
   "on": zod.union([zod.object({
-  "day": zod.int().min(resumeScheduleResponseTriggersItemCadenceFourOnOneDayMin),
+  "day": zod.int().min(resumeScheduleResponseTriggersItemOneCadenceFourOnOneDayMin),
   "kind": zod.enum(['day'])
 }).describe('The 1st, the 15th, the last.'),zod.object({
   "day": zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']),
   "kind": zod.enum(['nth']),
-  "nth": zod.int().min(resumeScheduleResponseTriggersItemCadenceFourOnTwoNthMin)
+  "nth": zod.int().min(resumeScheduleResponseTriggersItemOneCadenceFourOnTwoNthMin)
 }).describe('The first Monday, the third Friday.')]).describe('Which day of the month, for a monthly cadence.')
 }).describe('One day a month, by date or by weekday.'),zod.object({
   "expr": zod.string(),
@@ -1116,12 +1303,28 @@ export const ResumeScheduleResponse = zod.object({
   "enabled": zod.boolean(),
   "expr": zod.string().describe('The compiled expression, for somebody who wants to see it.'),
   "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
-  "kind": zod.enum(['cron', 'github']).describe('What kind of thing starts a run.\n\nTwo now. The rest are the stated future, and they are in this enum rather\nthan in a comment because `schedule_runs.source` records which kind fired\na run and the history has to be able to say so about a kind this build\ndoes not have yet.\n\n**A host is a kind, not a parameter inside one.** `Github` rather than a\n`Webhook` carrying a host name, because GitLab verifies a webhook with a\nshared-secret header where GitHub signs the body — so verification is a\nper-kind arm, and one kind would have to hold both models in one config\nwith nothing to say which it meant. GitLab and Gitea join this list.'),
+  "kind": zod.enum(['cron']),
   "nextFireAt": zod.iso.datetime({"offset":true}).nullish(),
-  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is off\nor the trigger is disabled: there is no next run to name.'),
+  "nextFires": zod.array(zod.iso.datetime({"offset":true})).optional().describe('The next three, computed by the server. Empty when the schedule is\noff or the trigger is disabled: there is no next run to name.'),
   "reads": zod.string().describe('What the cadence means, in words. Written by the server — see\n[`Cadence`].'),
   "timezone": zod.string().describe('An IANA name, never an offset: an offset is wrong twice a year.')
-}).describe('One trigger, with everything the row needs to render it.')),
+}).describe('A clock. Every field here is the shape it had before there was a\nsecond kind.\n\n**`rename_all` on each arm and not only on the enum.** On an enum it\nrenames the *variants*; the fields inside a struct variant keep their\nRust spelling, which turned `nextFireAt` and `nextFires` into\n`next_fire_at` and `next_fires` — a removed response field twice over,\ncaught by the contract gate rather than by review.'),zod.object({
+  "base": zod.string().nullish().describe('The branch a merge has to land on. `None` is every branch.\n\nAbsent rather than `"*"`: a wildcard is a pattern language the\nmoment it appears, with somebody having to learn what escapes it.'),
+  "enabled": zod.boolean(),
+  "event": zod.enum(['pullRequestMerged']).describe('What Firetower starts a run for.\n\nOne, and short on purpose rather than on schedule: only write-gated\ntransitions are here, because each requires commit access to cause. `push`\nand `workflow_run` are a later pass, and the events anybody can author are\nout until there is an authorisation model for untrusted authors.'),
+  "hook": zod.union([zod.null(),zod.object({
+  "createdAt": zod.iso.datetime({"offset":true}),
+  "listeningAt": zod.iso.datetime({"offset":true}).nullish().describe('When the host last proved it is listening.\n\n**Proven, not asserted.** GitHub sends a delivery the moment a hook is\ncreated, and with nothing polling behind the webhook it is the only\nthing that will ever say a trigger is alive. Null is registered and\nnever heard from, which is a different state from listening and\nwaiting — collapsing the two into one grey row is the failure this\nexists to prevent.')
+}).describe('The registration on the host, while there is one.')]).optional(),
+  "id": zod.string().describe('Identifies one trigger on a schedule. A cron today; a webhook or an API call later.'),
+  "kind": zod.enum(['github']),
+  "reads": zod.string().describe('What this trigger watches, in words, as a row says it —\nrepository first, cause second. **Written by the server**, for\n[`Cadence`]\'s reason: one string with one author, so a list and a\nread-back cannot disagree about what a trigger does.'),
+  "repo": zod.object({
+  "id": zod.int().describe('The host\'s own id for it.'),
+  "name": zod.string().describe('`owner/name`, validated on write.')
+}).describe('The repository a GitHub trigger watches, as a client reads it.\n\n**The id is the identity and the name is not.** A repository can be\nrenamed and GitHub addresses a hook by its numeric id, so delivery\nsurvives a rename and the name is the thing the rename updates. A screen\ndraws the name; nothing addresses anything by it.'),
+  "says": zod.string().describe('The same cause as a sentence, which is what a page and a\nread-back show. The other half of one author.')
+}).describe('A GitHub event, delivered to a hook Firetower registered.\n\nNo `nextFireAt`, and that is the shape of the whole feature: a merge\nis not an occurrence, so there is no next one to name and nothing here\ninvents one.')]).describe('One trigger, with everything the row needs to render it.\n\n**A tagged union, because every field below the kind used to be a fact\nabout a clock.** `cadence`, `timezone`, `expr` and the next three fire\ntimes are true of a cron and meaningless for a merge, and a shape that\nmade them non-optional could say nothing truthful about a second kind.\n\n**The cron arm is frozen.** `api/openapi.json` is additive-only against\nthe merge base — `.github/scripts/additive-only.mjs` fails on a removed\nresponse field, with no allowlist and no override — and `fields()` there\nflattens across `oneOf`, so a union whose cron arm still carries every\nfield at its current path reports every one of those paths as present.\nThat is what makes this survivable: adding to this arm\'s requirements,\nrenaming one of its fields or taking one away is the change that cannot\nland, and putting a new field on the GitHub arm is the change that can.')),
   "updatedAt": zod.iso.datetime({"offset":true}),
   "workspacesKept": zod.int().min(resumeScheduleResponseWorkspacesKeptMin).describe('How many of this schedule\'s runs are still holding a workspace.\n\nDrawn in both switch states. With no cap this is the only thing that\nsays whether somebody\'s machines are filling.')
 }).describe('A schedule, as a client reads it.')
@@ -1170,4 +1373,12 @@ export const ScheduleRunsResponseItem = zod.object({
   "workspaceKept": zod.boolean().describe('Whether this run is still holding a workspace.\n\nA real field rather than `session_id.is_some()`: that goes null the\nmoment `reclaim` purges a deleted run, so a count reading it would\nquietly fall to zero exactly as the real number climbed.')
 }).describe('One occurrence, and what became of it.')
 export const ScheduleRunsResponse = zod.array(ScheduleRunsResponseItem)
+
+/**
+ * @summary Whether a git host could post to this Firetower.
+ */
+export const TriggerReachabilityResponse = zod.object({
+  "address": zod.string().describe('Where this process answers, as configured. The dead end names it,\nbecause a dead end that does not say what it looked at is one nobody\ncan act on.'),
+  "reachable": zod.boolean().describe('Whether a host could post to it, **as far as this process can tell**.\n\n`false` only for an address a host refuses outright — `localhost` and\n`127.0.0.1`. Whether a name resolves from the internet and whether a\ncertificate is signed by an authority GitHub trusts cannot be answered\nfrom here, and GitHub is the authority on both, so `true` is "nothing\nlocally knowable is wrong" rather than a promise.')
+}).describe('Whether a git host could post to this Firetower.\n\n**Read before anything is configured, which is the whole point.** A\ntrigger needs a Firetower the host can reach, and where there is not one\nthe screen says so and names what would change it — at the way in, not at\nCreate, because by Create somebody has written a prompt and picked a\nmachine. It is a dead end and it is drawn as one: a trigger created there\nwould be a row that never fires.\n\n**It carries the address and not a payload URL.** Nobody ever sees a\nwebhook address, in any state, including this one: showing it with a Copy\nbutton is the one honest-looking escape hatch, and if the address is not\nreachable then pasting it somewhere does not make it reachable.')
 

@@ -47,7 +47,7 @@ import type { Schedule, ScheduleRun } from "~/api/generated/model";
 import { BackToSchedules, RunNowButton, saysWhen } from "./SchedulesPage";
 import { NewSchedule } from "./NewSchedule";
 import { PickOne } from "~/ui/menus";
-import { RunMark, fires, inFlight, keptWhy, ran, runLine, stillMoving, took } from "./view";
+import { RunMark, clockOf, fires, inFlight, keptWhy, ran, runLine, stillMoving, took } from "./view";
 import { pauseSays, stoppedByFiretower } from "./words";
 
 /**
@@ -159,6 +159,9 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
     history.refetch();
   };
   const trigger = it.triggers[0];
+  /* The clock, where this schedule's cause is one. A zone, an expression and
+     three next fire times are the cron arm's and a merge has none of them. */
+  const clock = clockOf(trigger);
   const norepo = !it.repoId;
   /* Nothing is deleted automatically when the switch is off, and also when
      there is no repository to tell a clean run from a dirty one. Both keep
@@ -298,15 +301,15 @@ export function ScheduleDetail({ schedule: given }: { schedule: Schedule }) {
             <div className="s-blk">
               <h2 className="s-h3">Schedule</h2>
               <p className="s-reads">
-                {trigger?.reads} <span className="mono">{trigger?.timezone}</span>
-                {it.active && (trigger?.nextFires ?? []).length > 0 ? (
+                {trigger?.reads} <span className="mono">{clock?.timezone}</span>
+                {it.active && (clock?.nextFires ?? []).length > 0 ? (
                   <span className="s-fires">
-                    Next three runs: {(trigger?.nextFires ?? []).map(fires).join(", ")}.
+                    Next three runs: {(clock?.nextFires ?? []).map(fires).join(", ")}.
                   </span>
                 ) : (
                   <span className="s-fires">Will not run until you turn it on.</span>
                 )}
-                <Travelling zone={trigger?.timezone} />
+                <Travelling zone={clock?.timezone} />
               </p>
             </div>
 

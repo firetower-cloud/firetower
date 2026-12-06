@@ -8,6 +8,7 @@
 import type { Agent } from './agent';
 import type { Cadence } from './cadence';
 import type { HostId } from './hostId';
+import type { NewGithubTrigger } from './newGithubTrigger';
 import type { Preferred } from './preferred';
 import type { RepoId } from './repoId';
 
@@ -23,7 +24,7 @@ export interface NewSchedule {
      * @nullable
      */
   base?: string | null;
-  cadence: Cadence;
+  cadence?: null | Cadence;
   /**
      * Whether a clean run's workspace is deleted. Ignored without a
      * repository, where nothing is ever deleted automatically.
@@ -34,6 +35,7 @@ export interface NewSchedule {
      * @nullable
      */
   fromSessionId?: string | null;
+  github?: null | NewGithubTrigger;
   hostId?: null | HostId;
   name: string;
   /** @nullable */
@@ -72,8 +74,11 @@ export interface NewSchedule {
      */
   team?: string | null;
   /**
-     * An IANA name. Required, and not defaulted to the server's own zone:
+     * An IANA name, with a cadence. Not defaulted to the server's own zone:
      * "09:00" means nothing without saying whose nine.
+     *
+     * Absent for a GitHub cause, which has no clock to be in a zone.
+     * @nullable
      */
-  timezone: string;
+  timezone?: string | null;
 }

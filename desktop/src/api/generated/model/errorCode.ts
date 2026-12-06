@@ -33,6 +33,7 @@ export const ErrorCode = {
   RepoInUse: 'RepoInUse',
   ConnectorNeedsClient: 'ConnectorNeedsClient',
   ActionFailed: 'ActionFailed',
+  HookLimitReached: 'HookLimitReached',
   SwitchRaced: 'SwitchRaced',
   Unauthorized: 'Unauthorized',
   PasswordChangeRequired: 'PasswordChangeRequired',

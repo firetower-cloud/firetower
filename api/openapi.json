@@ -5837,6 +5837,152 @@
         }
       }
     },
+    "/api/v1/schedules/{id}/check-hook": {
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Ask the host whether it still has this trigger's hook.",
+        "description": "**The whole of pass one's health story, and somebody has to press it.**\nThere is nothing periodic behind it — that is a later pass — so this is\nthe only path by which a hook an organisation disabled, or a repository\nadministrator removed by hand, ever becomes visible. Anyone deciding\nwhether to leave a trigger switched on unattended should know that.\n\n**It reads and writes nothing.** A hook the host does not have is not\nforgotten here: the row is what makes the hook addressable, and the way\nout of that state is `Delete trigger`, which is beside the sentence. It\nalso does not touch `listening_at`, which is proven by a delivery and by\nnothing else.",
+        "operationId": "check_hook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Schedule id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookCheck"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the sign-in no longer works, or admin was lost",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/schedules/{id}/deliveries": {
+      "get": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "What arrived at this schedule's trigger, newest first.",
+        "description": "**One trigger, which is what a schedule has.** The path is the schedule's\nbecause that is what a client holds and what the screen is about; a\nschedule with no GitHub trigger answers an empty page rather than a 404,\nbecause \"nothing arrived\" is the true answer and a missing resource is\nnot.",
+        "operationId": "schedule_deliveries",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Schedule id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many to return. Ten is what the page draws.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only deliveries older than this moment. Omit for the newest page.\n\n**Carried with [`Self::beforeId`] and useless without it.**\n`received_at` is not unique within a trigger — two deliveries\ndescribing one event arrive together — so a cursor on the moment alone\nwould skip or repeat whatever fell across the seam.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "beforeId",
+            "in": "query",
+            "description": "The id of the last row on the previous page, as the cursor's\ntie-break.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "only",
+            "in": "query",
+            "description": "Which of the screen's three filters. Omit for all of them.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerDeliveries"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/schedules/{id}/pause": {
       "post": {
         "tags": [
@@ -10274,6 +10420,27 @@
         }
       }
     },
+    "/api/v1/triggers/reachability": {
+      "get": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Whether a git host could post to this Firetower.",
+        "operationId": "trigger_reachability",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reachability"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/updates": {
       "get": {
         "tags": [
@@ -12328,33 +12495,53 @@
         ],
         "properties": {
           "expr": {
-            "type": "string"
+            "type": "string",
+            "description": "The compiled cron expression. Empty for a cause that is not a clock,\nwhich has nothing to compile."
           },
           "nextFires": {
             "type": "array",
             "items": {
               "type": "string",
               "format": "date-time"
-            }
+            },
+            "description": "Empty for a cause that is not a clock. A merge is not an occurrence,\nso there is no next one to name and nothing here invents one."
           },
           "reads": {
-            "type": "string"
+            "type": "string",
+            "description": "**The read-back, as the sheet shows it.** For a clock that is what the\ncadence means; for a repository it is the sentence form —\n`Trigger::Github::says` — rather than the row form, because this is\nthe sheet and the sheet draws a sentence."
           }
         }
       },
       "CadenceQuestion": {
         "type": "object",
-        "description": "What a cadence would do, before anything is written down.\n\nThe create form needs the read-back and the next three fire times while\nsomebody is still typing, and it must not compute them itself.",
-        "required": [
-          "cadence",
-          "timezone"
-        ],
+        "description": "What a cause would do, before anything is written down.\n\nThe create form needs the read-back — and, for a clock, the next three\nfire times — while somebody is still typing, and **it must not compose\neither itself**. That was already true of a cadence and is true of a\nrepository for the same reason: the row, the page and this read-back show\none sentence, so there is one author for it and a client that wrote its\nown would be a second, free to disagree.\n\nExactly one of the two, as [`NewSchedule`] takes them. Both optional for\n`NewSchedule::cadence`'s reason — relaxing a required request field is\nadditive, and every caller that sends a cadence still works.",
         "properties": {
           "cadence": {
-            "$ref": "#/components/schemas/Cadence"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Cadence"
+              }
+            ]
+          },
+          "github": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NewGithubTrigger",
+                "description": "The repository and event, for a cause that is a merge."
+              }
+            ]
           },
           "timezone": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -14079,6 +14266,7 @@
           "RepoInUse",
           "ConnectorNeedsClient",
           "ActionFailed",
+          "HookLimitReached",
           "SwitchRaced",
           "Unauthorized",
           "PasswordChangeRequired",
@@ -14992,6 +15180,19 @@
           },
           "scope": {
             "type": "string"
+          }
+        }
+      },
+      "HookCheck": {
+        "type": "object",
+        "description": "What asking the host about a trigger's hook found.",
+        "required": [
+          "found"
+        ],
+        "properties": {
+          "found": {
+            "type": "boolean",
+            "description": "Whether the host still has this trigger's hook.\n\n`false` for a trigger that has never been turned on, which has no hook\nfor a host to have."
           }
         }
       },
@@ -16451,6 +16652,31 @@
           }
         }
       },
+      "NewGithubTrigger": {
+        "type": "object",
+        "description": "What the API accepts to watch a repository.\n\n**The repository is named and the id is read.** A config stores GitHub's\nnumeric id, because a repository can be renamed and a hook is addressed by\nid — but a person picks a repository by its name, and an agent proposing\none has a name too. So the name is what crosses the wire and\n`github::repository_identified` is what turns it into an identity, once,\nat the moment the name is still what was meant.\n\nHost-neutral in shape, exactly as the stored config is: nothing here names\nGitHub in a field, because a repository has a name and an id on all three\nhosts and the event is Firetower's word rather than the host's.",
+        "required": [
+          "repo",
+          "event"
+        ],
+        "properties": {
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The branch a merge has to land on. Omit to watch every branch."
+          },
+          "event": {
+            "$ref": "#/components/schemas/TriggerEvent",
+            "description": "Which event starts a run. One today."
+          },
+          "repo": {
+            "type": "string",
+            "description": "`owner/name` of the repository Firetower watches.\n\n**Not the repository each run checks out**, which is `repoIds`. The\ntwo default to the same thing and may legitimately diverge — a release\ntrigger can watch the product repository and do its work in the docs\none — so they are two fields rather than one."
+          }
+        }
+      },
       "NewGrant": {
         "type": "object",
         "description": "Somebody to put in a directory, and how much they may do there.\n\nLives here rather than in `api::access` because the access layer is what\nconsumes it — `create_directory` takes a list of these — and a type that\ncrosses the boundary should belong to the side that acts on it.",
@@ -16776,9 +17002,7 @@
         "description": "What the API accepts to write one down.",
         "required": [
           "name",
-          "prompt",
-          "cadence",
-          "timezone"
+          "prompt"
         ],
         "properties": {
           "accountId": {
@@ -16798,7 +17022,15 @@
             "description": "The branch each run starts from. Only meaningful with a repository."
           },
           "cadence": {
-            "$ref": "#/components/schemas/Cadence"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Cadence",
+                "description": "The clock, for a schedule whose cause is one.\n\n**Optional now, and exactly one of this and [`Self::github`] is\ngiven.** It was required, which was the whole of \"a trigger is a\ncron\": a request that could only carry a cadence could only write a\nclock. Relaxing a required request field is additive — every existing\ncaller still sends it — and refusing the pair is what keeps \"exactly\none cause\" a rule rather than a default, in the same shape the schema\nholds for the claim (`num_nonnulls(fire_at, dedupe_key) = 1`)."
+              }
+            ]
           },
           "deleteCleanRuns": {
             "type": "boolean",
@@ -16810,6 +17042,17 @@
               "null"
             ],
             "description": "The conversation that asked for this, when an agent did."
+          },
+          "github": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NewGithubTrigger",
+                "description": "The repository and event, for a schedule whose cause is a merge.\n\nExactly one of this and [`Self::cadence`]."
+              }
+            ]
           },
           "hostId": {
             "oneOf": [
@@ -16874,8 +17117,11 @@
             "description": "The agent team to start, by id.\n\n**The whole tree is pinned at approval, not the id.** A team id\nresolved at run time would let an edit between approval and 9am change\nhow many agents start with nobody watching — which is the mistake\npinning a profile's composed persona already exists to prevent, with a\nlarger blast radius. Editing a pinned team clears the approval, so the\nnext run is refused until somebody looks."
           },
           "timezone": {
-            "type": "string",
-            "description": "An IANA name. Required, and not defaulted to the server's own zone:\n\"09:00\" means nothing without saying whose nine."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An IANA name, with a cadence. Not defaulted to the server's own zone:\n\"09:00\" means nothing without saying whose nine.\n\nAbsent for a GitHub cause, which has no clock to be in a zone."
           }
         }
       },
@@ -18918,6 +19164,24 @@
             "items": {
               "$ref": "#/components/schemas/Team"
             }
+          }
+        }
+      },
+      "Reachability": {
+        "type": "object",
+        "description": "Whether a git host could post to this Firetower.\n\n**Read before anything is configured, which is the whole point.** A\ntrigger needs a Firetower the host can reach, and where there is not one\nthe screen says so and names what would change it — at the way in, not at\nCreate, because by Create somebody has written a prompt and picked a\nmachine. It is a dead end and it is drawn as one: a trigger created there\nwould be a row that never fires.\n\n**It carries the address and not a payload URL.** Nobody ever sees a\nwebhook address, in any state, including this one: showing it with a Copy\nbutton is the one honest-looking escape hatch, and if the address is not\nreachable then pasting it somewhere does not make it reachable.",
+        "required": [
+          "address",
+          "reachable"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Where this process answers, as configured. The dead end names it,\nbecause a dead end that does not say what it looked at is one nobody\ncan act on."
+          },
+          "reachable": {
+            "type": "boolean",
+            "description": "Whether a host could post to it, **as far as this process can tell**.\n\n`false` only for an address a host refuses outright — `localhost` and\n`127.0.0.1`. Whether a name resolves from the internet and whether a\ncertificate is signed by an authority GitHub trusts cannot be answered\nfrom here, and GitHub is the authority on both, so `true` is \"nothing\nlocally knowable is wrong\" rather than a promise."
           }
         }
       },
@@ -22010,56 +22274,242 @@
         }
       },
       "Trigger": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A clock. Every field here is the shape it had before there was a\nsecond kind.\n\n**`rename_all` on each arm and not only on the enum.** On an enum it\nrenames the *variants*; the fields inside a struct variant keep their\nRust spelling, which turned `nextFireAt` and `nextFires` into\n`next_fire_at` and `next_fires` — a removed response field twice over,\ncaught by the contract gate rather than by review.",
+            "required": [
+              "id",
+              "cadence",
+              "timezone",
+              "enabled",
+              "expr",
+              "reads",
+              "kind"
+            ],
+            "properties": {
+              "cadence": {
+                "$ref": "#/components/schemas/Cadence"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "expr": {
+                "type": "string",
+                "description": "The compiled expression, for somebody who wants to see it."
+              },
+              "id": {
+                "$ref": "#/components/schemas/TriggerId"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "cron"
+                ]
+              },
+              "nextFireAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "nextFires": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "description": "The next three, computed by the server. Empty when the schedule is\noff or the trigger is disabled: there is no next run to name."
+              },
+              "reads": {
+                "type": "string",
+                "description": "What the cadence means, in words. Written by the server — see\n[`Cadence`]."
+              },
+              "timezone": {
+                "type": "string",
+                "description": "An IANA name, never an offset: an offset is wrong twice a year."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A GitHub event, delivered to a hook Firetower registered.\n\nNo `nextFireAt`, and that is the shape of the whole feature: a merge\nis not an occurrence, so there is no next one to name and nothing here\ninvents one.",
+            "required": [
+              "id",
+              "enabled",
+              "reads",
+              "says",
+              "repo",
+              "event",
+              "kind"
+            ],
+            "properties": {
+              "base": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The branch a merge has to land on. `None` is every branch.\n\nAbsent rather than `\"*\"`: a wildcard is a pattern language the\nmoment it appears, with somebody having to learn what escapes it."
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "event": {
+                "$ref": "#/components/schemas/TriggerEvent"
+              },
+              "hook": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TriggerHook",
+                    "description": "The registration on the host, while there is one."
+                  }
+                ]
+              },
+              "id": {
+                "$ref": "#/components/schemas/TriggerId"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "github"
+                ]
+              },
+              "reads": {
+                "type": "string",
+                "description": "What this trigger watches, in words, as a row says it —\nrepository first, cause second. **Written by the server**, for\n[`Cadence`]'s reason: one string with one author, so a list and a\nread-back cannot disagree about what a trigger does."
+              },
+              "repo": {
+                "$ref": "#/components/schemas/TriggerRepo"
+              },
+              "says": {
+                "type": "string",
+                "description": "The same cause as a sentence, which is what a page and a\nread-back show. The other half of one author."
+              }
+            }
+          }
+        ],
+        "description": "One trigger, with everything the row needs to render it.\n\n**A tagged union, because every field below the kind used to be a fact\nabout a clock.** `cadence`, `timezone`, `expr` and the next three fire\ntimes are true of a cron and meaningless for a merge, and a shape that\nmade them non-optional could say nothing truthful about a second kind.\n\n**The cron arm is frozen.** `api/openapi.json` is additive-only against\nthe merge base — `.github/scripts/additive-only.mjs` fails on a removed\nresponse field, with no allowlist and no override — and `fields()` there\nflattens across `oneOf`, so a union whose cron arm still carries every\nfield at its current path reports every one of those paths as present.\nThat is what makes this survivable: adding to this arm's requirements,\nrenaming one of its fields or taking one away is the change that cannot\nland, and putting a new field on the GitHub arm is the change that can."
+      },
+      "TriggerDeliveries": {
         "type": "object",
-        "description": "One trigger, with everything the row needs to render it.",
+        "description": "One page of what arrived, with the total under the same filter.\n\nA wrapper rather than a bare list, because the screen says *10 of 214* and\na page cannot count what is behind it. The total is counted under the\nfilter the page was read with, so the two halves of that sentence are\nabout the same set.",
         "required": [
-          "id",
-          "kind",
-          "cadence",
-          "timezone",
-          "enabled",
-          "expr",
-          "reads"
+          "deliveries",
+          "total"
         ],
         "properties": {
-          "cadence": {
-            "$ref": "#/components/schemas/Cadence"
+          "deliveries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriggerDelivery"
+            }
           },
-          "enabled": {
-            "type": "boolean"
-          },
-          "expr": {
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "TriggerDelivery": {
+        "type": "object",
+        "description": "One delivery a git host made, and what became of it.\n\n**The record of what arrived, and not the run history.** A redelivery\ncarries the same derived key as the delivery that already ran, so it could\nnot be written as a run row at all — the claim's unique index would refuse\nit — and a duplicate that cannot be recorded is a duplicate the screen\ncannot explain. One host counts hundreds of these against a handful of\nruns.\n\n**There is no payload here, and there is none in the column either.** Not\neven for debugging: a webhook payload carries branch names, pull request\ntitles, author logins and repository metadata, and discarding plaintext\nafter receiving it is retention rather than confidentiality.",
+        "required": [
+          "id",
+          "deliveryId",
+          "event",
+          "outcome",
+          "receivedAt"
+        ],
+        "properties": {
+          "deliveryId": {
             "type": "string",
-            "description": "The compiled expression, for somebody who wants to see it."
+            "description": "The host's own id for the transmission. **Evidence, never the key** — a\nredelivery reuses it, which is how a catch-up tells itself apart from\na duplicate, and it is attacker-mutable, which is why a receiver keyed\non it launched twice."
           },
-          "id": {
-            "$ref": "#/components/schemas/TriggerId"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/TriggerKind"
-          },
-          "nextFireAt": {
+          "detail": {
             "type": [
               "string",
               "null"
             ],
+            "description": "The sentence a person reads. Written once, by the server."
+          },
+          "event": {
+            "type": "string",
+            "description": "The event, read from inside the signed body. Never from a header."
+          },
+          "id": {
+            "$ref": "#/components/schemas/TriggerDeliveryId"
+          },
+          "number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The request this delivery was about, by number.\n\n**The only identifier a declined delivery has, and the row is built on\nit.** The record of what arrived holds the derived key, the host's own\ndelivery id, the outcome and a timestamp, and nothing else — no\npayload, and no sentence composed out of one. So there is no author\nlogin, no branch and **no title** on a row that never launched, and\nnone on one that did either: rendering a title would mean storing one,\nand storing it is what was decided against. Anyone who wants the prose\nfollows [`Self::url`] to the host, where it arrives as something they\nwent and got — which is the same discipline the prompt applies to an\nagent, applied to a person.\n\n`None` for a delivery whose event has no request number, which today\nis the one that proves a hook is listening."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "What became of it, in one word.\n\n**An open vocabulary, deliberately.** The column carries no check\nconstraint for the same reason: the words belong to the receiver that\nwrites them and the screen that reads them, and a client must tolerate\none it does not know rather than render `undefined`."
+          },
+          "receivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When Firetower had it. **Not when the host says it sent it**: that\ntimestamp is unsigned, so a withheld delivery can be released much\nlater and still verify."
+          },
+          "run": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScheduleRun",
+                "description": "The run this delivery started, when it started one.\n\n**Read the outcome through here, not off [`Self::outcome`].** A\ndelivery that was admitted says `started` whatever became of the run,\nso a run the capacity gate refused — or one that failed — has a\ndelivery row claiming it started. The run is the only honest answer to\n\"and what did it do\"."
+              }
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where that request lives, for somebody to follow.\n\n**Constructed from the configured repository and the number**, exactly\nas the block of identifiers a run is told builds its own. Never a\npayload field."
+          }
+        }
+      },
+      "TriggerDeliveryId": {
+        "type": "string",
+        "description": "Identifies one delivery a git host made to a trigger. **Firetower's row, not the host's delivery id** — that one is attacker-mutable, is reused by a redelivery, and is recorded as evidence beside this rather than being it."
+      },
+      "TriggerEvent": {
+        "type": "string",
+        "description": "What Firetower starts a run for.\n\nOne, and short on purpose rather than on schedule: only write-gated\ntransitions are here, because each requires commit access to cause. `push`\nand `workflow_run` are a later pass, and the events anybody can author are\nout until there is an authorisation model for untrusted authors.",
+        "enum": [
+          "pullRequestMerged"
+        ]
+      },
+      "TriggerHook": {
+        "type": "object",
+        "description": "The registration on the host, as a client reads it.\n\n**No address and no secret, in any state.** Nobody ever sees either — the\n`repo` scope already grants full administration of repository hooks, so\nthere is nothing for a person to copy anywhere and a field here would be\nthe one honest-looking escape hatch that reintroduces what the design\nexists to avoid.\n\nAbsent on a trigger that has never been turned on, which is a correct\nresting state rather than a missing row.",
+        "required": [
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
             "format": "date-time"
           },
-          "nextFires": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "format": "date-time"
-            },
-            "description": "The next three, computed by the server. Empty when the schedule is off\nor the trigger is disabled: there is no next run to name."
-          },
-          "reads": {
-            "type": "string",
-            "description": "What the cadence means, in words. Written by the server — see\n[`Cadence`]."
-          },
-          "timezone": {
-            "type": "string",
-            "description": "An IANA name, never an offset: an offset is wrong twice a year."
+          "listeningAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the host last proved it is listening.\n\n**Proven, not asserted.** GitHub sends a delivery the moment a hook is\ncreated, and with nothing polling behind the webhook it is the only\nthing that will ever say a trigger is alive. Null is registered and\nnever heard from, which is a different state from listening and\nwaiting — collapsing the two into one grey row is the failure this\nexists to prevent."
           }
         }
       },
@@ -22074,6 +22524,25 @@
           "cron",
           "github"
         ]
+      },
+      "TriggerRepo": {
+        "type": "object",
+        "description": "The repository a GitHub trigger watches, as a client reads it.\n\n**The id is the identity and the name is not.** A repository can be\nrenamed and GitHub addresses a hook by its numeric id, so delivery\nsurvives a rename and the name is the thing the rename updates. A screen\ndraws the name; nothing addresses anything by it.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The host's own id for it."
+          },
+          "name": {
+            "type": "string",
+            "description": "`owner/name`, validated on write."
+          }
+        }
       },
       "Turn": {
         "type": "object",

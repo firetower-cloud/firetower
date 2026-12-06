@@ -409,9 +409,23 @@ async fn propose_schedule(state: &AppState, request: &AgentRequest) -> Result<St
         None => None,
     };
 
+    // **The organisation the proposal is written in**, resolved off the
+    // session that asked. `write_one` needs one because a GitHub cause is
+    // validated against the host with the owner's own credential, which is
+    // filed per organisation — and a proposal that could not say which
+    // organisation it was in could not be validated at all.
+    let org = crate::org::Org::resolved(
+        state
+            .db
+            .org_of_session(&session.id)
+            .await?
+            .context("the session that asked names no organisation")?,
+    );
+
     let id = ft_core::ScheduleId::new();
     crate::api::schedules::write_one(
         state,
+        &org,
         &owner,
         &owner,
         &id,
@@ -432,8 +446,16 @@ async fn propose_schedule(state: &AppState, request: &AgentRequest) -> Result<St
             // each run — see [`NewSchedule::host_id`]. The person approving it
             // is the one who can say which machine it should be.
             host_id: None,
-            cadence,
-            timezone,
+            cadence: Some(cadence),
+            timezone: Some(timezone),
+            // **No GitHub cause from this tool in pass one.** The ruling is
+            // that an agent *may* propose a GitHub trigger — the registration
+            // seam already makes it safe, because a proposal creates without
+            // activating and the person turning it on is what spends the
+            // token — and the HTTP endpoint carries it. What is missing is
+            // this tool's own parameters, which no ticket in pass one adds,
+            // and the copy sheet records it as open.
+            github: None,
             profile,
             agent: session.agent,
             account_id: None,
@@ -471,13 +493,19 @@ async fn list_schedules(state: &AppState, request: &AgentRequest) -> Result<Stri
     let mut out = String::new();
     for row in &rows {
         let (_, kept) = state.db.run_counts(&row.id).await?;
+        // **The trigger's own sentence, whichever kind it is.** This read
+        // `clock_of` and fell back to "on a clock", which was a true fallback
+        // while a cron was the only kind and is a wrong one now: a trigger
+        // that fires on a merge would have been listed as a clock, to an
+        // agent with no other way to find out.
         let when = state
             .db
             .triggers_of(&row.id)
             .await?
             .first()
-            .and_then(|t| crate::schedules::clock_of(&t.config).map(|c| c.reads()))
-            .unwrap_or_else(|| "on a clock".into());
+            .and_then(|t| crate::schedules::trigger_of(t, row.active, None))
+            .map(|t| t.reads().to_string())
+            .unwrap_or_else(|| "on a trigger this build cannot read".into());
         out.push_str(&format!(
             "- **{}** — {when} {}{}\n",
             row.name,

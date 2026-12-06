@@ -10,7 +10,21 @@
  * The answer: what it means, and when it would fire.
  */
 export interface CadenceAnswer {
+  /**
+     * The compiled cron expression. Empty for a cause that is not a clock,
+     * which has nothing to compile.
+     */
   expr: string;
+  /**
+     * Empty for a cause that is not a clock. A merge is not an occurrence,
+     * so there is no next one to name and nothing here invents one.
+     */
   nextFires: string[];
+  /**
+     * **The read-back, as the sheet shows it.** For a clock that is what the
+     * cadence means; for a repository it is the sentence form —
+     * `Trigger::Github::says` — rather than the row form, because this is
+     * the sheet and the sheet draws a sentence.
+     */
   reads: string;
 }

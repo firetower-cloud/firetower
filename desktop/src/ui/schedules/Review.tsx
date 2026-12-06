@@ -29,7 +29,6 @@ import { BackToSchedules, saysWhen } from "./SchedulesPage";
 export function Review({ schedule }: { schedule: Schedule }) {
   const client = useQueryClient();
   const refresh = () => client.invalidateQueries({ queryKey: getListSchedulesQueryKey() });
-  const trigger = schedule.triggers[0];
 
   return (
     <div className="scroll-slim h-full overflow-y-auto">
@@ -63,9 +62,12 @@ export function Review({ schedule }: { schedule: Schedule }) {
                 <h3>What it would do</h3>
                 <dl className="s-sum">
                   <dt>Schedule</dt>
-                  <dd>
-                    {trigger?.reads} {trigger?.timezone}
-                  </dd>
+                  {/* **The server's own sentence, whichever kind it is.** A
+                      GitHub trigger renders the same `reads` a clock does and
+                      nothing else new, which is the whole of what this screen
+                      owes the second kind: an agent may propose one, and the
+                      approval rule is unchanged because it is one. */}
+                  <dd>{saysWhen(schedule)}</dd>
                   <dt>{schedule.repos.length > 1 ? "Repositories" : "Repository"}</dt>
                   <dd>
                     {schedule.repos.length > 0

@@ -7652,6 +7652,24 @@ fn weekdays_at(at: &str) -> Cadence {
     Cadence::Weekdays { at: at.into() }
 }
 
+/// The clock half of a `Trigger`, for a test that is about the clock.
+///
+/// `Trigger` is a tagged union, so the next fire time and the next three are
+/// the cron arm's and reaching them means narrowing. One place to do it,
+/// rather than a `match` in every assertion.
+fn cron_arm(
+    trigger: &ft_core::schedule::Trigger,
+) -> (Option<chrono::DateTime<Utc>>, Vec<chrono::DateTime<Utc>>) {
+    match trigger {
+        ft_core::schedule::Trigger::Cron {
+            next_fire_at,
+            next_fires,
+            ..
+        } => (*next_fire_at, next_fires.clone()),
+        other => panic!("this schedule's cause is not a clock: {other:?}"),
+    }
+}
+
 fn a_schedule(name: &str, cadence: Cadence) -> super::schedules::NewSchedule {
     serde_json::from_value(serde_json::json!({
         "name": name,
@@ -7754,14 +7772,12 @@ async fn a_new_schedule_is_off_with_no_clock_until_somebody_approves_it() {
     assert!(made.approved_at.is_none());
     assert!(made.paused_reason.is_none(), "nothing gave up — it is new");
     assert_eq!(made.triggers.len(), 1);
+    let drawn = cron_arm(&made.triggers[0]);
     assert!(
-        made.triggers[0].next_fire_at.is_none(),
+        drawn.0.is_none(),
         "an unapproved schedule has no armed clock"
     );
-    assert!(
-        made.triggers[0].next_fires.is_empty(),
-        "and no next run to promise"
-    );
+    assert!(drawn.1.is_empty(), "and no next run to promise");
     assert_eq!(
         state.db.schedules_due(Utc::now(), 20).await.unwrap().len(),
         0
@@ -7778,12 +7794,9 @@ async fn a_new_schedule_is_off_with_no_clock_until_somebody_approves_it() {
     .expect("a person may approve");
     assert!(on.active);
     assert!(on.approved_at.is_some());
-    assert!(on.triggers[0].next_fire_at.is_some());
-    assert_eq!(
-        on.triggers[0].next_fires.len(),
-        3,
-        "the next three, from the server"
-    );
+    let armed = cron_arm(&on.triggers[0]);
+    assert!(armed.0.is_some());
+    assert_eq!(armed.1.len(), 3, "the next three, from the server");
     let _ = owner;
 }
 
@@ -8414,6 +8427,7 @@ async fn a_schedule_cannot_be_turned_on_without_a_subscription_to_spend() {
     let id = ft_core::ScheduleId::new();
     super::schedules::write_one(
         &state,
+        &org_of(&state).await,
         &owner,
         &owner,
         &id,
@@ -8501,9 +8515,17 @@ async fn an_approval_of_a_stale_revision_writes_nothing() {
     // Still nothing connected, so the pin is still unwritten.
     let mut edit = a_schedule("Edited in another tab", weekdays_at("09:30"));
     edit.agent = Agent::Codex;
-    super::schedules::write_one(&state, &owner, &owner, &made.id, edit, false)
-        .await
-        .unwrap();
+    super::schedules::write_one(
+        &state,
+        &org_of(&state).await,
+        &owner,
+        &owner,
+        &made.id,
+        edit,
+        false,
+    )
+    .await
+    .unwrap();
     let edited = state.db.schedule(&made.id).await.unwrap().unwrap();
     assert!(edited.revision > before.revision, "the edit landed");
     assert!(edited.pins["accountId"].is_null());
@@ -11782,6 +11804,7 @@ async fn a_disabled_owner_stops_their_schedules() {
     let id = ft_core::ScheduleId::new();
     super::schedules::write_one(
         &state,
+        &org_of(&state).await,
         &them,
         &them,
         &id,
@@ -17706,6 +17729,20 @@ struct Fake {
     /// And what status it answers with. 404 is "gone, or invisible to this
     /// token", which is the one GitHub cannot tell apart.
     repository_status: u16,
+    /// What `GET /repos/{slug}` says the repository's numeric id is — the
+    /// read on the create path, which turns a name a person picked into the
+    /// identity a hook survives a rename on.
+    repo_id: i64,
+    identify_status: u16,
+    /// `GET /repos/{slug}/hooks/{id}` — the manual health read behind
+    /// `Check again`. 404 is "GitHub does not have this hook".
+    ///
+    /// **Settable while the host is serving**, which a second `Fake` cannot
+    /// substitute for: `credential` resolves the first `github` connection
+    /// this person holds a token for, so a second faked host is never the one
+    /// asked. A hook GitHub forgets is a change of answer from the same host,
+    /// which is what this models.
+    hook_read_status: std::sync::atomic::AtomicU16,
     /// `POST /repos/{slug}/hooks`.
     create_status: u16,
     create_body: String,
@@ -17719,6 +17756,9 @@ impl Default for Fake {
         Self {
             repo_name: "firetower-cloud/firetower".into(),
             repository_status: 200,
+            repo_id: WATCHED,
+            identify_status: 200,
+            hook_read_status: std::sync::atomic::AtomicU16::new(200),
             create_status: 201,
             create_body: r#"{"id": 44321}"#.into(),
             delete_status: 204,
@@ -17775,6 +17815,21 @@ async fn faked_github(
             ("GET", p) if p.starts_with("/repositories/") => (
                 fake.repository_status,
                 format!(r#"{{"full_name": "{}"}}"#, fake.repo_name),
+            ),
+            // Before the bare `/repos/` arm below, which it would otherwise
+            // match: one is reading a hook and the other is reading a
+            // repository.
+            ("GET", p) if p.contains("/hooks/") => (
+                fake.hook_read_status
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                String::new(),
+            ),
+            ("GET", p) if p.starts_with("/repos/") => (
+                fake.identify_status,
+                format!(
+                    r#"{{"id": {}, "full_name": "{}"}}"#,
+                    fake.repo_id, fake.repo_name
+                ),
             ),
             ("POST", _) => (fake.create_status, fake.create_body.clone()),
             ("DELETE", _) => (fake.delete_status, String::new()),
@@ -19072,4 +19127,587 @@ async fn a_merge_edited_while_it_waited_to_run_says_so_rather_than_unapproved() 
     );
 
     state.fleet.stop_supervising(&host.id).await;
+}
+
+// ── T2: the tagged union, and the cause a request names ────────────────
+
+/// A request that watches a repository.
+fn a_trigger(name: &str, base: Option<&str>) -> super::schedules::NewSchedule {
+    serde_json::from_value(serde_json::json!({
+        "name": name,
+        "prompt": "read the diff and add a changelog entry for anything user-visible",
+        "github": {
+            "repo": "firetower-cloud/firetower",
+            "base": base,
+            "event": "pullRequestMerged",
+        },
+    }))
+    .unwrap()
+}
+
+/// The GitHub half of a `Trigger`, for a test that is about it.
+fn github_arm(trigger: &ft_core::schedule::Trigger) -> &ft_core::schedule::Trigger {
+    assert!(
+        matches!(trigger, ft_core::schedule::Trigger::Github { .. }),
+        "this schedule's cause is not a repository: {trigger:?}"
+    );
+    trigger
+}
+
+/// **The cron arm is frozen, and this is what says so if somebody touches
+/// it.**
+///
+/// `api/openapi.json` is additive-only against the merge base and
+/// `additive-only.mjs` flattens across `oneOf`, so the union survives the
+/// contract gate only while the cron arm still carries every field at its
+/// current path. The gate catches it in CI; this catches it in the suite,
+/// with the reason beside the assertion.
+#[test]
+fn the_cron_arm_still_carries_every_field_it_did() {
+    let drawn = ft_core::schedule::Trigger::Cron {
+        id: ft_core::TriggerId::new(),
+        cadence: Cadence::Weekdays { at: "08:30".into() },
+        timezone: "Europe/Paris".into(),
+        enabled: true,
+        expr: "30 8 * * 1-5".into(),
+        reads: "Every weekday at 08:30".into(),
+        next_fires: Vec::new(),
+        next_fire_at: None,
+    };
+    let json = serde_json::to_value(&drawn).unwrap();
+    for field in [
+        "kind",
+        "id",
+        "enabled",
+        "cadence",
+        "timezone",
+        "expr",
+        "reads",
+        "nextFires",
+        "nextFireAt",
+    ] {
+        assert!(
+            json.get(field).is_some(),
+            "{field} is what a client already reads, at this exact path: {json}"
+        );
+    }
+    assert_eq!(json["kind"], serde_json::json!("cron"));
+}
+
+/// **A GitHub trigger is created through the API, and reads back as one.**
+///
+/// The repository crosses the wire as a name and is stored as the numeric id
+/// GitHub answered, because that is what a hook is addressed by and what a
+/// rename does not change. Nothing is registered: registration is the
+/// turn-on, which is the only seam.
+#[tokio::test]
+async fn a_github_trigger_is_created_by_naming_a_repository() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+
+    let made = create(&state, &principal, a_trigger("Changelog", Some("main")))
+        .await
+        .expect("a trigger a person wrote");
+
+    assert_eq!(made.triggers.len(), 1);
+    match github_arm(&made.triggers[0]) {
+        ft_core::schedule::Trigger::Github {
+            repo,
+            base,
+            hook,
+            reads,
+            says,
+            event,
+            ..
+        } => {
+            assert_eq!(repo.id, WATCHED, "the id GitHub answered, not a name");
+            assert_eq!(repo.name, "firetower-cloud/firetower");
+            assert_eq!(base.as_deref(), Some("main"));
+            assert!(
+                hook.is_none(),
+                "created and never turned on has no hook, which is a resting state"
+            );
+            assert_eq!(
+                reads,
+                "firetower-cloud/firetower, when a pull request is merged into main"
+            );
+            assert_eq!(
+                says,
+                "When a pull request is merged into main of firetower-cloud/firetower."
+            );
+            assert_eq!(*event, ft_core::schedule::TriggerEvent::PullRequestMerged);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Nothing was registered, and the one call to the host was the read that
+    // turned the name into an id.
+    assert!(fake.calls("POST").is_empty(), "{:?}", fake.seen());
+    assert_eq!(fake.calls("GET").len(), 1, "{:?}", fake.seen());
+    assert!(!made.active, "creating is inert, whoever asked");
+
+    serving.abort();
+}
+
+/// **Editing a GitHub trigger leaves it a GitHub trigger.**
+///
+/// It did not. `write_one` wrote `kind_name(TriggerKind::Cron)`
+/// unconditionally, which was invisible while a cron was the only kind: an
+/// edit replaced a trigger that watched a repository with a clock compiled
+/// from the cadence the request had to carry, so the row quietly stopped
+/// watching anything and started firing at 08:30 instead. `replace_triggers`
+/// is what made it silent — the row it replaces is gone before the insert.
+#[tokio::test]
+async fn editing_a_github_trigger_leaves_it_watching_a_repository() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+
+    let made = create(&state, &principal, a_trigger("Changelog", Some("main")))
+        .await
+        .unwrap();
+
+    let Json(edited) = super::schedules::update_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+        Json(a_trigger("Changelog", Some("release/0.78"))),
+    )
+    .await
+    .expect("an edit");
+
+    match github_arm(&edited.triggers[0]) {
+        ft_core::schedule::Trigger::Github { base, reads, .. } => {
+            assert_eq!(base.as_deref(), Some("release/0.78"), "the edit landed");
+            assert!(
+                reads.ends_with("merged into release/0.78"),
+                "and the server's sentence moved with it: {reads}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        state
+            .db
+            .schedules_due(Utc::now(), 20)
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing acquired a clock"
+    );
+
+    serving.abort();
+}
+
+/// **Exactly one cause, refused in both directions.**
+///
+/// Neither is an incomplete form. Both is the one that matters: a client
+/// sending a stale `cadence` beside a new `github` is how an edit would
+/// convert a trigger into a clock without anybody asking for it, which is the
+/// defect above wearing a different hat.
+#[tokio::test]
+async fn a_schedule_runs_on_a_clock_or_on_a_repository_and_not_both() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+
+    let mut both = a_trigger("Both", Some("main"));
+    both.cadence = Some(weekdays_at("08:30"));
+    both.timezone = Some("Europe/Paris".into());
+    let refused = create(&state, &principal, both)
+        .await
+        .expect_err("not both");
+    assert!(matches!(refused.code, ErrorCode::InvalidRequest));
+    assert!(refused.message.contains("not both"), "{}", refused.message);
+
+    let mut neither = a_trigger("Neither", Some("main"));
+    neither.github = None;
+    let refused = create(&state, &principal, neither)
+        .await
+        .expect_err("not neither");
+    assert!(matches!(refused.code, ErrorCode::InvalidRequest));
+    assert!(
+        refused.message.contains("something to start it"),
+        "{}",
+        refused.message
+    );
+
+    // And a cadence with no zone, which used to be unreachable because both
+    // were required.
+    let mut nozone = a_schedule("No zone", weekdays_at("08:30"));
+    nozone.timezone = None;
+    let refused = create(&state, &principal, nozone)
+        .await
+        .expect_err("nine o'clock whose?");
+    assert!(refused.message.contains("time zone"), "{}", refused.message);
+
+    serving.abort();
+}
+
+/// **A repository GitHub will not identify creates nothing**, and the
+/// sentence says so.
+///
+/// `Nothing was created.` is true here and only here on the create path: this
+/// refusal happens before the insert. The same refusal after a create — from
+/// the hook registration a turn-on does — leaves a draft, and discarding it
+/// is the client's.
+#[tokio::test]
+async fn a_repository_github_cannot_identify_creates_nothing() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake {
+        identify_status: 404,
+        ..Default::default()
+    });
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+
+    let refused = create(&state, &principal, a_trigger("Gone", Some("main")))
+        .await
+        .expect_err("nothing to watch");
+    assert_eq!(
+        refused.message,
+        "firetower-cloud/firetower no longer exists on GitHub."
+    );
+    assert!(
+        state
+            .db
+            .schedules_of(principal.owner().unwrap())
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing was created, which is what the sentence promises"
+    );
+
+    serving.abort();
+}
+
+/// **The read-back is the server's, for a repository as for a clock.**
+///
+/// The sheet draws a sentence while somebody is still typing, and it must not
+/// compose one itself: the row, the page and this read-back are one sentence
+/// with one author.
+#[tokio::test]
+async fn the_sheet_reads_a_repository_back_without_asking_github() {
+    let (state, principal, _, _, _) = fixture().await;
+
+    let Json(named) = super::schedules::read_cadence(
+        State(state.clone()),
+        Extension(principal.clone()),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "github": { "repo": "firetower-cloud/firetower", "base": "main", "event": "pullRequestMerged" }
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect("a read-back");
+    assert_eq!(
+        named.reads,
+        "When a pull request is merged into main of firetower-cloud/firetower."
+    );
+    assert_eq!(named.expr, "", "a repository compiles to nothing");
+    assert!(named.next_fires.is_empty(), "a merge is not an occurrence");
+
+    let Json(any) = super::schedules::read_cadence(
+        State(state.clone()),
+        Extension(principal.clone()),
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "github": { "repo": "firetower-cloud/firetower", "event": "pullRequestMerged" }
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .expect("a read-back with no branch");
+    assert_eq!(
+        any.reads,
+        "When a pull request is merged into any branch of firetower-cloud/firetower."
+    );
+}
+
+/// **What arrived reads a decline through the run, not off the delivery.**
+///
+/// A delivery that was admitted says `started` whatever became of the run, so
+/// a run the capacity gate refused has a delivery row claiming it started.
+/// The run is the only honest answer to "and what did it do".
+#[tokio::test]
+async fn what_arrived_reads_the_outcome_through_the_run() {
+    let (state, principal, _, _, owner) = fixture().await;
+    // A host the owner is signed in to, which is what the row's link is built
+    // against. Without one there is no link — the number stands alone, which
+    // is the honest degradation for somebody who has signed out of GitHub.
+    let fake = Arc::new(Fake::default());
+    let (conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let (made, trigger) = proposed(&state, &principal, "On merge").await;
+
+    // A run that was claimed and then refused for room, which is the case the
+    // delivery row cannot describe.
+    let run = ft_core::ScheduleRunId::new();
+    // The derived key's real shape, because the row's only identifier is
+    // parsed back out of it.
+    const KEY: &str = "pull_request_merged:4830:9c21f0e8d7c6b5a4938271605f4e3d2c1b0a9988";
+    // Approved through `Db` rather than the route, because the route
+    // registers a hook and this test is about the screen rather than about
+    // the host.
+    let revision = state.db.schedule(&made.id).await.unwrap().unwrap().revision;
+    assert!(state
+        .db
+        .approve_schedule(
+            &made.id,
+            principal.owner().unwrap(),
+            revision,
+            Some(&the_owners_subscription(&state, principal.owner().unwrap()).await),
+        )
+        .await
+        .unwrap());
+    state
+        .db
+        .set_schedule_active(&made.id, true, None)
+        .await
+        .unwrap();
+    match state
+        .db
+        .claim_delivery(&run, &made.id, Some(&trigger), KEY, revision, "github")
+        .await
+        .unwrap()
+    {
+        crate::db::Admitted::Claimed(_) => {}
+        other => panic!("the claim was not taken: {other:?}"),
+    }
+    state
+        .db
+        .settle_run(
+            &run,
+            "refused",
+            None,
+            Some(
+                "Refused. Nothing started. There was no room on wren, and this merge will not be \
+                 picked up later.",
+            ),
+            None,
+            Some("NoCapacity"),
+            false,
+        )
+        .await
+        .unwrap();
+    // A registration for the delivery row to hang from, which is what
+    // `trigger_deliveries.hook_id` references.
+    let hook = format!("hk_{}", ulid::Ulid::new().to_string().to_lowercase());
+    state
+        .db
+        .register_hook(&hook, &trigger, 44_321)
+        .await
+        .unwrap();
+    state
+        .db
+        .record_delivery(
+            &ft_core::TriggerDeliveryId::new(),
+            &trigger,
+            &hook,
+            "d-1",
+            "pull_request",
+            Some(KEY),
+            Some(&run),
+            "started",
+            None,
+        )
+        .await
+        .unwrap();
+
+    let Json(page) = super::schedules::schedule_deliveries(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+        Query(serde_json::from_value(serde_json::json!({})).unwrap()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(page.total, 1);
+    let row = &page.deliveries[0];
+    assert_eq!(row.outcome, "started", "the delivery was admitted");
+    assert_eq!(row.number, Some(4830), "the number, out of the derived key");
+    assert_eq!(
+        row.url.as_deref(),
+        Some(
+            format!(
+                "{}/firetower-cloud/firetower/pull/4830",
+                conn.base_url.trim_end_matches('/')
+            )
+            .as_str()
+        ),
+        "a link built from the configured repository and the host the hook is on"
+    );
+    // **No payload reaches this row, and that is the constraint.** The record
+    // of what arrived stores no title, no branch and no author login, so
+    // there is nothing here for a screen to draw one from.
+    let drawn = serde_json::to_string(row).unwrap();
+    for absent in ["title", "head", "login", "author"] {
+        assert!(!drawn.contains(absent), "{absent} in {drawn}");
+    }
+    let run = row.run.as_ref().expect("and it names the run it started");
+    assert_eq!(run.state, ft_core::schedule::ScheduleRunState::Refused);
+    assert!(
+        run.detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("no room"),
+        "the sentence a person reads is the run's"
+    );
+
+    // And the `Started` filter is about the delivery's own word, which is
+    // what the screen's three filters mean.
+    let Json(nothing) = super::schedules::schedule_deliveries(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+        Query(serde_json::from_value(serde_json::json!({ "only": "nothing" })).unwrap()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(nothing.total, 0);
+    assert!(nothing.deliveries.is_empty());
+
+    serving.abort();
+}
+
+/// **A trigger says when the host last proved it is listening, and never an
+/// address.**
+///
+/// Listening is proven rather than asserted: null is registered and never
+/// heard from, which is a different state from listening and waiting. And
+/// nothing a client is handed carries the payload URL or the secret, in this
+/// state or any other.
+#[tokio::test]
+async fn a_trigger_reports_when_the_host_last_spoke_and_no_address() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+    let (made, _) = proposed(&state, &principal, "On merge").await;
+
+    let Json(before) = super::schedules::one_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+    )
+    .await
+    .unwrap();
+    match github_arm(&before.triggers[0]) {
+        ft_core::schedule::Trigger::Github { hook, .. } => {
+            assert!(hook.is_none(), "never turned on, so no registration")
+        }
+        other => panic!("{other:?}"),
+    }
+
+    turn_it_on(&state, &principal, &made.id).await.unwrap();
+    let Json(on) = super::schedules::one_schedule(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+    )
+    .await
+    .unwrap();
+    let hook = match github_arm(&on.triggers[0]) {
+        ft_core::schedule::Trigger::Github { hook, .. } => hook.clone().expect("a registration"),
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        hook.listening_at.is_none(),
+        "GitHub has not come back yet, which is `Not listening.` and not a failure"
+    );
+
+    // Nothing in the whole response is the address GitHub posts to, or the
+    // secret, or Firetower's own id for the registration — which is the
+    // address's path segment.
+    let drawn = serde_json::to_string(&on).unwrap();
+    let registered = &state.db.hooks_of_schedule(&made.id).await.unwrap()[0];
+    assert!(!drawn.contains(&registered.hook), "{drawn}");
+    assert!(!drawn.contains("/hooks/github/"), "{drawn}");
+    assert!(!drawn.contains("ft.acme.test"), "{drawn}");
+
+    serving.abort();
+}
+
+/// **The dead end is met on the way in, and it names the address it looked
+/// at.**
+///
+/// No payload URL in any state, including this one: showing the address with
+/// a Copy button is the one honest-looking escape hatch, and if GitHub cannot
+/// reach it then pasting it somewhere does not make it reachable.
+#[tokio::test]
+async fn reachability_names_the_address_and_never_a_payload_url() {
+    let (state, principal, _, _, _) = fixture().await;
+
+    let Json(dead) =
+        super::schedules::trigger_reachability(Acting(state.clone()), Extension(principal.clone()))
+            .await
+            .unwrap();
+    assert!(
+        !dead.reachable,
+        "the fixture answers on loopback, which GitHub refuses outright"
+    );
+    assert_eq!(dead.address, state.api_url.to_string());
+    assert!(!dead.address.contains("/hooks/"), "{}", dead.address);
+
+    let out = reachable(&state);
+    let Json(live) =
+        super::schedules::trigger_reachability(Acting(out.clone()), Extension(principal.clone()))
+            .await
+            .unwrap();
+    assert!(live.reachable);
+    assert!(!live.address.contains("/hooks/"), "{}", live.address);
+}
+
+/// **`Check again` asks the host and writes nothing.**
+///
+/// The whole of pass one's health story, and somebody has to press it. A hook
+/// GitHub does not have is not forgotten here: the row is what makes the hook
+/// addressable, and the way out of that state is `Delete trigger`.
+#[tokio::test]
+async fn check_again_asks_the_host_and_changes_nothing_here() {
+    let (state, principal, _, _, owner) = fixture().await;
+    let fake = Arc::new(Fake::default());
+    let (_conn, serving) = faked_github(&state, &owner, fake.clone()).await;
+    let state = reachable(&state);
+    let (made, _) = proposed(&state, &principal, "On merge").await;
+    turn_it_on(&state, &principal, &made.id).await.unwrap();
+    let registered = state.db.hooks_of_schedule(&made.id).await.unwrap()[0]
+        .hook
+        .clone();
+
+    let Json(found) = super::schedules::check_hook(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+    )
+    .await
+    .unwrap();
+    assert!(found.found);
+
+    // And when GitHub has forgotten it, the row is still here for the
+    // sentence to be about and for `Delete trigger` to act on.
+    fake.hook_read_status
+        .store(404, std::sync::atomic::Ordering::Relaxed);
+    let Json(missing) = super::schedules::check_hook(
+        Acting(state.clone()),
+        Extension(principal.clone()),
+        Path(made.id.as_str().to_string()),
+    )
+    .await
+    .unwrap();
+    assert!(!missing.found);
+    assert_eq!(
+        state.db.hooks_of_schedule(&made.id).await.unwrap()[0].hook,
+        registered,
+        "nothing was forgotten: the row is what makes the hook addressable"
+    );
+
+    serving.abort();
 }

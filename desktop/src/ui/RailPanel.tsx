@@ -60,6 +60,7 @@ import { assign } from "~/ui/projects/assign";
 import { byActivity, joinableBy, latestIn } from "~/ui/projects/scope";
 import { useListArtifacts } from "~/api/generated/artifacts/artifacts";
 import { useAllRuns, useListSchedules } from "~/api/generated/schedules/schedules";
+import { clockOf } from "~/ui/schedules/view";
 import type { Schedule } from "~/api/generated/model";
 import { useMe } from "~/api/generated/auth/auth";
 import { deploymentMode, panesFor } from "~/ui/config/organisation";
@@ -1207,9 +1208,15 @@ function ScheduleRow({ schedule, on }: { schedule: Schedule; on: boolean }) {
   );
 }
 
-/** The next run, short enough for a 252px panel. */
+/**
+ * The next run, short enough for a 252px panel.
+ *
+ * An em dash for a schedule whose cause is not a clock: a merge is not an
+ * occurrence, so there is no next one, and this panel has no room to say what
+ * it is waiting for instead.
+ */
 function whenNext(schedule: Schedule): string {
-  const at = schedule.triggers[0]?.nextFireAt;
+  const at = clockOf(schedule.triggers[0])?.nextFireAt;
   if (!at) return "—";
   const mins = Math.round((Date.parse(at) - Date.now()) / 60_000);
   if (!Number.isFinite(mins)) return "—";

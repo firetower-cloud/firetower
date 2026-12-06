@@ -76,7 +76,12 @@ export function says(schedule: Schedule): string {
     if (schedule.made.byAgent && !schedule.approvedAt) return "Waiting for you to turn it on";
     return schedule.pausedReason ? "Firetower stopped it" : "Paused";
   }
-  const at = schedule.triggers[0]?.nextFireAt;
+  /* **Only a clock has a next run.** `Trigger` is a tagged union now, and a
+     GitHub trigger has no fire time at all — a merge is not an occurrence, so
+     there is nothing to count down to. A phone shows nothing new about one in
+     this pass; it reads `On`, which is true. */
+  const trigger = schedule.triggers[0];
+  const at = trigger?.kind === "cron" ? trigger.nextFireAt : null;
   if (!at) return "On";
   const when = new Date(at);
   return `Next run ${when.toLocaleString(undefined, {
@@ -85,6 +90,21 @@ export function says(schedule: Schedule): string {
     minute: "2-digit",
     hour12: false,
   })}`;
+}
+
+/**
+ * What the detail screen says under the name, in the server's words.
+ *
+ * **The zone belongs to a clock and nothing else.** `reads` is server-written
+ * for both kinds, so this and the desk cannot disagree about what a trigger
+ * does; the zone is appended only where there is a time of day for it to
+ * qualify, and a GitHub trigger's sentence already names the repository and
+ * the branch.
+ */
+export function saysWhen(schedule: Schedule): string {
+  const trigger = schedule.triggers[0];
+  if (!trigger) return "";
+  return trigger.kind === "cron" ? `${trigger.reads} ${trigger.timezone}` : trigger.reads;
 }
 
 /**

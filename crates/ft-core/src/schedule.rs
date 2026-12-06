@@ -119,26 +119,163 @@ pub enum TriggerKind {
     Github,
 }
 
-/// One trigger, with everything the row needs to render it.
+/// The repository a GitHub trigger watches, as a client reads it.
+///
+/// **The id is the identity and the name is not.** A repository can be
+/// renamed and GitHub addresses a hook by its numeric id, so delivery
+/// survives a rename and the name is the thing the rename updates. A screen
+/// draws the name; nothing addresses anything by it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerRepo {
+    /// The host's own id for it.
+    pub id: i64,
+    /// `owner/name`, validated on write.
+    pub name: String,
+}
+
+/// What Firetower starts a run for.
+///
+/// One, and short on purpose rather than on schedule: only write-gated
+/// transitions are here, because each requires commit access to cause. `push`
+/// and `workflow_run` are a later pass, and the events anybody can author are
+/// out until there is an authorisation model for untrusted authors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TriggerEvent {
+    /// A pull request closed with its merge gone through.
+    PullRequestMerged,
+}
+
+/// The registration on the host, as a client reads it.
+///
+/// **No address and no secret, in any state.** Nobody ever sees either — the
+/// `repo` scope already grants full administration of repository hooks, so
+/// there is nothing for a person to copy anywhere and a field here would be
+/// the one honest-looking escape hatch that reintroduces what the design
+/// exists to avoid.
+///
+/// Absent on a trigger that has never been turned on, which is a correct
+/// resting state rather than a missing row.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct Trigger {
-    pub id: TriggerId,
-    pub kind: TriggerKind,
-    pub cadence: Cadence,
-    /// An IANA name, never an offset: an offset is wrong twice a year.
-    pub timezone: String,
-    pub enabled: bool,
-    /// The compiled expression, for somebody who wants to see it.
-    pub expr: String,
-    /// What the cadence means, in words. Written by the server — see
-    /// [`Cadence`].
-    pub reads: String,
-    /// The next three, computed by the server. Empty when the schedule is off
-    /// or the trigger is disabled: there is no next run to name.
-    #[serde(default)]
-    pub next_fires: Vec<chrono::DateTime<chrono::Utc>>,
-    pub next_fire_at: Option<chrono::DateTime<chrono::Utc>>,
+pub struct TriggerHook {
+    /// When the host last proved it is listening.
+    ///
+    /// **Proven, not asserted.** GitHub sends a delivery the moment a hook is
+    /// created, and with nothing polling behind the webhook it is the only
+    /// thing that will ever say a trigger is alive. Null is registered and
+    /// never heard from, which is a different state from listening and
+    /// waiting — collapsing the two into one grey row is the failure this
+    /// exists to prevent.
+    pub listening_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// One trigger, with everything the row needs to render it.
+///
+/// **A tagged union, because every field below the kind used to be a fact
+/// about a clock.** `cadence`, `timezone`, `expr` and the next three fire
+/// times are true of a cron and meaningless for a merge, and a shape that
+/// made them non-optional could say nothing truthful about a second kind.
+///
+/// **The cron arm is frozen.** `api/openapi.json` is additive-only against
+/// the merge base — `.github/scripts/additive-only.mjs` fails on a removed
+/// response field, with no allowlist and no override — and `fields()` there
+/// flattens across `oneOf`, so a union whose cron arm still carries every
+/// field at its current path reports every one of those paths as present.
+/// That is what makes this survivable: adding to this arm's requirements,
+/// renaming one of its fields or taking one away is the change that cannot
+/// land, and putting a new field on the GitHub arm is the change that can.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Trigger {
+    /// A clock. Every field here is the shape it had before there was a
+    /// second kind.
+    ///
+    /// **`rename_all` on each arm and not only on the enum.** On an enum it
+    /// renames the *variants*; the fields inside a struct variant keep their
+    /// Rust spelling, which turned `nextFireAt` and `nextFires` into
+    /// `next_fire_at` and `next_fires` — a removed response field twice over,
+    /// caught by the contract gate rather than by review.
+    #[serde(rename_all = "camelCase")]
+    Cron {
+        id: TriggerId,
+        cadence: Cadence,
+        /// An IANA name, never an offset: an offset is wrong twice a year.
+        timezone: String,
+        enabled: bool,
+        /// The compiled expression, for somebody who wants to see it.
+        expr: String,
+        /// What the cadence means, in words. Written by the server — see
+        /// [`Cadence`].
+        reads: String,
+        /// The next three, computed by the server. Empty when the schedule is
+        /// off or the trigger is disabled: there is no next run to name.
+        #[serde(default)]
+        next_fires: Vec<chrono::DateTime<chrono::Utc>>,
+        next_fire_at: Option<chrono::DateTime<chrono::Utc>>,
+    },
+    /// A GitHub event, delivered to a hook Firetower registered.
+    ///
+    /// No `nextFireAt`, and that is the shape of the whole feature: a merge
+    /// is not an occurrence, so there is no next one to name and nothing here
+    /// invents one.
+    #[serde(rename_all = "camelCase")]
+    Github {
+        id: TriggerId,
+        enabled: bool,
+        /// What this trigger watches, in words, as a row says it —
+        /// repository first, cause second. **Written by the server**, for
+        /// [`Cadence`]'s reason: one string with one author, so a list and a
+        /// read-back cannot disagree about what a trigger does.
+        reads: String,
+        /// The same cause as a sentence, which is what a page and a
+        /// read-back show. The other half of one author.
+        says: String,
+        repo: TriggerRepo,
+        event: TriggerEvent,
+        /// The branch a merge has to land on. `None` is every branch.
+        ///
+        /// Absent rather than `"*"`: a wildcard is a pattern language the
+        /// moment it appears, with somebody having to learn what escapes it.
+        base: Option<String>,
+        /// The registration on the host, while there is one.
+        hook: Option<TriggerHook>,
+    },
+}
+
+impl Trigger {
+    /// Which kind this is, for a reader that does not care about the rest.
+    ///
+    /// Kept so that [`TriggerKind`] is still the one vocabulary for "what
+    /// starts a run" — `schedule_runs.source` records it, and a second enum
+    /// here would be a copy free to disagree.
+    pub fn kind(&self) -> TriggerKind {
+        match self {
+            Self::Cron { .. } => TriggerKind::Cron,
+            Self::Github { .. } => TriggerKind::Github,
+        }
+    }
+
+    pub fn id(&self) -> &TriggerId {
+        match self {
+            Self::Cron { id, .. } | Self::Github { id, .. } => id,
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        match self {
+            Self::Cron { enabled, .. } | Self::Github { enabled, .. } => *enabled,
+        }
+    }
+
+    /// What this trigger watches, in words, whichever kind it is.
+    pub fn reads(&self) -> &str {
+        match self {
+            Self::Cron { reads, .. } | Self::Github { reads, .. } => reads,
+        }
+    }
 }
 
 /// Which rule stopped a schedule.
@@ -298,6 +435,88 @@ pub struct ScheduleRun {
     pub error_code: Option<String>,
     pub launched_at: Option<chrono::DateTime<chrono::Utc>>,
     pub ended_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// One delivery a git host made, and what became of it.
+///
+/// **The record of what arrived, and not the run history.** A redelivery
+/// carries the same derived key as the delivery that already ran, so it could
+/// not be written as a run row at all — the claim's unique index would refuse
+/// it — and a duplicate that cannot be recorded is a duplicate the screen
+/// cannot explain. One host counts hundreds of these against a handful of
+/// runs.
+///
+/// **There is no payload here, and there is none in the column either.** Not
+/// even for debugging: a webhook payload carries branch names, pull request
+/// titles, author logins and repository metadata, and discarding plaintext
+/// after receiving it is retention rather than confidentiality.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerDelivery {
+    pub id: crate::TriggerDeliveryId,
+    /// The host's own id for the transmission. **Evidence, never the key** — a
+    /// redelivery reuses it, which is how a catch-up tells itself apart from
+    /// a duplicate, and it is attacker-mutable, which is why a receiver keyed
+    /// on it launched twice.
+    pub delivery_id: String,
+    /// The event, read from inside the signed body. Never from a header.
+    pub event: String,
+    /// What became of it, in one word.
+    ///
+    /// **An open vocabulary, deliberately.** The column carries no check
+    /// constraint for the same reason: the words belong to the receiver that
+    /// writes them and the screen that reads them, and a client must tolerate
+    /// one it does not know rather than render `undefined`.
+    pub outcome: String,
+    /// The sentence a person reads. Written once, by the server.
+    pub detail: Option<String>,
+    /// The request this delivery was about, by number.
+    ///
+    /// **The only identifier a declined delivery has, and the row is built on
+    /// it.** The record of what arrived holds the derived key, the host's own
+    /// delivery id, the outcome and a timestamp, and nothing else — no
+    /// payload, and no sentence composed out of one. So there is no author
+    /// login, no branch and **no title** on a row that never launched, and
+    /// none on one that did either: rendering a title would mean storing one,
+    /// and storing it is what was decided against. Anyone who wants the prose
+    /// follows [`Self::url`] to the host, where it arrives as something they
+    /// went and got — which is the same discipline the prompt applies to an
+    /// agent, applied to a person.
+    ///
+    /// `None` for a delivery whose event has no request number, which today
+    /// is the one that proves a hook is listening.
+    pub number: Option<i64>,
+    /// Where that request lives, for somebody to follow.
+    ///
+    /// **Constructed from the configured repository and the number**, exactly
+    /// as the block of identifiers a run is told builds its own. Never a
+    /// payload field.
+    pub url: Option<String>,
+    /// When Firetower had it. **Not when the host says it sent it**: that
+    /// timestamp is unsigned, so a withheld delivery can be released much
+    /// later and still verify.
+    pub received_at: chrono::DateTime<chrono::Utc>,
+    /// The run this delivery started, when it started one.
+    ///
+    /// **Read the outcome through here, not off [`Self::outcome`].** A
+    /// delivery that was admitted says `started` whatever became of the run,
+    /// so a run the capacity gate refused — or one that failed — has a
+    /// delivery row claiming it started. The run is the only honest answer to
+    /// "and what did it do".
+    pub run: Option<ScheduleRun>,
+}
+
+/// One page of what arrived, with the total under the same filter.
+///
+/// A wrapper rather than a bare list, because the screen says *10 of 214* and
+/// a page cannot count what is behind it. The total is counted under the
+/// filter the page was read with, so the two halves of that sentence are
+/// about the same set.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerDeliveries {
+    pub deliveries: Vec<TriggerDelivery>,
+    pub total: u32,
 }
 
 /// Who wrote a schedule.

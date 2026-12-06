@@ -781,38 +781,76 @@ pub fn reason_name(reason: PausedReason) -> &'static str {
 
 /// The trigger a schedule's row has, as a client reads it.
 ///
-/// **Only a cron, and that is now said rather than implied.** Every field of
-/// `ft_core::schedule::Trigger` below the kind — the cadence, the zone, the
-/// expression, the read-back, the next three fire times — is a fact about a
-/// clock, so there is nothing truthful this can answer for a GitHub trigger
-/// until `Trigger` becomes a tagged union. It returned `None` for one before
-/// this line existed, by falling off the missing `cadence` key; a row whose
-/// config happened to carry that key would have been drawn as a cron. The
-/// guard is the difference between a decision and an accident.
-pub fn trigger_of(row: &crate::db::TriggerRow, active: bool) -> Option<ft_core::schedule::Trigger> {
-    if kind_of(&row.kind) != Some(TriggerKind::Cron) {
-        return None;
+/// **Two arms now, and `None` is still a kind this build cannot read.** That
+/// guard used to carry the whole of "only a cron": every field below the kind
+/// was a fact about a clock, so there was nothing truthful to answer for a
+/// GitHub trigger until `Trigger` became a tagged union. It is one now, so
+/// the GitHub arm is built here and `None` means what it says — a row from a
+/// newer build, stepped over with the schedule still drawn, for
+/// [`kind_of`]'s reason.
+///
+/// `hook` is read beside the row rather than joined inside it, so this stays
+/// a pure function of what it is handed: see `api::schedules::assemble`,
+/// which is the one caller with a database to ask.
+pub fn trigger_of(
+    row: &crate::db::TriggerRow,
+    active: bool,
+    hook: Option<&crate::db::Registered>,
+) -> Option<ft_core::schedule::Trigger> {
+    match kind_of(&row.kind)? {
+        TriggerKind::Cron => {
+            let cadence: Cadence =
+                serde_json::from_value(row.config.get("cadence")?.clone()).ok()?;
+            let timezone = row.config.get("tz")?.as_str()?.to_string();
+            let clock = cadence::Clock::of(&cadence, &timezone).ok()?;
+            Some(ft_core::schedule::Trigger::Cron {
+                id: TriggerId::from_stored(row.id.as_str()),
+                cadence,
+                timezone,
+                enabled: row.enabled,
+                expr: clock.expr().to_string(),
+                reads: clock.reads(),
+                // **Empty while it is off.** A schedule that is not running
+                // has no next run to name, and three future times beside the
+                // word Stopped would be three promises nothing is going to
+                // keep.
+                next_fires: match active && row.enabled {
+                    true => clock.next_fires(Utc::now(), 3),
+                    false => Vec::new(),
+                },
+                next_fire_at: row.next_fire_at,
+            })
+        }
+        TriggerKind::Github => {
+            // The validator, never `from_value` on the whole object — see
+            // [`github::Watching::read`]. A config this build cannot read is
+            // a row from the future and is stepped over.
+            let watching = github::Watching::of(&row.config)?;
+            Some(ft_core::schedule::Trigger::Github {
+                id: TriggerId::from_stored(row.id.as_str()),
+                enabled: row.enabled,
+                reads: watching.reads(),
+                says: watching.says(),
+                repo: ft_core::schedule::TriggerRepo {
+                    id: watching.repo.id,
+                    name: watching.repo.name.clone(),
+                },
+                event: match watching.event {
+                    github::Event::PullRequestMerged => {
+                        ft_core::schedule::TriggerEvent::PullRequestMerged
+                    }
+                },
+                base: watching.base.clone(),
+                // **No address and no secret**, in this state or any other.
+                // What a client is told is when the host last proved it is
+                // listening, which is the whole of the health story.
+                hook: hook.map(|at| ft_core::schedule::TriggerHook {
+                    listening_at: at.listening_at,
+                    created_at: at.created_at,
+                }),
+            })
+        }
     }
-    let cadence: Cadence = serde_json::from_value(row.config.get("cadence")?.clone()).ok()?;
-    let timezone = row.config.get("tz")?.as_str()?.to_string();
-    let clock = cadence::Clock::of(&cadence, &timezone).ok()?;
-    Some(ft_core::schedule::Trigger {
-        id: TriggerId::from_stored(row.id.as_str()),
-        kind: TriggerKind::Cron,
-        cadence,
-        timezone,
-        enabled: row.enabled,
-        expr: clock.expr().to_string(),
-        reads: clock.reads(),
-        // **Empty while it is off.** A schedule that is not running has no
-        // next run to name, and three future times beside the word Stopped
-        // would be three promises nothing is going to keep.
-        next_fires: match active && row.enabled {
-            true => clock.next_fires(Utc::now(), 3),
-            false => Vec::new(),
-        },
-        next_fire_at: row.next_fire_at,
-    })
 }
 
 /// Where to point somebody at a schedule.

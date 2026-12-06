@@ -4544,7 +4544,8 @@ impl Db {
     /// reason to turn a policy off.
     pub async fn hooks_of_schedule(&self, schedule: &ScheduleId) -> Result<Vec<Registered>> {
         Ok(sqlx::query(
-            "SELECT h.id AS hook, h.hook_id, t.id AS trigger_id, t.kind, t.config,
+            "SELECT h.id AS hook, h.hook_id, h.listening_at, h.created_at,
+                    t.id AS trigger_id, t.kind, t.config,
                     s.id AS schedule_id, s.owner_id, s.org_id
                FROM schedule_trigger_hooks h
                JOIN schedule_triggers t ON t.id = h.trigger_id
@@ -4570,7 +4571,8 @@ impl Db {
     /// cannot repair that afterwards.
     pub async fn hooks_of_owner(&self, owner: &str) -> Result<Vec<Registered>> {
         Ok(sqlx::query(
-            "SELECT h.id AS hook, h.hook_id, t.id AS trigger_id, t.kind, t.config,
+            "SELECT h.id AS hook, h.hook_id, h.listening_at, h.created_at,
+                    t.id AS trigger_id, t.kind, t.config,
                     s.id AS schedule_id, s.owner_id, s.org_id
                FROM schedule_trigger_hooks h
                JOIN schedule_triggers t ON t.id = h.trigger_id
@@ -4708,8 +4710,9 @@ impl Db {
     /// What arrived at one trigger, newest first.
     ///
     /// `trigger_deliveries_history` is `(trigger_id, received_at desc)`, so
-    /// this never sorts. The screen is a later ticket; this is what it reads
-    /// and what the receiver's tests ask.
+    /// this never sorts. What the screen reads is [`Self::deliveries_page`];
+    /// this is the unfiltered head of it, which is what the receiver's tests
+    /// ask.
     pub async fn deliveries_of(&self, trigger: &TriggerId, limit: i64) -> Result<Vec<Delivery>> {
         Ok(sqlx::query(
             "SELECT id, delivery_id, event, dedupe_key, run_id, outcome, detail, received_at
@@ -4723,18 +4726,82 @@ impl Db {
         .fetch_all(&self.pool)
         .await?
         .iter()
-        .map(|r| Delivery {
-            id: ft_core::TriggerDeliveryId::from_stored(r.get::<String, _>("id")),
-            delivery_id: r.get("delivery_id"),
-            event: r.get("event"),
-            dedupe_key: r.get("dedupe_key"),
-            run_id: r
-                .get::<Option<String>, _>("run_id")
-                .map(ScheduleRunId::from_stored),
-            outcome: r.get("outcome"),
-            detail: r.get("detail"),
-            received_at: r.get("received_at"),
-        })
+        .map(delivery_from_row)
+        .collect())
+    }
+
+    /// One page of what arrived at one trigger, with the total beside it.
+    ///
+    /// **A cursor, not an offset**, for `runs_of`'s reason: the index is
+    /// `(trigger_id, received_at desc)`, so "older than this instant" is a
+    /// range scan from where the last page stopped. Unlike a run's `fire_at`,
+    /// `received_at` is **not** unique within a trigger — two deliveries
+    /// describing one event arrive together — so the order and the cursor
+    /// both carry `id` as a tie-break, and a page boundary cannot hide a row
+    /// or repeat one.
+    ///
+    /// `only` is the screen's filter, applied in the statement: the total has
+    /// to be the total *of what is being paged*, or *10 of 214* is two
+    /// sentences about two different sets.
+    pub async fn deliveries_page(
+        &self,
+        trigger: &TriggerId,
+        only: DeliveryFilter,
+        limit: i64,
+        before: Option<(chrono::DateTime<chrono::Utc>, String)>,
+    ) -> Result<(Vec<Delivery>, u32)> {
+        // **`started` is the one word the filter knows**, and the vocabulary
+        // lives with the receiver that writes it — see `api::hooks::outcome`.
+        // Anything else is "nothing started", which is what makes a word this
+        // build has never heard of fall on the right side of the filter
+        // rather than disappearing from both.
+        let predicate = match only {
+            DeliveryFilter::All => "",
+            DeliveryFilter::Started => " AND outcome = 'started'",
+            DeliveryFilter::Nothing => " AND outcome <> 'started'",
+        };
+        let rows = sqlx::query(&format!(
+            "SELECT id, delivery_id, event, dedupe_key, run_id, outcome, detail, received_at
+               FROM trigger_deliveries
+              WHERE trigger_id = $1{predicate}
+                AND ($3::timestamptz IS NULL OR (received_at, id) < ($3, $4))
+              ORDER BY received_at DESC, id DESC
+              LIMIT $2"
+        ))
+        .bind(trigger.as_str())
+        .bind(limit)
+        .bind(before.as_ref().map(|(at, _)| *at))
+        .bind(before.as_ref().map(|(_, id)| id.as_str()).unwrap_or(""))
+        .fetch_all(&self.pool)
+        .await?;
+
+        let total: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM trigger_deliveries WHERE trigger_id = $1{predicate}"
+        ))
+        .bind(trigger.as_str())
+        .fetch_one(&self.pool)
+        .await?;
+
+        Ok((rows.iter().map(delivery_from_row).collect(), total as u32))
+    }
+
+    /// The runs a page of deliveries points at, by id.
+    ///
+    /// **One statement for the page**, rather than one per row: the screen
+    /// reads a delivery's outcome through its run, so every row with a
+    /// `run_id` needs one and a query each would be a page that costs ten.
+    pub async fn runs_by_id(&self, ids: &[String]) -> Result<Vec<RunRow>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(sqlx::query(&format!(
+            "SELECT {RUN_COLUMNS} FROM schedule_runs r WHERE r.id = ANY($1)"
+        ))
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(run_from_row)
         .collect())
     }
 
@@ -6164,12 +6231,21 @@ pub struct Registered {
     pub schedule_id: ScheduleId,
     pub owner_id: String,
     pub org_id: String,
+    /// When the host last proved it is listening, by delivering something.
+    ///
+    /// **Null is registered and never heard from**, which is a different
+    /// state from listening and waiting — see the column's own comment in
+    /// `20261214120000_the_claim_becomes_two_claims.sql`.
+    pub listening_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
 fn registered_from_row(r: &sqlx::postgres::PgRow) -> Registered {
     Registered {
         hook: r.get("hook"),
         host_hook_id: r.get("hook_id"),
+        listening_at: r.get("listening_at"),
+        created_at: r.get("created_at"),
         trigger_id: TriggerId::from_stored(r.get::<String, _>("trigger_id")),
         kind: r.get("kind"),
         config: r.get("config"),
@@ -6215,6 +6291,34 @@ pub struct Delivery {
     pub outcome: String,
     pub detail: Option<String>,
     pub received_at: chrono::DateTime<chrono::Utc>,
+}
+
+fn delivery_from_row(r: &sqlx::postgres::PgRow) -> Delivery {
+    Delivery {
+        id: ft_core::TriggerDeliveryId::from_stored(r.get::<String, _>("id")),
+        delivery_id: r.get("delivery_id"),
+        event: r.get("event"),
+        dedupe_key: r.get("dedupe_key"),
+        run_id: r
+            .get::<Option<String>, _>("run_id")
+            .map(ScheduleRunId::from_stored),
+        outcome: r.get("outcome"),
+        detail: r.get("detail"),
+        received_at: r.get("received_at"),
+    }
+}
+
+/// Which deliveries a page is asked for.
+///
+/// The screen's three filters. `Started` is one word and `Nothing` is
+/// everything else, which is the shape the receiver's vocabulary already
+/// has — so an outcome a later build writes lands in `Nothing` rather than
+/// in neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryFilter {
+    All,
+    Started,
+    Nothing,
 }
 
 /// Why a schedule would not take a run at the revision that was claimed.

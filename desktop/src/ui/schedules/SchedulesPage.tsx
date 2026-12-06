@@ -271,11 +271,19 @@ function Row({ schedule }: { schedule: Schedule }) {
   );
 }
 
-/** What a row says under the name: the cadence, in the server's words. */
+/**
+ * What a row says under the name, in the server's words.
+ *
+ * **The zone belongs to a clock and nothing else.** `reads` is written by the
+ * server for both kinds — one string with one author, so this line and the
+ * read-back cannot disagree — and the zone is appended only where there is a
+ * time of day for it to qualify. A GitHub trigger's sentence already names
+ * the repository and the branch and has nothing a zone would mean.
+ */
 export function saysWhen(schedule: Schedule): string {
   const trigger = schedule.triggers[0];
   if (!trigger) return "No trigger";
-  return `${trigger.reads} ${trigger.timezone}`;
+  return trigger.kind === "cron" ? `${trigger.reads} ${trigger.timezone}` : trigger.reads;
 }
 
 function Examples({ first, onPick }: { first?: boolean; onPick: (e: Example) => void }) {

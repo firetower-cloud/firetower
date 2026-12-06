@@ -6,24 +6,40 @@
  * OpenAPI spec version: 0
  */
 import type { Cadence } from './cadence';
+import type { TriggerEvent } from './triggerEvent';
+import type { TriggerHook } from './triggerHook';
 import type { TriggerId } from './triggerId';
-import type { TriggerKind } from './triggerKind';
+import type { TriggerRepo } from './triggerRepo';
 
 /**
  * One trigger, with everything the row needs to render it.
+ *
+ * **A tagged union, because every field below the kind used to be a fact
+ * about a clock.** `cadence`, `timezone`, `expr` and the next three fire
+ * times are true of a cron and meaningless for a merge, and a shape that
+ * made them non-optional could say nothing truthful about a second kind.
+ *
+ * **The cron arm is frozen.** `api/openapi.json` is additive-only against
+ * the merge base — `.github/scripts/additive-only.mjs` fails on a removed
+ * response field, with no allowlist and no override — and `fields()` there
+ * flattens across `oneOf`, so a union whose cron arm still carries every
+ * field at its current path reports every one of those paths as present.
+ * That is what makes this survivable: adding to this arm's requirements,
+ * renaming one of its fields or taking one away is the change that cannot
+ * land, and putting a new field on the GitHub arm is the change that can.
  */
-export interface Trigger {
+export type Trigger = {
   cadence: Cadence;
   enabled: boolean;
   /** The compiled expression, for somebody who wants to see it. */
   expr: string;
   id: TriggerId;
-  kind: TriggerKind;
+  kind: 'cron';
   /** @nullable */
   nextFireAt?: string | null;
   /**
-     * The next three, computed by the server. Empty when the schedule is off
-     * or the trigger is disabled: there is no next run to name.
+     * The next three, computed by the server. Empty when the schedule is
+     * off or the trigger is disabled: there is no next run to name.
      */
   nextFires?: string[];
   /**
@@ -33,4 +49,31 @@ export interface Trigger {
   reads: string;
   /** An IANA name, never an offset: an offset is wrong twice a year. */
   timezone: string;
-}
+} | {
+  /**
+     * The branch a merge has to land on. `None` is every branch.
+     *
+     * Absent rather than `"*"`: a wildcard is a pattern language the
+     * moment it appears, with somebody having to learn what escapes it.
+     * @nullable
+     */
+  base?: string | null;
+  enabled: boolean;
+  event: TriggerEvent;
+  hook?: null | TriggerHook;
+  id: TriggerId;
+  kind: 'github';
+  /**
+     * What this trigger watches, in words, as a row says it —
+     * repository first, cause second. **Written by the server**, for
+     * [`Cadence`]'s reason: one string with one author, so a list and a
+     * read-back cannot disagree about what a trigger does.
+     */
+  reads: string;
+  repo: TriggerRepo;
+  /**
+     * The same cause as a sentence, which is what a page and a
+     * read-back show. The other half of one author.
+     */
+  says: string;
+};

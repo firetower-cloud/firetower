@@ -222,9 +222,35 @@ export function fires(at: string): string {
   })} ${clock}`;
 }
 
+/**
+ * The clock a trigger is, where it is one.
+ *
+ * **One narrowing, imported, rather than `kind === "cron"` at nine call
+ * sites.** `Trigger` is a discriminated union: the cadence, the zone, the
+ * expression and the next three fire times are the cron arm's, and a GitHub
+ * trigger has none of them because a merge is not an occurrence. Everything
+ * that wants a clock asks for one here and gets `undefined` when there is
+ * not one.
+ */
+export function clockOf(trigger: Trigger | undefined): Clock | undefined {
+  return trigger?.kind === "cron" ? trigger : undefined;
+}
+
+/** The cron arm of [`Trigger`], named so a signature can say so. */
+export type Clock = Extract<Trigger, { kind: "cron" }>;
+
+/** The GitHub arm of [`Trigger`]. */
+export type Watching = Extract<Trigger, { kind: "github" }>;
+
+/** The repository a trigger watches, where it watches one. */
+export function watchingOf(trigger: Trigger | undefined): Watching | undefined {
+  return trigger?.kind === "github" ? trigger : undefined;
+}
+
 /** The next run, as the row prints it. */
 export function nextRun(trigger: Trigger | undefined): string {
-  return trigger?.nextFireAt ? fires(trigger.nextFireAt) : "—";
+  const at = clockOf(trigger)?.nextFireAt;
+  return at ? fires(at) : "—";
 }
 
 /**

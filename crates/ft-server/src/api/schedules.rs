@@ -74,10 +74,28 @@ pub struct NewSchedule {
     /// schedule the scheduler places. The create sheet always names one.
     #[serde(default)]
     pub host_id: Option<ft_core::HostId>,
-    pub cadence: Cadence,
-    /// An IANA name. Required, and not defaulted to the server's own zone:
+    /// The clock, for a schedule whose cause is one.
+    ///
+    /// **Optional now, and exactly one of this and [`Self::github`] is
+    /// given.** It was required, which was the whole of "a trigger is a
+    /// cron": a request that could only carry a cadence could only write a
+    /// clock. Relaxing a required request field is additive — every existing
+    /// caller still sends it — and refusing the pair is what keeps "exactly
+    /// one cause" a rule rather than a default, in the same shape the schema
+    /// holds for the claim (`num_nonnulls(fire_at, dedupe_key) = 1`).
+    #[serde(default)]
+    pub cadence: Option<Cadence>,
+    /// An IANA name, with a cadence. Not defaulted to the server's own zone:
     /// "09:00" means nothing without saying whose nine.
-    pub timezone: String,
+    ///
+    /// Absent for a GitHub cause, which has no clock to be in a zone.
+    #[serde(default)]
+    pub timezone: Option<String>,
+    /// The repository and event, for a schedule whose cause is a merge.
+    ///
+    /// Exactly one of this and [`Self::cadence`].
+    #[serde(default)]
+    pub github: Option<NewGithubTrigger>,
     #[serde(default)]
     pub profile: Option<String>,
     /// The agent team to start, by id.
@@ -118,23 +136,73 @@ fn yes() -> bool {
     true
 }
 
-/// What a cadence would do, before anything is written down.
+/// What the API accepts to watch a repository.
 ///
-/// The create form needs the read-back and the next three fire times while
-/// somebody is still typing, and it must not compute them itself.
+/// **The repository is named and the id is read.** A config stores GitHub's
+/// numeric id, because a repository can be renamed and a hook is addressed by
+/// id — but a person picks a repository by its name, and an agent proposing
+/// one has a name too. So the name is what crosses the wire and
+/// `github::repository_identified` is what turns it into an identity, once,
+/// at the moment the name is still what was meant.
+///
+/// Host-neutral in shape, exactly as the stored config is: nothing here names
+/// GitHub in a field, because a repository has a name and an id on all three
+/// hosts and the event is Firetower's word rather than the host's.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NewGithubTrigger {
+    /// `owner/name` of the repository Firetower watches.
+    ///
+    /// **Not the repository each run checks out**, which is `repoIds`. The
+    /// two default to the same thing and may legitimately diverge — a release
+    /// trigger can watch the product repository and do its work in the docs
+    /// one — so they are two fields rather than one.
+    pub repo: String,
+    /// The branch a merge has to land on. Omit to watch every branch.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Which event starts a run. One today.
+    pub event: ft_core::schedule::TriggerEvent,
+}
+
+/// What a cause would do, before anything is written down.
+///
+/// The create form needs the read-back — and, for a clock, the next three
+/// fire times — while somebody is still typing, and **it must not compose
+/// either itself**. That was already true of a cadence and is true of a
+/// repository for the same reason: the row, the page and this read-back show
+/// one sentence, so there is one author for it and a client that wrote its
+/// own would be a second, free to disagree.
+///
+/// Exactly one of the two, as [`NewSchedule`] takes them. Both optional for
+/// `NewSchedule::cadence`'s reason — relaxing a required request field is
+/// additive, and every caller that sends a cadence still works.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CadenceQuestion {
-    pub cadence: Cadence,
-    pub timezone: String,
+    #[serde(default)]
+    pub cadence: Option<Cadence>,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    /// The repository and event, for a cause that is a merge.
+    #[serde(default)]
+    pub github: Option<NewGithubTrigger>,
 }
 
 /// The answer: what it means, and when it would fire.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CadenceAnswer {
+    /// The compiled cron expression. Empty for a cause that is not a clock,
+    /// which has nothing to compile.
     pub expr: String,
+    /// **The read-back, as the sheet shows it.** For a clock that is what the
+    /// cadence means; for a repository it is the sentence form —
+    /// `Trigger::Github::says` — rather than the row form, because this is
+    /// the sheet and the sheet draws a sentence.
     pub reads: String,
+    /// Empty for a cause that is not a clock. A merge is not an occurrence,
+    /// so there is no next one to name and nothing here invents one.
     pub next_fires: Vec<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -231,7 +299,16 @@ pub(super) async fn create_schedule(
 ) -> ApiResult<(axum::http::StatusCode, Json<Schedule>)> {
     let person = owner(&principal)?.to_string();
     let id = ScheduleId::new();
-    write_one(&state, &person, &person, &id, req, true).await?;
+    write_one(
+        &state,
+        super::access::acting_in(&principal)?,
+        &person,
+        &person,
+        &id,
+        req,
+        true,
+    )
+    .await?;
     let row = state
         .db
         .schedule_of(&person, &id)
@@ -247,6 +324,7 @@ pub(super) async fn create_schedule(
 /// weaker check than a person does.
 pub(crate) async fn write_one(
     state: &AppState,
+    org: &crate::org::Org,
     owner_id: &str,
     created_by: &str,
     id: &ScheduleId,
@@ -301,9 +379,13 @@ pub(crate) async fn write_one(
         }
     }
 
-    // The floor, on write, with the reason in the refusal.
-    let clock = cadence::Clock::of(&req.cadence, &req.timezone)
-        .map_err(|refused| ApiError::new(ErrorCode::InvalidRequest, refused.0))?;
+    // **The cause, resolved before anything is written.** One of a clock and
+    // a repository, refused if it is neither or both — and refused *here*, so
+    // that a sentence ending "Nothing was created." is true when a client
+    // shows one. For a GitHub cause this is the one call to the host on the
+    // create path, and it is what turns a name into the numeric id a hook
+    // survives a rename on.
+    let cause = cause_of(state, org, owner_id, &req).await?;
 
     // **The engine that will actually run, resolved before anything is
     // validated against it.** A profile that pins an engine replaces the
@@ -349,20 +431,88 @@ pub(crate) async fn write_one(
         state.db.replace_triggers(id).await?;
     }
 
+    // **The trigger the request named, and not always a cron.** This wrote
+    // `kind_name(TriggerKind::Cron)` unconditionally, which was invisible
+    // while a cron was the only kind and is a defect now: an edit to a GitHub
+    // trigger replaced it with a clock compiled from a cadence the request
+    // had to carry, so a trigger quietly stopped watching anything and
+    // started firing at 08:30. `replace_triggers` above is what makes that
+    // silent — the row it replaces is gone before this line runs.
+    let (kind, config) = match &cause {
+        Cause::Clock(clock) => (
+            TriggerKind::Cron,
+            crate::schedules::trigger_config(
+                req.cadence.as_ref().expect("a clock cause has a cadence"),
+                req.timezone.as_deref().unwrap_or_default(),
+                clock,
+            ),
+        ),
+        Cause::Repository(watching) => (TriggerKind::Github, watching.config()),
+    };
     state
         .db
         .insert_trigger(
             &TriggerId::new(),
             id,
-            crate::schedules::kind_name(TriggerKind::Cron),
-            &crate::schedules::trigger_config(&req.cadence, &req.timezone, &clock),
+            crate::schedules::kind_name(kind),
+            &config,
             // **No clock until it is approved and on.** A trigger with a fire
             // time is one the sweep will act on, and nothing may run before a
-            // person turns it on.
+            // person turns it on. A GitHub trigger never has one at all —
+            // a merge is not an occurrence, which is `num_nonnulls` in the
+            // schema and `None` here.
             None,
         )
         .await?;
     Ok(())
+}
+
+/// What starts this schedule's runs.
+///
+/// **Exactly one, and the refusal is a sentence rather than a serde error.**
+/// Neither is the case a client hits by sending an incomplete form; both is
+/// the case a client hits by sending a stale `cadence` beside a new
+/// `github`, which is how an edit would otherwise convert a trigger into a
+/// clock without anybody asking for it.
+enum Cause {
+    Clock(cadence::Clock),
+    Repository(crate::schedules::github::Watching),
+}
+
+/// Read the cause out of a request, validating it against the host where that
+/// is what validating it means.
+async fn cause_of(
+    state: &AppState,
+    org: &crate::org::Org,
+    owner_id: &str,
+    req: &NewSchedule,
+) -> ApiResult<Cause> {
+    match (&req.cadence, &req.github) {
+        (Some(_), Some(_)) => Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "a schedule runs on a clock or when something happens on a repository, not both",
+        )),
+        (None, None) => Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "a schedule needs something to start it: a cadence, or a repository to watch",
+        )),
+        (Some(cadence), None) => {
+            let Some(timezone) = req.timezone.as_deref() else {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    "a cadence needs a time zone: \"09:00\" means nothing without saying whose \
+                     nine",
+                ));
+            };
+            // The floor, on write, with the reason in the refusal.
+            cadence::Clock::of(cadence, timezone)
+                .map(Cause::Clock)
+                .map_err(|refused| ApiError::new(ErrorCode::InvalidRequest, refused.0))
+        }
+        (None, Some(watching)) => Ok(Cause::Repository(
+            hooks::watching(state, org, owner_id, watching).await?,
+        )),
+    }
 }
 
 /// The `NewSession` a run is started from, as approved.
@@ -787,7 +937,16 @@ pub(super) async fn update_schedule(
     // gone there is no row left to address the hook on github.com with, which
     // is the shape of the offboarding problem in miniature.
     hooks::remove_for_schedule(&state, super::access::acting_in(&principal)?, &row.id).await;
-    write_one(&state, &row.owner_id, &person, &row.id, req, false).await?;
+    write_one(
+        &state,
+        super::access::acting_in(&principal)?,
+        &row.owner_id,
+        &person,
+        &row.id,
+        req,
+        false,
+    )
+    .await?;
     // Off until somebody approves it again, and its clock stopped with it.
     state.db.set_schedule_active(&row.id, false, None).await?;
     let row = state
@@ -1140,6 +1299,239 @@ pub(super) async fn schedule_runs(
     Ok(Json(rows.iter().map(as_run).collect()))
 }
 
+/// One page of what arrived.
+#[derive(Debug, Deserialize, ToSchema, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryPage {
+    /// How many to return. Ten is what the page draws.
+    #[serde(default)]
+    pub limit: Option<i64>,
+    /// Only deliveries older than this moment. Omit for the newest page.
+    ///
+    /// **Carried with [`Self::beforeId`] and useless without it.**
+    /// `received_at` is not unique within a trigger — two deliveries
+    /// describing one event arrive together — so a cursor on the moment alone
+    /// would skip or repeat whatever fell across the seam.
+    #[serde(default)]
+    pub before: Option<chrono::DateTime<chrono::Utc>>,
+    /// The id of the last row on the previous page, as the cursor's
+    /// tie-break.
+    #[serde(default)]
+    pub before_id: Option<String>,
+    /// Which of the screen's three filters. Omit for all of them.
+    #[serde(default)]
+    pub only: Option<String>,
+}
+
+/// What arrived at this schedule's trigger, newest first.
+///
+/// **One trigger, which is what a schedule has.** The path is the schedule's
+/// because that is what a client holds and what the screen is about; a
+/// schedule with no GitHub trigger answers an empty page rather than a 404,
+/// because "nothing arrived" is the true answer and a missing resource is
+/// not.
+#[utoipa::path(
+    get, path = "/api/v1/schedules/{id}/deliveries", tag = "schedules",
+    params(("id" = String, Path, description = "Schedule id"), DeliveryPage),
+    responses(
+        (status = 200, body = ft_core::schedule::TriggerDeliveries),
+        (status = 404, body = ApiError),
+    ),
+)]
+pub(super) async fn schedule_deliveries(
+    Acting(state): Acting<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    Query(page): Query<DeliveryPage>,
+) -> ApiResult<Json<ft_core::schedule::TriggerDeliveries>> {
+    let row = mine(&state, &principal, &id).await?;
+    let only = match page.only.as_deref() {
+        Some("started") => crate::db::DeliveryFilter::Started,
+        Some("nothing") => crate::db::DeliveryFilter::Nothing,
+        // A filter word this build does not have is read as no filter rather
+        // than refused: it is a screen's control, and the honest degradation
+        // is everything.
+        _ => crate::db::DeliveryFilter::All,
+    };
+
+    let Some(trigger) = state
+        .db
+        .triggers_of(&row.id)
+        .await?
+        .into_iter()
+        .find(|t| crate::schedules::kind_of(&t.kind) == Some(TriggerKind::Github))
+    else {
+        return Ok(Json(ft_core::schedule::TriggerDeliveries {
+            deliveries: Vec::new(),
+            total: 0,
+        }));
+    };
+
+    let before = page.before.zip(page.before_id);
+    let (rows, total) = state
+        .db
+        .deliveries_page(
+            &trigger.id,
+            only,
+            page.limit.unwrap_or(10).clamp(1, 200),
+            before,
+        )
+        .await?;
+
+    // **The runs for this page, in one read.** The screen reads a decline
+    // through the run and not off the delivery: a delivery that was admitted
+    // says `started` whatever became of the run, so a run the capacity gate
+    // refused has a delivery row claiming it started.
+    let wanted: Vec<String> = rows
+        .iter()
+        .filter_map(|d| d.run_id.as_ref().map(|r| r.as_str().to_string()))
+        .collect();
+    let runs = state.db.runs_by_id(&wanted).await?;
+
+    // **The reference a declined row stands on.** The record of what arrived
+    // holds no payload, so a row that never launched has the number out of
+    // its own derived key and a link built from the *configured* repository —
+    // and nothing else. No author login, no branch, no title.
+    //
+    // The host is resolved the way the launch path resolves it, which is a
+    // gap rather than a design: a config says which repository and not which
+    // GitHub, so a deployment holding two has no way to say which one a
+    // trigger watches. Resolved once for the page rather than once per row.
+    let watching = crate::schedules::github::Watching::of(&trigger.config);
+    let host = match &watching {
+        Some(_) => crate::schedules::hooks::signed_in_github(
+            &state,
+            super::access::acting_in(&principal)?,
+            &row.owner_id,
+        )
+        .await
+        .map(|conn| conn.base_url.clone()),
+        None => None,
+    };
+    let reference =
+        |key: Option<&String>| {
+            let number = key.and_then(|k| crate::schedules::github::request_number(k));
+            let url = number.zip(host.as_deref()).zip(watching.as_ref()).map(
+                |((number, host), watching)| {
+                    crate::schedules::github::request_url(host, &watching.repo, number)
+                },
+            );
+            (number, url)
+        };
+
+    Ok(Json(ft_core::schedule::TriggerDeliveries {
+        deliveries: rows
+            .iter()
+            .map(|d| ft_core::schedule::TriggerDelivery {
+                id: d.id.clone(),
+                delivery_id: d.delivery_id.clone(),
+                event: d.event.clone(),
+                outcome: d.outcome.clone(),
+                detail: d.detail.clone(),
+                received_at: d.received_at,
+                number: reference(d.dedupe_key.as_ref()).0,
+                url: reference(d.dedupe_key.as_ref()).1,
+                run: d
+                    .run_id
+                    .as_ref()
+                    .and_then(|id| runs.iter().find(|r| r.id.as_str() == id.as_str()))
+                    .map(as_run),
+            })
+            .collect(),
+        total,
+    }))
+}
+
+/// Whether a git host could post to this Firetower.
+///
+/// **Read before anything is configured, which is the whole point.** A
+/// trigger needs a Firetower the host can reach, and where there is not one
+/// the screen says so and names what would change it — at the way in, not at
+/// Create, because by Create somebody has written a prompt and picked a
+/// machine. It is a dead end and it is drawn as one: a trigger created there
+/// would be a row that never fires.
+///
+/// **It carries the address and not a payload URL.** Nobody ever sees a
+/// webhook address, in any state, including this one: showing it with a Copy
+/// button is the one honest-looking escape hatch, and if the address is not
+/// reachable then pasting it somewhere does not make it reachable.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Reachability {
+    /// Where this process answers, as configured. The dead end names it,
+    /// because a dead end that does not say what it looked at is one nobody
+    /// can act on.
+    pub address: String,
+    /// Whether a host could post to it, **as far as this process can tell**.
+    ///
+    /// `false` only for an address a host refuses outright — `localhost` and
+    /// `127.0.0.1`. Whether a name resolves from the internet and whether a
+    /// certificate is signed by an authority GitHub trusts cannot be answered
+    /// from here, and GitHub is the authority on both, so `true` is "nothing
+    /// locally knowable is wrong" rather than a promise.
+    pub reachable: bool,
+}
+
+/// Whether a git host could post to this Firetower.
+#[utoipa::path(
+    get, path = "/api/v1/triggers/reachability", tag = "schedules",
+    responses((status = 200, body = Reachability)),
+)]
+pub(super) async fn trigger_reachability(
+    Acting(state): Acting<AppState>,
+    Extension(principal): Extension<Principal>,
+) -> ApiResult<Json<Reachability>> {
+    owner(&principal)?;
+    Ok(Json(Reachability {
+        address: state.api_url.to_string(),
+        reachable: hooks::Reachable::of(&state.api_url).is_some(),
+    }))
+}
+
+/// What asking the host about a trigger's hook found.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HookCheck {
+    /// Whether the host still has this trigger's hook.
+    ///
+    /// `false` for a trigger that has never been turned on, which has no hook
+    /// for a host to have.
+    pub found: bool,
+}
+
+/// Ask the host whether it still has this trigger's hook.
+///
+/// **The whole of pass one's health story, and somebody has to press it.**
+/// There is nothing periodic behind it — that is a later pass — so this is
+/// the only path by which a hook an organisation disabled, or a repository
+/// administrator removed by hand, ever becomes visible. Anyone deciding
+/// whether to leave a trigger switched on unattended should know that.
+///
+/// **It reads and writes nothing.** A hook the host does not have is not
+/// forgotten here: the row is what makes the hook addressable, and the way
+/// out of that state is `Delete trigger`, which is beside the sentence. It
+/// also does not touch `listening_at`, which is proven by a delivery and by
+/// nothing else.
+#[utoipa::path(
+    post, path = "/api/v1/schedules/{id}/check-hook", tag = "schedules",
+    params(("id" = String, Path, description = "Schedule id")),
+    responses(
+        (status = 200, body = HookCheck),
+        (status = 404, body = ApiError),
+        (status = 409, body = ApiError, description = "the sign-in no longer works, or admin was lost"),
+    ),
+)]
+pub(super) async fn check_hook(
+    Acting(state): Acting<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<HookCheck>> {
+    let row = mine(&state, &principal, &id).await?;
+    let found =
+        hooks::still_registered(&state, super::access::acting_in(&principal)?, &row).await?;
+    Ok(Json(HookCheck { found }))
+}
+
 /// Every run from every schedule of yours, newest first.
 #[utoipa::path(
     get, path = "/api/v1/schedule-runs", tag = "schedules",
@@ -1184,7 +1576,49 @@ pub(super) async fn read_cadence(
     Extension(_principal): Extension<Principal>,
     Json(req): Json<CadenceQuestion>,
 ) -> ApiResult<Json<CadenceAnswer>> {
-    let clock = cadence::Clock::of(&req.cadence, &req.timezone)
+    // **A repository's read-back asks GitHub nothing**, which is why this
+    // handler is still a pure function: the sentence is composed from the
+    // name somebody typed and the branch they picked, and the numeric id a
+    // config needs is resolved once, on the write.
+    if let Some(watching) = &req.github {
+        if req.cadence.is_some() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "a schedule runs on a clock or when something happens on a repository, not both",
+            ));
+        }
+        let says = crate::schedules::github::Watching::read(&serde_json::json!({
+            "repo": {
+                // **One, because a preview is not an identity.** Nothing is
+                // written and nothing is addressed, so the sentence needs
+                // only a validated name — and the validator refuses a config
+                // with no id, which is the discipline this goes through
+                // rather than around.
+                "id": 1,
+                "name": watching.repo.trim(),
+            },
+            "event": match watching.event {
+                ft_core::schedule::TriggerEvent::PullRequestMerged =>
+                    crate::schedules::github::Event::PullRequestMerged.stored(),
+            },
+            "base": watching.base.as_deref().map(str::trim).filter(|b| !b.is_empty()),
+        }))
+        .map_err(|refused| ApiError::new(ErrorCode::InvalidRequest, refused.0))?
+        .says();
+        return Ok(Json(CadenceAnswer {
+            expr: String::new(),
+            reads: says,
+            next_fires: Vec::new(),
+        }));
+    }
+
+    let Some((cadence, timezone)) = req.cadence.as_ref().zip(req.timezone.as_deref()) else {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "a cadence needs a time zone: \"09:00\" means nothing without saying whose nine",
+        ));
+    };
+    let clock = cadence::Clock::of(cadence, timezone)
         .map_err(|refused| ApiError::new(ErrorCode::InvalidRequest, refused.0))?;
     Ok(Json(CadenceAnswer {
         expr: clock.expr().to_string(),
@@ -1389,12 +1823,20 @@ async fn reread(
 
 /// A row, plus everything a page draws beside it.
 async fn assemble(state: &AppState, row: crate::db::ScheduleRow) -> ApiResult<Schedule> {
+    // **The registrations beside the triggers, in one read.** A GitHub row's
+    // whole health story is when the host last proved it is listening, and
+    // `hooks_of_schedule` is one statement for the schedule rather than one
+    // per trigger — `assemble` runs for every row of the library.
+    let registered = state.db.hooks_of_schedule(&row.id).await?;
     let triggers: Vec<_> = state
         .db
         .triggers_of(&row.id)
         .await?
         .iter()
-        .filter_map(|t| crate::schedules::trigger_of(t, row.active))
+        .filter_map(|t| {
+            let hook = registered.iter().find(|h| h.trigger_id == t.id);
+            crate::schedules::trigger_of(t, row.active, hook)
+        })
         .collect();
 
     let (runs_total, workspaces_kept) = state.db.run_counts(&row.id).await?;

@@ -6,14 +6,25 @@
  * OpenAPI spec version: 0
  */
 import type { Cadence } from './cadence.ts';
+import type { NewGithubTrigger } from './newGithubTrigger.ts';
 
 /**
- * What a cadence would do, before anything is written down.
+ * What a cause would do, before anything is written down.
  *
- * The create form needs the read-back and the next three fire times while
- * somebody is still typing, and it must not compute them itself.
+ * The create form needs the read-back — and, for a clock, the next three
+ * fire times — while somebody is still typing, and **it must not compose
+ * either itself**. That was already true of a cadence and is true of a
+ * repository for the same reason: the row, the page and this read-back show
+ * one sentence, so there is one author for it and a client that wrote its
+ * own would be a second, free to disagree.
+ *
+ * Exactly one of the two, as [`NewSchedule`] takes them. Both optional for
+ * `NewSchedule::cadence`'s reason — relaxing a required request field is
+ * additive, and every caller that sends a cadence still works.
  */
 export interface CadenceQuestion {
-  cadence: Cadence;
-  timezone: string;
+  cadence?: null | Cadence;
+  github?: null | NewGithubTrigger;
+  /** @nullable */
+  timezone?: string | null;
 }

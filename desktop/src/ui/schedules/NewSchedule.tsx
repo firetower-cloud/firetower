@@ -66,7 +66,7 @@ import type {
   Weekday,
 } from "~/api/generated/model";
 import type { Example } from "./examples";
-import { fires } from "./view";
+import { clockOf, fires } from "./view";
 
 /** The five. Custom is last, and it is the only one that takes an expression. */
 const CADENCES: { kind: Cadence["kind"]; label: string; note?: string }[] = [
@@ -252,7 +252,8 @@ export function NewSchedule({
   /* The cadence this opens on: the one it already has when this is an edit,
      the example's when one was picked, and weekdays otherwise. One name for
      all three so each control below reads one thing. */
-  const was: Cadence | undefined = like?.triggers[0]?.cadence ?? from?.cadence;
+  const clock = clockOf(like?.triggers[0]);
+  const was: Cadence | undefined = clock?.cadence ?? from?.cadence;
   const [kindOf, setKind] = useState<Cadence["kind"]>(was?.kind ?? "weekdays");
   const [at, setAt] = useState(("at" in (was ?? {}) ? (was as { at: string }).at : "") || "08:30");
   const [day, setDay] = useState<Weekday>(
@@ -287,7 +288,7 @@ export function NewSchedule({
      because an offset is wrong twice a year. */
   const [zone, setZone] = useState(
     () =>
-      like?.triggers[0]?.timezone ||
+      clock?.timezone ||
       Intl.DateTimeFormat().resolvedOptions().timeZone ||
       "UTC",
   );

@@ -219,6 +219,17 @@ pub mod words {
     pub fn no_repository(repo: &str) -> String {
         format!("{repo} no longer exists on GitHub.")
     }
+
+    /// `trg-err-signin`. **The create sheet's variant**, and the server can
+    /// say it here where it could not on the turn-on path: this refusal
+    /// happens before `insert_schedule`, so nothing has been created and the
+    /// second sentence is true. The two other create-sheet variants —
+    /// `trg-err-admin` and `trg-err-hooklimit` — arise from the hook creation
+    /// that follows a create, where a draft does exist, so making their
+    /// sentence true means discarding it and only the client that made it can
+    /// do that.
+    pub const SIGNED_OUT_CREATING: &str =
+        "GitHub no longer accepts your sign-in. Nothing was created.";
 }
 
 /// Why an `orphaned_hooks` row exists.
@@ -235,6 +246,103 @@ pub mod orphaned {
     /// credential went with the transaction. **Removable only by another
     /// repository administrator, by hand, on github.com.**
     pub const OWNER_OFFBOARDED: &str = "owner_offboarded";
+}
+
+/// What a request asked to watch, as a config that can be written down.
+///
+/// **The one call to the host on the create path, and it is a read.** The
+/// config stores GitHub's numeric id because that is what a hook is addressed
+/// by and what a rename does not change, and a person picks a repository by
+/// its name — so somebody has to ask, once, while the name is still what was
+/// meant. Nothing is registered here: registration is the turn-on, which is
+/// the only seam, and an agent's proposal must not cause a write of access to
+/// github.com before a person has approved it.
+///
+/// The branch and the event go through [`Watching::read`] rather than being
+/// trusted from the request, so there is one validator for a config whoever
+/// wrote it — a person's sheet, an agent's proposal, or a row read back.
+pub async fn watching(
+    state: &AppState,
+    org: &Org,
+    owner: &str,
+    asked: &crate::api::schedules::NewGithubTrigger,
+) -> Result<Watching, ApiError> {
+    let Some((conn, token)) = credential(state, org, owner).await else {
+        return Err(ApiError::new(
+            ErrorCode::ProviderNotConnected,
+            words::SIGNED_OUT_CREATING,
+        ));
+    };
+
+    let repo = github::repository_identified(&conn, &token, asked.repo.trim())
+        .await
+        .map_err(|rejection| refusal(rejection, asked.repo.trim()))?;
+
+    // **Through the validator, not around it.** A base branch reaches a
+    // sentence a person reads — `Nothing started. It merged into develop, not
+    // main.` — so it is held to a git ref's shape by the same function that
+    // checks a stored config, and the name GitHub answered is held to
+    // `owner/name` by the same function that checks what a person typed.
+    let config = serde_json::json!({
+        "repo": { "id": repo.id, "name": repo.name },
+        "event": match asked.event {
+            ft_core::schedule::TriggerEvent::PullRequestMerged =>
+                github::Event::PullRequestMerged.stored(),
+        },
+        "base": asked.base.as_deref().map(str::trim).filter(|b| !b.is_empty()),
+    });
+    Watching::read(&config).map_err(|refused| ApiError::new(ErrorCode::InvalidRequest, refused.0))
+}
+
+/// Whether the host still has the hook this schedule's trigger is registered
+/// with.
+///
+/// **One cheap call, and it asks *is my hook alive* rather than *what
+/// happened*** — which is why it is not the polling the transport decision
+/// rejected. Nothing periodic calls it in pass one, so this is reached only
+/// when somebody presses `Check again`.
+///
+/// Reads and writes nothing here. See
+/// [`crate::api::schedules::check_hook`] for why a hook the host does not
+/// have is not forgotten, and why `listening_at` is not touched.
+pub async fn still_registered(
+    state: &AppState,
+    org: &Org,
+    schedule: &crate::db::ScheduleRow,
+) -> Result<bool, ApiError> {
+    let Some(registered) = state
+        .db
+        .hooks_of_schedule(&schedule.id)
+        .await?
+        .into_iter()
+        .next()
+    else {
+        // No registration, so there is nothing for a host to have. A trigger
+        // that has never been turned on is the ordinary way here.
+        return Ok(false);
+    };
+
+    let Some((conn, token)) = credential(state, org, &schedule.owner_id).await else {
+        return Err(ApiError::new(
+            ErrorCode::ProviderNotConnected,
+            words::SIGNED_OUT,
+        ));
+    };
+
+    // **By the configured id, and the name it answers.** GitHub's hook API is
+    // addressed by `owner/name` with no by-id form, so a check that trusted
+    // the stored name would stop working the day somebody renamed the
+    // repository — the exact event the id was chosen to survive.
+    let Some(watching) = Watching::of(&registered.config) else {
+        return Err(ApiError::new(ErrorCode::Internal, words::CANNOT_WRITE));
+    };
+    let slug = github::repository_named(&conn, &token, watching.repo.id)
+        .await
+        .map_err(|rejection| refusal(rejection, &watching.repo.name))?;
+
+    github::hook_exists(&conn, &token, &slug, registered.host_hook_id)
+        .await
+        .map_err(|rejection| refusal(rejection, &slug))
 }
 
 /// Register a hook for every GitHub trigger on this schedule that has none.
@@ -409,7 +517,7 @@ fn refusal(rejection: Rejection, repo: &str) -> ApiError {
             ApiError::new(ErrorCode::RepoAccessDenied, words::not_an_admin(repo))
         }
         Rejection::AtTheCeiling => {
-            ApiError::new(ErrorCode::InvalidRequest, words::at_the_ceiling(repo))
+            ApiError::new(ErrorCode::HookLimitReached, words::at_the_ceiling(repo))
         }
         Rejection::NoAnswer => ApiError::new(ErrorCode::ActionFailed, words::NO_ANSWER),
     }
