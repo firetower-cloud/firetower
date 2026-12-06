@@ -323,14 +323,61 @@ sites did not change.
    the tool's second bucket — the joins that hold only while a declared
    foreign key exists — is step 2 and 3's own hazard list. Red-to-green inside
    the change that fixes those joins is worth more than green afterwards.
-9. **`accounts::delete_user_in`'s grant delete.** It is
-   `DELETE FROM grants WHERE subject_kind = 'person' AND subject_id = $1`
-   bound to the user id, which is right while that is also their only
-   principal id. With two it leaves the second organisation's grants naming a
-   principal whose account is gone — a row with no name on the list of who
-   can reach a directory, which is the exact defect the line was added to
-   fix. It becomes a delete over *their principals*, and
-   `retire_principal` has to retire all of them rather than one.
+
+   **Done: `isolation::joins`.** 94 joins parsed, 9 judged, **0 findings**,
+   3 in the declared-chain bucket, pinned in `DECLARED_CHAIN`. All three are
+   in `access.rs` and they are **two** chains, which is the distinction this
+   step owes step 3 and which the first version of the comment got wrong:
+
+   | the join | the chain it rests on | after step 3 |
+   |---|---|---|
+   | `agent_accounts.user_id` | → `users`, and `users.id` → `principals` | **breaks** |
+   | `repos.added_by` | → `users`, and `users.id` → `principals` | **breaks** |
+   | `team_members.team_id` | → `teams`, and `teams.id` → `principals` | holds |
+
+   Step 3 drops `users_are_principals`. Two of these stop being guaranteed
+   that day; the third rests on `teams.id`, which nothing proposes removing.
+
+   The port needed one thing this document did not anticipate. The real
+   defect it was written for was fixed in the release before this one, so a
+   healthy tree reports **zero** — which is also what a broken scanner
+   reports, and this rule had already produced a confident zero twice from
+   two different causes. So the gate carries a synthetic catalogue holding the
+   historic join and asserts the rule still flags it, plus two floors: one on
+   how many joins the parser matched at all (the parser's health) and one on
+   how many the rule judged (the catalogue's). **The first number written
+   there was a guess and failed the first run** — 40 against a real 94 — for
+   flooring the wrong quantity.
+
+9. **And a second gate nobody asked for, because the sweep by hand was
+   wrong.** `isolation::binds` asks whether every statement binds as many
+   parameters as its SQL names. Step 2 moved **64** predicate call sites; a
+   sweep by hand reported them all moved; the rule found **four that were
+   not**:
+
+   | | what was missing |
+   |---|---|
+   | `skills::inside` | the organisation bind — found at run time by one surface |
+   | `skills::review` | the same, found by nothing |
+   | `skills::first_of_that_name` | the same, **and** `JOIN principals me ON me.id = $1` resolving a person by account id |
+   | `db::tx_overhead::query_for` | one bind for a statement that now names two, in a `#[ignore]`d benchmark nothing runs |
+
+   The third is the one worth keeping. It was invisible to every other
+   instrument here: no foreign key for the join audit to read, because the
+   right-hand side is a **placeholder** rather than a column; and a `grep` for
+   the id equality finds `p.id = u.id`, which is the shape somebody thought
+   of, and not `me.id = $1`.
+
+   It needs no database, so it is cheaper than every other gate in this
+   programme. `tools/audit/binds_and_placeholders.py` is the prototype.
+10. **`accounts::delete_user_in`'s grant delete.** It is
+    `DELETE FROM grants WHERE subject_kind = 'person' AND subject_id = $1`
+    bound to the user id, which is right while that is also their only
+    principal id. With two it leaves the second organisation's grants naming a
+    principal whose account is gone — a row with no name on the list of who
+    can reach a directory, which is the exact defect the line was added to
+    fix. It becomes a delete over *their principals*, and
+    `retire_principal` has to retire all of them rather than one.
 
 **The acceptance test is the ticket's:** one person, two organisations,
 reached entirely through supported paths — invited, proven, switched — and in

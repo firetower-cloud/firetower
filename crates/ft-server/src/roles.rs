@@ -41,18 +41,21 @@ pub mod profile_md;
 /// M3b drops the one on `users`. Binding an id would be a second copy of a
 /// fact the connection already carries, and the five call sites' bind indices
 /// to keep in step with it.
-fn shareable(alias: &str, person: usize) -> String {
+fn shareable(alias: &str, person: usize, org: usize) -> String {
     let admin = Level::Admin.rank();
     format!(
         "(EXISTS (SELECT 1 FROM principals me \
-                   WHERE me.id = ${person} AND {alias}.path <@ ('u.' || me.slug)::ltree) \
+                   WHERE me.user_id = ${person} AND me.org_id = ${org} \
+                     AND {alias}.path <@ ('u.' || me.slug)::ltree) \
           OR EXISTS (SELECT 1 FROM directories dd \
                        JOIN directory_access da ON da.directory_id = dd.id \
                       WHERE da.user_id = ${person} AND da.rank >= {admin} \
+                        AND dd.org_id = ${org} \
                         AND {alias}.path <@ ('d.' || dd.slug)::ltree) \
           OR (subpath({alias}.path, 0, 1) = 'd'::ltree \
               AND EXISTS (SELECT 1 FROM memberships mm \
-                           WHERE mm.user_id = ${person} AND mm.role = 'admin')))"
+                           WHERE mm.user_id = ${person} AND mm.org_id = ${org} \
+                             AND mm.role = 'admin')))"
     )
 }
 
@@ -588,22 +591,40 @@ fn read(row: sqlx::postgres::PgRow) -> Result<Role> {
 #[derive(Clone)]
 pub struct Roles {
     pool: crate::db::Pool,
+    home: crate::org::Home,
 }
 
 impl Roles {
     pub fn new(pool: crate::db::Pool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            home: crate::org::Home::default(),
+        }
+    }
+
+    /// The organisation these statements belong to.
+    ///
+    /// **Added by step 2.** Until then this component had no
+    /// [`crate::org::Home`], and the comment on [`Self::as_org`] said why:
+    /// every org-bearing statement here "either takes an organisation or
+    /// decides by a path whose slugs are an organisation's". That second half
+    /// was `access::filed_where` deriving the organisation from the asker's
+    /// principal — which it cannot do once somebody has two. The predicate
+    /// now takes the organisation, so something here has to have one.
+    async fn scoped(&self) -> Result<crate::org::Scoped> {
+        self.home.scoped(&self.pool).await
     }
 
     /// The same reads and writes, keyed to an organisation somebody has
     /// resolved.
     ///
-    /// There is no [`crate::org::Home`] here — every org-bearing statement in
-    /// this module either takes an organisation or decides by a path whose
-    /// slugs are an organisation's. What moves is the **pool key**, which is
-    /// what the row-level-security policies are set from: without it a
-    /// statement with no filter in it, run for somebody acting in B, is held
-    /// to the installation's A and hands back A's rows.
+    /// **Both halves move**, which is what `docs/org-scoping.md` requires of
+    /// every component a request is handed: the pool key, because that is
+    /// what the row-level-security policies are set from, and the
+    /// [`crate::org::Home`], because that is what the statements here now
+    /// filter on. A handle with one and not the other is the failure that
+    /// document describes — filter B through key A answers nothing, no filter
+    /// through key A answers **A's rows**.
     ///
     /// Reached through [`crate::AppState::acting_in`]. Taking an
     /// [`crate::org::Org`] is the whole of the check: it has no public
@@ -611,6 +632,7 @@ impl Roles {
     pub fn as_org(&self, org: &crate::org::Org) -> Self {
         Self {
             pool: self.pool.as_org(org.as_str()),
+            home: crate::org::Home::fixed(org.clone()),
         }
     }
 
@@ -634,13 +656,15 @@ impl Roles {
                     EXISTS (SELECT 1 FROM role_defaults d \
                              WHERE d.role_id = r.id AND d.user_id = $1) AS is_default \
                FROM roles r WHERE {visible} ORDER BY r.name",
-            visible = filed_where("r", 1, at_least),
-            writable = filed_where("r", 1, Level::Writer),
-            shareable = shareable("r", 1),
+            visible = filed_where("r", 1, 2, at_least),
+            writable = filed_where("r", 1, 2, Level::Writer),
+            shareable = shareable("r", 1, 2),
         );
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(&sql)
             .bind(person)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading the roles somebody can see")?;
         rows.into_iter().map(read).collect()
@@ -703,14 +727,16 @@ impl Roles {
                     EXISTS (SELECT 1 FROM role_defaults d \
                              WHERE d.role_id = r.id AND d.user_id = $1) AS is_default \
                FROM roles r WHERE r.id = $2 AND {visible}",
-            visible = filed_where("r", 1, at_least),
-            writable = filed_where("r", 1, Level::Writer),
-            shareable = shareable("r", 1),
+            visible = filed_where("r", 1, 3, at_least),
+            writable = filed_where("r", 1, 3, Level::Writer),
+            shareable = shareable("r", 1, 3),
         );
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await
             .context("reading a role")?;
         row.map(read).transpose()
@@ -796,7 +822,8 @@ impl Roles {
     pub async fn update(&self, person: &str, id: &str, new: &NewRole) -> Result<bool> {
         // Writer decides it, through the one predicate — the same gate the
         // interface drew `may_write` from.
-        if !may_write_in(&self.pool, person, id).await? {
+        let scoped = self.scoped().await?;
+        if !may_write_in(scoped.pool(), person, id, scoped.org_id()).await? {
             return Ok(false);
         }
         replace_in(&self.pool, id, None, new).await?;
@@ -908,17 +935,18 @@ where
 
 /// Whether this person may change this role: Writer where it is filed, through
 /// the one predicate the interface's `may_write` is drawn from.
-pub async fn may_write_in<'e, E>(x: E, person: &str, id: &str) -> Result<bool>
+pub async fn may_write_in<'e, E>(x: E, person: &str, id: &str, org: &str) -> Result<bool>
 where
     E: sqlx::PgExecutor<'e>,
 {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM roles r WHERE r.id = $2 AND {visible})",
-        visible = filed_where("r", 1, Level::Writer),
+        visible = filed_where("r", 1, 3, Level::Writer),
     );
     sqlx::query_scalar::<_, bool>(&sql)
         .bind(person)
         .bind(id)
+        .bind(org)
         .fetch_one(x)
         .await
         .context("reading whether somebody may change a role")

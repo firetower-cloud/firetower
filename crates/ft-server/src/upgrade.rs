@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 43] = [
+const THE_PROGRAMME: [i64; 44] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -677,6 +677,44 @@ const THE_PROGRAMME: [i64; 43] = [
     // without it a departed person's backfilled `user_id` outlives their
     // account and the rewritten arm hands their access back.
     20261215120000, // a_principal_is_a_membership   a principal per (person, organisation)
+    // **Can it refuse?** Only on the lock, after thirty attempts over ninety
+    // seconds — which is the good outcome: sqlx leaves the version
+    // unrecorded and the next start tries again. Nothing in it depends on the
+    // data. There is no gate, no count and no constraint validated against
+    // existing rows; `create or replace view` either succeeds or does not
+    // exist as a half-state.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `directory_access`, which
+    // is a **view**: no rows, no scan, no rewrite, and the lock is held for a
+    // catalogue write. `AccessShareLock` on the five relations the definition
+    // names while the planner resolves them, which blocks nothing. What waits
+    // is every reader of the view — the sixty-odd sites pasting
+    // `access::filed_where`. `20261213120100` measured the same replacement
+    // on the same view and this definition names the same number of
+    // relations: **5.2 ms idle, 25.8 ms under a reader and a writer at a
+    // million users.** No backfill, nothing to batch.
+    //
+    // **May it share a transaction?** It is one statement, so the question
+    // only arises between files, and the answer is that it does not need to.
+    // `create or replace view` reads `grants`, `principals`, `teams` and
+    // `memberships` through the planner and writes nothing but the
+    // catalogue, so it does not care whether `20261215120000`'s column is
+    // committed or merely visible — sqlx applies in version order either
+    // way. Nothing here needs another file's statements uncommitted, which
+    // is what sharing one would buy.
+    //
+    // **What it must not be separated from is not a migration.** This file
+    // and `access::filed_where`'s per-clause organisation pinning move
+    // together or not at all. On the release before this one the directory
+    // clause was partly protected *by the defect this file fixes*: the broken
+    // `users` join resolved an other-organisation grant to nobody, so there
+    // was no grant for an unpinned clause to match. Measured on 17.11 — view
+    // fixed and clause unpinned, a person granted on another organisation's
+    // `shared` reached two of this organisation's machines; clause pinned,
+    // none. A cherry-pick that takes one and not the other opens a
+    // cross-tenant read that is closed today, which is why the file says so
+    // in its own first screen.
+    20261216120000, // a_grant_names_a_principal     a grant resolves through principals
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2421,6 +2459,7 @@ fn a_published_migration_is_never_edited() {
         (20261213120200, "0.77.0"), // users_carry_no_organisation
         (20261214120000, "0.77.0"), // invitations
         (20261215120000, "0.77.0"), // a_principal_is_a_membership
+        (20261216120000, "0.77.0"), // a_grant_names_a_principal
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it

@@ -6,8 +6,12 @@
 //! have one, and the failure mode of that work is an *absence* — a filter
 //! nobody wrote, which looks exactly like a filter nobody needed. Review
 //! cannot be the control for that, and neither can the type system: there are
-//! around 776 query sites in this crate and not one `sqlx::query!` macro, so
-//! every one of them is a runtime string with `.bind()` on the end. B3 found
+//! **697 query sites in this crate's product code** — 1,163 counting its
+//! tests — and not one `sqlx::query!` macro, so every one of them is a
+//! runtime string with `.bind()` on the end. The figure read "around 776"
+//! until step 2 and is counted rather than estimated now;
+//! `isolation::binds` is the gate that exists because the parameter count of
+//! a runtime string is nothing's job to check. B3 found
 //! fifteen raw queries reaching `secrets` that no type safety flagged. This
 //! suite is the control that would have caught them.
 //!
@@ -77,16 +81,26 @@
 //! anybody remembering to copy it here, and anything it forgets shows up as
 //! an organisation these tests cannot stand up.
 //!
-//! **One thing it still cannot prove, and it is written down rather than
-//! glossed.** Neither of these tenants holds **somebody who is in both
-//! organisations**, because a person has exactly one `principals` row and
-//! giving them one per organisation is a primary-key change on a table
-//! sixteen others reference. `resolution.rs` needs that shape — it is about
-//! a session *moving* — and plants the second membership by hand, with the
-//! reason on the line. `invitations` refuses to create it and
-//! `api::organizations` refuses to create it, so the state the fixture plants
-//! is one the product cannot reach, which is the honest way round: the
-//! fixture is modelling the ticket that comes after this one.
+//! **The thing it could not prove for three slices, and now can.** Neither
+//! of these tenants held **somebody who is in both organisations**, because
+//! a person had exactly one `principals` row — so every surface in
+//! `surfaces.rs` asked *can A reach B's rows* with every person belonging to
+//! one organisation. That is why all of them were green over two
+//! cross-tenant leaks in `access::filed_where`: the collisions were planted,
+//! but the *direction* was reversed and the person could not be in both, so
+//! the leaking arrangement was **unconstructible**.
+//!
+//! `20261215120000_a_principal_is_a_membership.sql` made the shape possible
+//! and `surfaces::somebody_in_two_organisations_reaches_each_through_its_own_names`
+//! is the fixture that uses it — two people, each a member of both, each in
+//! one organisation's `Eng` and holding one organisation's `Backend`,
+//! asserted in both directions. Its doc comment carries the diagnosis table.
+//!
+//! `resolution.rs` still plants its second membership by hand rather than
+//! inviting, because what that file is about is the resolution path and an
+//! invitation would add a proven address and an acceptance to every fixture
+//! in it. It plants the identity beside the membership, which is what
+//! `invitations::seat` does and what the product now requires.
 
 mod surfaces;
 
@@ -119,6 +133,26 @@ mod resolution;
 /// filter — see its module documentation for why that is the only shape that
 /// tells the two layers apart.
 mod rls;
+
+/// **Is a column joined to a table it does not reference?**
+///
+/// The third catalogue-driven gate, and the one that asks about *joins*
+/// rather than about columns or policies. `principals.id` and `users.id` held
+/// equal values on every installation that existed, so a query could join one
+/// where the other was meant and be right by coincidence — and one did, for
+/// months, with nothing in the crate able to say so. A newtype cannot see it
+/// (there is no parameter: it is two table names in a SQL string) and a grep
+/// finds the shapes you thought of.
+mod joins;
+
+/// **Does every statement bind as many parameters as its SQL names?**
+///
+/// The one defect class here that neither the compiler nor the surfaces
+/// suite can see: `sqlx::query` takes a runtime string, so a `$7` with six
+/// binds compiles and fails when the statement runs. Step 2 moved 64
+/// predicate call sites and a sweep by hand reported them all done; this
+/// rule found four that were not.
+mod binds;
 
 use std::collections::BTreeMap;
 
@@ -223,6 +257,27 @@ pub(crate) struct Tenant {
     /// installation's own handle; for B it is [`Db::as_org`], which is the
     /// one seam this crate has and deliberately the one production will use.
     pub db: Db,
+    /// Access, acting as this organisation.
+    ///
+    /// **The same seam as [`Tenant::db`], and step 2 is what made it
+    /// necessary.** `Access::personal_root` and `Access::reach` used to
+    /// answer from a person's id alone, because a person had one principal
+    /// and it named one organisation. A person with a principal per
+    /// organisation has a root and a reach *per organisation*, so both now
+    /// resolve through the handle's own — which means a fixture asking about
+    /// the organisation next door has to hold that organisation's handle,
+    /// exactly as production's [`crate::AppState::acting_in`] does.
+    ///
+    /// Before this, `w.access.personal_root(w.b.id("admin"))` read as a
+    /// question about B and was answered about A. It did not answer wrongly —
+    /// `personal_root` would rather refuse than hand back the wrong root, so
+    /// it said *is not somebody here* — but the shape that reads naturally
+    /// and is wrong is the one to remove.
+    ///
+    /// Unguarded like everything else the fixture holds: `Access::as_org`
+    /// carries the pool's guard setting across, so this is [`World::bare`]'s
+    /// unguarded pool keyed to one organisation rather than a second way in.
+    pub access: Access,
     /// What the fixture planted here, by name.
     ///
     /// A map rather than fields, so that a new surface in `surfaces.rs` is
@@ -399,6 +454,7 @@ impl World {
 
         let mut a = Tenant {
             db: db.as_org(ours.clone()),
+            access: access.as_org(&ours),
             org: ours,
             planted: BTreeMap::new(),
         };
@@ -406,6 +462,7 @@ impl World {
 
         let mut b = Tenant {
             db: db.as_org(theirs.clone()),
+            access: access.as_org(&theirs),
             org: theirs,
             planted: BTreeMap::new(),
         };

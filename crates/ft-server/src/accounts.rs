@@ -719,14 +719,20 @@ impl Accounts {
         .execute(&mut *tx)
         .await;
 
-        // **The address is the one that needs its own sentence**, and it is
-        // the constraint this whole ticket is built on rather than a
-        // translated database error: `users_by_email` is unique across the
-        // installation, so an address that is already somebody's belongs to a
-        // person who already has a `principals` row somewhere, and a person
-        // holds exactly one. The first administrator of a new organisation is
-        // therefore a new person. `invitations::copy::FILED_SOMEWHERE_ELSE`
-        // refuses the same limitation from the other direction.
+        // **The address is the one that needs its own sentence** rather than
+        // a translated database error. `users_by_email` is unique across the
+        // installation, and this endpoint *mints* an administrator: it
+        // creates an account and returns a temporary password said once, so
+        // an address that is already somebody's has no account to make and no
+        // password to say.
+        //
+        // **That is the reason, and it is not the one this used to give.**
+        // Until step 2 of `docs/a-principal-per-membership.md` it said a
+        // person holds exactly one `principals` row, so the first
+        // administrator of a new organisation had to be a new person. A
+        // person now holds one per organisation, and `api::invitations::invite`
+        // took its matching refusal out — so the two paths no longer refuse
+        // one limitation, and this one is about what the endpoint does.
         let done = match done {
             Err(e) if is_duplicate_email(&e) => bail!("{}", copy::ADDRESS_IS_TAKEN),
             other => other?,
@@ -815,7 +821,7 @@ impl Accounts {
         // it would fail to plan.
         let rows = sqlx::query(&format!(
             "SELECT u.*, p.slug, {role} AS role \
-               FROM users u JOIN principals p ON p.id = u.id WHERE {member} \
+               FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $1 WHERE {member} \
               ORDER BY ({role} = 'admin') DESC, lower(u.username)",
             role = role_in(1),
             member = member_of(1),
@@ -1140,17 +1146,18 @@ impl Accounts {
     /// every path and access-control key in the product is built from
     /// `principals.slug` and a person with no principal can be filed nowhere.
     /// `20261208120000_memberships.sql` named this as the seam M4 has to
-    /// close and this is the half of it that is in reach:
-    /// `principals.id` is the primary key, so somebody who already has a
-    /// principal in another organisation cannot be given a second one, and
-    /// that is a schema change rather than a branch here.
+    /// close, and **step 2 closed it**:
+    /// `20261215120000_a_principal_is_a_membership.sql` gave `principals` a
+    /// `user_id` and a partial unique index on `(user_id, org_id)`, so a
+    /// person holds one principal per organisation rather than one in total.
+    /// `invitations::seat` mints the second, and `api::invitations::invite`'s
+    /// refusal is gone.
     ///
-    /// **Slice E made the state it refuses reachable** —
-    /// `POST /api/v1/organizations` creates a second organisation, so there
-    /// is somewhere to be filed that is not here. `api::invitations::invite`
-    /// is where the refusal lives and `copy::FILED_SOMEWHERE_ELSE` is what
-    /// it says; `Self::create_organization` refuses the mirror image, so the
-    /// two paths agree about the one limitation.
+    /// `Self::create_organization` still refuses an address that already has
+    /// an account, and that is no longer the mirror image of anything: it
+    /// refuses because it *mints* an administrator and says a password once,
+    /// which is a fact about that endpoint rather than about what a person
+    /// may be.
     ///
     /// **No password is emailed.** It is returned to the administrator who
     /// invited them, said once, exactly as `POST /api/v1/users` returns one.
@@ -1276,7 +1283,7 @@ impl Accounts {
         let mut tx = acting.pool().begin().await?;
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let user = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $2 \
              WHERE u.id = $1 AND {member} FOR UPDATE OF u",
             member = member_of(2),
             role = role_in(2),
@@ -1342,7 +1349,7 @@ impl Accounts {
         let mut tx = acting.pool().begin().await?;
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let user = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $2 \
              WHERE u.id = $1 AND {member} FOR UPDATE OF u",
             member = member_of(2),
             role = role_in(2),
@@ -1456,7 +1463,7 @@ impl Accounts {
         // organisation stops at this line, before anything has been deleted.
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let user = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $2 \
              WHERE u.id = $1 AND {member} FOR UPDATE OF u",
             member = member_of(2),
             role = role_in(2),
@@ -1785,7 +1792,7 @@ impl Accounts {
     ) -> Result<Option<User>> {
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let row = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $1 \
              WHERE {member} AND u.username = $2",
             member = member_of(1),
             role = role_in(1),
@@ -1842,7 +1849,7 @@ impl Accounts {
     pub async fn user_of(&self, org: &crate::org::Org, id: &UserId) -> Result<Option<User>> {
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let row = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $2 \
              WHERE u.id = $1 AND {member}",
             member = member_of(2),
             role = role_in(2),
@@ -1908,7 +1915,7 @@ impl Accounts {
     /// warning about `Key::Installation` turning up in the place nobody had
     /// looked: **the row was filtered by the database, through the join.**
     /// `users` left the perimeter in M3b, `principals` did not, and M3b is
-    /// also what added `JOIN principals p ON p.id = u.id` here for the slug.
+    /// also what added the `principals` join here for the slug.
     /// So the handle's organisation decided whether a person's identity row
     /// was visible at all, and each of the three callers had a symptom:
     ///
@@ -1967,7 +1974,7 @@ impl Accounts {
     ) -> Result<Option<sqlx::postgres::PgRow>> {
         Ok(sqlx::query(&format!(
             "SELECT u.*, p.slug, {role} AS role \
-               FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1",
+               FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $2 WHERE u.id = $1",
             role = role_in(2),
         ))
         .bind(id.as_str())
@@ -1993,7 +2000,7 @@ impl Accounts {
     ) -> Result<Option<User>> {
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let row = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $1 \
              WHERE {member} AND u.username = $2",
             member = member_of(1),
             role = role_in(1),
@@ -4166,10 +4173,32 @@ mod tests {
     /// longer permit and which was never what being in two organisations
     /// meant.
     ///
-    /// Written straight at the table because nothing creates a membership
-    /// yet — M4 is invitations — so this stands in for the path that does
-    /// not exist, the way `World::next_door` does for a second
-    /// organisation.
+    /// Written straight at the table rather than through
+    /// `invitations::seat`, which does create one now: that path wants an
+    /// invitation, an address proven and a transaction, and every test below
+    /// is about what a *request* does once the membership is there.
+    /// `invitations::tests::an_organisation_you_can_use` is the one that
+    /// walks the supported path end to end.
+    ///
+    /// **Both statements `seat` runs, in its order**, and the identity is not
+    /// optional. Before step 2 this fixture planted the membership alone and
+    /// every test here passed, because `user_row_by_id` joined
+    /// `principals ON p.id = u.id` and found the one principal a person had
+    /// whichever organisation was asked about. It now joins on
+    /// `(user_id, org_id)`, so a membership with no identity beside it
+    /// resolves to no row — `session_holder` answers `None` and the person is
+    /// refused everywhere, not merely in that organisation.
+    ///
+    /// **That state is unreachable on a real installation and the fixture
+    /// should not be the only thing asserting it.**
+    /// `20261208120000_memberships.sql` backfilled one membership per person
+    /// from `users.org_id`, and `20261215120000_a_principal_is_a_membership.sql`
+    /// backfilled `user_id = id` on every principal that existed — so after
+    /// the upgrade every membership has its principal. Afterwards
+    /// `invitations::seat`, `create_organization` and `create_user` are the
+    /// only three paths that write a membership and all three write the
+    /// identity first. Nothing in the product deletes a membership; leaving
+    /// an organisation is `delete_user_in`, which takes the account with it.
     /// **`Accounts` here is guarded**, unlike `accounts_across_organisations`,
     /// and that is load-bearing rather than tidy. `memberships` carries the
     /// `org_isolation` policy, so the only thing that lets
@@ -4202,6 +4231,16 @@ mod tests {
             .execute(&planting)
             .await
             .unwrap();
+        // The identity first, then the membership — `invitations::seat`'s
+        // order, and for its reason.
+        crate::access::Access::provision_principal_on(
+            &mut planting.acquire().await.unwrap(),
+            &ft_core::OrgId::from_stored("org_second".to_string()),
+            crate::access::Whose::PersonAlsoIn(&user.id),
+            "kevin",
+        )
+        .await
+        .expect("their identity in the second organisation");
         let done = sqlx::query(
             "INSERT INTO memberships (user_id, org_id, role) VALUES ($1, 'org_second', 'member')",
         )
@@ -4213,6 +4252,27 @@ mod tests {
             done.rows_affected(),
             1,
             "the second membership is the premise of every test below"
+        );
+        // **The premise asserted, because the fixture is now two statements
+        // and either could silently stop working.** Two principals, with
+        // different ids: the second organisation's is minted rather than
+        // reused, which is the whole of what step 1 made possible.
+        let identities: Vec<(String, String)> =
+            sqlx::query_as("SELECT org_id, id FROM principals WHERE user_id = $1 ORDER BY org_id")
+                .bind(user.id.as_str())
+                .fetch_all(&planting)
+                .await
+                .unwrap();
+        assert_eq!(
+            identities.len(),
+            2,
+            "one principal per membership is the premise of every test \
+             below: {identities:?}"
+        );
+        assert_ne!(
+            identities[0].1, identities[1].1,
+            "the two principals have to be different rows, or this is one \
+             identity being read twice: {identities:?}"
         );
         // The control on the control: the row really is invisible to a
         // guarded read that does not opt out, so `memberships_of` seeing it

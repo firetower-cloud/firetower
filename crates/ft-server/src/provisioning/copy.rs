@@ -65,18 +65,35 @@ pub const NEEDS_AN_ADDRESS: &str = "The first administrator needs an email addre
 
 /// An address that already has an account anywhere on this installation.
 ///
-/// **The constraint the whole ticket is built on, said plainly.** A person
-/// holds exactly one `principals` row, so the first administrator of a new
-/// organisation is a new person rather than an existing one wearing a second
-/// hat. `invitations::copy::FILED_SOMEWHERE_ELSE` is the same limitation
-/// refused from the other direction, and it keeps working.
+/// **The reason changed with step 2 and the words had to change with it.**
+/// This used to say *somebody can only be in one organisation*, which was
+/// true when it was written and is false now:
+/// `20261215120000_a_principal_is_a_membership.sql` and the read move after
+/// it make a person a member of as many organisations as invite them. A
+/// refusal whose stated reason is a limitation the product has removed is the
+/// same defect as a stale comment, and this one is read by customers.
+///
+/// **What still refuses, and why it is not the principal seam.** This
+/// endpoint *creates* an administrator: it mints an account and returns a
+/// temporary password said once. An address that already has an account has
+/// no account to mint and no password to say, so the refusal is about what
+/// this endpoint does rather than about what a person may be. Lifting it
+/// means teaching it to adopt an existing person and answer with no
+/// password, which is a change to `NewOrganization` and a decision of its
+/// own.
+///
+/// So the copy names the supported path instead, and that path is new: invite
+/// them from inside the organisation once it exists.
+/// `api::invitations::invite` took its refusal out in the same release.
 ///
 /// **It discloses nothing new.** `users_by_email` is unique across the
 /// installation and `accounts::create_user` already answers "that address is
 /// already somebody's" to the same question.
 pub const ADDRESS_IS_TAKEN: &str =
-    "That address already has an account on this Firetower, and somebody can only be in one \
-     organisation. Use an address nobody here has. Nothing was changed.";
+    "That address already has an account on this Firetower. Creating an organisation makes a \
+     new administrator, so it needs an address nobody here has. To put an existing person in a \
+     new organisation, create it with another administrator and invite them from inside it. \
+     Nothing was changed.";
 
 /// An organisation asked for before this Firetower has an administrator of
 /// its own.

@@ -300,7 +300,10 @@ lint:
 # `audit_demo.users`, nothing matches the bare names in the SQL, and every join
 # is skipped as unresolvable. It reported zero findings that way.
 #
-# Not in CI — the tool's header says why, and what to do about it.
+# **Not the gate.** `isolation::joins` is: a Rust test that asks the same
+# catalogue, runs on every pull request, and carries a synthetic known-positive
+# this recipe cannot. Use this one to sweep a live schema by hand, or while
+# changing the rule.
 audit-joins schema='public':
     #!/usr/bin/env bash
     set -euo pipefail
@@ -324,6 +327,18 @@ audit-joins schema='public':
         UNION ALL
         SELECT 'VIEW', viewname, '', '' FROM pg_views WHERE schemaname='{{schema}}';" \
       | ./tools/audit/joined_to_the_wrong_table.py
+
+# **Does every statement bind as many parameters as its SQL names?**
+#
+# No database needed — it reads the crate's source. `sqlx::query` takes a
+# runtime string and this crate has no `query!` macros, so a `$7` with six
+# binds compiles and fails when the statement runs.
+#
+# **Not the gate.** `isolation::binds` is: the same rule as a Rust test, run on
+# every pull request, with a synthetic known-positive this recipe cannot have.
+# Use this one to sweep a tree you have not built, or while changing the rule.
+audit-binds:
+    ./tools/audit/binds_and_placeholders.py
 
 # Drop the schemas the tests leave behind.
 #
