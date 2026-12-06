@@ -185,11 +185,15 @@ function AgentDetail({ agent, accounts, onConnect }: { agent: AgentView; account
                       whoever's subscription it is. */}
                   <WhoCanAccess look="chip" kind="agentAccount" id={a.id} path={a.path} />
                   {renaming?.id !== a.id && <button onClick={() => setRenaming({ id: a.id, name: a.name })} className="text-micro text-mute hover:text-bone">rename</button>}
-                  {/* Only a connection with an endpoint has one to ask. Read
-                      once when it was made, because a session start that waits
-                      on somebody else's server fails for a reason nobody can
-                      see — so this is where "is it still right" is asked. */}
-                  {a.baseUrl && connected && <button disabled={test.isPending} onClick={() => test.mutate({ id: a.id }, { onSuccess: refresh })} className="text-micro text-mute hover:text-bone disabled:text-mute">{test.isPending ? "Testing…" : TEST}</button>}
+                  {/* Every connection has an endpoint to ask: one Firetower
+                      ships with has a known address, and anything else named
+                      one. The list is read once when the connection is made,
+                      because a session start that waits on somebody else's
+                      server fails for a reason nobody can see — so this is
+                      where "is it still right" is asked, and it is also how a
+                      connection made before Firetower fetched lists gets
+                      one. */}
+                  {a.provider && connected && <button disabled={test.isPending} onClick={() => test.mutate({ id: a.id }, { onSuccess: refresh })} className="text-micro text-mute hover:text-bone disabled:text-mute">{test.isPending ? "Testing…" : TEST}</button>}
                   <button onClick={() => onConnect(a)} className="text-micro text-mute hover:text-bone">{connected ? "reconnect" : "finish connecting"}</button>
                   {!a.isDefault && a.enabled && connected && <button onClick={() => change.mutate({ id: a.id, data: { isDefault: true } }, { onSuccess: refresh })} className="text-micro text-mute hover:text-bone">make default</button>}
                   {!a.isDefault && <button onClick={() => change.mutate({ id: a.id, data: { enabled: !a.enabled } }, { onSuccess: refresh })} className="text-micro text-mute hover:text-bone">{a.enabled ? "disable" : "enable"}</button>}
