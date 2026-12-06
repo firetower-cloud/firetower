@@ -28,6 +28,7 @@ mod library;
 pub(crate) mod limits;
 mod mail;
 mod marketplaces;
+mod organizations;
 mod projects;
 mod providers;
 mod repos;
@@ -899,6 +900,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(users::rename_organization))
         .routes(routes!(users::list_users, users::create_user))
         .routes(routes!(invitations::list_invitations, invitations::invite))
+        .routes(routes!(organizations::create_organization))
         .routes(routes!(invitations::revoke_invitation))
         .routes(routes!(users::change_user, users::delete_user))
         .routes(routes!(users::user_reach))

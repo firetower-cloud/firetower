@@ -199,6 +199,8 @@ export * from './newForward';
 export * from './newGrant';
 export * from './newHost';
 export * from './newInvitation';
+export * from './newOrganization';
+export * from './newOrganizationRequest';
 export * from './newPassword';
 export * from './newProject';
 export * from './newProvider';

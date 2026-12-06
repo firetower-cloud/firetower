@@ -141,6 +141,22 @@ same act as removing their account.** That was true for as long as a person
 belonged to one. M4 ends it: an invitation makes a membership, and somebody
 can now hold two.
 
+**Slice E is where that stops being hypothetical.** Until it, there was one
+organisation on every installation, so an invitation had nowhere to invite
+anybody *from* and the two acts below could not come apart in practice.
+`POST /api/v1/organizations` creates a second organisation, and from that
+moment an installation can hold somebody whose work is in one organisation
+and an administrator of another who can reach `DELETE /api/v1/users/{id}`.
+
+What makes it still *not* reachable today is narrower than it looks, and it
+is worth being exact: a person holds exactly one `principals` row, so slice E
+makes the first administrator of a new organisation a **new person** and
+invitations refuse an address filed elsewhere. Nobody is in two
+organisations, so the cascade below cannot cross one. The day a principal per
+organisation lands, it can — and that ticket's first job is the count in
+`accounts::delete_user_in`, which already refuses to remove an account
+belonging to more than one organisation for exactly this reason.
+
 So there are two acts where this document describes one, and only the second
 exists:
 

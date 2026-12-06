@@ -60,8 +60,22 @@ use crate::db::Db;
 use crate::org::Org;
 use ft_core::UserId;
 
-/// The organisation planted beside the installation's own.
-const NEXT_DOOR: &str = super::NEXT_DOOR;
+/// What the organisation next door is **called**.
+///
+/// Its id is a minted ULID as of slice E, because [`Standing::built`] creates
+/// it through `Accounts::create_organization` like everything else in this
+/// directory. Every assertion that names it reads `it.next_door`.
+const NEXT_DOOR_NAME: &str = "Next Door";
+
+/// The administrator the supported path gives the organisation next door.
+///
+/// **Not the person these tests are about.** `kevin` is, and his second
+/// membership is the one thing in this fixture that is still planted by hand
+/// — see [`Standing::built`]. This account exists because an organisation
+/// without an administrator is a shape the product does not produce, and the
+/// path that creates one makes it.
+const ADMIN_NEXT_DOOR: &str = "admin.next-door";
+const ADMIN_NEXT_DOOR_ADDRESS: &str = "admin@next-door.test";
 
 /// The team each organisation has, named so a failure says which one leaked.
 const TEAM_HERE: &str = "Here";
@@ -108,33 +122,39 @@ impl Standing {
             .await
             .expect("somebody here");
 
-        // **Unguarded, and it is this fixture's only concession to slice D.**
-        // A second organisation, and a membership of it, are both things no
-        // request can create — `create_first_admin` refuses once any user
-        // exists and invitations are M4 — so they go in the way
-        // `World::next_door` and `rls.rs` put theirs in. It is planting data,
-        // not bypassing the lookup under test: every assertion below still
-        // goes through `auth::admit`.
+        // **The organisation through the supported path, as of slice E.** It
+        // used to be a raw `INSERT INTO organizations` beside a call to
+        // `provision_organization`, because nothing created one;
+        // `Accounts::create_organization` is the method
+        // `POST /api/v1/organizations` calls, so what sits beside the
+        // installation's own organisation here has the rows a real one has.
+        //
+        // Unguarded only in the sense that the method turns the guard off
+        // itself — the organisation does not exist when its transaction
+        // opens, and its own documentation argues that at length.
         let plain = db.pool().unguarded();
-        let mut tx = plain.begin().await.expect("a transaction");
-        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Next Door')")
-            .bind(NEXT_DOOR)
-            .execute(tx.tx().as_mut())
+        let made = Accounts::new(plain.clone())
+            .create_organization(NEXT_DOOR_NAME, ADMIN_NEXT_DOOR, ADMIN_NEXT_DOOR_ADDRESS)
             .await
-            .expect("a second organisation");
-        Access::provision_organization(
-            tx.tx(),
-            &ft_core::OrgId::from_stored(NEXT_DOOR.to_string()),
-        )
-        .await
-        .expect("the everyone team and the shared directory");
-        tx.commit().await.expect("committing a second organisation");
+            .expect("a second organisation, through the supported path");
+        let next_door = Org::resolved(made.organization.id.as_str());
 
+        // **Kevin's second membership is still planted by hand, and that is
+        // the ticket after this one rather than a concession.** What every
+        // test in this file needs is one person in two organisations: a
+        // session that *moves*. A person holds exactly one `principals` row,
+        // so the supported paths refuse to produce it —
+        // `api::organizations` makes a new administrator and `invitations`
+        // refuses an address filed elsewhere, both deliberately and both
+        // with tests of their own. Planting it here is modelling the state a
+        // principal per organisation would make reachable, and it is still
+        // planting data rather than bypassing the lookup under test: every
+        // assertion below goes through `auth::admit`.
         let done = sqlx::query(
             "INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'member')",
         )
         .bind(kevin.id.as_str())
-        .bind(NEXT_DOOR)
+        .bind(next_door.as_str())
         .execute(&plain)
         .await
         .expect("a membership next door");
@@ -143,8 +163,6 @@ impl Standing {
             1,
             "the second membership is the premise of every test in this file"
         );
-
-        let next_door = Org::resolved(NEXT_DOOR);
 
         // One row each, with different names, so that "which organisation did
         // this request act in" has a visible answer rather than an inferred
@@ -175,6 +193,8 @@ impl Standing {
             crate::vault::crypto::RootKey::generate(),
         ));
         let state = crate::AppState {
+            // Off, which is every deployment that has not set the variable.
+            provisioning: Default::default(),
             invitations: crate::invitations::Invitations::new(db.pool().clone()),
             names: crate::preview::Names::from_vault(&vault, &here),
             updates: crate::updates::Updates::new(db.pool().clone()),
@@ -381,7 +401,7 @@ async fn a_switch_moves_which_organisation_a_request_acts_in() {
 
     assert_eq!(
         it.acting_in().await.as_deref(),
-        Some(NEXT_DOOR),
+        Some(it.next_door.as_str()),
         "after a switch the request acts in the organisation it switched to. \
          An answer of the installation's organisation here is M3 not having \
          landed: the switcher reports a move that no query honours"
@@ -418,13 +438,13 @@ async fn a_revoked_membership_stops_working_on_the_next_request() {
 
     assert_eq!(
         it.acting_in().await.as_deref(),
-        Some(NEXT_DOOR),
+        Some(it.next_door.as_str()),
         "the control: this session is acting next door before anything is revoked"
     );
 
     let gone = sqlx::query("DELETE FROM memberships WHERE user_id = $1 AND org_id = $2")
         .bind(it.kevin.as_str())
-        .bind(NEXT_DOOR)
+        .bind(it.next_door.as_str())
         .execute(&it.db.pool().unguarded())
         .await
         .expect("revoking a membership");
@@ -532,7 +552,7 @@ async fn an_unfiltered_read_through_the_resolved_handle_sees_one_organisation() 
         .expect("this request resolved an organisation");
     assert_eq!(
         org.as_str(),
-        NEXT_DOOR,
+        it.next_door.as_str(),
         "the premise: this request is acting next door"
     );
 
@@ -554,7 +574,7 @@ async fn an_unfiltered_read_through_the_resolved_handle_sees_one_organisation() 
          there is nothing there rather than because the policy held"
     );
     assert!(
-        theirs.iter().all(|o| o == NEXT_DOOR),
+        theirs.iter().all(|o| o == it.next_door.as_str()),
         "a statement with no filter in it, through the handle this request \
          resolved, returned another organisation's rows: {theirs:?}"
     );
@@ -641,7 +661,7 @@ async fn an_unfiltered_read_through_a_handlers_state_sees_one_organisation() {
              assertion below is passing because there is nothing there"
         );
         assert!(
-            seen.iter().all(|o| o == NEXT_DOOR),
+            seen.iter().all(|o| o == it.next_door.as_str()),
             "a statement with no filter in it, through the `state.{field}` a \
              handler acting next door was handed, returned the \
              installation's rows: {seen:?}. That is the leak direction — it \
@@ -673,7 +693,7 @@ async fn a_request_acting_in_no_organisation_is_refused_at_the_door() {
 
     let gone = sqlx::query("DELETE FROM memberships WHERE user_id = $1 AND org_id = $2")
         .bind(it.kevin.as_str())
-        .bind(NEXT_DOOR)
+        .bind(it.next_door.as_str())
         .execute(&it.db.pool().unguarded())
         .await
         .expect("revoking a membership");
@@ -730,19 +750,28 @@ async fn an_artifacts_organisation_is_its_sessions_and_not_its_owners() {
         (
             "INSERT INTO hosts (id, org_id, name, state, compute, path, created_by) \
              VALUES ('h_next', $1, 'fire-02', 'Online', '{}'::jsonb, 'u.kevin'::ltree, $2)",
-            vec![NEXT_DOOR.to_string(), it.kevin.as_str().to_string()],
+            vec![
+                it.next_door.as_str().to_string(),
+                it.kevin.as_str().to_string(),
+            ],
         ),
         (
             "INSERT INTO workspaces (id, org_id, host_id, created_by, name, path) \
              VALUES ('w_next', $1, 'h_next', $2, 'Ledger', 'u.kevin.ledger'::ltree)",
-            vec![NEXT_DOOR.to_string(), it.kevin.as_str().to_string()],
+            vec![
+                it.next_door.as_str().to_string(),
+                it.kevin.as_str().to_string(),
+            ],
         ),
         (
             "INSERT INTO sessions \
                  (id, org_id, number, user_id, workspace_id, title, prompt, agent, status) \
              VALUES ('s_next', $1, 1, $2, 'w_next', 'Weighing the log', 'do it', \
                      'ClaudeCode', 'Running')",
-            vec![NEXT_DOOR.to_string(), it.kevin.as_str().to_string()],
+            vec![
+                it.next_door.as_str().to_string(),
+                it.kevin.as_str().to_string(),
+            ],
         ),
     ] {
         let mut q = sqlx::query(sql);
@@ -793,10 +822,132 @@ async fn an_artifacts_organisation_is_its_sessions_and_not_its_owners() {
         .expect("asking which organisation a session is in");
     assert_eq!(
         got.as_deref(),
-        Some(NEXT_DOOR),
+        Some(it.next_door.as_str()),
         "an artifact captured off this session would be stamped with the \
          organisation its owner signed up in rather than the one the \
          workspace is in"
+    );
+}
+
+// ── the organisation slice E creates ─────────────────────────────────
+
+/// **The administrator of a created organisation signs in, is admitted, and
+/// is an administrator of it.**
+///
+/// The one assertion in this directory about a *person* whose identity is
+/// filed next door, which is the state an organisation created through the
+/// supported path produces and which nothing could produce before slice E.
+/// Four things have to be true at once and each of them was broken:
+///
+/// | | before |
+/// |---|---|
+/// | the password opens | refused, in the words a stranger gets |
+/// | the session is admitted | refused on every request |
+/// | the request acts in their organisation | — |
+/// | `me.role` is `admin` | `member`, silently — `accounts::NO_ROLE` is what a row with no membership in the organisation reads as |
+///
+/// All four came from one statement, `accounts::user_row_by_id`, reading a
+/// person's identity row through a handle keyed to the *installation's*
+/// organisation while `principals` carries a policy. That function's own
+/// documentation carries the argument; this is it executed.
+///
+/// **It is built on nothing** — no `Standing`, no `World`, no `Db::as_org`.
+/// A fixture that handed over an already-keyed handle would never reach the
+/// statement under test, which is this directory's standing rule.
+#[tokio::test]
+async fn an_administrator_of_a_created_organisation_can_sign_in_and_administer_it() {
+    let (db, _admin) = Db::open_for_test_owned().await.expect("a test database");
+    let here = Org::resolved(db.org().await.expect("the installation's organisation"));
+    let accounts = Accounts::new(db.pool().clone());
+
+    // Through the supported path, which is the whole point: this is the
+    // organisation `POST /api/v1/organizations` creates.
+    let made = accounts
+        .create_organization("Next Door", "admin.next-door", "admin@next-door.test")
+        .await
+        .expect("an organisation through the supported path");
+    let theirs = made.administrator.id.clone();
+    let password = made.password.clone();
+
+    // **The control.** Their identity is filed next door and not here, which
+    // is what makes every assertion below about the case that could not
+    // happen before. Counted straight at the pool, outside both layers.
+    let filed: Option<String> = sqlx::query_scalar("SELECT org_id FROM principals WHERE id = $1")
+        .bind(theirs.as_str())
+        .fetch_optional(&db.pool().unguarded())
+        .await
+        .expect("asking where they are filed");
+    assert_eq!(
+        filed.as_deref(),
+        Some(made.organization.id.as_str()),
+        "the premise: this person's identity row is in the organisation that \
+         was just created and not in the installation's"
+    );
+    assert_ne!(made.organization.id.as_str(), here.as_str());
+
+    // 1. The password opens. Through `authenticate_person`, which is what
+    //    `POST /auth/login` calls, naming no organisation.
+    let (signed_in, home) = accounts
+        .authenticate_person("admin.next-door", &password)
+        .await
+        .expect("the door answered")
+        .expect("the password this path minted has to open the account it minted it for");
+    assert_eq!(
+        home.as_ref().map(|o| o.as_str()),
+        Some(made.organization.id.as_str()),
+        "signing in puts them at home in their own organisation"
+    );
+    assert_eq!(
+        signed_in.role, "admin",
+        "the only account in a new organisation administers it, and \
+         `me.role == \"admin\"` is what a dozen handlers ask"
+    );
+
+    // 2. The session is admitted, through the shipped gate with a bearer
+    //    token — not a `Principal` built by hand.
+    let token = accounts
+        .open_session(&theirs, home.as_ref())
+        .await
+        .expect("a session");
+    let gate = crate::auth::Gate {
+        policy: Policy::signing_in(),
+        accounts: accounts.clone(),
+    };
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("a header value"),
+    );
+    let principal = crate::auth::admit(
+        &gate,
+        &headers,
+        None,
+        std::net::IpAddr::from([203, 0, 113, 9]),
+    )
+    .await
+    .expect("the gate answered")
+    .expect("a session opened a moment ago by the account that was just created");
+
+    // 3. And it acts in their organisation rather than in the
+    //    installation's, which is the direction a leak would go.
+    assert_eq!(
+        principal.org.as_ref().map(|o| o.as_str()),
+        Some(made.organization.id.as_str()),
+        "a request on this session acts in the organisation its person belongs to"
+    );
+
+    // 4. With the role the membership says, read in the organisation the
+    //    request resolved. `role_in`'s subquery is against `memberships`,
+    //    which carries a policy of its own — so this is a second statement
+    //    that has to come out right rather than a restatement of the first.
+    assert_eq!(
+        principal
+            .user
+            .as_ref()
+            .map(|u| u.role.as_str())
+            .expect("a request with an account"),
+        "admin",
+        "their role on the request is the one their membership gives them here"
     );
 }
 
@@ -1050,6 +1201,22 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
          refused would turn first boot into a locked door",
     ),
     (
+        "api/organizations.rs",
+        "create_organization",
+        "**It creates the organisation**, so there is none to act in and no \
+         principal to resolve one from. `Acting<AppState>` refuses a request \
+         with no organisation, which is every call here. Outside the gate for \
+         the same reason — `auth::require` lists the path beside \
+         `connectors/callback`'s — and authorized the way that one is, by a \
+         credential rather than by a session: this deployment's provisioning \
+         token, which `provisioning::Provisioning::permits` compares and \
+         which is absent on every installation that has not set it. \
+         It reaches no existing organisation's rows: the only statements it \
+         runs are the inserts that make a new one, and the three best-effort \
+         furnishings afterwards are each keyed to the organisation it just \
+         wrote",
+    ),
+    (
         "api/connectors.rs",
         "connector_callback",
         "**Not for the others' reason.** This one does organisation-scoped \
@@ -1067,7 +1234,13 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// **An eighth handler taking `State<AppState>` is a failing test.**
+/// **One more handler taking `State<AppState>` than the list below is a
+/// failing test.**
+///
+/// The count used to be written here and is not any more: it said *an
+/// eighth* and slice E made it ten, which is a figure that goes stale every
+/// time the list it describes is right. `WITHOUT_AN_ORGANISATION` is the
+/// list, and this is what holds it.
 ///
 /// Scans for the extractor rather than for a route, because the extractor is
 /// what decides: a handler written `State(state): State<AppState>` resolves
@@ -1148,8 +1321,7 @@ fn the_handlers_that_take_no_organisation_are_named() {
          with that extractor resolves the *installation's* organisation for \
          every component it touches, whatever the request is acting in — so \
          it either wants `Acting<AppState>`, which is one word, or it has a \
-         reason that belongs in `WITHOUT_AN_ORGANISATION` beside the other \
-         seven."
+         reason that belongs in `WITHOUT_AN_ORGANISATION` beside the rest."
     );
 }
 

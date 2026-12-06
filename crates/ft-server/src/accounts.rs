@@ -131,6 +131,29 @@ pub struct Organization {
     pub name: String,
 }
 
+/// An organisation that has just been created, and how to get into it.
+///
+/// Returned by [`Accounts::create_organization`] and answered whole by
+/// `POST /api/v1/organizations`. The password is in it because there is
+/// nowhere else it can go: nothing emails a credential, for
+/// `invitations`' reason, and this is the only moment it exists.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NewOrganization {
+    pub organization: Organization,
+    /// The only account in it, and an administrator of it.
+    pub administrator: User,
+    /// Their password, **said once**.
+    ///
+    /// Not stored anywhere readable and not repeated by any later request.
+    /// Pass it on the way the one from `POST /api/v1/users` is passed on; the
+    /// account has to replace it before it can do anything else, so whoever
+    /// created the organisation is not left holding a working credential for
+    /// it. `POST /api/v1/users/{id}/password` is how an account that has lost
+    /// it gets another.
+    pub password: String,
+}
+
 /// An organisation somebody belongs to, and what they are in it.
 ///
 /// An [`Organization`] with the one fact that is about the *pair* rather than
@@ -330,6 +353,34 @@ impl Accounts {
         }))
     }
 
+    /// One organisation, by the [`Org`](crate::org::Org) a request resolved.
+    ///
+    /// **The request's, where [`Self::organization`] is the
+    /// installation's**, and the two were the same answer until an
+    /// organisation could be created. `/setup` is what needed telling apart:
+    /// its `organization` is the name the client puts in *"<name> is set
+    /// up"*, and answering with the installation's would show a second
+    /// organisation's first administrator the name of the first one's — a
+    /// wrong label, and a tenant's name where it has no business being.
+    ///
+    /// On the guarded, keyed path and with the id in the `WHERE`.
+    /// `organizations` carries no `org_id` and therefore no policy — it is
+    /// keyed by `id`, which `isolation::inventory` records — so what holds
+    /// this to one organisation is the `Org`, which has no public
+    /// constructor. There is nothing to filter and nothing a caller could
+    /// name.
+    pub async fn organization_of(&self, org: &crate::org::Org) -> Result<Option<Organization>> {
+        let row = sqlx::query("SELECT id, name FROM organizations WHERE id = $1")
+            .bind(org.as_str())
+            .fetch_optional(self.acting_in(org).pool())
+            .await
+            .context("reading an organisation")?;
+        Ok(row.map(|r| Organization {
+            id: OrgId::from_stored(r.get::<String, _>("id")),
+            name: r.get("name"),
+        }))
+    }
+
     /// Which Firetower this is, independent of any organisation it holds.
     ///
     /// The `installation` row's own id, minted once by
@@ -515,6 +566,218 @@ impl Accounts {
             disabled: false,
             // No address, so nothing to have proven.
             email_proven: false,
+        })
+    }
+
+    /// A **second** organisation, with its first administrator.
+    ///
+    /// [`Self::create_first_admin`] without the two things that are the
+    /// *installation's* rather than an organisation's, and with one thing
+    /// added. That is the whole of it, and reading the two side by side is
+    /// the fastest way to see what an organisation is made of:
+    ///
+    /// | | `create_first_admin` | here |
+    /// |---|---|---|
+    /// | the gate | refuses once any user exists anywhere | refuses until one does |
+    /// | `installation` | writes the row | **never touches it** |
+    /// | the name | `"Firetower"`, replaced in the wizard | given, because there is no wizard to name it in |
+    /// | an address | none, at first boot there is nobody to ask | **required** |
+    ///
+    /// **Who may call this is not decided here.** It is decided in
+    /// [`crate::provisioning`], which holds the credential and the argument;
+    /// this is the write, in the same place `create_first_admin` is, because
+    /// `organizations` is this component's table. The split is
+    /// `create_first_admin`'s own: that method checks nothing about its
+    /// caller either, and `lib::ensure_admin` is what decides to call it.
+    ///
+    /// ## The gate is the mirror image of the one above, and that is not
+    /// symmetry for its own sake
+    ///
+    /// `create_first_admin` refuses once anybody exists; this refuses until
+    /// the `installation` row does. Leaving it out looks harmless and is the
+    /// sharpest failure in this ticket: on a deployment whose first
+    /// administrator has not been created yet, this would write an
+    /// organisation and an account — and `deployment_claimed` would then
+    /// answer `true` for ever, so `ensure_admin` would never create the first
+    /// administrator and **`installation` would never be written at all**.
+    /// `org::of_installation` fails without that row, which is every
+    /// component's `org::Home`, so the product would come up and be unable to
+    /// resolve an organisation for anything. One missing check, no error at
+    /// the time, and a deployment that cannot be repaired through the
+    /// product.
+    ///
+    /// It is unreachable through the server — `ensure_admin` claims the
+    /// deployment before the listener binds — so it is a refusal with a
+    /// sentence rather than an `expect`, for `delete_user_in`'s reason.
+    ///
+    /// ## One transaction, and what is deliberately outside it
+    ///
+    /// The organisation, the principal, the account, the membership, the
+    /// everyone team and the shared directory are **one transaction**,
+    /// because an organisation missing any of them is a shape production
+    /// never has: `create_first_admin` writes all six together and
+    /// `Access::provision_organization` says what the last two are for.
+    ///
+    /// The built-in skills and the default marketplace are *not* in it, and
+    /// are the caller's — `api::organizations::create_organization` does them
+    /// after the commit, best effort, exactly as `api::users::create_user`
+    /// offers the built-ins after making somebody. They are reachable from
+    /// GitHub and from a seeding sweep that runs at every boot, so a failure
+    /// is a shelf that fills in a minute rather than an organisation that has
+    /// to be created again.
+    ///
+    /// ## `unguarded`, and here it is load-bearing rather than argued
+    ///
+    /// Every statement below writes rows in an organisation that does not
+    /// exist when the transaction opens. On the default path the handle
+    /// resolves the *installation's* organisation, the `org_isolation`
+    /// policies are set to it, and the `WITH CHECK` on `principals`,
+    /// `memberships`, `teams`, `directories` and `grants` refuses every
+    /// insert — not a narrower answer, a transaction that cannot commit. That
+    /// is a stronger claim than `create_first_admin`'s, which runs when the
+    /// pool can resolve nothing at all;
+    /// `isolation::rls::creating_an_organisation_needs_the_guard_off` runs
+    /// this through a guarded handle and holds it to failing, so the opt-out
+    /// is pinned by something that breaks rather than only by the list.
+    pub async fn create_organization(
+        &self,
+        name: &str,
+        username: &str,
+        email: &str,
+    ) -> Result<NewOrganization> {
+        use crate::provisioning::copy;
+
+        let name = name.trim();
+        anyhow::ensure!(!name.is_empty(), copy::NEEDS_A_NAME);
+        anyhow::ensure!(name.chars().count() <= 80, copy::NAME_IS_TOO_LONG);
+
+        let username = username.trim();
+        anyhow::ensure!(!username.is_empty(), copy::NEEDS_A_USERNAME);
+        anyhow::ensure!(username.chars().count() <= 64, "that username is too long");
+        anyhow::ensure!(
+            username
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@')),
+            "a username is letters, digits, and . _ - @"
+        );
+
+        // **Required**, unlike `create_first_admin`'s, and
+        // `copy::NEEDS_AN_ADDRESS` carries the reason: an addressless account
+        // cannot complete `password+code`, and `SignIn::would_not_prove`'s
+        // documentation rests on `create_first_admin` being the only path
+        // that can make one.
+        anyhow::ensure!(!email.trim().is_empty(), copy::NEEDS_AN_ADDRESS);
+        let email = check_address(email)?;
+
+        let password = temporary_password();
+        let id = UserId::new();
+        let org_id = OrgId::new();
+
+        // `unguarded` — see the doc comment, where it is the one thing about
+        // this method that could not be anything else.
+        let pool = self.pool.unguarded();
+        let mut tx = pool.begin().await?;
+
+        // Inside the transaction, so this cannot race the first boot that is
+        // writing the row.
+        let claimed: bool = sqlx::query("SELECT EXISTS (SELECT 1 FROM installation) AS present")
+            .fetch_one(&mut *tx)
+            .await?
+            .get("present");
+        if !claimed {
+            bail!("{}", copy::NOT_SET_UP_YET);
+        }
+
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
+            .bind(org_id.as_str())
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+
+        // The identity first, for `create_first_admin`'s reason: `users.id`
+        // references `principals`, and the slug every path of theirs begins
+        // with lives there.
+        let slug = crate::access::Access::provision_principal(
+            tx.tx(),
+            &org_id,
+            id.as_str(),
+            crate::access::SubjectKind::Person,
+            username,
+        )
+        .await?;
+
+        let done = sqlx::query(
+            // `ON CONFLICT (username)` for `create_user`'s reason: a username
+            // names a person on this installation, so the arbiter is the
+            // global index and not a pair that no longer exists.
+            "INSERT INTO users (id, username, email, password_hash, must_change_password)
+             VALUES ($1, $2, $3, $4, TRUE)
+             ON CONFLICT (username) DO NOTHING",
+        )
+        .bind(id.as_str())
+        .bind(username)
+        .bind(email)
+        .bind(hash_password(&password)?)
+        .execute(&mut *tx)
+        .await;
+
+        // **The address is the one that needs its own sentence**, and it is
+        // the constraint this whole ticket is built on rather than a
+        // translated database error: `users_by_email` is unique across the
+        // installation, so an address that is already somebody's belongs to a
+        // person who already has a `principals` row somewhere, and a person
+        // holds exactly one. The first administrator of a new organisation is
+        // therefore a new person. `invitations::copy::FILED_SOMEWHERE_ELSE`
+        // refuses the same limitation from the other direction.
+        let done = match done {
+            Err(e) if is_duplicate_email(&e) => bail!("{}", copy::ADDRESS_IS_TAKEN),
+            other => other?,
+        };
+        if done.rows_affected() == 0 {
+            bail!("there is already a user called {username}");
+        }
+
+        // `admin`, not a default and not a parameter. The only account in a
+        // new organisation has to be able to administer it, or it is an
+        // organisation nobody can add anybody to.
+        sqlx::query("INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'admin')")
+            .bind(id.as_str())
+            .bind(org_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+
+        // **Nothing writes `installation`.** That row is which organisation
+        // *this Firetower* is, which `/bootstrap` answers as `serverId` and
+        // which every component's `org::Home` resolves. A second organisation
+        // moving it would repoint the whole deployment at a tenant that has
+        // just been created.
+        crate::access::Access::provision_organization(tx.tx(), &org_id).await?;
+
+        tx.commit().await?;
+
+        Ok(NewOrganization {
+            organization: Organization {
+                id: org_id.clone(),
+                name: name.to_string(),
+            },
+            administrator: User {
+                id,
+                viewed_in: org_id,
+                username: username.to_string(),
+                slug,
+                email: Some(email.to_string()),
+                role: "admin".into(),
+                // Said once, below, and replaced before this account can do
+                // anything else — `create_user`'s terms. Whoever created the
+                // organisation is not left holding a working credential for
+                // it.
+                must_change_password: true,
+                disabled: false,
+                // Somebody typed this address. Nobody at it has shown they
+                // can read it.
+                email_proven: false,
+            },
+            password,
         })
     }
 
@@ -883,9 +1146,14 @@ impl Accounts {
     /// close and this is the half of it that is in reach:
     /// `principals.id` is the primary key, so somebody who already has a
     /// principal in another organisation cannot be given a second one, and
-    /// that is a schema change rather than a branch here. It is unreachable
-    /// on every installation that exists — a second organisation has no
-    /// supported creation path — and it is written up in the hand-back.
+    /// that is a schema change rather than a branch here.
+    ///
+    /// **Slice E made the state it refuses reachable** —
+    /// `POST /api/v1/organizations` creates a second organisation, so there
+    /// is somewhere to be filed that is not here. `api::invitations::invite`
+    /// is where the refusal lives and `copy::FILED_SOMEWHERE_ELSE` is what
+    /// it says; `Self::create_organization` refuses the mirror image, so the
+    /// two paths agree about the one limitation.
     ///
     /// **No password is emailed.** It is returned to the administrator who
     /// invited them, said once, exactly as `POST /api/v1/users` returns one.
@@ -1603,19 +1871,19 @@ impl Accounts {
     /// reads the row has to know which one — see [`role_in`]. The two
     /// statements and their order are otherwise what they were.
     pub async fn user_by_id(&self, id: &UserId) -> Result<Option<User>> {
+        // An `Org` rather than an `OrgId`, because `user_row_by_id` keys its
+        // handle to it as well as binding it — see that function, where slice
+        // E found a row the database was removing through a join nobody had
+        // read as a filter. Both arms here already resolve one.
         let viewed_in = match self.home_org(id).await? {
-            Some(org) => OrgId::from_stored(org.as_str().to_string()),
-            None => OrgId::from_stored(
-                crate::org::of_installation(&self.pool)
-                    .await?
-                    .as_str()
-                    .to_string(),
-            ),
+            Some(org) => org,
+            None => crate::org::of_installation(&self.pool).await?,
         };
         let Some(row) = self.user_row_by_id(id, &viewed_in).await? else {
             return Ok(None);
         };
-        Ok(Some(user_from_row(row, &viewed_in)))
+        let stamp = OrgId::from_stored(viewed_in.as_str().to_string());
+        Ok(Some(user_from_row(row, &stamp)))
     }
 
     /// The row behind [`Self::user_by_id`], read **in** an organisation.
@@ -1624,18 +1892,82 @@ impl Accounts {
     /// and would otherwise pay for a second lookup on every authenticated
     /// request.
     ///
-    /// **`viewed_in` decides the role and nothing else.** The row is still
-    /// found by id alone and is still not filtered by organisation — a
-    /// `users.id` is a ULID, so there is nothing to filter away, and
-    /// [`Self::user_by_id`] carries the argument for every caller of it. What
-    /// the organisation is for is [`role_in`]: somebody can administer one
+    /// **`viewed_in` decides which organisation this row is read in**, and
+    /// both halves follow it: the `WHERE` the role is projected with, and the
+    /// pool the statement runs through.
+    ///
+    /// The `users` row is found by id alone and is not filtered by
+    /// organisation — a `users.id` is a ULID, so there is nothing to filter
+    /// away, and [`Self::user_by_id`] carries that argument for every caller.
+    /// `viewed_in` is for [`role_in`]: somebody can administer one
     /// organisation and be an ordinary member of another, so "their role" is
     /// only a question once you say where. A person with no membership of
     /// `viewed_in` still comes back — they exist — with [`NO_ROLE`].
+    ///
+    /// ## `unguarded`, and slice E is what made it have to be
+    ///
+    /// **This ran through `self.pool` and the sentence above it read *the row
+    /// is still not filtered by organisation*.** That was true of the query
+    /// and false of the statement, and it is `docs/org-scoping.md`'s own
+    /// warning about `Key::Installation` turning up in the place nobody had
+    /// looked: **the row was filtered by the database, through the join.**
+    /// `users` left the perimeter in M3b, `principals` did not, and M3b is
+    /// also what added `JOIN principals p ON p.id = u.id` here for the slug.
+    /// So the handle's organisation decided whether a person's identity row
+    /// was visible at all, and each of the three callers had a symptom:
+    ///
+    /// | | what it looked like |
+    /// |---|---|
+    /// | [`Self::authenticate_person`] | the right password refused, in the words a stranger gets |
+    /// | [`Self::session_holder`] | every request refused, on a session that had just opened |
+    /// | [`Self::user_by_id`] | the account not existing |
+    ///
+    /// None of it was reachable while an installation held one organisation,
+    /// because then the handle's organisation and the person's were the same
+    /// one. All three became reachable the day an organisation could be
+    /// created, and the first one is a new organisation's administrator
+    /// unable to sign in to it.
+    ///
+    /// **Keying the handle to `viewed_in` was the first fix and it is the
+    /// wrong one**, which is worth recording because it looks right: it makes
+    /// the administrator of a new organisation work and breaks the person
+    /// acting in an organisation their *identity* is not filed in. That
+    /// person exists — `auth` argues at length that a session which resolves
+    /// an organisation it should not still has to reach `/auth/me` and
+    /// `/auth/logout` — and `isolation::resolution` is built on exactly that
+    /// shape, because it is what a revoked membership leaves behind. A fix
+    /// that turns "admitted and can read nothing" into "not admitted" is a
+    /// sign-out dressed as a 401.
+    ///
+    /// **So it is the fourth shape**, and it fits it exactly:
+    /// `docs/org-scoping.md` says a question about a *person* is filtered by
+    /// something **that request proved**, and the id bound here came off a
+    /// session token or out of a password check. Nothing crosses: the only
+    /// row that leaves is the person's own, found by a ULID; the slug beside
+    /// it is their own; and the one thing that *is* organisation-shaped —
+    /// the role — has `viewed_in` bound into [`role_in`]'s subquery, where
+    /// `viewed_in` is an [`Org`](crate::org::Org) and has no public
+    /// constructor. The filter is in the query, on a value the caller was
+    /// entitled to.
+    ///
+    /// It also fixes the role, and that half is the quietest of the four:
+    /// bound to B through a handle keyed to A, `role_in`'s subquery against
+    /// `memberships` intersected to nothing, and a row with no membership in
+    /// the organisation it is read in reads as [`NO_ROLE`] — which is
+    /// `member`. So an administrator came back as an ordinary member, with no
+    /// error anywhere, and the dozen `me.role == "admin"` checks in `api/`
+    /// all said no.
+    ///
+    /// `isolation::resolution::\
+    /// an_administrator_of_a_created_organisation_can_sign_in_and_administer_it`
+    /// is the assertion. It fails against `self.pool`, and
+    /// `a_session_with_no_organisation_is_admitted_and_can_read_nothing`
+    /// fails against the keyed handle — the two together are why this is
+    /// neither of those.
     async fn user_row_by_id(
         &self,
         id: &UserId,
-        viewed_in: &OrgId,
+        viewed_in: &crate::org::Org,
     ) -> Result<Option<sqlx::postgres::PgRow>> {
         Ok(sqlx::query(&format!(
             "SELECT u.*, p.slug, {role} AS role \
@@ -1644,7 +1976,7 @@ impl Accounts {
         ))
         .bind(id.as_str())
         .bind(viewed_in.as_str())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.pool.unguarded())
         .await?)
     }
 
@@ -1743,8 +2075,11 @@ impl Accounts {
         };
         let who = UserId::from_stored(who);
         let home = self.home_org(&who).await?;
-        let stamp = match &home {
-            Some(org) => OrgId::from_stored(org.as_str().to_string()),
+        // An `Org`, for `user_row_by_id`'s reason: it keys its handle to this
+        // answer, and somebody whose identity is filed in a second
+        // organisation is refused by the `principals` policy without it.
+        let acting = match &home {
+            Some(org) => org.clone(),
             // Nobody's organisation. The trigger in
             // `20261208120100_memberships_mirrored.sql` makes this
             // unreachable through the product, and the installation's own
@@ -1752,13 +2087,9 @@ impl Accounts {
             // so it is the least misleading thing to stamp a row with when
             // there is genuinely nothing else. The session still opens
             // looking at nothing, and every handler refuses.
-            None => OrgId::from_stored(
-                crate::org::of_installation(&self.pool)
-                    .await?
-                    .as_str()
-                    .to_string(),
-            ),
+            None => crate::org::of_installation(&self.pool).await?,
         };
+        let stamp = OrgId::from_stored(acting.as_str().to_string());
 
         // **The row, read in the organisation that was just resolved.** The
         // password hash is on it, so this is the row the check below runs
@@ -1766,7 +2097,7 @@ impl Accounts {
         // is the account having gone between the two statements, and it falls
         // into `password_opens`'s equal-time arm like a username that never
         // existed.
-        let row = self.user_row_by_id(&who, &stamp).await?;
+        let row = self.user_row_by_id(&who, &acting).await?;
 
         Ok(password_opens(row, password, &stamp)?.map(|user| (user, home)))
     }
@@ -2170,18 +2501,19 @@ impl Accounts {
         // so a `User` always carries a well-formed id — see
         // [`User::viewed_in`], and `home_org` for why a person with no
         // membership at all is unreachable through the product.
-        let stamp = match &looking_at {
-            Some(org) => OrgId::from_stored(org.as_str().to_string()),
+        // An `Org` rather than an `OrgId`, for `user_row_by_id`'s reason:
+        // that statement joins `principals`, which carries a policy, so the
+        // handle has to be keyed to the same answer the `WHERE` is bound to
+        // or a person filed next door has no row and every request on a
+        // perfectly good session is refused. All three arms resolve one.
+        let acting = match &looking_at {
+            Some(org) => org.clone(),
             None => match self.home_org(&who).await? {
-                Some(org) => OrgId::from_stored(org.as_str().to_string()),
-                None => OrgId::from_stored(
-                    crate::org::of_installation(&self.pool)
-                        .await?
-                        .as_str()
-                        .to_string(),
-                ),
+                Some(org) => org,
+                None => crate::org::of_installation(&self.pool).await?,
             },
         };
+        let stamp = OrgId::from_stored(acting.as_str().to_string());
 
         // **Not held to the organisation**, and that is deliberate: a token
         // proves identity, identity is not org-shaped, and somebody whose
@@ -2197,7 +2529,7 @@ impl Accounts {
         // are an ordinary member of must not be handed the `admin` they have
         // next door, which every `me.role == "admin"` in `api/` would read.
         Ok(self
-            .user_row_by_id(&who, &stamp)
+            .user_row_by_id(&who, &acting)
             .await?
             .map(|row| user_from_row(row, &stamp))
             .filter(|u| !u.disabled)
@@ -3068,6 +3400,61 @@ mod tests {
                 .is_err(),
             "a second one would be a way in nobody asked for"
         );
+    }
+
+    /// **The mirror image of that gate, and the one it is easiest to leave
+    /// out.**
+    ///
+    /// `create_first_admin` refuses once anybody exists;
+    /// [`Accounts::create_organization`] refuses until the `installation` row
+    /// does. Without that second gate, creating an organisation on an
+    /// unclaimed deployment would write a user — and `deployment_claimed`
+    /// would answer `true` for ever, so `ensure_admin` would never create the
+    /// first administrator and `installation` would never be written at all.
+    /// `org::of_installation` fails without that row, which is every
+    /// component's `org::Home`, so the product would come up unable to
+    /// resolve an organisation for anything, with no error at the moment the
+    /// damage was done.
+    ///
+    /// The control is that the same call *works* once the deployment has been
+    /// claimed, so this is the gate rather than `create_organization` being
+    /// broken.
+    #[tokio::test]
+    async fn an_organisation_cannot_be_created_before_this_firetower_has_one() {
+        let accounts = accounts().await;
+        assert!(!accounts.deployment_claimed().await.unwrap());
+
+        let refused = accounts
+            .create_organization("Acme", "acme-admin", "admin@acme.test")
+            .await
+            .expect_err("a second organisation before there is a first");
+        assert!(
+            format!("{refused:#}").contains("no organisation of its own"),
+            "the refusal has to say what is missing: {refused:#}"
+        );
+
+        // Nothing was left behind — not a row in `organizations`, and not an
+        // account that would make `deployment_claimed` answer `true`.
+        assert!(!accounts.deployment_claimed().await.unwrap());
+        let organisations: i64 = sqlx::query_scalar("SELECT count(*) FROM organizations")
+            .fetch_one(&accounts.pool.unguarded())
+            .await
+            .unwrap();
+        assert_eq!(
+            organisations, 0,
+            "a refused creation left an organisation behind, which is the \
+             state that cannot be repaired through the product"
+        );
+
+        // The control.
+        accounts
+            .create_first_admin("kevin", "a long enough password")
+            .await
+            .expect("the first administrator, as `ensure_admin` creates one");
+        accounts
+            .create_organization("Acme", "acme-admin", "admin@acme.test")
+            .await
+            .expect("and now a second organisation is allowed");
     }
 
     /// A short one from the environment is allowed, because it is temporary by

@@ -161,7 +161,7 @@ async fn an_unfiltered_read_through_a_resolved_handle_sees_nothing_of_theirs() {
         w.none_of_theirs(
             &format!("SELECT org_id FROM {table} — no filter, keyed handle"),
             Ok(got),
-            &[NEXT_DOOR],
+            &[w.b.org.as_str()],
         );
     }
     w.finish();
@@ -176,7 +176,7 @@ async fn an_unfiltered_read_as_the_tenant_role_sees_nothing_of_theirs() {
         w.none_of_theirs(
             &format!("SELECT org_id FROM {table} — no filter, as {TENANT_ROLE}"),
             Ok(got),
-            &[NEXT_DOOR],
+            &[w.b.org.as_str()],
         );
     }
     w.finish();
@@ -202,7 +202,7 @@ async fn the_same_unscoped_read_leaks_with_the_policies_off() {
         let got = unfiltered_through_a_fixed_handle(&w, table).await;
         policies(&w, table, true).await;
 
-        if !got.iter().any(|org| org == NEXT_DOOR) {
+        if !got.iter().any(|org| org == w.b.org.as_str()) {
             silent.push(format!(
                 "{table}: with row-level security off, `{}` returned {} row(s) and \
                  none of them was the organisation next door's",
@@ -233,7 +233,7 @@ async fn the_deployment_wide_handle_still_sees_every_organisation() {
     let mut hidden = Vec::new();
     for table in planted_tables() {
         let got = unfiltered_unguarded(&w, table).await;
-        if !got.iter().any(|org| org == NEXT_DOOR) {
+        if !got.iter().any(|org| org == w.b.org.as_str()) {
             hidden.push(table);
         }
     }
@@ -479,7 +479,7 @@ async fn the_tenant_role_cannot_write_into_the_organisation_next_door() {
 
     let smuggled =
         sqlx::query("INSERT INTO org_settings (org_id, key, value) VALUES ($1, 'smuggled', 'yes')")
-            .bind(NEXT_DOOR)
+            .bind(w.b.org.as_str())
             .execute(scoped.pool())
             .await;
     assert!(
@@ -799,10 +799,21 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "accounts.rs",
-        9,
+        11,
         "deployment_claimed, which has to agree with create_first_admin about \
          whether anybody exists anywhere; create_first_admin itself, which \
-         writes the organisation a policy would hold it to; organization(), the \
+         writes the organisation a policy would hold it to; \
+         create_organization, which is slice E's supported path and is the \
+         sharpest of the three — every row it writes belongs to an \
+         organisation that does not exist when its transaction opens, and \
+         unlike create_first_admin it runs on an installation that *has* one, \
+         so the default path would set the policies to the installation's and \
+         the WITH CHECK on principals, memberships, teams, directories and \
+         grants would refuse every insert. Not a narrower answer: a \
+         transaction that cannot commit. \
+         `creating_an_organisation_needs_the_guard_off` runs it through a \
+         guarded handle and holds it to failing, so this entry is pinned by \
+         something that breaks rather than only by this list; organization(), the \
          \"has setting up finished\" question; deployment_setting with its \
          setter, which are the operator's and are read before an installation \
          has claimed itself; memberships_of, which is M2's fourth shape — \
@@ -844,7 +855,23 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          guarded path the `org_isolation` policy on `memberships` would hold \
          it to the acting organisation and answer 1 for everybody for ever, \
          which is a check that cannot fail guarding the one operation in \
-         this product that cannot be undone",
+         this product that cannot be undone; and user_row_by_id, which slice \
+         E found. It reads one person's row by a ULID and joins `principals` \
+         for their slug — and `principals` carries a policy, so the handle's \
+         organisation decided whether somebody's own identity row was \
+         visible to the statement that reads it. Three callers had a symptom \
+         each: the right password refused at the door, every request on a \
+         fresh session refused, and the account reading as not existing. \
+         None of it was reachable while an installation held one \
+         organisation. It is the fourth shape and fits it exactly — a \
+         question about a *person*, filtered by the id their session or \
+         their password proved — and the one organisation-shaped thing on \
+         the row, the role, has the caller's `Org` bound into `role_in`'s \
+         subquery, which is a filter in the query on a value with no public \
+         constructor. Keying the handle to that `Org` instead was tried and \
+         is wrong in the other direction: it refuses the person acting in an \
+         organisation their identity is not filed in, who is precisely the \
+         person `/auth/me` and `/auth/logout` exist for",
     ),
     (
         "auth/policy.rs",
@@ -982,6 +1009,7 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
 const FIXTURES: &[&str] = &[
     "api/execution_tests.rs",
     "api/invitations/tests.rs",
+    "api/organizations/tests.rs",
     "db/pool.rs",
     "db/tx_overhead.rs",
     "invitations/tests.rs",
@@ -1094,6 +1122,92 @@ fn the_guard_is_only_turned_off_where_it_is_meant_to_be() {
     );
 }
 
+// ── the one write the guard has to be off for ─────────────────────────
+
+/// **Creating an organisation needs the guard off, and this is that measured
+/// rather than asserted.**
+///
+/// `Accounts::create_organization` is on `DELIBERATELY_UNGUARDED` and its own
+/// documentation says the guard would not narrow it but *refuse* it: every
+/// row it writes belongs to an organisation that does not exist when the
+/// transaction opens, and on the default path the policies are set to the
+/// installation's, so the `WITH CHECK` on `principals`, `memberships`,
+/// `teams`, `directories` and `grants` has nothing to admit them under.
+///
+/// A list entry with no test behind it is a sentence. This runs the real
+/// statements through a **guarded** handle and requires the transaction to
+/// fail — so if somebody deletes the `unguarded()`, the list entry is not
+/// what notices.
+///
+/// The control beside it is the same call through the shipped handle
+/// succeeding. Without that, this would pass for a build where
+/// `create_organization` refused everything.
+#[tokio::test]
+async fn creating_an_organisation_needs_the_guard_off() {
+    let (db, _admin) = Db::open_for_test_owned().await.expect("a test database");
+
+    // The guarded handle — `Accounts::new` over the pool as the product
+    // holds it, with no `unguarded()` anywhere. The method turns the guard
+    // off itself, so this is reached by rebuilding what the method does on
+    // top of a handle that cannot.
+    let guarded = crate::accounts::Accounts::new(db.pool().clone());
+    let org = ft_core::OrgId::new();
+    let mut tx = db
+        .pool()
+        .begin()
+        .await
+        .expect("a transaction on the guarded handle");
+    sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Refused')")
+        .bind(org.as_str())
+        .execute(&mut *tx)
+        .await
+        .expect("`organizations` carries no org_id and therefore no policy");
+    // `principals` does, and it is the first row `create_organization`
+    // writes for the new organisation.
+    let refused = crate::access::Access::provision_principal(
+        tx.tx(),
+        &org,
+        ft_core::UserId::new().as_str(),
+        crate::access::SubjectKind::Person,
+        "refused",
+    )
+    .await;
+    assert!(
+        refused.is_err(),
+        "a guarded handle wrote a `principals` row into an organisation the \
+         connection is not set to. If that is now allowed, \
+         `create_organization`'s `unguarded()` is no longer load-bearing and \
+         its entry on DELIBERATELY_UNGUARDED should go — but check the policy \
+         first, because the other way this assertion stops failing is \
+         row-level security being off"
+    );
+    drop(tx);
+
+    // The control: the shipped method, which turns the guard off, does it.
+    let made = guarded
+        .create_organization("Next Door", "admin.next-door", "admin@next-door.test")
+        .await
+        .expect("the supported path creates an organisation");
+
+    // And every table the `WITH CHECK` above would have refused really did
+    // get a row, so the claim is about the guard rather than about a
+    // transaction that wrote nothing either way.
+    let plain = db.pool().unguarded();
+    for table in ["principals", "memberships", "teams", "directories"] {
+        let held: i64 =
+            sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE org_id = $1"))
+                .bind(made.organization.id.as_str())
+                .fetch_one(&plain)
+                .await
+                .unwrap_or_else(|e| panic!("counting {table} in the new organisation: {e}"));
+        assert!(
+            held > 0,
+            "the supported path wrote no {table} row for the organisation it \
+             created, so the refusal above is not about a write that happens"
+        );
+    }
+}
+
 // ── the seam slice E has to move ──────────────────────────────────────
 
 /// **The default handle is set to the installation's organisation, and that
@@ -1140,7 +1254,7 @@ async fn the_default_handle_is_the_installations_organisation() {
         .unwrap();
     assert_eq!(
         theirs.as_deref(),
-        Some(NEXT_DOOR),
+        Some(w.b.org.as_str()),
         "`Db::as_org` no longer moves the organisation the policies are set to, \
          so a request acting in another organisation would be held to the \
          installation's — which is a cross-tenant read rather than a refusal"
@@ -1265,6 +1379,19 @@ async fn plant(pool: &crate::db::Pool, org: &str, tag: &str) {
             .unwrap_or_else(|e| panic!("planting {tag}: {sql}: {e}"));
     }
 }
+
+/// The organisation [`an_installation_with_a_neighbour`] plants beside the
+/// installation's own.
+///
+/// **A literal, and this fixture is the one place that is still right.**
+/// `World::next_door` goes through `Accounts::create_organization` as of
+/// slice E, so its neighbour's id is a minted ULID and the assertions about
+/// it read `w.b.org`. This fixture cannot use the supported path: it exists
+/// to write the `installation` row itself, so that it can name the
+/// installation's organisation something awkward — see
+/// [`an_organisation_called_unknown_is_an_organisation`] — and the supported
+/// path requires that row to already be there.
+const NEXT_DOOR: &str = "org_next_door";
 
 /// A database with two organisations in it, and **no `Db::as_org` anywhere**.
 ///

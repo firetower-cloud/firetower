@@ -5333,6 +5333,8 @@ mod tests {
             .unwrap();
         let fleet = crate::fleet::Fleet::new(db.clone());
         let state = AppState {
+            // Off, which is every deployment that has not set the variable.
+            provisioning: Default::default(),
             invitations: crate::invitations::Invitations::new(db.pool().clone()),
             skills: crate::skills::Skills::new(db.pool().clone()),
             roles: crate::roles::Roles::new(db.pool().clone()),
