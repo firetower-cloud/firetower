@@ -252,7 +252,10 @@ Two things to carry forward rather than rediscover:
   through pi is a later change, and it will have to reconcile *discovery is
   off* with *we want pi's MCP*. pi's own answer is on the flag:
   `-e builtin:mcp` loads one built-in back by name, which keeps discovery off
-  while naming exactly what is trusted.
+  while naming exactly what is trusted. **Skills and prompt templates are not
+  affected** — measured: with `-ne` a planted `skill:` and a prompt template
+  under the agent home still load, and only extensions go. So the flag costs
+  that later change its MCP and nothing else.
 - **The mutation property itself is not closed, only its only actor.** pi
   offers no hook after the last `tool_call` handler and before execution, and
   `tool_execution_start` is emitted *before* the handlers, so neither carries

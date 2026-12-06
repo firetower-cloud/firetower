@@ -16,6 +16,14 @@
  *
  * That last sentence is the whole reason for the shape below.
  *
+ * **This is the only `tool_call` handler, and that is load-bearing.** pi's own
+ * contract is that later handlers see earlier handlers' mutations to
+ * `event.input`, with no re-validation — so a second handler would rewrite the
+ * arguments after somebody approved them, and nothing here could tell. The
+ * bridge launches pi with `-ne` so no other extension is loaded; see
+ * `ft_worker::pi::run`. Do not assume the input shown below is what executes
+ * without that flag in place.
+ *
  * 1. **The `tool_call` hook is registered first, and the host is given
  *    something it can watch fire.** An extension that loads but registers no
  *    `tool_call` hook leaves execution *permitted* — a handler that throws

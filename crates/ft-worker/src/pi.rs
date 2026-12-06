@@ -189,6 +189,13 @@ pub async fn gate(session: &str, workspace: &Path) -> Result<PathBuf> {
         return Ok(gate);
     }
 
+    // **This copy lands in the workspace, which the agent writes to.** It is
+    // rewritten from the built-in text immediately before every launch, the
+    // way `arrange_asking` rewrites Claude Code's MCP config, so a tampered
+    // one does not survive to be loaded. The copy beside the binary is
+    // preferred precisely because it is outside the workspace, and since
+    // `install` writes one there this path is only reached by a pi that
+    // predates the gate or came from somewhere else.
     let dir = crate::agentd::dir_for(workspace);
     tokio::fs::create_dir_all(&dir).await?;
     let gate = dir.join(format!("pi-approve-{session}.ts"));
