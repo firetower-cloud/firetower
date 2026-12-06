@@ -43,11 +43,25 @@ jobs:
         ports:
           # The port the tests default to, so nothing here needs configuring.
           - 5433:5432
+        # `/dev/shm` is where PostgreSQL puts a parallel query's shared
+        # memory segments, and Docker gives a container 64 MB of it by
+        # default. This suite runs the whole migration set against many
+        # schemas at once, so a parallel plan asking for a 32 MB segment
+        # against a nearly-full `/dev/shm` fails with `could not resize
+        # shared memory segment ... No space left on device` — which kills
+        # the backend and takes every test sharing that connection down with
+        # it, as three vault tests that touch no parallel plan themselves.
+        #
+        # It is load-dependent, so it reddens whichever pull request is
+        # unlucky rather than failing the same way twice: #666 hit it while
+        # another branch passed four minutes earlier on the same fleet. A
+        # flake that looks like a test failure costs more than the memory.
         options: >-
           --health-cmd "pg_isready -U firetower -d firetower"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
+          --shm-size=1g
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
