@@ -432,6 +432,17 @@ impl Connected {
 
         let mut command = tokio::process::Command::new(pi_binary());
         command.args(["--mode", "rpc"]);
+        // **Launched the way a session launches it**, which since #651 means
+        // with the approval gate and nothing else: the bridge proves the gate
+        // fired before it reports `Ready`, so a pi started without it does not
+        // start at all. A connection test that skipped this would be testing a
+        // session shape that cannot exist.
+        command.arg("-ne");
+        command.arg("-e").arg(
+            ft_worker::pi::gate("connected", workspace)
+                .await
+                .expect("writing pi's approval gate"),
+        );
         command.envs(ft_core::Agent::Pi.env().iter().copied());
         command.env(ft_core::Agent::Pi.home_var().unwrap(), home.path());
         // **The whole claim, in four lines.** Whatever the person running
