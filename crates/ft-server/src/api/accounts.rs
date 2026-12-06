@@ -148,6 +148,20 @@ impl Account {
         })
     }
 
+    /// Fill in the models this connection offers.
+    ///
+    /// **Called by [`mine`] as well as by [`Account::decide_switchability`]**,
+    /// and that is the point: `decide_switchability` belongs to the reads
+    /// that load `limits`, and a mutation's response does not load them. An
+    /// account that reached a client without this is an account whose picker
+    /// is empty — which is the whole of what #658 was reopened for.
+    pub(crate) fn offer_models(&mut self) {
+        self.model_choices = self
+            .connection()
+            .map(|c| c.model_choices())
+            .unwrap_or_default();
+    }
+
     /// Fill in the two computed fields, once the limits are loaded.
     ///
     /// Called from every read that populates `limits`, so the two can never
@@ -155,13 +169,7 @@ impl Account {
     /// does not know can report nothing and is never a target.
     pub(crate) fn decide_switchability(&mut self) {
         let now = chrono::Utc::now().timestamp();
-        // Alongside the other computed fields, so every read that populates
-        // one populates all of them — a picker drawn from a half-filled
-        // account is the drift these exist to stop.
-        self.model_choices = self
-            .connection()
-            .map(|c| c.model_choices())
-            .unwrap_or_default();
+        self.offer_models();
         match self.as_plan() {
             Some(plan) => {
                 self.can_report_limits = ft_core::switching::can_report_limits(plan.engine);
@@ -280,7 +288,7 @@ const ACCOUNT_COLUMNS: &str = "a.*, a.path::text AS path, \
 /// nothing more — renaming or disconnecting one is its owner's.
 pub(super) async fn mine(db: &crate::db::Db, owner: &str, id: &str) -> Result<Account, ApiError> {
     let scoped = db.scoped().await?;
-    sqlx::query_as::<_, Account>(&format!(
+    let mut account = sqlx::query_as::<_, Account>(&format!(
         "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a \
           WHERE a.user_id=$1 AND a.id=$2 AND a.org_id=$3"
     ))
@@ -289,7 +297,11 @@ pub(super) async fn mine(db: &crate::db::Db, owner: &str, id: &str) -> Result<Ac
     .bind(scoped.org_id())
     .fetch_optional(scoped.pool())
     .await?
-    .ok_or_else(|| ApiError::not_found("account"))
+    .ok_or_else(|| ApiError::not_found("account"))?;
+    // Every mutation answers with this, and a connection that came back
+    // without its models is a Model row that never appears.
+    account.offer_models();
+    Ok(account)
 }
 
 /// One account this person may be told exists, by id.
@@ -889,11 +901,18 @@ fn fingerprint_of(account: &Account, identity: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// Ask a connection's own endpoint what it serves, if it has one.
+/// Ask a connection's own endpoint what it serves.
 ///
-/// Only for a connection that names a base URL. A provider the harness ships
-/// with brings its own catalogue and its own prices; asking anyway would mean
-/// keeping a second copy of a list that is already right.
+/// **Every connection, not only one that named a URL.** A provider Firetower
+/// ships with has a known address ([`ft_core::connections::PROVIDERS`]), and
+/// its list is read from there for the same reason a custom endpoint's is: a
+/// pi session cannot start until somebody has picked a model, and pi reports
+/// its own models only once it is running. A connection with no models is a
+/// harness nobody can start.
+///
+/// Still not a catalogue. Nothing is written down here but the address, which
+/// does not churn; what churns is fetched from it, with this person's key, at
+/// the moment they connect.
 ///
 /// **A refused key is a refused connection.** Everything else is not: an
 /// endpoint this machine cannot reach may be one the worker reaches perfectly
@@ -904,9 +923,14 @@ async fn discover(
     account: &Account,
     secret: &str,
 ) -> Result<Option<Vec<ft_core::connections::Model>>, ApiError> {
-    let Some(base) = account.base_url.as_deref() else {
-        return Ok(None);
+    let base = match account
+        .connection()
+        .and_then(|c| c.endpoint().map(str::to_string))
+    {
+        Some(base) => base,
+        None => return Ok(None),
     };
+    let base = base.as_str();
     match crate::endpoint::models(base, secret).await {
         Ok(models) => Ok(Some(models)),
         Err(crate::endpoint::Refused::Credential(why)) => Err(invalid(why)),
