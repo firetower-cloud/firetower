@@ -131,6 +131,27 @@ cost something: sending in a spawned task makes the failure invisible to
 everything including tests, and sleeping to a fixed budget makes the endpoint
 a denial-of-service lever against its own relay.
 
+**Onboarding for one address can be delayed by anybody who knows it.** The
+code budget is `challenge.rs`'s and is keyed on the **account**, which is
+right when the caller has proved a password — they are spending their own
+allowance — and wrong when the caller is anonymous, because then one person
+spends another's. Five sends and five guesses inside a window is enough to
+kill a live code and stop a new one being issued, for up to fifteen minutes,
+repeatably. It cannot be used to get *in*; it delays, and a patient attacker
+could push an administrator into resetting a password by hand, which is the
+hand-over this feature removes.
+
+**Not fixed here, and the number is not the fix.** The counters are shared
+with `password+code`, so changing them changes the existing door; and the
+right change is the *key* rather than the value — a budget in front of the
+first-sign-in path keyed on the caller's source address, as `auth::require`
+already resolves it, so one caller cannot spend an account's allowance. That
+needs the address plumbed through, a store of its own, and a decision about
+trusted proxies, which is its own ticket. Done hastily behind a reverse proxy
+it counts every user as one caller and denies everybody, which is a worse
+failure than the one it fixes. The guess counter has to stay per account
+whatever happens, or brute force becomes cheap per source address.
+
 **A broken relay is silent to the person at the door.** The way is gated on
 `mail::available` — configured *and* proved — so reaching this means the
 relay stopped working since it was last proved. The person is told a code is

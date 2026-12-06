@@ -192,7 +192,7 @@ pub fn nothing_an_existing_account_can_walk() -> String {
          Everybody else would be locked out. Permit {} beside it.",
         super::policy::METHODS_ENV,
         Way::CodeThenPassword.name(),
-        any_of(&[Way::Password, Way::PasswordCode]),
+        any_of(&walkable_with_a_password()),
     )
 }
 
@@ -224,6 +224,47 @@ pub fn not_permitted_here(refused: Way, permitted: &[Way]) -> String {
 /// themselves out, and *including you* is what makes that land.
 pub const NO_WAY_IN: &str =
     "That would leave nobody a way to sign in, including you. Permit at least one.";
+
+/// A policy whose only standing way is one nobody with a password can walk.
+///
+/// **The locked door `NO_WAY_IN` cannot see.** That one asks whether
+/// *anything* is standing, which was a sufficient question for exactly as
+/// long as every implemented way could be walked by an account that has a
+/// password. `code+password` is the first that cannot, so a policy forbidding
+/// `password` and `password+code` leaves something standing and locks out
+/// every account on the installation — recoverable only by an operator
+/// setting `FIRETOWER_AUTH_METHODS` and restarting.
+///
+/// **The consequence before the remedy**, which is `NO_WAY_IN`'s shape and
+/// for its reason: the person reading this is one request away from locking
+/// themselves out, and *including you* is what makes that land. The middle
+/// sentence is the part they cannot work out: two of the names differ only
+/// by their word order, and this is the difference.
+///
+/// **Naming `code+password` is always accurate here**, which is worth
+/// knowing before somebody generalises the sentence. The handler reaches
+/// this only after the blocked-step check has passed, so at least one
+/// standing way *is* completable — and a completable standing way that is
+/// not walkable with a password can only be one whose first step is a code.
+pub fn only_a_first_signin_would_stand() -> String {
+    format!(
+        "That would leave nobody with a password a way to sign in, including you. {} is only \
+         for an account that has never had one. Permit {} beside it.",
+        Way::CodeThenPassword.name(),
+        any_of(&walkable_with_a_password()),
+    )
+}
+
+/// The ways this build can finish that an account with a password can walk.
+///
+/// Derived rather than written down, so the day Google is wired it joins the
+/// remedy in both refusals without either being touched.
+fn walkable_with_a_password() -> Vec<Way> {
+    Way::every_implemented()
+        .into_iter()
+        .filter(|w| !w.only_without_a_password())
+        .collect()
+}
 
 /// Everything permitted needs something this deployment has not got.
 ///

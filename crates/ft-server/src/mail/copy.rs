@@ -155,13 +155,34 @@ pub struct SignInCode {
 /// matched, so receiving one unasked means somebody has yours. An unexpected
 /// one of *these* is not. Anybody who knows an address can ask for one, and
 /// the honest thing to say is that it is worth nothing on its own.
+///
+/// ## The code is **not** in the subject, and [`sign_in_code`]'s is
+///
+/// That one puts the digits at the end of the subject on purpose, so a
+/// notification preview is often enough to finish without opening the
+/// message, and the argument for it is in that function. This one does the
+/// opposite, and the asymmetry is the point rather than an inconsistency:
+///
+/// **a second-step code is half a credential, and this one is the whole
+/// thing.** `sign_in_code` only ever goes out after a password has matched,
+/// so somebody reading it off a lock screen still needs that password. This
+/// code is the single thing standing between whoever can see the screen and
+/// a password of their choosing on the account.
+///
+/// Subject lines also travel further than bodies — lock-screen previews,
+/// watch notifications, and relay logs, which record a subject far more
+/// readily than they record a body.
+///
+/// What it costs is the glance: somebody setting up has to open the message.
+/// They are at a computer having just typed their address, which is the one
+/// moment in this product where that is a reasonable thing to ask.
 pub fn first_signin_code(organization: Option<&str>, code: &str, minutes: u64) -> SignInCode {
     let whose = match organization {
         Some(name) => format!("{name} on Firetower"),
         None => "Firetower".to_string(),
     };
     SignInCode {
-        subject: format!("Set-up code for {whose}: {code}"),
+        subject: format!("Set-up code for {whose}"),
         body: format!(
             "Your code for {whose}:\n\n\
              {code}\n\n\

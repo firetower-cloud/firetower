@@ -2,7 +2,7 @@
 """Mutation-test the code-first first sign-in: a code may come first only for
 an account that has **never** had a password.
 
-One ticket, eighteen mutations. Each is a precise edit to the product code, a
+One ticket, twenty-two mutations. Each is a precise edit to the product code, a
 migration or a client, and the harness applies one at a time, runs only the
 tests that claim to cover it, and reports:
 
@@ -85,6 +85,7 @@ CHALLENGE = "crates/ft-server/src/auth/challenge.rs"
 AUTH_API = "crates/ft-server/src/api/auth.rs"
 INVITE_API = "crates/ft-server/src/api/invitations.rs"
 INVITE_COPY = "crates/ft-server/src/invitations/copy.rs"
+MAIL_COPY = "crates/ft-server/src/mail/copy.rs"
 MIGRATION = "migrations/server/20261217120000_a_password_once_set_is_never_unset.sql"
 
 # **What has to be true of the tree, independent of the journal.**
@@ -168,6 +169,19 @@ INVARIANTS: list[tuple[str, str, int, str]] = [
         "a way that opens with a code may only be walked without a password",
     ),
     (
+        AUTH_API,
+        "        .any(|w| w.completable(&there) && !w.only_without_a_password())",
+        1,
+        "a stored policy has to leave one way standing that an account with a "
+        "password can finish",
+    ),
+    (
+        MAIL_COPY,
+        '        subject: format!("Set-up code for {whose}"),',
+        1,
+        "a first-sign-in code is not in the subject line",
+    ),
+    (
         POLICY,
         "            Way::CodeThenPassword => &[Step::Code, Step::SetPassword],",
         1,
@@ -233,6 +247,10 @@ NO_ORACLE = "api::auth::tests::the_first_step_says_the_same_thing_about_every_ad
 FIVE_GUESSES = "api::auth::tests::a_first_sign_in_code_gets_five_guesses_and_no_more"
 NO_MORE_GUESSES = "api::auth::tests::asking_for_another_first_code_does_not_buy_more_guesses"
 ONE_PASSWORD = "api::auth::tests::a_setup_handle_is_worth_one_password"
+LOCKOUT = "api::auth::tests::a_policy_only_an_invited_account_could_walk_is_refused"
+GOOGLE_BYPASS = (
+    "api::auth::tests::permitting_google_does_not_buy_a_way_past_the_lockout_guard"
+)
 THE_MAIL = "api::invitations::tests::the_message_says_who_invited_them_and_carries_no_password"
 DEFAULT_ON = "auth::policy::tests::an_installation_that_has_configured_nothing_signs_in_with_a_password"
 CODE_IS_ONE_USE = "auth::challenge::tests::a_proved_mailbox_is_claimed_once"
@@ -438,6 +456,53 @@ MUTATIONS = [
         "        expires: p.expires,\n"
         "    }) else {",
         [CODE_IS_ONE_USE, ONE_PASSWORD],
+    ),
+    (
+        "a policy may leave only the first sign-in standing",
+        AUTH_API,
+        "**a lockout an administrator can reach in one request.** Forbidding "
+        "`password` and `password+code` leaves `code+password` standing, "
+        "which no account that has a password can walk — so everybody on the "
+        "installation is shut out at once, including whoever just did it, "
+        "and the only way back is an operator restarting the server with "
+        "`FIRETOWER_AUTH_METHODS` set",
+        "    if !would_be\n        .iter()\n"
+        "        .any(|w| w.completable(&there) && !w.only_without_a_password())\n    {",
+        "    if false {",
+        [LOCKOUT, GOOGLE_BYPASS],
+    ),
+    (
+        "the lockout guard forgets to ask whether a way can be finished",
+        AUTH_API,
+        "the same lockout, reached by **permitting `google` as well**. It is "
+        "not first-sign-in-only, so it satisfies a guard that only asks about "
+        "walkability — and it is unwired, so it stands without being "
+        "finishable and keeps nobody's door open. This is the half an "
+        "independent review defeated the first version of the guard with",
+        "        .any(|w| w.completable(&there) && !w.only_without_a_password())",
+        "        .any(|w| !w.only_without_a_password())",
+        # Only the google test: the plain lockout stays red-free here, which
+        # is the point of having two.
+        [GOOGLE_BYPASS],
+    ),
+    (
+        "the lockout guard forgets who can walk a way",
+        AUTH_API,
+        "the lockout itself: `code+password` standing alone satisfies a guard "
+        "that only asks whether something is finishable",
+        "        .any(|w| w.completable(&there) && !w.only_without_a_password())",
+        "        .any(|w| w.completable(&there))",
+        [LOCKOUT, GOOGLE_BYPASS],
+    ),
+    (
+        "a first-sign-in code goes out in the subject line",
+        MAIL_COPY,
+        "the whole credential in a lock-screen preview and in every relay log "
+        "that records a subject. Unlike the second-step code, this one is not "
+        "half of anything: whoever reads it can choose a password",
+        '        subject: format!("Set-up code for {whose}"),',
+        '        subject: format!("Set-up code for {whose}: {code}"),',
+        [THE_WALK],
     ),
     (
         "the steps are a password and then a code",

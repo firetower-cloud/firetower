@@ -826,6 +826,67 @@ pub(super) async fn change_sign_in_policy(
         ));
     }
 
+    // **The locked door the two checks above cannot see**, and the one this
+    // release makes reachable.
+    //
+    // `code+password` is the first way in this product that an account with
+    // a password **cannot walk**, by design: `account_without_a_password_at`
+    // is the read behind it and `users.has_had_a_password` is true for every
+    // account on any installation that has been running. So a policy
+    // forbidding `password` and `password+code` leaves one way standing,
+    // completable, and useless to every person on the deployment — including
+    // whoever just made the change. Recovery is an operator setting
+    // `FIRETOWER_AUTH_METHODS` and restarting, which is the one remedy
+    // nobody inside the product can reach.
+    //
+    // ## It asks for a good way rather than against the bad ones
+    //
+    // The first draft was `would_be.iter().all(|w| w.only_without_a_password())`
+    // — *are all the standing ways first-sign-in-only* — and an independent
+    // review defeated it by **permitting `google` as well**. Google is not
+    // `only_without_a_password`, so `all` answered false, the write was
+    // accepted, and the lockout landed with one extra word in the request.
+    //
+    // So the condition is *at least one standing way is **both** finishable
+    // here **and** walkable by an account that has a password*, and it needs
+    // both halves:
+    //
+    // | without | what gets through |
+    // |---|---|
+    // | `completable` | `google`, which is modelled and unwired, so nothing can finish it |
+    // | `!only_without_a_password` | `code+password` standing on its own, which is the lockout itself |
+    //
+    // The general form is worth more than the fix. A guard phrased as *none
+    // of the bad things* fails the moment a new kind of thing appears, and
+    // `Way` is an enum anybody can add to; a guard phrased as *at least one
+    // good thing* does not. `Way::Google` was already sitting in that enum
+    // waiting to be permitted.
+    //
+    // ## After the blocked-step check, not before
+    //
+    // Every-way-blocked is strictly narrower than this — a deployment where
+    // nothing is completable has nothing completable-and-walkable either —
+    // so putting this first would make `nothing_usable` unreachable. That
+    // message names the missing dependency per way, which is more useful
+    // wherever it applies.
+    //
+    // ## It over-refuses where no account has a password yet, deliberately
+    //
+    // Counting accounts would make *may I store this policy* depend on
+    // mutable rows, which is the one thing this module computes rather than
+    // reads. And the state it forbids is self-destroying in any case: the
+    // first person to finish a first sign-in gets a password, and locks
+    // themselves out of the policy that let them in.
+    if !would_be
+        .iter()
+        .any(|w| w.completable(&there) && !w.only_without_a_password())
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            copy::only_a_first_signin_would_stand(),
+        ));
+    }
+
     // **Requiring a proven address is a statement about the ways, and this is
     // where it is held to.** Nothing in Firetower has ever proven an address,
     // so a check at the door would refuse every account the moment this was
@@ -1906,6 +1967,28 @@ mod tests {
         digits
     }
 
+    /// The code out of a **first-sign-in** message, read off the body.
+    ///
+    /// Not [`code_in`], and the difference is the subject line.
+    /// `mail::copy::first_signin_code` deliberately keeps the digits out of
+    /// it — that code is a whole credential rather than half of one, and a
+    /// subject travels further than a body. So this reads the line a person
+    /// reads, which is also the stronger thing to assert.
+    fn first_code_in(delivered: &crate::mail::sink::Delivered) -> String {
+        let subject = delivered.header("Subject").expect("a subject line");
+        assert!(
+            !subject.chars().any(|c| c.is_ascii_digit()),
+            "a first-sign-in code must not be in the subject, where a lock \
+             screen and a relay log both see it: {subject}"
+        );
+        delivered
+            .body()
+            .lines()
+            .map(|l| l.chars().filter(char::is_ascii_digit).collect::<String>())
+            .find(|digits| digits.len() == 8)
+            .expect("the message puts the code on a line of its own")
+    }
+
     fn refusal(e: ApiError) -> String {
         e.message
     }
@@ -2160,6 +2243,150 @@ mod tests {
             f.state.sign_in.ways().await,
             vec![Way::Password, Way::CodeThenPassword]
         );
+    }
+
+    /// **A policy that leaves only the first sign-in standing is a locked
+    /// building, and `NO_WAY_IN` cannot see it.**
+    ///
+    /// This is the lockout the independent review on #671 found. An
+    /// administrator forbids `password` and `password+code`; one way is
+    /// still standing, so the emptiness check passes — and `code+password`
+    /// can only be walked by an account that has never had a password, which
+    /// after an upgrade is nobody. Every person on the installation is shut
+    /// out at once, and the only remedy is an operator setting
+    /// `FIRETOWER_AUTH_METHODS` and restarting the server.
+    ///
+    /// **Four assertions, and the second is the one that makes this a test
+    /// of a lockout rather than of a string.** The refusal is checked; then
+    /// the state it refuses is built through the shipped `standing` and shown
+    /// to leave `password_way` with nothing to choose; then the policy is
+    /// shown not to have moved, by signing in; then the remedy the message
+    /// names is walked.
+    ///
+    /// Its sibling below is the one that holds the guard to the *shape* it
+    /// had to be written in. Read them together.
+    #[tokio::test]
+    async fn a_policy_only_an_invited_account_could_walk_is_refused() {
+        let (f, _sink, _invited) = setting_up().await;
+
+        // The control: the administrator can sign in right now.
+        assert!(f.sign_in("dan", "first-password").await.is_ok());
+
+        let said = refusal(
+            f.change(ChangeSignInPolicy {
+                forbid: vec![Way::Password, Way::PasswordCode],
+                ..Default::default()
+            })
+            .await
+            .expect_err("that leaves nobody with a password a way in"),
+        );
+        assert_eq!(said, crate::auth::copy::only_a_first_signin_would_stand());
+        assert!(
+            said.contains("including you"),
+            "the person reading it is the person who would be locked out: {said}"
+        );
+
+        // **What the refusal is about**, built through the shipped decision
+        // functions rather than described. A row that forbade those two
+        // leaves `code+password` standing — not nothing — and there is
+        // still no way for an account with a password to get in.
+        let shut = crate::auth::policy::Stored::default().with(&Change {
+            forbid: vec![Way::Password, Way::PasswordCode],
+            ..Default::default()
+        });
+        let left = crate::auth::policy::standing(None, false, &shut);
+        assert_eq!(
+            left,
+            vec![Way::CodeThenPassword],
+            "the premise: something *is* standing, which is why the emptiness \
+             check cannot catch this"
+        );
+        assert!(
+            left.iter().all(|w| w.only_without_a_password()),
+            "and nothing standing can be walked by an account that has a password"
+        );
+
+        // Nothing was written: the policy still lets them in, and the door
+        // still has a password way to choose.
+        assert!(f.sign_in("dan", "first-password").await.is_ok());
+        let still = f.state.sign_in.password_way(&Reachable::all()).await;
+        assert!(
+            still.is_some_and(|w| !w.only_without_a_password()),
+            "the door still has a way somebody with a password can walk, and \
+             that is the property rather than which way it picked: {still:?}"
+        );
+
+        // **The remedy the message names, walked.** Forbidding the sequence
+        // while leaving the password is fine, because a password way is
+        // still standing — so the guard refuses the lockout rather than the
+        // act of narrowing.
+        f.change(ChangeSignInPolicy {
+            forbid: vec![Way::PasswordCode],
+            permit: vec![Way::Password],
+            ..Default::default()
+        })
+        .await
+        .expect("a password beside it is a deployment somebody can get into");
+        assert!(f.sign_in("dan", "first-password").await.is_ok());
+    }
+
+    /// **The same lockout with `google` permitted beside it**, which is how
+    /// an independent review defeated the first version of the guard.
+    ///
+    /// The first draft asked *are all the standing ways first-sign-in-only*.
+    /// `Way::Google` is not, so adding it to the permitted set made that
+    /// answer false, the write was accepted, and the lockout landed anyway —
+    /// `google` is modelled and unwired, so it stands without being
+    /// finishable and keeps nobody's door open.
+    ///
+    /// **Two halves, and this holds both.** Deleting `completable` from the
+    /// condition makes this green again while the test above stays red;
+    /// deleting `!only_without_a_password` does the reverse. Neither half is
+    /// decoration, and a single test could not say so.
+    ///
+    /// The relay is live here on purpose: with no mail, `code+password` is
+    /// not completable either, every standing way is blocked, and the
+    /// *blocked-step* refusal fires first — which would make this a test of
+    /// a different guard.
+    #[tokio::test]
+    async fn permitting_google_does_not_buy_a_way_past_the_lockout_guard() {
+        let (f, _sink, _invited) = setting_up().await;
+
+        let said = refusal(
+            f.change(ChangeSignInPolicy {
+                permit: vec![Way::Google],
+                forbid: vec![Way::Password, Way::PasswordCode],
+                ..Default::default()
+            })
+            .await
+            .expect_err("google stands and cannot be finished, so it saves nobody"),
+        );
+        assert_eq!(said, crate::auth::copy::only_a_first_signin_would_stand());
+
+        // **The premise**, so this is not quietly testing the blocked-step
+        // refusal: something standing *is* completable, which is what makes
+        // the narrower guard sit this one out.
+        let shut = crate::auth::policy::Stored::default().with(&Change {
+            permit: vec![Way::Google],
+            forbid: vec![Way::Password, Way::PasswordCode],
+            ..Default::default()
+        });
+        let left = crate::auth::policy::standing(None, false, &shut);
+        assert_eq!(left, vec![Way::CodeThenPassword, Way::Google]);
+        let there = Reachable::all();
+        assert!(
+            left.iter().any(|w| w.completable(&there)),
+            "if nothing here were completable the blocked-step check would \
+             fire instead and this would prove nothing"
+        );
+        assert!(
+            !Way::Google.only_without_a_password(),
+            "google is the bypass precisely because it is *not* first-sign-in \
+             only; what disqualifies it is that nothing can finish it"
+        );
+
+        // Nothing was written.
+        assert!(f.sign_in("dan", "first-password").await.is_ok());
     }
 
     /// Permitting only something nothing here can finish is the same locked
@@ -2453,7 +2680,7 @@ mod tests {
 
         let delivered = sink.only();
         assert_eq!(delivered.rcpt_to, vec!["sam@westlabs.com".to_string()]);
-        let code = code_in(&delivered);
+        let code = first_code_in(&delivered);
         assert!(
             delivered.carries("works once"),
             "and says what it is worth: {}",
@@ -2553,7 +2780,7 @@ mod tests {
 
         // And the second step: a code is refused with one sentence whatever
         // was behind the address.
-        let code = code_in(&sink.only());
+        let code = first_code_in(&sink.only());
         for (address, what) in [
             ("dan@westlabs.com", "an account that has a password"),
             ("nobody@westlabs.com", "an address with no account"),
@@ -2586,7 +2813,7 @@ mod tests {
     async fn a_first_sign_in_code_gets_five_guesses_and_no_more() {
         let (f, sink, _) = setting_up().await;
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
-        let code = code_in(&sink.only());
+        let code = first_code_in(&sink.only());
         let wrong = if code == "00000000" {
             "11111111"
         } else {
@@ -2619,7 +2846,7 @@ mod tests {
     async fn asking_for_another_first_code_does_not_buy_more_guesses() {
         let (f, sink, _) = setting_up().await;
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
-        let first = code_in(&sink.delivered()[0]);
+        let first = first_code_in(&sink.delivered()[0]);
 
         for _ in 1..5 {
             let _ = f.confirm("sam@westlabs.com", "00000000").await;
@@ -2628,7 +2855,7 @@ mod tests {
         f.ask_to_set_up("sam@westlabs.com")
             .await
             .expect("another code");
-        let second = code_in(&sink.delivered()[1]);
+        let second = first_code_in(&sink.delivered()[1]);
         assert_ne!(first, second, "a new code, not the same one again");
 
         let _ = f.confirm("sam@westlabs.com", "11111111").await;
@@ -2645,7 +2872,7 @@ mod tests {
         let (f, sink, _) = setting_up().await;
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
         let accepted = f
-            .confirm("sam@westlabs.com", &code_in(&sink.only()))
+            .confirm("sam@westlabs.com", &first_code_in(&sink.only()))
             .await
             .expect("the code");
 
@@ -2676,7 +2903,7 @@ mod tests {
         let (f, sink, _) = setting_up().await;
         f.ask_to_set_up("sam@westlabs.com").await.expect("a code");
         let accepted = f
-            .confirm("sam@westlabs.com", &code_in(&sink.only()))
+            .confirm("sam@westlabs.com", &first_code_in(&sink.only()))
             .await
             .expect("the code");
 
