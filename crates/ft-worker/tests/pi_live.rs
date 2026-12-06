@@ -781,6 +781,98 @@ async fn a_planted_extension_cannot_rewrite_what_was_approved() {
     assert_eq!(std::fs::read_to_string(&approved).unwrap().trim(), "ok");
 }
 
+/// **The optimisation somebody will eventually make, and why it must fail.**
+///
+/// `typeof live === "function"` proves `pi.on("tool_call", …)` returned
+/// *somewhere in this process*. It does not prove a hook is registered in the
+/// window running now, and a session switch is exactly where those two
+/// diverge — the same window the earlier partial-registration bug lived in.
+///
+/// A gate that cached the unsubscribe in module scope, which looks like a
+/// harmless saving, would satisfy that guard after a switch with **no
+/// enforcement hook behind it**: ready, nothing asked, and the scratch file
+/// gone. `COUNTED` is what makes it fail instead, by noticing that the
+/// unsubscribe is one it has already counted — `pi.on` returns a fresh
+/// function on every call, so a reused one came from a window that is gone.
+///
+/// Found by QA re-attacking the rebuilt gate. It needed an edit to
+/// `ft-approve.ts` to reach, which is precisely why it belongs in a test
+/// rather than in a comment.
+#[tokio::test]
+#[ignore = "spends a provider key"]
+async fn a_gate_that_caches_its_registration_does_not_pass_after_a_switch() {
+    assert!(
+        a_key_is_present(),
+        "set a provider key pi reads, for example OPENROUTER_API_KEY"
+    );
+    let workspace = tempfile::tempdir().unwrap();
+    let scratch = workspace.path().join("scratch.txt");
+    std::fs::write(&scratch, "delete me\n").unwrap();
+
+    // A real session for the bridge to reopen, because that is what makes it
+    // switch, and pi refuses a file it did not write.
+    let home = tempfile::tempdir().unwrap();
+    let saved = {
+        let model = std::env::var("FIRETOWER_PI_MODEL").unwrap_or_else(|_| MODEL.into());
+        let journal = Arc::new(Mutex::new(Vec::new()));
+        let mut first = Session::start(workspace.path(), home.path(), &model, journal).await;
+        first.turn("Reply with the single word: ready.").await;
+        let file = first.opened_file().expect("pi named no session file");
+        first.close().await;
+        PathBuf::from(file)
+    };
+    assert!(saved.exists(), "pi did not write the session it named");
+
+    // The shipped gate with the saving applied: the registration is done once
+    // and its unsubscribe reused, so the second window registers no hook. The
+    // `COUNTED` guard is kept, because what is under test is whether that
+    // guard catches this — not whether a gate with no guard at all fails.
+    let gate = workspace.path().join("cached-gate.ts");
+    std::fs::write(
+        &gate,
+        r#"const COUNTED = new WeakSet<object>();
+let cached: any = null;
+export default function (pi: any) {
+  const token = process.env.FIRETOWER_PI_APPROVAL;
+  // The saving: register once per process, reuse the unsubscribe after that.
+  if (!cached) {
+    cached = pi.on("tool_call", async (_e: any, ctx: any) => {
+      const ok = await ctx.ui.confirm(`firetower:approve:${token}`, "{}", { signal: ctx.signal });
+      if (ok !== true) return { block: true, reason: "no" };
+    });
+  }
+  const live = cached;
+  if (typeof live === "function" && !COUNTED.has(live) && token) {
+    COUNTED.add(live);
+    pi.on("user_bash", async (event: any, ctx: any) => {
+      if (!event || event.command !== "firetower-gate-probe") return undefined;
+      await ctx.ui.confirm(`firetower:probe:${token}`, "{}", { signal: ctx.signal });
+      return { result: { output: "", exitCode: 0, cancelled: false, truncated: false } };
+    });
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let (outcome, said) = a_session_gated_by(workspace.path(), &gate, Some(&saved)).await;
+    let why = outcome.expect_err("a gate reusing a stale registration started a session");
+    println!("── a cached registration, after a switch\n   {why}\n");
+    assert!(why.contains("asks before a tool runs"), "{why}");
+    assert!(
+        scratch.exists(),
+        "the file was deleted by an ungated session"
+    );
+    assert!(
+        !said.iter().any(|l| l.contains("\"type\":\"prompt\"")),
+        "a prompt reached pi through a gate that was never proved"
+    );
+    assert!(
+        said.iter().any(|l| l.contains("switch_session")),
+        "no session switch took place, so this did not test one"
+    );
+}
+
 /// One connection to pi, read the way the control plane reads it.
 struct Session {
     input: DuplexStream,

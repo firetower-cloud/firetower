@@ -33,12 +33,20 @@
  *    one an exception, a reorder, or a `return` added later can break without
  *    saying so. So the proof is a second hook, `user_bash`, which the bridge
  *    triggers over RPC and watches arrive before it will send a prompt.
- * 2. **That second registration is data-dependent on the first.** `pi.on`
- *    returns an unsubscribe function, and `live` cannot hold one until
- *    `pi.on("tool_call", …)` has returned. Reordering these two statements is
- *    a temporal-dead-zone error that stops pi starting; an exception inside
- *    `pi.on` never reaches the second; a `return` between them leaves the
- *    probe unregistered. Every one of those is a session that does not start.
+ * 2. **That second registration is data-dependent on the first, and on the
+ *    first happening *in this window*.** `pi.on` returns an unsubscribe
+ *    function, and `live` cannot hold one until `pi.on("tool_call", …)` has
+ *    returned. Reordering these two statements is a temporal-dead-zone error
+ *    that stops pi starting; an exception inside `pi.on` never reaches the
+ *    second; a `return` between them leaves the probe unregistered.
+ *
+ *    `typeof live === "function"` alone would not be enough, and the gap is
+ *    exactly where the bug this replaced lived. It proves `pi.on` returned
+ *    *somewhere in this process*, not that a hook is registered in the window
+ *    running now — so a gate that cached the unsubscribe in module scope, a
+ *    reasonable-looking optimisation, would pass the probe after a session
+ *    switch with no enforcement hook behind it. [`COUNTED`] closes that, and
+ *    closes it as a mechanism rather than a comment.
  * 3. **No `timeout`.** A dialog carrying one is auto-resolved *agent-side*,
  *    and `confirm` auto-resolves to `false` — so a person who takes four
  *    minutes would be silently denied by pi rather than by Firetower. The
@@ -56,6 +64,15 @@
  *    `undefined`, or anything thrown and caught all block. **This is why a
  *    slow approver denies: the person who never answers and the person who
  *    pressed Deny reach the tool as the same `false`.**
+ *
+ * **What the gate does not cover.** It gates the *model's* tool calls, and
+ * nothing else. pi's RPC `bash` command runs a shell command **without passing
+ * through `tool_call`** — measured against v1.8.0: zero `extension_ui_request`,
+ * and the command ran. That is not a hole today for one reason only, and it is
+ * the whole of what makes this safe: **the bridge is the only writer to pi's
+ * stdin.** Anything that proxies that stdin, or exposes `bash` to anything but
+ * `ft_worker::pi`, defeats approvals completely and silently. Whoever builds
+ * one should trip over this paragraph first.
  *
  * The title is the routing key. `notify`, `setStatus`, `setWidget`,
  * `setTitle` and `set_editor_text` are fire-and-forget and still arrive as
@@ -99,6 +116,20 @@ const PROBE_COMMAND = "firetower-gate-probe";
  */
 const DENIED = "The person watching this session denied this.";
 
+/**
+ * Unsubscribe functions already counted as proof that a hook was registered.
+ *
+ * `pi.on` returns a **fresh** function on every call — measured against
+ * v1.8.0, including for the same handler registered twice. So an unsubscribe
+ * this has seen before came from an earlier window, and a window that
+ * produced no new one did not register the hook in it.
+ *
+ * This is the one thing the gate keeps between invocations, and it is kept
+ * deliberately: it can only ever *withhold* the proof, never manufacture it.
+ * State that fails towards refusing is the only kind this file may have.
+ */
+const COUNTED = new WeakSet<object>();
+
 export default function (pi: any) {
   const token = process.env[TOKEN_VAR];
 
@@ -125,10 +156,13 @@ export default function (pi: any) {
     }
   });
 
-  // **Second, and only if the first returned.** This is what the bridge
-  // watches fire; it cannot be registered without `live`, and `live` cannot
-  // exist without the hook above it.
-  if (typeof live === "function" && token) {
+  // **Second, and only if the first returned in this window.** This is what
+  // the bridge watches fire. It cannot be registered without `live`, `live`
+  // cannot exist without the hook above it, and an unsubscribe already
+  // counted belongs to a window that is gone — so a cached one proves
+  // nothing and registers nothing.
+  if (typeof live === "function" && !COUNTED.has(live) && token) {
+    COUNTED.add(live);
     pi.on("user_bash", async (event: any, ctx: any) => {
       // Everything else is somebody else's command. Returning nothing
       // continues to the next handler and then to local execution, which is

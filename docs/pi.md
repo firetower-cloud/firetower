@@ -169,6 +169,15 @@ operating system draws, which Firetower does not have here. The narrower thing
 it does buy is the reason it is worth having: **Firetower never prompts a model
 while its own enforcement point might be absent.**
 
+**What the gate covers, and what it does not.** It gates the *model's* tool
+calls. pi's RPC `bash` command runs a shell command **without passing through
+`tool_call`** — measured against v1.8.0: zero `extension_ui_request`, and the
+command ran. That is not a hole today for exactly one reason, and it is the
+whole of what makes this safe: **the bridge is the only writer to pi's stdin.**
+A future change that proxies that stdin, or exposes `bash` to anything but
+`ft_worker::pi`, defeats approvals completely and silently. It would not look
+like a change to approvals, which is why it is written here.
+
 The extension is installed **beside the binary**, inside the directory named
 for the version, the way Codex's code-mode host is: `agents/pi/<version>/bin/
 ft-approve.ts`. Every launch names it with `-e`. A pi that was installed before
@@ -203,6 +212,14 @@ claim an extension makes about itself. Registering that hook is data-dependent
 on `pi.on("tool_call", …)` having returned in the same invocation, so it cannot
 be registered without the enforcement hook beside it — and a reordering of the
 two is a temporal-dead-zone error that stops pi starting.
+
+**In the same invocation, not merely somewhere in the process.** Those diverge
+at a session switch, which is the window the reproduced failure lived in: a
+gate that cached its unsubscribe in module scope — a saving somebody will
+reach for — would otherwise satisfy the guard after a switch with no
+enforcement hook behind it. `pi.on` returns a fresh function on every call, so
+the gate refuses to count one it has counted before. That is the only state it
+keeps, and it can only ever withhold the proof.
 
 Done before the session reports ready, and **again after every
 `switch_session`**, because a switch re-invokes every extension's default
