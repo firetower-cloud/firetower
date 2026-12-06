@@ -14,7 +14,7 @@ import { Icon } from "~/components/ui";
 import type { Account, AgentView, Updated } from "~/api/generated/model";
 import { getListAgentsQueryKey, useCheckAgents, useConfigureAgent, useForgetAgent, useInstallAgent, useUpdateAgent } from "~/api/generated/agents/agents";
 import { getListAccountsQueryKey, useTestAccount, useUpdateAccount } from "~/api/generated/accounts/accounts";
-import { ADD_A_CONNECTION, CONNECTIONS, ONLY_HARNESS_WITH_A_BASE_URL, TEST, connectionNote } from "~/ui/config/connections";
+import { ADD_A_CONNECTION, CONNECTIONS, ONLY_HARNESS_WITH_A_BASE_URL, TEST, WHY_FEWER_MODELS, connectionNote } from "~/ui/config/connections";
 import { quota } from "~/api/accounts";
 import { useAccounts, useAgents, useHosts } from "~/data";
 import { Group, Rows, Section, WhereTo } from "~/ui/config/bits";
@@ -202,6 +202,10 @@ function AgentDetail({ agent, accounts, onConnect }: { agent: AgentView; account
             })}
             {accounts.length === 0 && <p className="text-meta text-mute">None yet. A workspace needs one to run on.</p>}
             {connects && <p className="text-meta text-mute">{ONLY_HARNESS_WITH_A_BASE_URL}</p>}
+            {/* Why a count here is smaller than the provider's own total. */}
+            {connects && accounts.some((a) => a.modelChoices.length > 0) && (
+              <p className="text-meta text-mute">{WHY_FEWER_MODELS}</p>
+            )}
           </div>
         </div>
       )}

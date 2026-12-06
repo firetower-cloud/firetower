@@ -2224,9 +2224,14 @@ mod tests {
     /// duplicate of the first. pi digests the provider, the base URL and the
     /// credential together.
     ///
-    /// The base URLs here are `http://` on a documentation address on purpose:
-    /// `endpoint::models` refuses the scheme before it looks anything up, so
-    /// this test asks nothing of DNS and reaches no network.
+    /// **Nothing here touches the network, and the shapes are chosen to keep
+    /// it that way.** The providers are ones Firetower does not ship with, so
+    /// a connection with no base URL has no address to ask; the base URLs are
+    /// `http://` on documentation addresses, which `endpoint::models` refuses
+    /// on the scheme before it looks anything up. Written with `openrouter`
+    /// once, this reached the real API on every run — and passed only because
+    /// its plain `/models` answers without a valid key, which `/models/user`
+    /// does not.
     #[tokio::test]
     async fn two_pi_connections_on_one_key_can_both_exist() {
         let (db, owner) = Db::open_for_test_owned().await.unwrap();
@@ -2234,7 +2239,15 @@ mod tests {
         let org = org(&db).await;
         let key = "sk-or-the-same-key";
 
-        pi_account(&db, &owner, "public", "OpenRouter", "openrouter", None).await;
+        pi_account(
+            &db,
+            &owner,
+            "public",
+            "Acme",
+            "acme",
+            Some("http://192.0.2.1/v1"),
+        )
+        .await;
         connect(&db, &vault, &org, &owner, "public", key)
             .await
             .unwrap();
@@ -2245,9 +2258,9 @@ mod tests {
             &db,
             &owner,
             "regional",
-            "OpenRouter EU",
-            "openrouter",
-            Some("http://192.0.2.1/api/v1"),
+            "Acme EU",
+            "acme",
+            Some("http://192.0.2.9/v1"),
         )
         .await;
         connect(&db, &vault, &org, &owner, "regional", key)
@@ -2270,12 +2283,20 @@ mod tests {
 
         // What the constraint is actually for: the same key, to the same
         // place, twice.
-        pi_account(&db, &owner, "again", "OpenRouter twice", "openrouter", None).await;
+        pi_account(
+            &db,
+            &owner,
+            "again",
+            "Acme twice",
+            "acme",
+            Some("http://192.0.2.1/v1"),
+        )
+        .await;
         let refused = connect(&db, &vault, &org, &owner, "again", key)
             .await
             .expect_err("the same key to the same place is one connection");
         assert!(
-            refused.message.contains("already connected as OpenRouter"),
+            refused.message.contains("already connected as Acme"),
             "{}",
             refused.message
         );
@@ -2325,7 +2346,19 @@ mod tests {
             .execute(db.pool())
             .await
             .unwrap();
-        connect(&db, &state.vault, &org, &owner, "big", "sk-not-a-real-key")
+        // Connected by hand rather than through `connect`, which would ask
+        // OpenRouter what this key may use — a live request, from a unit
+        // test, with a key that is not one. What is under test is the size of
+        // what a launch carries, not how the list got there.
+        sqlx::query("UPDATE agent_accounts SET state='connected', fingerprint='big' WHERE id=$1")
+            .bind("big")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let account = mine(&db, &owner, "big").await.unwrap();
+        state
+            .vault
+            .put(account.credential(&org), "sk-not-a-real-key", "test setup")
             .await
             .unwrap();
         ticked_everywhere(&db, &owner).await;

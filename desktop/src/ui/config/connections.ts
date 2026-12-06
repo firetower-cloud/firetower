@@ -68,4 +68,20 @@ export const USE_A_CUSTOM_ENDPOINT = "Use a custom endpoint";
 export const BASE_URL = "Base URL";
 export const SERVED_BY = "Served by";
 export const ONLY_HARNESS_WITH_A_BASE_URL = "the only harness that takes a base URL";
+
+/**
+ * Why a connection's count is smaller than the provider's own total.
+ *
+ * 55 of OpenRouter's 424 models report no tool calling, and a model that
+ * cannot call a tool cannot read a file or run a command. Somebody who knows
+ * the provider has 424 and sees 369 can find out why from this rather than
+ * from the source.
+ *
+ * **"the provider says" is what makes it true.** An endpoint that reports
+ * nothing about parameters has everything it listed offered — we respect a
+ * classification the provider wrote and never invent one — so a flatter
+ * sentence like *only models that can run commands are offered* would be
+ * wrong for every custom endpoint.
+ */
+export const WHY_FEWER_MODELS = "Models the provider says cannot read files or run commands are left out.";
 export const TEST = "Test";

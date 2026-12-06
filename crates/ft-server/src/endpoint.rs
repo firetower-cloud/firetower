@@ -95,7 +95,34 @@ impl std::fmt::Display for Refused {
 /// nothing is a connection with no models, which is the finding rather than
 /// something to paper over.
 pub async fn models(base_url: &str, key: &str) -> Result<Vec<Model>, Refused> {
-    let url = reqwest::Url::parse(&format!("{}/models", base_url.trim_end_matches('/')))
+    // **The narrower question first, because it is the one pi asks.** From
+    // pi's `providers.md`: with a key it lists only the models *that key may
+    // use*, from `/models/user`, reflecting the guardrails and provider
+    // restrictions set on it. Plain `/models` is the catalogue, so asking it
+    // offers models the key may be refused for at request time — a failure
+    // nobody could diagnose from the picker that offered it.
+    //
+    // The fallback is pi's own, from the same paragraph: a base URL that does
+    // not have the endpoint — a proxy standing in for OpenRouter — makes pi
+    // list everything, and it makes this do the same.
+    //
+    // **One deliberate difference.** A key that is *rejected* at
+    // `/models/user` does not fall back here, where pi would. OpenRouter's
+    // plain `/models` answers without a key at all, so falling back would
+    // store a connection whose key is already known to be refused and let it
+    // fail on the first turn instead. Checking the key while somebody is
+    // looking at the form is worth more than matching pi exactly.
+    match ask(base_url, "models/user", key).await {
+        Ok(models) if !models.is_empty() => return Ok(models),
+        Err(refused @ Refused::Credential(_)) => return Err(refused),
+        Ok(_) | Err(_) => {}
+    }
+    ask(base_url, "models", key).await
+}
+
+/// One question to one endpoint.
+async fn ask(base_url: &str, path: &str, key: &str) -> Result<Vec<Model>, Refused> {
+    let url = reqwest::Url::parse(&format!("{}/{path}", base_url.trim_end_matches('/')))
         .map_err(|e| Refused::Url(format!("that is not a URL Firetower can read: {e}")))?;
     let (host, port, pinned) = checked(&url).await?;
 
@@ -149,12 +176,33 @@ pub async fn models(base_url: &str, key: &str) -> Result<Vec<Model>, Refused> {
     Ok(read(&parsed))
 }
 
-/// The models in an OpenAI-shaped `/models` answer.
+/// The models in an OpenAI-shaped `/models` answer, less the ones that
+/// cannot do this job.
 ///
 /// `{"data":[{"id":…}]}` is the shape OpenAI defined and every compatible
 /// endpoint copies, including Venice's. A bare array is accepted too, because
 /// several self-hosted servers answer with one and refusing would be pedantry
 /// about a list we can plainly read.
+///
+/// **A model that cannot call tools cannot be a coding agent.** It cannot read
+/// a file or run a command, so offering one is offering something that will
+/// disappoint on the first turn — 55 of OpenRouter's 424 are in that state,
+/// including image and audio models. OpenRouter says which in
+/// `supported_parameters`, and this respects that.
+///
+/// Two rules keep it from becoming a judgement of our own:
+///
+/// * **An absent field is not a "no".** A custom endpoint, or any plain
+///   OpenAI-shaped `/models`, says nothing about parameters — so everything it
+///   listed is offered. We do not classify a list we did not write; we respect
+///   a classification the provider wrote.
+/// * **A filter that empties the list is worse than no filter.** If respecting
+///   the field would leave nothing, the unfiltered list is offered instead: a
+///   connection with no models cannot start a session, and that is a worse
+///   answer than one with models somebody can judge for themselves.
+///
+/// Deliberately **not** a list of model names. Names churn and a list of bad
+/// ones goes stale by itself — the same trap `claude_models()` is.
 pub fn read(answer: &serde_json::Value) -> Vec<Model> {
     let list = answer
         .get("data")
@@ -163,7 +211,8 @@ pub fn read(answer: &serde_json::Value) -> Vec<Model> {
     let Some(list) = list else {
         return Vec::new();
     };
-    list.iter()
+    let named: Vec<(Model, Option<bool>)> = list
+        .iter()
         .filter_map(|m| {
             let id = m.get("id").and_then(|i| i.as_str())?.trim();
             if id.is_empty() {
@@ -175,12 +224,35 @@ pub fn read(answer: &serde_json::Value) -> Vec<Model> {
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
                 .unwrap_or(id);
-            Some(Model {
-                id: id.to_string(),
-                name: name.to_string(),
-            })
+            // `None` where the provider said nothing about parameters, which
+            // is not the same as saying no.
+            let tools = m
+                .get("supported_parameters")
+                .and_then(|p| p.as_array())
+                .map(|p| p.iter().any(|v| v.as_str() == Some("tools")));
+            Some((
+                Model {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                },
+                tools,
+            ))
         })
-        .collect()
+        .collect();
+
+    let usable: Vec<Model> = named
+        .iter()
+        .filter(|(_, tools)| tools.unwrap_or(true))
+        .map(|(model, _)| model.clone())
+        .collect();
+
+    match usable.is_empty() {
+        // Every model it listed says it cannot call a tool, which is more
+        // likely a provider describing itself in a shape we misread than a
+        // provider with nothing to offer. Offer what it said.
+        true => named.into_iter().map(|(model, _)| model).collect(),
+        false => usable,
+    }
 }
 
 /// Whether a base URL is one somebody could have meant, said before anything
@@ -391,6 +463,52 @@ mod tests {
         // No name, so the id stands in for one rather than a blank row.
         assert_eq!(models[0].name, "venice-uncensored");
         assert_eq!(models[1].name, "Qwen3 4B");
+    }
+
+    /// **A model that cannot call a tool cannot be a coding agent**, and
+    /// OpenRouter says which those are. 55 of its 424 are in that state.
+    #[test]
+    fn a_model_that_cannot_call_a_tool_is_not_offered() {
+        let answer = json!({"data": [
+            {"id": "good/one", "supported_parameters": ["max_tokens", "tools"]},
+            {"id": "mistralai/pixtral-large-2502", "supported_parameters": ["max_tokens", "top_p"]},
+            {"id": "scaledown/summarize", "supported_parameters": ["max_tokens"]},
+            {"id": "good/two", "supported_parameters": ["tools", "temperature"]},
+        ]});
+        let ids: Vec<String> = read(&answer).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["good/one", "good/two"]);
+    }
+
+    /// **An absent field is not a "no".** A custom endpoint says nothing about
+    /// parameters, and inventing a filter for it would empty a picker on a
+    /// connection that works perfectly well.
+    #[test]
+    fn an_endpoint_that_says_nothing_about_parameters_keeps_everything() {
+        let answer = json!({"data": [{"id": "venice-uncensored"}, {"id": "qwen3-4b"}]});
+        assert_eq!(read(&answer).len(), 2);
+        // And a mixed list is judged per model rather than wholesale: the one
+        // that said nothing stays, the one that said no goes.
+        let mixed = json!({"data": [
+            {"id": "quiet"},
+            {"id": "speaks", "supported_parameters": ["tools"]},
+            {"id": "refuses", "supported_parameters": ["max_tokens"]},
+        ]});
+        let ids: Vec<String> = read(&mixed).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["quiet", "speaks"]);
+    }
+
+    /// **A filter that empties the list is worse than no filter.** A
+    /// connection with no models cannot start a session at all, which is a
+    /// worse answer than models somebody can judge for themselves.
+    #[test]
+    fn a_filter_never_empties_a_list_that_had_something_in_it() {
+        let answer = json!({"data": [
+            {"id": "a", "supported_parameters": ["max_tokens"]},
+            {"id": "b", "supported_parameters": ["temperature"]},
+        ]});
+        assert_eq!(read(&answer).len(), 2);
+        // Still nothing from nothing, which is a finding rather than a bug.
+        assert!(read(&json!({"data": []})).is_empty());
     }
 
     #[test]
