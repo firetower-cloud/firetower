@@ -268,14 +268,31 @@ impl AppState {
             projects: self.projects.as_org(org),
             limits: self.limits.as_org(org),
 
-            // **The vault's organisation is on the key, not on the handle.**
-            // Every call names one — `vault::Key::of(org, …)` and
-            // [`Self::vault_in`] — and one of them deliberately names the
-            // *installation's* rather than the caller's: the mail relay's
-            // password is the deployment's, and `mail::where_the_secret_is_filed`
-            // argues it at length. Keying this pool to the caller would hold
-            // that write to the wrong organisation and the database would
-            // refuse it.
+            // **The vault's organisation is on the key, not on the handle**,
+            // and as of the vault-keying ticket the database enforces that
+            // rather than the convention asking for it. Every call names one
+            // — `vault::Key::of(org, …)` and [`Self::vault_in`] — and
+            // `Vault::keyed` opens each statement from the organisation on
+            // the key it was handed, so what this field holds is a pool whose
+            // own key no statement consults.
+            //
+            // **The reason for not keying it has changed, which is worth
+            // being exact about.** It used to be that keying this pool to the
+            // caller would hold `mail`'s write to the wrong organisation and
+            // the database would refuse it — true while `Vault` ran every
+            // statement on its own handle, and no longer true of anything:
+            // `mail::where_the_secret_is_filed` names the installation's
+            // organisation *on the key*, so a statement built from it is
+            // keyed to the installation whatever this handle says. Keying it
+            // would now be harmless and pointless, which is a better reason
+            // to leave it alone than a hazard that no longer exists.
+            //
+            // What the handle's key still decides is the connection-limit
+            // bucket for the two statements that have no organisation —
+            // `Vault::names` and `Vault::verify`, which are
+            // `Pool::unguarded` and on `isolation::rls::DELIBERATELY_UNGUARDED`.
+            // Both are the installation's work, so the installation's bucket
+            // is the right one.
             vault: self.vault.clone(),
 
             // Derived from the root key for **one** organisation, at

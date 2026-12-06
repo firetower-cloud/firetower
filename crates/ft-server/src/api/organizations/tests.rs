@@ -1224,40 +1224,33 @@ async fn a_built_in_that_ships_later_is_offered_in_every_organisation() {
     );
 }
 
-// ── the limitation this makes reachable, and does not close ───────────
+// ── the limitation this made reachable, now closed ───────────────────
 
-/// **A second organisation cannot store a credential yet, and this is that
-/// written down as a failing-when-fixed test rather than as a paragraph.**
+/// **A second organisation stores a credential and reads it back, through the
+/// supported path.** This is the test the vault-keying ticket exists for.
 ///
-/// `AppState::acting_in` does not move `vault`, deliberately and with its
-/// reason on the line: *the organisation is on the `Key`, not on the handle*,
-/// and one caller names the **installation's** on purpose —
-/// `mail::where_the_secret_is_filed`. Keying the pool to the caller would
-/// hold that write to the wrong organisation and the database would refuse
-/// it.
-///
-/// The consequence slice E makes reachable is the mirror image.
-/// `Vault::put` opens its transaction from `self.pool`, which on the state a
-/// handler is handed is still the **installation's** — and `secrets` carries
+/// It replaces `a_second_organisation_cannot_hold_a_credential_yet`, which
+/// asserted the opposite and said on the line that whoever fixed it should
+/// delete it. What it held was this: `Vault::put` opened its transaction from
+/// `self.pool` — the *installation's* handle — while `secrets` carries
 /// `org_id` and the `org_isolation` policy, so an insert naming a second
-/// organisation is refused by the `WITH CHECK`. A second organisation
-/// therefore cannot hold a git token, an agent credential or anything else
-/// the vault keeps.
+/// organisation was refused by the `WITH CHECK`. No git token, no agent
+/// credential, nothing. Somebody could create an organisation, invite its
+/// administrator, sign them in and watch the switcher draw it, and the first
+/// useful thing they tried would fail.
 ///
-/// **It fails closed**: a refused write with an error, not a leak and not a
-/// row filed in the wrong place. That is why this is reported rather than
-/// fixed here — the fix is for `Vault` to open its statements from a handle
-/// keyed to `key.org`, which is thirteen sites in the credential store and
-/// has to be checked against `mail`'s deliberate installation-organisation
-/// write. That is a decision to take with the list in front of you, which is
-/// this programme's own instinct about the inherited tables.
+/// `AppState::acting_in` still does not key `vault`, and that is still right —
+/// the organisation belongs on the `Key`, not on the component. What changed
+/// is that the statements use it: `Vault::keyed` opens each one from the
+/// organisation already in hand.
 ///
-/// **When it is fixed this test fails**, and whoever fixes it should delete
-/// it. That is the point of writing it this way round: a paragraph in a pull
-/// request is not read again, and `Unproven` in `isolation::inventory` is the
-/// established shape for a gap that has to stay visible.
+/// **Three things, and the order matters.** The write has to land; the value
+/// has to come back out, because a write that stored an unopenable row would
+/// satisfy the first half; and the installation's own organisation has to keep
+/// working beside it, which is what makes this a claim about the second
+/// organisation rather than about a vault that now accepts anything.
 #[tokio::test]
-async fn a_second_organisation_cannot_hold_a_credential_yet() {
+async fn a_second_organisation_can_hold_a_credential() {
     let on = provisioning_on().await;
     let (_, made) = on.ask(Some(CREDENTIAL), Fixture::acme()).await;
     let theirs = crate::org::Org::resolved(made["organization"]["id"].as_str().expect("an id"));
@@ -1267,32 +1260,47 @@ async fn a_second_organisation_cannot_hold_a_credential_yet() {
         .to_string();
 
     // The vault the process holds, which is what `acting_in` hands a handler
-    // — unmoved, by design.
+    // — unmoved, by design, and guarded like every handle in the product.
     let vault = std::sync::Arc::new(crate::vault::Vault::new(
         on.db.pool().clone(),
         crate::vault::crypto::RootKey::generate(),
     ));
 
-    let refused = vault
+    vault
         .put(
             crate::vault::Key::of(&theirs, "git", "github", &who),
-            "gho_a_token",
+            "gho_next_doors_token",
             "a test",
         )
-        .await;
-    assert!(
-        refused.is_err(),
-        "a second organisation can now hold a credential. If that is because \
-         `Vault` learned to open its statements from `key.org`, this test has \
-         done its job — delete it. If it is because `secrets` lost its \
-         `org_isolation` policy, that is the other way this assertion stops \
-         failing and it is a much worse one"
+        .await
+        .expect(
+            "a second organisation has to be able to store a credential. A \
+             `Configuration` error here is the guard refusing a statement \
+             whose organisation it could not work out, which is `Vault` back \
+             on `self.pool`",
+        );
+
+    // **And it reads back.** The half a refused-write assertion could never
+    // reach: the organisation is in the AEAD associated data of a row written
+    // under `SealedWith::WithOrg`, so a value that comes back out is proof the
+    // write and the read agreed about whose organisation it is.
+    assert_eq!(
+        vault
+            .get(
+                crate::vault::Key::of(&theirs, "git", "github", &who),
+                "a test",
+            )
+            .await
+            .expect("reading the second organisation's credential")
+            .as_deref()
+            .map(String::as_str),
+        Some("gho_next_doors_token"),
+        "the second organisation's credential stored and then would not open"
     );
 
     // **The control, and it is what makes this a claim about the second
-    // organisation rather than about the vault being broken.** The same call
-    // for the installation's own organisation, through the same handle,
-    // succeeds.
+    // organisation rather than about the vault accepting anything.** The same
+    // call for the installation's own organisation, through the same handle.
     let here = crate::org::Org::resolved(on.here.clone());
     let admin: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
         .fetch_one(&on.db.pool().unguarded())
@@ -1301,9 +1309,36 @@ async fn a_second_organisation_cannot_hold_a_credential_yet() {
     vault
         .put(
             crate::vault::Key::of(&here, "git", "github", &admin),
-            "gho_a_token",
+            "gho_our_own_token",
             "a test",
         )
         .await
         .expect("the installation's own organisation can hold a credential");
+
+    // And the two are two rows holding two values, not one that changed its
+    // mind. Counted across organisations, which is what neither of them may
+    // do and so is asked from outside both layers.
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM secrets WHERE scope = 'git' AND name = 'github'")
+            .fetch_one(&on.db.pool().unguarded())
+            .await
+            .expect("counting what the vault holds");
+    assert_eq!(
+        rows, 2,
+        "one credential per organisation. If this is 1, the second write \
+         landed on the first organisation's row"
+    );
+    assert_eq!(
+        vault
+            .get(
+                crate::vault::Key::of(&here, "git", "github", &admin),
+                "a test",
+            )
+            .await
+            .expect("reading our own")
+            .as_deref()
+            .map(String::as_str),
+        Some("gho_our_own_token"),
+        "the installation's own credential has to be its own value"
+    );
 }
