@@ -1092,3 +1092,116 @@ fn a_username_is_built_from_the_address() {
     // Every character a username may hold survives; the rest do not.
     assert_eq!(username_for("a+b.c_d-e@x.test", 0), "ab.c_d-e@x.test");
 }
+
+/// **An inviter whose principal id is not their account id still has a name.**
+///
+/// `invitations.invited_by` references `principals(id)`, and
+/// `outstanding` used to resolve it with `JOIN users u ON u.id =
+/// i.invited_by`. That is right only because `principals.id` and `users.id`
+/// hold equal values — a coincidence nothing declares and that
+/// `20261215120000_a_principal_is_a_membership.sql` is the beginning of
+/// undoing.
+///
+/// **The fixture is the whole point, so it is worth saying what it does.**
+/// No supported path can yet produce an administrator whose principal id is
+/// not their account id, so this writes one: a principal with an id of its
+/// own, `user_id` naming the account, beside the vestigial row that keeps
+/// `users_are_principals` true. That is exactly the shape the read move
+/// produces, and a test that invited somebody the ordinary way could not tell
+/// the old join from the new one — the two ids would be equal and both joins
+/// would find the same row.
+///
+/// It fails against the `users` join with `invited_by: None`: the list shows
+/// an outstanding invitation from nobody, with no error to notice.
+#[tokio::test]
+async fn an_inviter_whose_principal_is_not_their_account_still_has_a_name() {
+    let h = here().await;
+    let plain = h.pool.unguarded();
+
+    // An administrator, the ordinary way, so there is an account to point at.
+    let (sam, _) = h
+        .accounts
+        .create_user(&h.org, "sam", "sam@westlabs.com", "admin")
+        .await
+        .expect("an administrator");
+
+    // Now give them a principal whose id is **not** their account id. The
+    // account's own principal is unlinked first: `principals_person_per_org`
+    // allows one live principal per person per organisation, which is what
+    // makes the pair below the only shape this can take.
+    let minted = format!("prn_{}", ulid::Ulid::new().to_string().to_lowercase());
+    sqlx::query("UPDATE principals SET user_id = NULL WHERE id = $1")
+        .bind(sam.id.as_str())
+        .execute(&plain)
+        .await
+        .expect("unlinking the account's own principal");
+    sqlx::query(
+        "INSERT INTO principals (id, org_id, kind, slug, name, user_id)
+         VALUES ($1, $2, 'user', 'sam_again', 'sam', $3)",
+    )
+    .bind(&minted)
+    .bind(h.org.as_str())
+    .bind(sam.id.as_str())
+    .execute(&plain)
+    .await
+    .expect("a principal with an id of its own");
+
+    // **This looks redundant and is the line the test rests on.** Both joins
+    // — the old `users` one and the new `principals` one — find the same row
+    // whenever a principal id equals its account id, which is every person on
+    // every installation that exists. A fixture that reproduces that symmetry
+    // cannot tell the two apart, so it would pass against the defect and read
+    // as coverage.
+    //
+    // Three fixtures in this programme bypassed the mechanism they were
+    // testing in exactly that way, so the separation is asserted rather than
+    // assumed: if `provision_principal` ever goes back to minting the account
+    // id, this fails here instead of quietly going decorative.
+    assert_ne!(
+        minted,
+        sam.id.as_str(),
+        "the fixture has to separate the two ids or both joins agree, and \
+         this test would pass against the join it exists to replace"
+    );
+
+    // An invitation written by that principal, as `invite` writes one.
+    //
+    // **`invite` takes `by: &UserId` and stores it in a column that
+    // references `principals(id)`**, so a principal id has to be dressed as a
+    // `UserId` to get through. That is the same conflation one layer up —
+    // `docs/a-principal-per-membership.md` has it as the class a newtype
+    // *would* catch — and it is left as it is here on purpose: this change
+    // fixes the join, and renaming a parameter across its callers is that
+    // ticket's.
+    h.invitations
+        .invite(
+            &h.org,
+            "ana@westlabs.com",
+            "member",
+            &UserId::from_stored(minted.clone()),
+            "sam",
+            &h.accounts
+                .create_invited_user(&h.org, "ana@westlabs.com", "member")
+                .await
+                .expect("an account for her"),
+        )
+        .await
+        .expect("an invitation from a principal with its own id");
+
+    let outstanding = h
+        .invitations
+        .outstanding(&h.org)
+        .await
+        .expect("what this organisation is waiting on");
+    let theirs = outstanding
+        .iter()
+        .find(|i| i.email == "ana@westlabs.com")
+        .expect("the invitation that was just written");
+    assert_eq!(
+        theirs.invited_by.as_deref(),
+        Some("sam"),
+        "the inviter's principal id is not their account id, and the list \
+         could not name them — which is an outstanding invitation from \
+         nobody, with nothing to say why"
+    );
+}

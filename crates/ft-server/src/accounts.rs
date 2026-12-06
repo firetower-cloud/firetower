@@ -497,8 +497,7 @@ impl Accounts {
         let slug = crate::access::Access::provision_principal(
             tx.tx(),
             &org_id,
-            id.as_str(),
-            crate::access::SubjectKind::Person,
+            crate::access::Whose::Person(&id),
             username,
         )
         .await?;
@@ -700,8 +699,7 @@ impl Accounts {
         let slug = crate::access::Access::provision_principal(
             tx.tx(),
             &org_id,
-            id.as_str(),
-            crate::access::SubjectKind::Person,
+            crate::access::Whose::Person(&id),
             username,
         )
         .await?;
@@ -893,8 +891,7 @@ impl Accounts {
         let slug = crate::access::Access::provision_principal(
             tx.tx(),
             &in_org,
-            id.as_str(),
-            crate::access::SubjectKind::Person,
+            crate::access::Whose::Person(&id),
             username,
         )
         .await?;
@@ -1349,8 +1346,7 @@ impl Accounts {
             crate::access::Access::provision_principal(
                 tx.tx(),
                 &in_org,
-                id.as_str(),
-                crate::access::SubjectKind::Person,
+                crate::access::Whose::Person(&id),
                 &username,
             )
             .await?;

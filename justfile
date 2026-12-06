@@ -275,6 +275,56 @@ lint:
     cargo fmt --check
     just check-style
 
+# **Is a column joined to a table it does not reference?**
+#
+# Catalogue-driven, so it cannot be fooled by an alias or a column name the way
+# a grep can. `tools/audit/joined_to_the_wrong_table.py` has the reasoning and
+# the allowlist; this recipe is the one copy of the query that feeds it.
+#
+# Needs the database up **and migrated** — `just dev` once is enough — because
+# the foreign keys are the schema's answer and not this repository's.
+#
+# **Every query below is filtered to one schema**, and that is not tidiness:
+# each test that touches Postgres works in a schema of its own and a run leaves
+# one behind, so an unfiltered catalogue read returns a full copy of the schema
+# per leftover test. Measured at 125 562 foreign keys against 140 real ones.
+#
+# `public` by default, which is what `just dev` migrates. **A bare `just db`
+# leaves `public` empty** — the test suite only ever creates `test_*` schemas —
+# so pass one of those if you have not run the control plane:
+#
+#   just audit-joins test_01m95…
+#
+# `relname` rather than `conrelid::regclass::text`, which is the obvious
+# spelling and silently wrong: outside the search path `regclass` renders
+# `audit_demo.users`, nothing matches the bare names in the SQL, and every join
+# is skipped as unresolvable. It reported zero findings that way.
+#
+# Not in CI — the tool's header says why, and what to do about it.
+audit-joins schema='public':
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{compose}} exec -T postgres psql -U "${POSTGRES_USER:-firetower}" -d "${POSTGRES_DB:-firetower}" -qAtF'|' -c "
+        SELECT 'FK', r.relname, a.attname, t.relname
+          FROM pg_constraint c
+          JOIN pg_class r ON r.oid = c.conrelid
+          JOIN pg_class t ON t.oid = c.confrelid
+          JOIN unnest(c.conkey) WITH ORDINALITY k(att,ord) ON TRUE
+          JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.att
+         WHERE c.contype='f' AND array_length(c.conkey,1)=1
+           AND c.connamespace = '{{schema}}'::regnamespace
+        UNION ALL
+        SELECT 'PK', r.relname, a.attname, ''
+          FROM pg_constraint c
+          JOIN pg_class r ON r.oid = c.conrelid
+          JOIN unnest(c.conkey) WITH ORDINALITY k(att,ord) ON TRUE
+          JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.att
+         WHERE c.contype='p' AND array_length(c.conkey,1)=1
+           AND c.connamespace = '{{schema}}'::regnamespace
+        UNION ALL
+        SELECT 'VIEW', viewname, '', '' FROM pg_views WHERE schemaname='{{schema}}';" \
+      | ./tools/audit/joined_to_the_wrong_table.py
+
 # Drop the schemas the tests leave behind.
 #
 # Each test that touches Postgres works in a schema of its own, and a run

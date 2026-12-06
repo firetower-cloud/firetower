@@ -1212,11 +1212,11 @@ async fn creating_an_organisation_needs_the_guard_off() {
         .expect("`organizations` carries no org_id and therefore no policy");
     // `principals` does, and it is the first row `create_organization`
     // writes for the new organisation.
+    let newcomer = ft_core::UserId::new();
     let refused = crate::access::Access::provision_principal(
         tx.tx(),
         &org,
-        ft_core::UserId::new().as_str(),
-        crate::access::SubjectKind::Person,
+        crate::access::Whose::Person(&newcomer),
         "refused",
     )
     .await;

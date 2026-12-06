@@ -33,6 +33,20 @@ is attributed to one by **the files it touches**, not by its scope. See
 `release-please-config.json`, and the Commit messages section of
 CONTRIBUTING.md for the rest.
 
+## A guard must not share a premise with the thing it guards
+
+Before you write a check, a ratchet or a test whose job is to stop a class of
+defect, ask **what would make this red?** If the answer is "nothing the
+implementation could get wrong", it is not a guard.
+
+The standing example is in this repository:
+`isolation::rls::every_org_bearing_table_is_under_a_policy` selects its tables
+with `a.attname = 'org_id'`, and the migration that creates those policies
+selects its tables with `a.attname = 'org_id'`. The test cannot fail unless
+the migration fails to do what it just did, and it was green over a live
+cross-tenant write on a table that has no such column.
+`docs/org-scoping.md` has the whole of it.
+
 ## Before you push
 
 ```sh

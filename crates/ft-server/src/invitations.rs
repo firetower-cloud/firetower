@@ -273,9 +273,30 @@ impl Invitations {
     /// what was on screen.
     pub async fn outstanding(&self, org: &Org) -> Result<Vec<Invitation>> {
         let rows = sqlx::query(
+            // **`invited_by` is a principal id, so it is resolved through
+            // `principals`.** It used to be `JOIN users u ON u.id =
+            // i.invited_by`, which was right only because `principals.id` and
+            // `users.id` hold equal values — a coincidence nothing declares.
+            // `invitations_invited_by_fkey` references `principals(id)`, and
+            // the moment an administrator of a second organisation can invite
+            // somebody, their principal id is no `users` row: the join yields
+            // null and the list shows an outstanding invitation from nobody.
+            // No error, just a blank name.
+            //
+            // Two joins rather than reading `p.name`, which also happens to
+            // hold the username today. `username` on the wire is
+            // `users.username`, and going through `principals.user_id` keeps
+            // it that rather than a value that is equal to it.
+            //
+            // Still a `LEFT JOIN` at both hops, and the nulls mean different
+            // things worth keeping apart: no principal is an invitation whose
+            // inviter was deleted (`ON DELETE SET NULL`), and no account is an
+            // inviter who has left — `principals` outlives the account and
+            // `principals_person_is_a_user` nulls the link.
             "SELECT i.id, i.org_id, i.email, i.role, i.created_at, i.expires_at, u.username
                FROM invitations i
-               LEFT JOIN users u ON u.id = i.invited_by
+               LEFT JOIN principals p ON p.id = i.invited_by
+               LEFT JOIN users u ON u.id = p.user_id
               WHERE i.org_id = $1
                 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
               ORDER BY i.created_at, i.id",
