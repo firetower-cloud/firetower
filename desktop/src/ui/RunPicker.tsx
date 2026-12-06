@@ -11,7 +11,7 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { AgentMark } from "~/components/AgentMark";
-import { ControlOptions, Option } from "~/ui/ControlOptions";
+import { ControlOptions, Option, PANE } from "~/ui/ControlOptions";
 import { useNow } from "~/ui/clock";
 import { ExcludedGroup, PlanRow } from "~/ui/limits/PlanRow";
 import { COPY } from "~/ui/limits/copy";
@@ -129,20 +129,25 @@ export function RunPicker({
                 ))}
               </>
             ) : pane === "agent" ? (
-              <div>
+              /* The way back is pinned and the rows scroll, the same as every
+                 other pane — see `PANE`. Five harnesses do not need it; the
+                 sixth and the habit do. */
+              <div className="flex flex-col">
                 <Back label={HARNESS} onBack={() => setPane(null)} />
-                {agents.map((a) => (
-                  <AgentOption
-                    key={a.kind}
-                    agent={a.kind}
-                    label={a.label}
-                    chosen={a.kind === agent}
-                    onPick={() => {
-                      onPickAgent(a.kind);
-                      setPane(null);
-                    }}
-                  />
-                ))}
+                <div className={`scroll-slim min-h-0 overflow-y-auto ${PANE}`}>
+                  {agents.map((a) => (
+                    <AgentOption
+                      key={a.kind}
+                      agent={a.kind}
+                      label={a.label}
+                      chosen={a.kind === agent}
+                      onPick={() => {
+                        onPickAgent(a.kind);
+                        setPane(null);
+                      }}
+                    />
+                  ))}
+                </div>
               </div>
             ) : pane === "account" ? (
               <AccountOptions
@@ -257,8 +262,12 @@ export function AccountOptions({
   onPick: (id: string) => void;
 }) {
   return (
-    <div data-testid="account-menu">
+    /* Pinned header, scrolling rows, bounded pane — the same shape as every
+       other pane in this picker. A connection list grows with the number of
+       accounts somebody holds. */
+    <div className="flex flex-col" data-testid="account-menu">
       <Back label={CONNECTION} onBack={onBack} />
+      <div className={`scroll-slim min-h-0 overflow-y-auto ${PANE}`}>
       {/* **In the order they came, not one worked out here.** This is a
           picker and not a chain: there is no session yet to ask what would
           be tried next, and a list sorted by a local guess at the sweep's
@@ -286,6 +295,7 @@ export function AccountOptions({
         testPrefix="account-row"
         onPick={(a) => onPick(a.id)}
       />
+      </div>
     </div>
   );
 }

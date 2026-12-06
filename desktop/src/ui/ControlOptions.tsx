@@ -41,6 +41,18 @@ export const toneOf = (c?: Caution | null) => (c ? CAUTION[c] : undefined);
  */
 const LONG = 12;
 
+/**
+ * How tall a scrolling list of choices may be.
+ *
+ * Inside the panel's own `min(26rem,60vh)` with room for the header and the
+ * search above it, so the rows scroll and the panel does not: two nested
+ * scrollbars are worse than one. Exported because every pane in the picker
+ * wants the same bound — `Connection` grows with the number of accounts and
+ * would have reached this eventually, and fixing only the pane that grew
+ * first is how it comes back.
+ */
+export const PANE = "max-h-[min(19rem,44vh)]";
+
 export function ControlOptions({
   control,
   agent,
@@ -84,11 +96,21 @@ export function ControlOptions({
         )
       : control.choices;
 
+  /* **The way back and the search do not scroll; the rows do.**
+     A connection offers what its provider offers, which for one OpenRouter
+     key is 369 — and a pane that grows with the list runs off the screen with
+     no way to reach either. So the header is pinned, the rows are the only
+     thing that scrolls, and the whole pane is bounded well inside the
+     viewport. `PANE` is below the panel's own cap, so nothing ever ends up
+     with two scrollbars. */
   return (
-    <div data-testid={control.kind === "model" ? "model-menu" : undefined}>
+    <div
+      className="flex flex-col"
+      data-testid={control.kind === "model" ? "model-menu" : undefined}
+    >
       <button
         onClick={onBack}
-        className="flex w-full items-center gap-1.5 rounded-md px-2 py-2 text-left transition-colors hover:bg-raise"
+        className="flex w-full shrink-0 items-center gap-1.5 rounded-md px-2 py-2 text-left transition-colors hover:bg-raise"
       >
         <ChevronLeft className="h-3.5 w-3.5 shrink-0 text-mute" strokeWidth={2} />
         <span className="text-ui text-dim">{control.fallback}</span>
@@ -98,14 +120,19 @@ export function ControlOptions({
           autoFocus
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder={`Search ${control.choices.length} models`}
+          placeholder={
+            /* The count is the only place the model filter is visible: a
+               person who knows OpenRouter has 424 sees 369 here. */
+            control.kind === "model" ? `Search ${control.choices.length} models` : "Search"
+          }
           data-testid="model-search"
-          className="mb-1 w-full rounded-md border border-line bg-ground px-2.5 py-1.5 text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none"
+          className="mb-1 w-full shrink-0 rounded-md border border-line bg-ground px-2.5 py-1.5 text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none"
         />
       )}
       {searchable && shown.length === 0 && (
         <p className="px-2.5 py-1.5 text-meta text-mute">Nothing matched “{search.trim()}”.</p>
       )}
+      <div className={`scroll-slim min-h-0 overflow-y-auto ${PANE}`}>
       {shown.map((c) => (
         <Option
           key={c.value}
@@ -127,6 +154,7 @@ export function ControlOptions({
           onPick={() => onPick(c.value)}
         />
       ))}
+      </div>
     </div>
   );
 }
