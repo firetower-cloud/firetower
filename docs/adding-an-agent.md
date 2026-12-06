@@ -439,6 +439,29 @@ the real thing with a real account:
 - Restart and reconnect resumes without replaying history into the transcript
 - An unentitled or expired account gives a readable error rather than a hang
 
+### An absent signal reads as a positive one
+
+**The thing that goes wrong most often here is a check that passes because
+nothing happened.** Adding pi produced three of these in one feature, in three
+different layers, and they all look like success:
+
+- A test asserting a provider key is in no process argument **passed against a
+  dead pane**, twice — first because pi processes orphaned by an earlier run
+  satisfied "pi is running", then because the tmux environment read had errored
+  and `unwrap_or_default()` turned the error into an empty list, so the
+  assertion ran against nothing.
+- An approval test proved *a command is registered* rather than *the hook is
+  registered*, which is the same shape: the weaker fact is true whether or not
+  the stronger one is.
+- A watcher read a TLS timeout as "nothing pending".
+
+The rule, and it is cheap: **assert the positive before you assert the
+negative.** Prove the thing under test is actually running — tied to *this* run
+by pid, session id or parentage, never by a string that an earlier run could
+also match — and make the read that feeds your assertion loud, so an error
+cannot arrive as an empty collection. A negative result is only worth what its
+method is worth, so write the method down beside it.
+
 ## Things that will take a day from you
 
 - A dev server left running on a port, serving a worktree that was deleted
