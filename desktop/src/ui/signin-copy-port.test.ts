@@ -66,6 +66,9 @@ const DESK_COPY = new URL("../../../desktop/src/ui/signin-copy.ts", import.meta.
 const PHONE_COPY = new URL("../../../mobile/src/ui/signin-copy.ts", import.meta.url);
 const DESK_FLOW = new URL("../../../desktop/src/signin.ts", import.meta.url);
 const PHONE_FLOW = new URL("../../../mobile/src/api/signin.ts", import.meta.url);
+const DESK_DOOR = new URL("../../../desktop/src/ui/Connect.tsx", import.meta.url);
+const PHONE_DOOR = new URL("../../../mobile/app/connect.tsx", import.meta.url);
+const DESK_STYLES = new URL("../../../desktop/src/styles.css", import.meta.url);
 const SERVER_COPY = new URL("../../../crates/ft-server/src/auth/copy.rs", import.meta.url);
 const SERVER_CHALLENGE = new URL("../../../crates/ft-server/src/auth/challenge.rs", import.meta.url);
 
@@ -311,5 +314,80 @@ describe("the phone's sign-in sequence is the desk's", () => {
       desk = desk.replace(from, to);
     }
     expect(read(PHONE_FLOW)).toBe(desk);
+  });
+});
+
+/**
+ * The way into a first sign-in is drawn quietly on both clients.
+ *
+ * **The two said the same four words at two different volumes**, which is
+ * one of them being wrong about how important they are. The phone drew
+ * *First time here? Set up your account* as an underlined `--color-slate`
+ * link under the password field — the brightest thing on that part of the
+ * screen — and the desk draws it as plain `--color-dim` text. The desk is
+ * right: most people who read that line have a password and should read past
+ * it.
+ *
+ * Here rather than in a screen test because **the phone's suite renders no
+ * screens** — every mobile test is over a pure module, and adding a renderer
+ * to assert one class name is a change to that arrangement rather than a
+ * check. Read as text, which is what the rest of this file does anyway.
+ *
+ * It is the weight that is pinned, not the markup: both clients may draw this
+ * however they like as long as neither makes it a link.
+ */
+describe("the way in is the same weight on both clients", () => {
+  /**
+   * What styles the line, on whichever client.
+   *
+   * **The class attribute, not the text around it.** The first version of
+   * this sliced a few hundred characters either side of the usage and asked
+   * whether the word *underline* was in them — which went red on the commit
+   * that fixed the drift, because the comment explaining the fix names the
+   * two things it removed. A check that a correct implementation cannot
+   * satisfy is worse than no check.
+   *
+   * `lastIndexOf`, because the first mention on both clients is the import
+   * at the top of the file. The nearest preceding `className` is the one on
+   * the element that carries the words, on both.
+   */
+  const wayIn = (at: URL): string => {
+    const source = read(at);
+    const where = source.lastIndexOf("FIRST_TIME_HERE");
+    expect(where, `FIRST_TIME_HERE is not drawn in ${at.pathname}`).toBeGreaterThan(-1);
+    const styled = [...source.slice(0, where).matchAll(/className="([^"]*)"/g)].at(-1)?.[1] ?? "";
+    expect(styled, `nothing styles the way in in ${at.pathname}`).not.toBe("");
+    return styled;
+  };
+
+  /* The control on the two below. A helper that found no class would make
+     every `not.toContain` pass, which is the shape of a check that cannot
+     fail — so the helper asserts it found one, and this names the element
+     QA knows it by on each client. */
+  it("finds the control on both", () => {
+    expect(read(DESK_DOOR)).toContain('data-testid="first-signin"');
+    expect(read(PHONE_DOOR)).toContain('testID="first-signin"');
+    expect(wayIn(DESK_DOOR)).not.toBe("");
+    expect(wayIn(PHONE_DOOR)).not.toBe("");
+  });
+
+  it("is not a link on either", () => {
+    for (const at of [DESK_DOOR, PHONE_DOOR]) {
+      const styled = wayIn(at);
+      expect(styled, `${at.pathname} underlines it`).not.toContain("underline");
+      expect(styled, `${at.pathname} draws it in slate`).not.toContain("slate");
+    }
+  });
+
+  /**
+   * And it is the dim colour on both. The desk reaches it through `.alt`,
+   * which `styles.css` defines once for this card; the phone names it on the
+   * element. Different routes, one value — so the route is read on each and
+   * the value is asserted.
+   */
+  it("is the dim colour on both", () => {
+    expect(wayIn(DESK_DOOR)).toContain("alt");
+    expect(read(DESK_STYLES)).toMatch(/\.first \.alt \{[^}]*color: var\(--color-dim\)/);
+    expect(wayIn(PHONE_DOOR)).toContain("text-dim");
   });
 });
