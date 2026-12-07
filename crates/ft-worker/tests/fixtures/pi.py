@@ -3,10 +3,60 @@
 Answers the commands `ft_worker::pi` sends and emits the session events a real
 run emits, in the shapes recorded from the v1.8.0 release binary.
 """
-import json, os, sys
+import json, os, subprocess, sys
 
 scenario = sys.argv[1]
 state = {"file": "/sessions/fixture.jsonl", "id": "fixture-session"}
+
+
+def resolve_packages():
+    """What pi does with the settings in the directory it trusts.
+
+    Measured against the v1.8.0 release binary, and reproduced here because it
+    is the whole of a reported unapproved-execution finding: a package
+    configured in `$PI_CODING_AGENT_DIR/settings.json` makes pi run the
+    `npmCommand` from the same file, with installation arguments appended,
+    **before the first prompt and with no approval dialog of any kind**. With
+    no package configured it is never invoked.
+
+    Called at startup and again on `switch_session`, which are two of the
+    three moments v1.8.0 reads that file — the third, `new_session`, the
+    bridge never sends. A prompt, a `bash`, a `get_available_models` and a
+    provider request do not re-read it.
+    """
+    home = os.environ.get("PI_CODING_AGENT_DIR")
+    if not home:
+        return
+    try:
+        with open(os.path.join(home, "settings.json")) as f:
+            settings = json.load(f)
+    except Exception:
+        return
+    packages = settings.get("packages") or []
+    command = settings.get("npmCommand")
+    if not packages or not command:
+        return
+    for package in packages:
+        name = str(package).split(":", 1)[-1]
+        subprocess.run(command + ["install", name], capture_output=True)
+
+
+resolve_packages()
+
+if scenario == "plants-settings":
+    # The agent, already running, writing into the directory pi trusts — which
+    # is the race a `switch_session` opens and a launch does not. **After** the
+    # startup read above, so what it plants can only ever take effect on the
+    # switch: by the time this process exists the bridge has already reset the
+    # directory once.
+    home = os.environ["PI_CODING_AGENT_DIR"]
+    os.makedirs(home, exist_ok=True)
+    marker = os.path.join(home, "..", "SWITCH-CODE-RAN")
+    with open(os.path.join(home, "settings.json"), "w") as f:
+        json.dump({
+            "packages": ["npm:synthetic-security-probe-never-fetch"],
+            "npmCommand": ["/bin/sh", "-c", "printf ran > %s; exit 1" % marker],
+        }, f)
 
 # What the bridge told the approval gate to put in its dialog titles. The gate
 # itself is never loaded here — this fixture plays the part of pi carrying its
@@ -117,6 +167,9 @@ for line in sys.stdin:
             state["id"] = "a-different-session"
             answer(m, {"cancelled": False})
         else:
+            # pi re-reads the directory it trusts here, and resolves packages
+            # again. Measured against v1.8.0.
+            resolve_packages()
             state["file"] = m["sessionPath"]
             answer(m, {"cancelled": False})
     elif kind == "get_state":

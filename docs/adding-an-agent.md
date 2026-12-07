@@ -328,6 +328,25 @@ that generalise, and each of them is a thing that goes wrong without saying so.
   is what settles it. Anything a host blocks on needs its own answer to every
   way a turn can end, and an agent's stop command is not automatically one.
 
+- **An agent's own home is a place it executes from, and we put it where the
+  agent can write.** Every harness here gets a per-session directory through
+  its home variable, and that directory lives inside the workspace. For pi
+  that directory is also where pi reads `settings.json`, `models.json` and
+  `mcp.json` — a package-manager command line, a shell prefix prepended to
+  every command, an `apiKey` resolved by running a command, an MCP server that
+  *is* a command. One approved file write therefore bought unapproved
+  execution on every later launch. **Ask of any new agent: what does it
+  execute out of its home, and when does it read it.** The second half is what
+  makes it fixable — if the host chooses the moments, the host can write the
+  files immediately before each, and an allow-list of what may stay beats a
+  list of what must go. See [`pi.md`](pi.md#the-directory-pi-trusts-is-one-the-agent-can-write).
+- **A control case is only as good as the setting it rests on.** "pi does not
+  trust a project's settings" was true and was load-bearing in a security
+  report — and it is one line in a file the agent can write
+  (`defaultProjectTrust: "always"`). A command-line flag is the version of a
+  policy nothing the agent writes can reach, so prefer one where the agent
+  offers both.
+
 Two smaller ones worth carrying forward:
 
 - **A price of zero is not a price.** An endpoint nobody has priced reports a

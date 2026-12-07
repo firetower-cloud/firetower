@@ -57,6 +57,19 @@ pub fn dir_for(workspace: &Path) -> PathBuf {
     workspace.join(DIR)
 }
 
+/// Where an agent's own configuration directory goes, for the agents that
+/// take one.
+///
+/// Per session, so that what an agent writes about one session cannot be read
+/// by the next. Named in one place because two callers have to agree on it
+/// exactly: `prepare_agent_home` creates it and points the agent's home
+/// variable at it, and [`crate::pi::pin`] resets it before pi is allowed to
+/// read it. A second copy of this rule that drifted would leave pi reading a
+/// directory nothing had reset.
+pub fn agent_home(workspace: &Path, session_id: &str) -> PathBuf {
+    dir_for(workspace).join(format!("agent-home-{session_id}"))
+}
+
 /// Where one agent's output lands.
 ///
 /// Per session, not per directory. A workspace can hold several agents and they

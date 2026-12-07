@@ -4339,7 +4339,7 @@ async fn prepare_agent_home(
     if files.is_empty() && !has_key && !wanted && !agent.needs_a_home_of_its_own() {
         return Ok(());
     }
-    let home = agentd::dir_for(path).join(format!("agent-home-{}", id.as_str()));
+    let home = agentd::agent_home(path, id.as_str());
     if !home.exists() {
         let old = agentd::dir_for(path).join("agent-home");
         let dest = home.clone();
@@ -4441,7 +4441,10 @@ async fn write_persona(workspace: &std::path::Path, id: &SessionId, persona: &st
     Ok(())
 }
 
-async fn write_agent_home(home: &std::path::Path, files: &[(String, String)]) -> Result<()> {
+pub(crate) async fn write_agent_home(
+    home: &std::path::Path,
+    files: &[(String, String)],
+) -> Result<()> {
     tokio::fs::create_dir_all(home)
         .await
         .with_context(|| format!("making {}", home.display()))?;
