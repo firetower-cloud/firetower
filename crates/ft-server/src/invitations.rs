@@ -69,27 +69,44 @@
 //! per person is a change to the primary key of a table sixteen others
 //! reference, not a branch in a handler.
 //!
-//! ## What the third case costs, and why it is not a link in disguise
+//! ## The third case, and the paradox that used to sit in it
 //!
 //! A brand-new person has no password, so they cannot sign in, so they cannot
 //! be sent a code, so they cannot prove the address. Something has to
 //! bootstrap them and proving the address cannot be it.
 //!
-//! What does it is the flow that already exists: the account is made here
-//! exactly as `POST /api/v1/users` makes one, and its temporary password is
-//! returned to the administrator who invited them, said once, to be passed on
-//! the way it is passed on today. Nothing new is put in a mailbox.
+//! **What used to do it was a password this module minted and an
+//! administrator read out.** The account was made here exactly as
+//! `POST /api/v1/users` makes one, and its temporary password came back on
+//! the response, said once, to be passed on by hand. Nothing was put in a
+//! mailbox — and a credential went through a chat window instead, and an
+//! administrator knew a password its owner had not yet changed.
 //!
-//! **What that buys over `POST /api/v1/users`, which is the whole of why this
-//! is worth having:** the same act, minus the premature membership. An
-//! administrator who mistypes an address gets an account that never becomes a
-//! member, rather than a member at an address nobody holds.
+//! **What does it now is [`crate::auth::policy::Way::CodeThenPassword`].**
+//! The account is created with no password at all. The person types their
+//! address, reads a code out of their own mailbox, and chooses their own
+//! password; the same request stamps `users.email_proven_at` and
+//! [`complete_for`] gives them the membership. **No credential passes through
+//! another person at any point**, which is the whole of what this closes.
 //!
-//! **What it does not buy, stated plainly:** "invite an address and they
-//! appear" is end to end only for somebody who can already sign in. The
-//! handoff of a first password is unchanged, and closing it needs a way in
-//! that an account with no password can walk — a new `Way`, with #644's whole
-//! treatment, and a ticket of its own.
+//! The safety of that rests on one fact, and it is a database fact rather
+//! than a rule here: `users.has_had_a_password` is true for every account
+//! that has ever held one, set by a trigger and refused back to false, so the
+//! way is unreachable for anybody except the account an invitation just made.
+//! `auth::policy::Step::Code` carries the argument in full.
+//!
+//! **What this still buys over `POST /api/v1/users`:** the same act, minus
+//! the premature membership. An administrator who mistypes an address gets an
+//! account that never becomes a member, rather than a member at an address
+//! nobody holds.
+//!
+//! **And `POST /api/v1/users` is deliberately left as it was.** It mints a
+//! password and hands it over, so an account made that way has had one and
+//! can never walk the code-first way. That is correct rather than an
+//! oversight: adding somebody directly is the answer on a deployment that
+//! cannot send email at all, and relaying the credential is the whole of what
+//! it is for. The two acts now differ in a way an administrator can see —
+//! invite, and nobody but them ever knows their password.
 //!
 //! ## A deployment that cannot prove an address is not offered this
 //!
@@ -187,17 +204,16 @@ pub enum InvitationOutcome {
 }
 
 /// An invitation, and what writing it did.
+///
+/// **There is no password on this any more, and its absence is the ticket.**
+/// It used to carry the temporary one `create_invited_user` minted, for the
+/// administrator to read out. An invited account now has no password at all
+/// and chooses its own through `Way::CodeThenPassword`, so there is nothing
+/// to carry — see this module's note on the third case.
 #[derive(Debug)]
 pub struct Written {
     pub invitation: Invitation,
     pub outcome: InvitationOutcome,
-    /// The temporary password of the account this call created, said once.
-    ///
-    /// `Some` only for [`InvitationOutcome::AccountCreated`]. There is deliberately no
-    /// way to ask for it again: `POST /api/v1/users/{id}/password` is how an
-    /// account that has lost its first password gets another, and it is the
-    /// same act with the same audit.
-    pub password: Option<String>,
 }
 
 /// An organisation somebody joined by proving an address.
@@ -257,9 +273,30 @@ impl Invitations {
     /// what was on screen.
     pub async fn outstanding(&self, org: &Org) -> Result<Vec<Invitation>> {
         let rows = sqlx::query(
+            // **`invited_by` is a principal id, so it is resolved through
+            // `principals`.** It used to be `JOIN users u ON u.id =
+            // i.invited_by`, which was right only because `principals.id` and
+            // `users.id` hold equal values — a coincidence nothing declares.
+            // `invitations_invited_by_fkey` references `principals(id)`, and
+            // the moment an administrator of a second organisation can invite
+            // somebody, their principal id is no `users` row: the join yields
+            // null and the list shows an outstanding invitation from nobody.
+            // No error, just a blank name.
+            //
+            // Two joins rather than reading `p.name`, which also happens to
+            // hold the username today. `username` on the wire is
+            // `users.username`, and going through `principals.user_id` keeps
+            // it that rather than a value that is equal to it.
+            //
+            // Still a `LEFT JOIN` at both hops, and the nulls mean different
+            // things worth keeping apart: no principal is an invitation whose
+            // inviter was deleted (`ON DELETE SET NULL`), and no account is an
+            // inviter who has left — `principals` outlives the account and
+            // `principals_person_is_a_user` nulls the link.
             "SELECT i.id, i.org_id, i.email, i.role, i.created_at, i.expires_at, u.username
                FROM invitations i
-               LEFT JOIN users u ON u.id = i.invited_by
+               LEFT JOIN principals p ON p.id = i.invited_by
+               LEFT JOIN users u ON u.id = p.user_id
               WHERE i.org_id = $1
                 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
               ORDER BY i.created_at, i.id",
@@ -366,7 +403,6 @@ impl Invitations {
                 expires_at: row.get("expires_at"),
             },
             outcome,
-            password: account.password.clone(),
         })
     }
 
@@ -411,8 +447,6 @@ pub struct Account {
     /// Whether this call made the account, which decides what the
     /// notification says.
     pub made_now: bool,
-    /// Its temporary password, if this call made it. Said once.
-    pub password: Option<String>,
 }
 
 /// Turn every outstanding invitation for this address into a membership.
@@ -498,6 +532,37 @@ async fn seat(
     org: &str,
     role: &str,
 ) -> Result<()> {
+    // **The identity first, because a membership without one is the state
+    // this whole programme existed to remove.** Until step 2 a person had
+    // exactly one `principals` row, so a membership of a second organisation
+    // was a switcher entry leading nowhere — they saw nothing in it, had no
+    // personal root, and did not appear on its list of people.
+    // `invitations::tests::an_organisation_you_can_use` is that measured from
+    // the other side now.
+    //
+    // The name is their username, which is what every other path writes into
+    // `principals.name`, and it is looked up here rather than threaded down
+    // because `complete_for` has an address and an id and no reason to carry
+    // one more thing.
+    //
+    // **Idempotent**, like the membership insert below: an invitation can
+    // complete against a membership that already exists, and
+    // `provision_principal_on` answers with the slug they already have rather
+    // than minting a second row that `principals_person_per_org` would refuse.
+    let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(who.as_str())
+        .fetch_one(&mut *conn)
+        .await
+        .context("looking up who the invitation is for")?;
+    crate::access::Access::provision_principal_on(
+        &mut *conn,
+        &OrgId::from_stored(org.to_string()),
+        crate::access::Whose::PersonAlsoIn(who),
+        &username,
+    )
+    .await
+    .context("writing the identity an invitation's membership needs")?;
+
     sqlx::query(
         "INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, org_id) DO NOTHING",

@@ -252,18 +252,21 @@ fn slug_of(name: &str, id: &str) -> String {
 /// M3b drops the one on `users`. Binding an id would be a second copy of a
 /// fact the connection already carries, and the five call sites' bind indices
 /// to keep in step with it.
-fn shareable(alias: &str, person: usize) -> String {
+fn shareable(alias: &str, person: usize, org: usize) -> String {
     let admin = Level::Admin.rank();
     format!(
         "(EXISTS (SELECT 1 FROM principals me \
-                   WHERE me.id = ${person} AND {alias}.path <@ ('u.' || me.slug)::ltree) \
+                   WHERE me.user_id = ${person} AND me.org_id = ${org} \
+                     AND {alias}.path <@ ('u.' || me.slug)::ltree) \
           OR EXISTS (SELECT 1 FROM directories dd \
                        JOIN directory_access da ON da.directory_id = dd.id \
                       WHERE da.user_id = ${person} AND da.rank >= {admin} \
+                        AND dd.org_id = ${org} \
                         AND {alias}.path <@ ('d.' || dd.slug)::ltree) \
           OR (subpath({alias}.path, 0, 1) = 'd'::ltree \
               AND EXISTS (SELECT 1 FROM memberships mm \
-                           WHERE mm.user_id = ${person} AND mm.role = 'admin')))"
+                           WHERE mm.user_id = ${person} AND mm.org_id = ${org} \
+                             AND mm.role = 'admin')))"
     )
 }
 
@@ -272,22 +275,35 @@ const FIELDS: &str = "t.id, t.path::text AS path, t.name, t.created_at, t.update
 #[derive(Clone)]
 pub struct AgentTeams {
     pool: crate::db::Pool,
+    home: crate::org::Home,
 }
 
 impl AgentTeams {
     pub fn new(pool: crate::db::Pool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            home: crate::org::Home::default(),
+        }
+    }
+
+    /// The organisation these statements belong to.
+    ///
+    /// **Added by step 2**, for [`crate::roles::Roles`]'s reason: the comment
+    /// on [`Self::as_org`] used to say no [`crate::org::Home`] was needed
+    /// because every statement here "decides by a path whose slugs are an
+    /// organisation's", and that was `access::filed_where` deriving the
+    /// organisation from the asker's principal. It cannot once somebody has
+    /// two.
+    async fn scoped(&self) -> Result<crate::org::Scoped> {
+        self.home.scoped(&self.pool).await
     }
 
     /// The same reads and writes, keyed to an organisation somebody has
     /// resolved.
     ///
-    /// There is no [`crate::org::Home`] here — every org-bearing statement in
-    /// this module either takes an organisation or decides by a path whose
-    /// slugs are an organisation's. What moves is the **pool key**, which is
-    /// what the row-level-security policies are set from: without it a
-    /// statement with no filter in it, run for somebody acting in B, is held
-    /// to the installation's A and hands back A's rows.
+    /// **Both halves move**, as `docs/org-scoping.md` requires: the pool key,
+    /// which is what the row-level-security policies are set from, and the
+    /// [`crate::org::Home`], which is what the statements here now filter on.
     ///
     /// Reached through [`crate::AppState::acting_in`]. Taking an
     /// [`crate::org::Org`] is the whole of the check: it has no public
@@ -295,6 +311,7 @@ impl AgentTeams {
     pub fn as_org(&self, org: &crate::org::Org) -> Self {
         Self {
             pool: self.pool.as_org(org.as_str()),
+            home: crate::org::Home::fixed(org.clone()),
         }
     }
 
@@ -324,13 +341,15 @@ impl AgentTeams {
                     (SELECT count(*) FROM schedules s \
                       WHERE s.pins -> 'team' ->> 'id' = t.id) AS schedules \
                FROM agent_teams t WHERE {visible} ORDER BY t.name",
-            visible = filed_where("t", 1, at_least),
-            writable = filed_where("t", 1, Level::Writer),
-            shareable = shareable("t", 1),
+            visible = filed_where("t", 1, 2, at_least),
+            writable = filed_where("t", 1, 2, Level::Writer),
+            shareable = shareable("t", 1, 2),
         );
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(&sql)
             .bind(person)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading the agent teams somebody can see")?;
         let ids: Vec<String> = rows.iter().map(|r| r.get::<String, _>("id")).collect();
@@ -389,12 +408,14 @@ impl AgentTeams {
                FROM team_positions p JOIN roles r ON r.id = p.role_id \
               WHERE p.team_id = ANY($2) \
               ORDER BY p.team_id, p.parent_id NULLS FIRST, p.ordinal, p.id",
-            visible = filed_where("r", 1, Level::Viewer),
+            visible = filed_where("r", 1, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(&sql)
             .bind(person)
             .bind(teams)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading the positions in an agent team")?;
         for r in rows {
@@ -437,12 +458,14 @@ impl AgentTeams {
                FROM team_positions p JOIN agent_teams t ON t.id = p.team_id \
               WHERE p.role_id = $2 AND {visible} \
               GROUP BY t.id, t.name ORDER BY t.name",
-            visible = filed_where("t", 1, Level::Viewer),
+            visible = filed_where("t", 1, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         Ok(sqlx::query(&sql)
             .bind(person)
             .bind(role)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading which teams hold a profile")?
             .into_iter()
@@ -465,12 +488,14 @@ impl AgentTeams {
                     coalesce(array_agg(DISTINCT t.name) FILTER (WHERE {visible}), '{{}}') AS names \
                FROM team_positions p JOIN agent_teams t ON t.id = p.team_id \
               WHERE p.role_id = $2",
-            visible = filed_where("t", 1, Level::Viewer),
+            visible = filed_where("t", 1, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&sql)
             .bind(person)
             .bind(role)
-            .fetch_one(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_one(scoped.pool())
             .await
             .context("reading which teams stand on a profile")?;
         Ok((row.get("held"), row.get("names")))
@@ -640,7 +665,8 @@ impl AgentTeams {
     /// it, what is going is deleted while it has no children to cascade into,
     /// and the real parents are set last.
     pub async fn replace(&self, person: &str, id: &str, new: &NewAgentTeam) -> Result<bool> {
-        if !may_write_in(&self.pool, person, id).await? {
+        let scoped = self.scoped().await?;
+        if !may_write_in(scoped.pool(), person, id, scoped.org_id()).await? {
             return Ok(false);
         }
         let tree = Tree::read(new)?;
@@ -756,7 +782,8 @@ impl AgentTeams {
     /// The positions go with it and the profiles do not: a position is the
     /// team's, and a profile was only ever referenced.
     pub async fn delete(&self, person: &str, id: &str) -> Result<bool> {
-        if !may_write_in(&self.pool, person, id).await? {
+        let scoped = self.scoped().await?;
+        if !may_write_in(scoped.pool(), person, id, scoped.org_id()).await? {
             return Ok(false);
         }
         let done = sqlx::query("DELETE FROM agent_teams WHERE id = $1")
@@ -782,17 +809,18 @@ fn ordinal_of(tree: &Tree, key: &str) -> i32 {
 
 /// Whether this person may change this team: Writer where it is filed, through
 /// the one predicate the interface's `may_write` is drawn from.
-pub async fn may_write_in<'e, E>(x: E, person: &str, id: &str) -> Result<bool>
+pub async fn may_write_in<'e, E>(x: E, person: &str, id: &str, org: &str) -> Result<bool>
 where
     E: sqlx::PgExecutor<'e>,
 {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM agent_teams t WHERE t.id = $2 AND {visible})",
-        visible = filed_where("t", 1, Level::Writer),
+        visible = filed_where("t", 1, 3, Level::Writer),
     );
     sqlx::query_scalar::<_, bool>(&sql)
         .bind(person)
         .bind(id)
+        .bind(org)
         .fetch_one(x)
         .await
         .context("reading whether somebody may change an agent team")

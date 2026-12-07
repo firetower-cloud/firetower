@@ -66,14 +66,47 @@ import { telemetryState } from "~/ui/config/organisation";
 import { Facts, Section, Trouble } from "~/ui/config/bits";
 
 /**
- * The three ways in, in words.
+ * The ways in, in words.
  *
  * `open` reads in brick because it is not a setting so much as a warning:
  * anything that can reach the port is in, and an installation that got there
  * by accident should find out here rather than from somebody else.
+ *
+ * **Every mode `/bootstrap` can report needs an entry**, because the
+ * fallback is `SIGN_IN[m]?.label ?? m` — the raw token, with an em dash
+ * where its meaning should be. `password+code` had been falling through
+ * that way since codes shipped, and `code+password` would have joined it:
+ * two near-identical tokens side by side, neither explained, on the one
+ * pane an administrator reads to find out how their Firetower lets people
+ * in. `every_mode_this_pane_can_be_shown_has_words` is the check.
+ *
+ * **`google` is here although nothing can finish it**, because it is still
+ * reachable: `SignIn::ways_offered` falls back to what is *permitted* when
+ * nothing standing can be completed, so an administrator who permitted it on
+ * a deployment whose relay has gone would see it on this pane. Its sentence
+ * says so rather than describing a sign-in that does not exist.
+ *
+ * The two code entries are worded to be told apart at a glance rather than
+ * read carefully. One is a sequence everybody walks; the other is a first
+ * sign-in that **nobody with a password can use**, which is the fact that
+ * stops it reading as an alternative door.
  */
-const SIGN_IN: Record<string, { label: string; says: string; loud?: boolean }> = {
+export const SIGN_IN: Record<string, { label: string; says: string; loud?: boolean }> = {
   password: { label: "Password", says: "A username and a password, kept here." },
+  "password+code": {
+    label: "Password, then a code",
+    says: "A password, then an eight-digit code emailed to the address on the account.",
+  },
+  "code+password": {
+    label: "First sign-in by code",
+    says:
+      "Somebody invited who has never had a password chooses one, with a code emailed to " +
+      "their address. An account that has a password cannot use it.",
+  },
+  google: {
+    label: "Google",
+    says: "Permitted, and not built yet, so nobody can sign in with it.",
+  },
   proxy: {
     label: "Trusted proxy",
     says: "Identity comes from whatever sits in front of this server.",

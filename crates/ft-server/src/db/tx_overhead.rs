@@ -226,8 +226,8 @@ fn sessions_page_sql() -> String {
             AND ($1::text IS NULL OR s.id < $1)
           ORDER BY s.id DESC
           LIMIT $2",
-        columns = session_columns(Some(3)),
-        visible = filed_where("w", 3, Level::Viewer)
+        columns = session_columns(Some((3, 4))),
+        visible = filed_where("w", 3, 4, Level::Viewer)
     )
 }
 
@@ -241,7 +241,7 @@ fn hosts_for_sql() -> String {
     format!(
         "SELECT {HOST_COLUMNS} FROM hosts h
           WHERE {visible} AND {fleet} ORDER BY h.created_at",
-        visible = filed_where("h", 1, Level::Viewer),
+        visible = filed_where("h", 1, 2, Level::Viewer),
         fleet = in_the_fleet("h")
     )
 }
@@ -293,7 +293,7 @@ fn events_since_sql() -> String {
                AND s.org_id = $4 AND w.org_id = $4
                AND {visible}
              ORDER BY e.id",
-        visible = filed_where("w", 3, Level::Viewer)
+        visible = filed_where("w", 3, 4, Level::Viewer)
     )
 }
 
@@ -542,11 +542,19 @@ async fn once(pool: &Pool, arm: Arm, sql: &str, who: &str, org: &str) -> (Durati
     (at.elapsed(), rows)
 }
 
-/// The bindings both reads want.
+/// The bindings all three reads want.
 ///
-/// `sessions_page` takes four and `hosts_for` one, and binding four to a
-/// statement that names one is an error — so the count is decided by the SQL
-/// rather than by the arm.
+/// The count is decided by the SQL rather than by the arm, because binding
+/// four to a statement that names two is an error.
+///
+/// **`hosts_for` takes two as of step 2, and it took one when this was
+/// written.** `access::filed_where` gained an organisation parameter, so the
+/// cheap read went from `$1` to `$1, $2` — and this helper went on binding
+/// one, which `sqlx::query` cannot catch and which nothing here runs:
+/// `hosts_list` is `#[ignore = "benchmark"]`. Found by
+/// `isolation::binds::every_statement_binds_what_its_sql_asks_for`, which is
+/// the only instrument that could have, and it is the reason that test exists
+/// rather than a hand sweep.
 fn query_for<'q>(
     sql: &'q str,
     who: &'q str,
@@ -565,6 +573,8 @@ fn query_for<'q>(
             .bind(Option::<i64>::None)
             .bind(who)
             .bind(org)
+    } else if sql.contains("$2") {
+        sqlx::query(sql).bind(who).bind(org)
     } else {
         sqlx::query(sql).bind(who)
     }
@@ -1123,11 +1133,11 @@ async fn the_shipped_role_is_constrained_by_every_policy() {
 fn the_benchmarked_sql_matches_sessions_page() {
     let mine = sessions_page_sql();
     assert!(
-        mine.contains(&session_columns(Some(3))),
+        mine.contains(&session_columns(Some((3, 4)))),
         "the benchmark's column list is no longer session_columns(Some(3))"
     );
     assert!(
-        mine.contains(&filed_where("w", 3, Level::Viewer)),
+        mine.contains(&filed_where("w", 3, 4, Level::Viewer)),
         "the benchmark's predicate is no longer filed_where(\"w\", 3, Viewer)"
     );
     assert!(
@@ -1137,7 +1147,7 @@ fn the_benchmarked_sql_matches_sessions_page() {
 
     let hosts = hosts_for_sql();
     assert!(
-        hosts.contains(&filed_where("h", 1, Level::Viewer)),
+        hosts.contains(&filed_where("h", 1, 2, Level::Viewer)),
         "the hosts benchmark's predicate is no longer filed_where(\"h\", 1, Viewer)"
     );
     assert!(

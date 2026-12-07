@@ -48,6 +48,46 @@ use utoipa::ToSchema;
 /// already reaching for this module.
 pub use ft_core::{Level, SubjectKind};
 
+/// Who a principal is being written for.
+///
+/// **Not [`SubjectKind`], which is the same distinction asked of a grant.**
+/// That one answers *what kind of thing holds this grant* and is a column on
+/// `grants`; this one answers *which row am I writing* and carries the id,
+/// because after `20261215120000_a_principal_is_a_membership.sql` a person's
+/// principal has two ids on it — `principals.id` and `principals.user_id` —
+/// and nothing may let them disagree.
+///
+/// Today they agree for everybody: the backfill set `user_id = id` and
+/// [`Access::provision_principal`] writes the account id into both. **That
+/// equality is an artefact, not a fact to read.** It means *the organisation
+/// this account was created in*, and a principal minted for a second
+/// organisation will have an id of its own — a third variant here, which is a
+/// compile error at `provision_principal`'s `match` until somebody writes the
+/// column it needs.
+#[derive(Debug, Clone, Copy)]
+pub enum Whose<'a> {
+    /// A person's own principal, in the organisation their account belongs to.
+    Person(&'a UserId),
+    /// A team's. It has no `user_id`, which is how `kind = 'user' AND user_id
+    /// IS NULL` comes to mean *a person whose account has been deleted*
+    /// rather than *a team*.
+    Team(&'a TeamId),
+    /// A person's principal in a **further** organisation — the one step 2
+    /// makes reachable.
+    ///
+    /// Carries only the account, because the principal's own id cannot be it:
+    /// `principals.id` is a primary key and their first principal has already
+    /// taken that value. The id is minted inside
+    /// [`Access::provision_principal_on`] so that no caller picks it.
+    ///
+    /// **This is the variant that makes `principals.id = users.id` stop being
+    /// universal.** It remains true of everybody's *first* principal, which is
+    /// why no existing row moves; it is false of these, which is why nothing
+    /// may read the equality as a fact. See
+    /// `docs/a-principal-per-membership.md`.
+    PersonAlsoIn(&'a UserId),
+}
+
 /// The same question as [`filed_where`], asked once instead of once per row.
 ///
 /// `filed_where` resolves a person's reach inside the predicate, so every row
@@ -65,60 +105,57 @@ pub use ft_core::{Level, SubjectKind};
 /// query that already touches few rows, and it needs no prelude. Reach for this
 /// one only where the row count is large enough to notice — and never write a
 /// third version of the question.
-pub fn reachable(person: usize, at_least: Level) -> String {
+pub fn reachable(person: usize, org: usize, at_least: Level) -> String {
     let rank = at_least.rank();
     format!(
         "reachable AS MATERIALIZED (\
              SELECT ('u.' || me.slug)::ltree AS prefix \
-               FROM principals me WHERE me.id = ${person} \
+               FROM principals me \
+              WHERE me.user_id = ${person} AND me.org_id = ${org} \
              UNION ALL \
              SELECT ('d.' || dd.slug)::ltree \
                FROM directories dd \
                JOIN directory_access da ON da.directory_id = dd.id \
-              WHERE da.user_id = ${person} AND da.rank >= {rank}), \
+              WHERE da.user_id = ${person} AND da.rank >= {rank} \
+                AND dd.org_id = ${org}), \
          named AS MATERIALIZED (\
              SELECT 'u/' || me.slug AS key \
                FROM principals me \
-              WHERE me.id = ${person} AND me.retired_at IS NULL \
+              WHERE me.user_id = ${person} AND me.org_id = ${org} \
+                AND me.retired_at IS NULL \
              UNION ALL \
              SELECT 't/' || p.slug \
                FROM team_members m JOIN principals p ON p.id = m.team_id \
-              WHERE m.user_id = ${person})"
+              WHERE m.user_id = ${person} AND p.org_id = ${org})"
     )
 }
 
 /// The predicate that goes with [`reachable`]. Both, or neither.
 ///
-/// It takes the person [`reachable`] was given, for the one reason
-/// [`filed_where`] does: `reachable` resolves names, and a name is a
-/// tenant's. See [`org_of`].
-pub fn filed_within(alias: &str, person: usize, at_least: Level) -> String {
+/// It takes the person *and the organisation* [`reachable`] was given, for the
+/// one reason [`filed_where`] does: `reachable` resolves names, and a name is
+/// a tenant's. The organisation is the request's, bound as `${org}` — the two
+/// must be the same pair or the prelude resolves one organisation's names and
+/// the predicate judges another's rows.
+///
+/// **`_person` is deliberately unused and deliberately still a parameter.**
+/// Every name this predicate decides by was resolved by [`reachable`] into
+/// the two CTEs, so there is nothing left here for a person's id to do. What
+/// the parameter is for is the pairing: a caller has to hand this function the
+/// same person it handed the prelude, and dropping it would let the two drift
+/// apart silently — a `reachable` built for one person with a `filed_within`
+/// written for another is a predicate that reads as scoped and judges rows
+/// against somebody else's reach. Keeping it costs one argument; the
+/// alternative has no symptom.
+pub fn filed_within(alias: &str, _person: usize, org: usize, at_least: Level) -> String {
     let rank = at_least.rank();
     format!(
-        "({alias}.org_id = {org} \
+        "({alias}.org_id = ${org} \
           AND (EXISTS (SELECT 1 FROM reachable r WHERE {alias}.path <@ r.prefix) \
                OR EXISTS (SELECT 1 FROM named n \
                            WHERE {alias}.extra_perms ? n.key \
-                             AND level_rank({alias}.extra_perms ->> n.key) >= {rank})))",
-        org = org_of(person),
+                             AND level_rank({alias}.extra_perms ->> n.key) >= {rank})))"
     )
-}
-
-/// The organisation the person asking belongs to, as SQL.
-///
-/// **Uncorrelated, and that is the whole of why it is affordable.** It names
-/// `${person}` — a bound parameter — and nothing from the row being judged, so
-/// Postgres hoists it to an `InitPlan` and runs it once per statement rather
-/// than once per row. What is left against the row is `org_id = <constant>`,
-/// which an index can answer: measured on `hosts`, it turns the predicate
-/// below from `Seq Scan … Filter` into `Index Scan using hosts_path_unique
-/// (org_id, path), Index Cond: (org_id = (InitPlan 1).col1)`.
-///
-/// `NULL` when nobody has that id, and `org_id = NULL` is not true — so a
-/// person who does not exist reaches nothing, which is the direction to fail
-/// in.
-fn org_of(person: usize) -> String {
-    format!("(SELECT me.org_id FROM principals me WHERE me.id = ${person})")
 }
 
 /// What "this is filed where they may look" means, as SQL.
@@ -158,52 +195,113 @@ fn org_of(person: usize) -> String {
 /// `extra_perms`, and the question is the same for all of them, which is the
 /// point.
 ///
-/// **And the organisation, once, in front of all four.** Every one of the four
-/// decides by a *name*: a principal's slug in the first and the third, a
-/// directory's in the second, a team principal's in the fourth. Every one of
-/// those names is unique within an organisation and not across the
-/// installation — `principals_by_slug` and `directories_by_slug` are both
-/// `(org_id, slug)` — so two organisations that each have an `admin` file at
-/// the identical `u.admin` and name the identical `u/admin` key. That is one
-/// collision appearing four times rather than four collisions, which is why
-/// one equality settles the lot: pin the *row* to the asker's organisation and
-/// a name resolved in one organisation can only ever be matched against a row
-/// in that one. See [`org_of`] for what it costs, which is nothing per row.
+/// **The organisation is bound, and it is the *request's* rather than the
+/// person's.** `${org}` is the organisation `auth::admit` resolved and
+/// `api::access::acting_in` handed over.
 ///
-/// **Stronger than an equality per clause, deliberately.** Written into each
-/// clause it would be `{alias}.org_id = dd.org_id` in the second and
-/// `= p.org_id` in the fourth — which would hold only as long as a grant and a
-/// team membership never cross an organisation. Nothing in the schema says
-/// they cannot: `grants` references `directories(id)` and `principals(id)`
-/// separately, and `team_members` references `teams(id)` and `users(id)`, and
-/// neither pair is tied together by an organisation. Asking that the row be
-/// the *asker's* needs no such invariant to be true.
-pub fn filed_where(alias: &str, person: usize, at_least: Level) -> String {
+/// **It is cheaper than the subquery it replaces, which is worth recording
+/// because the old form's cost was the thing its comment was most careful
+/// about.** `org_of` was
+/// `(SELECT me.org_id FROM principals me WHERE me.id = $person)` — correlated
+/// with nothing, so Postgres hoisted it to an `InitPlan` and ran it once per
+/// statement, leaving `org_id = <constant>` against the row. Measured on
+/// `hosts`, that turned `Seq Scan … Filter` into `Index Scan using
+/// hosts_path_unique (org_id, path), Index Cond: (org_id = (InitPlan
+/// 1).col1)`. A bound parameter is that without the `InitPlan`: the same index
+/// condition, one fewer node. Nothing about the plan got worse by taking the
+/// organisation as a parameter.
+///
+/// What is lost is the old form's one safety property — it answered `NULL`
+/// for a person who does not exist, and `org_id = NULL` is never true, so a
+/// bad id reached nothing. `${org}` cannot be null, so **that fail-closed
+/// behaviour now rests on the clauses**: each resolves the asker through
+/// `principals` by `(user_id, org_id)`, and a person who is not in this
+/// organisation matches no row in any of the four. Every one of the four clauses decides
+/// by a *name* — a principal's slug in the first and the third, a directory's
+/// in the second, a team principal's in the fourth — and every one of those
+/// names is unique within an organisation and not across the installation,
+/// since `principals_by_slug` and `directories_by_slug` are both
+/// `(org_id, slug)`. So two organisations that each have an `admin` file at
+/// the identical `u.admin` and name the identical `u/admin` key, and every
+/// name has to be resolved in one organisation and matched against a row in
+/// the same one.
+///
+/// ## The organisation is pinned in every clause, and that paragraph used to
+/// say the opposite
+///
+/// **What this comment said until step 2 was that pinning the row alone was
+/// *stronger* than an equality per clause**, on the grounds that a per-clause
+/// equality "would hold only as long as a grant and a team membership never
+/// cross an organisation". That argument was correct when it was written and
+/// is false now, and the thing that changed is not the schema — it is the
+/// world. It rested on an unstated premise: that the asker belongs to one
+/// organisation, so *all* their grants and team memberships are in it and
+/// pinning the row pins them too. A person with two principals breaks the
+/// premise, and the clauses stop being pinned by anything.
+///
+/// **Measured rather than argued, on 17.11.** Ana is a member of two
+/// organisations. Both have a team called `eng`, so both produce the
+/// `extra_perms` key `t/eng`; both have a directory called `shared`, so both
+/// are reached at the path `d.shared`.
+///
+/// | with only the row pinned | she reaches |
+/// |---|---|
+/// | in orgB's `eng` team, asking in orgA | **orgA's machine** that names `t/eng` |
+/// | granted on orgB's `shared`, asking in orgA | **two orgA machines** under `d.shared` |
+///
+/// With `p.org_id = ${org}` and `dd.org_id = ${org}` added, both answer
+/// nothing. So the equality is now *per clause as well as* on the row, which
+/// is the shape the old comment rejected.
+///
+/// **It was not exploitable, and that distinction is worth keeping.** Both
+/// figures above were taken as the table owner, which is a superuser, so
+/// row-level security was bypassed. Through the real tenant path —
+/// `firetower_tenant` with `firetower.org_id` set — both answer nothing even
+/// *without* the fix, because `principals` and `directories` carry `org_id`
+/// and the `org_isolation` policy, so Ana's orgB principal and orgB's
+/// directory are invisible to a connection set to orgA. The control for that
+/// is in the same run: put her in orgA's *own* `eng` team and the unpinned
+/// clause matches, so the negatives are the policy working rather than a
+/// clause that can never match.
+///
+/// So this is defence in depth, and the depth is the point: `grants` and
+/// `team_members` carry no `org_id` and therefore no policy at all, and are
+/// reachable only *through* the two tables that do. A future table that loses
+/// its policy, or a caller that reaches this predicate through
+/// `Pool::unguarded`, would have nothing else left. `isolation::surfaces`
+/// deliberately runs with the policies off, which is where these clauses are
+/// the only guard there is.
+pub fn filed_where(alias: &str, person: usize, org: usize, at_least: Level) -> String {
     let rank = at_least.rank();
     format!(
-        "({alias}.org_id = {org} \
+        "({alias}.org_id = ${org} \
           AND (EXISTS (SELECT 1 FROM principals me \
-                        WHERE me.id = ${person} AND {alias}.path <@ ('u.' || me.slug)::ltree) \
+                        WHERE me.user_id = ${person} AND me.org_id = ${org} \
+                          AND {alias}.path <@ ('u.' || me.slug)::ltree) \
                OR EXISTS (SELECT 1 FROM directories dd \
                             JOIN directory_access da ON da.directory_id = dd.id \
                            WHERE da.user_id = ${person} AND da.rank >= {rank} \
+                             AND dd.org_id = ${org} \
                              AND {alias}.path <@ ('d.' || dd.slug)::ltree) \
                OR ({alias}.extra_perms ? (SELECT 'u/' || me.slug FROM principals me \
-                                           WHERE me.id = ${person} AND me.retired_at IS NULL) \
+                                           WHERE me.user_id = ${person} AND me.org_id = ${org} \
+                                             AND me.retired_at IS NULL) \
                    AND level_rank({alias}.extra_perms ->> \
-                         (SELECT 'u/' || me.slug FROM principals me WHERE me.id = ${person})) \
+                         (SELECT 'u/' || me.slug FROM principals me \
+                           WHERE me.user_id = ${person} AND me.org_id = ${org})) \
                        >= {rank}) \
                OR ({alias}.extra_perms ?| (SELECT array_agg('t/' || p.slug) \
                                              FROM team_members m \
                                              JOIN principals p ON p.id = m.team_id \
-                                            WHERE m.user_id = ${person}) \
+                                            WHERE m.user_id = ${person} \
+                                              AND p.org_id = ${org}) \
                    AND EXISTS (SELECT 1 FROM jsonb_each_text({alias}.extra_perms) e \
                                 WHERE level_rank(e.value) >= {rank} \
                                   AND e.key = ANY (SELECT 't/' || p.slug \
                                                      FROM team_members m \
                                                      JOIN principals p ON p.id = m.team_id \
-                                                    WHERE m.user_id = ${person})))))",
-        org = org_of(person),
+                                                    WHERE m.user_id = ${person} \
+                                                      AND p.org_id = ${org})))))"
     )
 }
 
@@ -742,7 +840,7 @@ impl Access {
         // The identity first: `teams.id` references it, and a team is a
         // principal like a person — it can be granted, it can be named in an
         // exception, and its name must never be reissued to a second team.
-        Self::provision_principal(tx.tx(), org, id.as_str(), SubjectKind::Team, &name).await?;
+        Self::provision_principal(tx.tx(), org, Whose::Team(&id), &name).await?;
 
         let done = sqlx::query(
             "INSERT INTO teams (id, org_id, name) VALUES ($1, $2, $3)
@@ -803,12 +901,35 @@ impl Access {
                 .fetch_optional(&mut *tx)
                 .await?;
 
+        // **This statement is unpoliced and must stay behind the one below.**
+        // `grants` carries no `org_id`, so
+        // `20261206120000_row_level_security.sql` gave it no policy — it finds
+        // its tables by asking the catalogue for that column. So this delete
+        // is *not* held to the acting organisation by anything, and for
+        // another organisation's team id it would remove that team's grants.
+        //
+        // What stops it is the `teams` delete below: `teams` **is** policed,
+        // so it matches no row for a team next door, `rows_affected()` is 0,
+        // and the `bail!` rolls this statement back with the transaction.
+        //
+        // **That is a security property resting on statement order and an
+        // error path rather than on a check.** Moving this after the `teams`
+        // delete is safe; moving the `teams` delete after *this* is not, and
+        // neither is softening its `bail!` into a warning on the grounds that
+        // removing a team that is already gone is not an error. Both are
+        // plausible tidy-ups. See the matching note below.
         sqlx::query("DELETE FROM grants WHERE subject_kind = 'team' AND subject_id = $1")
             .bind(team)
             .execute(&mut *tx)
             .await
             .context("revoking a team's grants")?;
 
+        // **This one is policed, and the `bail!` under it is what makes the
+        // unpoliced delete above safe** — not a nicety about missing teams.
+        // `teams` carries `org_id` and the `org_isolation` policy, so a team
+        // next door matches nothing here, and rolling back is the only thing
+        // undoing the `grants` delete. Keep this statement after that one and
+        // keep the refusal an error.
         let done = sqlx::query("DELETE FROM teams WHERE id = $1 AND NOT everyone")
             .bind(team)
             .execute(&mut *tx)
@@ -860,13 +981,61 @@ impl Access {
         Ok(())
     }
 
+    /// Take somebody out of a team.
+    ///
+    /// **The team has to be this organisation's, and nothing but this
+    /// statement was checking that.** `team_members` is `(team_id, user_id)`
+    /// and carries no `org_id`, so
+    /// `20261206120000_row_level_security.sql` — which finds its tables by
+    /// asking the catalogue for that column — gave it no policy. There is no
+    /// backstop under this statement by construction, and it had no filter of
+    /// its own: `DELETE FROM team_members WHERE team_id = $1 AND user_id = $2`
+    /// with both ids straight off
+    /// `DELETE /api/v1/teams/{id}/members/{person}`, where `org_admin` checks
+    /// only that the caller administers *their own* organisation.
+    ///
+    /// **And the guard was on.** `&self.pool` is not an unguarded handle —
+    /// [`crate::db::Pool`] defaults to `Guard::On` and sends
+    /// `set_config('role', 'firetower_tenant')` and
+    /// `set_config('firetower.org_id', …)` before the statement. The role was
+    /// set, the organisation was set, and **none of it could help**: the pool
+    /// guard is not a safety net, it is the mechanism by which *policies*
+    /// apply, and a table outside the perimeter gets nothing from it.
+    ///
+    /// That is why the fix is not "use the scoped handle" and why the other
+    /// writes to `grants` and `team_members` are not safe merely for being on
+    /// a guarded pool. The perimeter is **per table**, and two tables are
+    /// outside it — `docs/grants-and-team-members-have-no-organisation.md`.
+    ///
+    /// Measured before it was fixed: as `firetower_tenant` with
+    /// `firetower.org_id` set to one organisation, the statement deleted
+    /// another's row.
+    ///
+    /// **The team is resolved through `teams`, which is policed**, rather
+    /// than by an `AND org_id = $n` written into the delete — `teams` carries
+    /// the organisation and `team_members` does not, so a hand-written
+    /// equality here would have nothing on the row to compare against. That
+    /// is also why this is a `scoped()` join rather than a second bound
+    /// parameter: a predicate somebody has to remember is the thing that was
+    /// forgotten here in the first place, and
+    /// [`Self::directories_for`] fourteen lines down was already doing it
+    /// correctly.
+    ///
+    /// Already out of it is not an error, as before.
     pub async fn remove_member(&self, team: &str, person: &str) -> Result<()> {
-        sqlx::query("DELETE FROM team_members WHERE team_id = $1 AND user_id = $2")
-            .bind(team)
-            .bind(person)
-            .execute(&self.pool)
-            .await
-            .context("removing somebody from a team")?;
+        let scoped = self.scoped().await?;
+        sqlx::query(
+            "DELETE FROM team_members m \
+              USING teams t \
+              WHERE t.id = m.team_id \
+                AND m.team_id = $1 AND m.user_id = $2 AND t.org_id = $3",
+        )
+        .bind(team)
+        .bind(person)
+        .bind(scoped.org_id())
+        .execute(scoped.pool())
+        .await
+        .context("removing somebody from a team")?;
         Ok(())
     }
 
@@ -1279,11 +1448,15 @@ impl Access {
     /// anyway. None of them is on a hot path: this is asked once, by one
     /// administrator, while deciding about one person.
     pub async fn reach(&self, person: &str) -> Result<Reach> {
-        let slug: Option<String> =
-            sqlx::query_scalar("SELECT slug FROM principals WHERE id = $1 AND kind = 'user'")
-                .bind(person)
-                .fetch_optional(&self.pool)
-                .await?;
+        let scoped = self.scoped().await?;
+        let slug: Option<String> = sqlx::query_scalar(
+            "SELECT slug FROM principals \
+              WHERE user_id = $1 AND org_id = $2 AND kind = 'user'",
+        )
+        .bind(person)
+        .bind(scoped.org_id())
+        .fetch_optional(scoped.pool())
+        .await?;
         let Some(slug) = slug else {
             anyhow::bail!("there is nobody here with that id");
         };
@@ -1527,43 +1700,26 @@ impl Access {
     }
 
     /// The root of somebody's own space — `u/<their slug>`.
+    ///
+    /// **Resolved by `(user_id, org_id)`, which is the whole of what step 2
+    /// changes here.** `person` is an account id. Before this release that
+    /// was also their only principal's id, so `WHERE id = $1` found it; a
+    /// person with a principal per organisation has one root *per
+    /// organisation*, and the right one is the acting organisation's.
+    ///
+    /// Answering with the wrong one would be worse than answering with none:
+    /// every path they file under is built from this, so a root resolved in
+    /// the wrong organisation is work filed where nobody can reach it.
     pub async fn personal_root(&self, person: &str) -> Result<String> {
-        let slug: Option<String> = sqlx::query_scalar("SELECT slug FROM principals WHERE id = $1")
-            .bind(person)
-            .fetch_optional(&self.pool)
-            .await
-            .context("looking up a person's slug")?;
-        slug.ok_or_else(|| anyhow::anyhow!("{person} is not somebody here"))
-    }
-
-    /// Whether this person is filed in this organisation.
-    ///
-    /// **The question M4 has to ask before it writes an invitation.**
-    /// `principals.id` is a primary key and `users_id_is_a_principal` ties it
-    /// to `users.id`, so a person has exactly one principal and it is in one
-    /// organisation. Everything that decides what somebody may see is built
-    /// from that row — [`filed_where`]'s first clause pins every candidate to
-    /// `(SELECT me.org_id FROM principals me WHERE me.id = $person)`, their
-    /// personal root is `u.<their slug>`, and `users_of` joins it — so a
-    /// membership of an organisation they have no principal in is a row that
-    /// says they belong and nothing that lets them act.
-    ///
-    /// `invitations::tests::a_membership_without_a_principal_is_an_organisation_you_cannot_use`
-    /// is that measured rather than argued, and
-    /// `api::invitations::invite` is the caller that refuses on it.
-    ///
-    /// On the ordinary guarded path: `principals` carries `org_id` and its
-    /// policy, the handle is keyed to the organisation the request resolved,
-    /// and the `WHERE` says the same thing.
-    pub async fn is_filed_in(&self, org: &crate::org::Org, id: &str) -> Result<bool> {
-        let found: Option<(i32,)> =
-            sqlx::query_as("SELECT 1 FROM principals WHERE id = $1 AND org_id = $2")
-                .bind(id)
-                .bind(org.as_str())
-                .fetch_optional(self.acting_in(org).pool())
+        let scoped = self.scoped().await?;
+        let slug: Option<String> =
+            sqlx::query_scalar("SELECT slug FROM principals WHERE user_id = $1 AND org_id = $2")
+                .bind(person)
+                .bind(scoped.org_id())
+                .fetch_optional(scoped.pool())
                 .await
-                .context("looking for somebody's identity here")?;
-        Ok(found.is_some())
+                .context("looking up a person's slug")?;
+        slug.ok_or_else(|| anyhow::anyhow!("{person} is not somebody here"))
     }
 
     /// Write the identity a person or a team is known by, forever.
@@ -1577,13 +1733,72 @@ impl Access {
     /// index on `(org_id, slug)` is what decides, and a conflict simply costs
     /// another attempt. That index spans retired principals too, which is why a
     /// second Ana gets `ana_2` rather than the first Ana's access.
+    ///
+    /// **It takes a [`Whose`] rather than an id and a kind**, as of
+    /// `20261215120000_a_principal_is_a_membership.sql`. The two arguments it
+    /// replaces always said the same thing twice at a person's call sites —
+    /// `id.as_str()` beside `SubjectKind::Person` — and they are exactly the
+    /// two that come apart when somebody holds a principal in a second
+    /// organisation. One parameter that names both cannot be given a
+    /// `user_id` that disagrees with the id, and a further variant is a
+    /// compile error at the `match` below rather than a column somebody
+    /// forgot to fill in.
     pub async fn provision_principal(
         tx: &mut Transaction<'_, Postgres>,
         org: &OrgId,
-        id: &str,
-        kind: SubjectKind,
+        whose: Whose<'_>,
         name: &str,
     ) -> Result<String> {
+        Self::provision_principal_on(tx, org, whose, name).await
+    }
+
+    /// The same, on a bare connection.
+    ///
+    /// **Its own entry point because one caller has no transaction to offer.**
+    /// `invitations::seat` runs inside the transaction that stamps
+    /// `users.email_proven_at` and is handed a `PgConnection`, not a
+    /// `Transaction` — and it is the path that mints a person's principal in a
+    /// *second* organisation, so it cannot be the one path that writes an
+    /// identity some other way.
+    pub async fn provision_principal_on(
+        conn: &mut sqlx::PgConnection,
+        org: &OrgId,
+        whose: Whose<'_>,
+        name: &str,
+    ) -> Result<String> {
+        // Exhaustive and with no catch-all, which is the whole point of the
+        // parameter: a principal that is none of these is a decision somebody
+        // has to come here and make.
+        let minted;
+        let (id, kind, person) = match whose {
+            Whose::Person(who) => (who.as_str(), "user", Some(who.as_str())),
+            Whose::Team(team) => (team.as_str(), "team", None),
+            // **A further organisation, so the id cannot be the account's.**
+            // `principals.id` is a primary key and the account id is already
+            // taken by their first principal, so this one is minted here —
+            // no caller chooses it, which is what stops two callers choosing
+            // the same one.
+            Whose::PersonAlsoIn(who) => {
+                // Already there is the ordinary case: `seat` is idempotent
+                // because an invitation can complete against a membership
+                // that already exists, and `principals_person_per_org`
+                // would refuse a second row anyway. Answering with the slug
+                // they already have is what makes this safe to call twice.
+                if let Some(slug) = sqlx::query_scalar::<_, String>(
+                    "SELECT slug FROM principals WHERE user_id = $1 AND org_id = $2",
+                )
+                .bind(who.as_str())
+                .bind(org.as_str())
+                .fetch_optional(&mut *conn)
+                .await
+                .context("looking for an identity this person already has here")?
+                {
+                    return Ok(slug);
+                }
+                minted = ft_core::UserId::new();
+                (minted.as_str(), "user", Some(who.as_str()))
+            }
+        };
         let base = ft_core::slug(name);
         for attempt in 0..20u32 {
             let slug = if attempt == 0 {
@@ -1592,18 +1807,22 @@ impl Access {
                 format!("{base}_{}", attempt + 1)
             };
             let done = sqlx::query(
-                "INSERT INTO principals (id, org_id, kind, slug, name)
-                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+                // `user_id` is written here rather than patched on afterwards,
+                // because the foreign key behind it is `DEFERRABLE INITIALLY
+                // DEFERRED` and for a first principal the `users` row does not
+                // exist yet — the cycle between `users_are_principals` and
+                // `principals_person_is_a_user` is settled at commit, which is
+                // this transaction's commit and not a later one.
+                "INSERT INTO principals (id, org_id, kind, slug, name, user_id)
+                 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
             )
             .bind(id)
             .bind(org.as_str())
-            .bind(match kind {
-                SubjectKind::Person => "user",
-                SubjectKind::Team => "team",
-            })
+            .bind(kind)
             .bind(&slug)
             .bind(name)
-            .execute(&mut **tx)
+            .bind(person)
+            .execute(&mut *conn)
             .await
             .context("writing an identity")?;
             if done.rows_affected() == 1 {
@@ -1642,7 +1861,7 @@ impl Access {
         org: &OrgId,
     ) -> Result<(TeamId, DirectoryId)> {
         let team = TeamId::new();
-        Self::provision_principal(tx, org, team.as_str(), SubjectKind::Team, "Everyone").await?;
+        Self::provision_principal(tx, org, Whose::Team(&team), "Everyone").await?;
         sqlx::query(
             "INSERT INTO teams (id, org_id, name, everyone) VALUES ($1, $2, 'Everyone', TRUE)",
         )
@@ -2565,6 +2784,391 @@ mod tests {
             .id
     }
 
+    /// One principal's row, read outside everything under test.
+    async fn link_of(db: &Db, id: &str) -> Option<(String, Option<String>, String)> {
+        sqlx::query_as("SELECT kind, user_id, slug FROM principals WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&db.pool().unguarded())
+            .await
+            .expect("reading an identity")
+    }
+
+    /// **Every path that writes a principal names whose it is.**
+    ///
+    /// `principals.user_id` is what
+    /// `20261215120000_a_principal_is_a_membership.sql` adds, and a path that
+    /// left it null would be a person the read move cannot find — invisible
+    /// in their own organisation, which is the defect this whole programme is
+    /// about not shipping. There is no `NOT NULL` available to catch it,
+    /// because a team's is null on purpose, so this is the control instead.
+    ///
+    /// **Through the components rather than the SQL.** `provision_principal`
+    /// taking a [`Whose`] means a path cannot pass the wrong *kind*; what it
+    /// cannot stop is a path nobody wired up, which is what this asks.
+    #[tokio::test]
+    async fn every_path_that_writes_a_principal_names_whose_it_is() {
+        let (db, access, accounts, org, admin) = set_up().await;
+
+        // **The first administrator**, written by `create_first_admin` before
+        // the listener binds — the one path every installation has walked.
+        assert_eq!(
+            link_of(&db, admin.as_str()).await,
+            Some((
+                "user".into(),
+                Some(admin.as_str().to_string()),
+                "admin".into()
+            )),
+            "the account a first boot creates has no link to itself"
+        );
+
+        // **Somebody added by an administrator**, which is `POST /api/v1/users`.
+        let ana = person(&accounts, &org, "ana").await;
+        assert_eq!(
+            link_of(&db, ana.as_str()).await,
+            Some(("user".into(), Some(ana.as_str().to_string()), "ana".into()))
+        );
+
+        // **Somebody invited by address**, which is M4's path and the one that
+        // creates an account with no membership.
+        let invited = accounts
+            .create_invited_user(&org, "bo@example.test", "member")
+            .await
+            .expect("an invited account");
+        assert_eq!(
+            link_of(&db, &invited.id).await.expect("their identity").1,
+            Some(invited.id.clone()),
+            "an account created by an invitation has no link to itself"
+        );
+
+        // **A team**, which must have none — `kind = 'user' AND user_id IS
+        // NULL` is how a departed person is spelled, and a team with a link
+        // would make that reading wrong.
+        let team = access
+            .create_team(&org, "Engineering")
+            .await
+            .expect("a team");
+        assert_eq!(
+            link_of(&db, team.id.as_str()).await,
+            Some(("team".into(), None, "engineering".into())),
+            "a team was given an account"
+        );
+
+        // **And a new organisation's first administrator**, which is slice
+        // E's path. Unguarded for `create_organization`'s own reason.
+        let made = Accounts::new(db.pool().unguarded())
+            .create_organization("Second", "sam", "sam@next-door.test")
+            .await
+            .expect("an organisation next door");
+        assert_eq!(
+            link_of(&db, made.administrator.id.as_str())
+                .await
+                .expect("their identity")
+                .1,
+            Some(made.administrator.id.as_str().to_string()),
+            "the first administrator of a new organisation has no link to \
+             themselves"
+        );
+    }
+
+    /// **An account going away leaves the identity, and unlinks it.**
+    ///
+    /// Two halves, and the first is the one that already had to be true: a
+    /// principal outlives its account so the slug is never reissued, which is
+    /// what stops an exception written on somebody's resource landing on the
+    /// next colleague of the same name.
+    ///
+    /// The second is what `20261215120000` adds, and it is the referential
+    /// action rather than any statement in the crate: `ON DELETE SET NULL`.
+    /// It matters beyond tidiness — the backfilled `user_id` equals the id,
+    /// so without the action it would outlive the account and still name it,
+    /// and the release that rewrites `directory_access`'s person arm to join
+    /// `principals` would hand a departed colleague's grants back. Measured
+    /// while the migration was written; held here.
+    #[tokio::test]
+    async fn an_account_going_away_leaves_the_identity_and_unlinks_it() {
+        let (db, _access, accounts, org, _admin) = set_up().await;
+        let ana = person(&accounts, &org, "ana").await;
+
+        // The control: she is linked while she is here. Without it the
+        // assertion below is about a row that never had a link.
+        assert_eq!(
+            link_of(&db, ana.as_str()).await.expect("her identity").1,
+            Some(ana.as_str().to_string())
+        );
+
+        accounts
+            .delete_user(&org, &ana)
+            .await
+            .expect("removing somebody who is in one organisation");
+
+        assert_eq!(
+            link_of(&db, ana.as_str()).await,
+            Some(("user".into(), None, "ana".into())),
+            "removing an account either took the identity with it — freeing \
+             `ana` for the next person of that name, with whatever is still \
+             filed under it — or left it still naming an account that is gone"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users WHERE id = $1")
+                .bind(ana.as_str())
+                .fetch_one(&db.pool().unguarded())
+                .await
+                .expect("counting the account"),
+            0,
+            "the control on the control: the account really is gone, so the \
+             null above is the referential action and not a row that is still \
+             there"
+        );
+    }
+
+    /// **An administrator of one organisation cannot take somebody out of
+    /// another organisation's team.**
+    ///
+    /// `remove_member` was `DELETE FROM team_members WHERE team_id = $1 AND
+    /// user_id = $2` with no organisation in it, and `team_members` is
+    /// `(team_id, user_id)` — no `org_id`, so
+    /// `20261206120000_row_level_security.sql` gave it no policy, because that
+    /// migration finds its tables by asking the catalogue for that column.
+    /// There was nothing under the statement and nothing in it.
+    ///
+    /// It was reachable: `DELETE /api/v1/teams/{id}/members/{person}` takes
+    /// both ids from the path and `org_admin` checks only that the caller
+    /// administers *their own* organisation.
+    ///
+    /// **Both halves are asserted, and the second is what makes the first
+    /// mean anything.** A `remove_member` that removed nothing at all would
+    /// pass the cross-tenant half on its own.
+    #[tokio::test]
+    async fn one_organisation_cannot_take_somebody_out_of_anothers_team() {
+        let (db, access, accounts, org, _admin) = set_up().await;
+
+        // Here: a team with somebody in it.
+        let ana = person(&accounts, &org, "ana").await;
+        let ours = access.create_team(&org, "Reviewers").await.expect("a team");
+        access
+            .add_member(ours.id.as_str(), ana.as_str())
+            .await
+            .expect("joining it");
+
+        // Next door, through the supported path, with a team and a member of
+        // its own.
+        let made = Accounts::new(db.pool().unguarded())
+            .create_organization("Second", "sam", "sam@next-door.test")
+            .await
+            .expect("an organisation next door");
+        let next_door = crate::org::Org::resolved(made.organization.id.as_str());
+        let theirs = access
+            .as_org(&next_door)
+            .create_team(&next_door, "Reviewers")
+            .await
+            .expect("a team next door");
+        access
+            .as_org(&next_door)
+            .add_member(theirs.id.as_str(), made.administrator.id.as_str())
+            .await
+            .expect("their administrator joining it");
+
+        let members = |team: String| {
+            let pool = db.pool().unguarded();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_members WHERE team_id = $1")
+                    .bind(team)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("counting a team")
+            }
+        };
+
+        // The control: both teams really do have a member, so neither
+        // assertion below is about an empty table.
+        assert_eq!(members(ours.id.as_str().to_string()).await, 1);
+        assert_eq!(members(theirs.id.as_str().to_string()).await, 1);
+
+        // **Acting here, aimed next door.** This is the request the handler
+        // makes, with the ids an administrator could put in the path.
+        access
+            .as_org(&org)
+            .remove_member(theirs.id.as_str(), made.administrator.id.as_str())
+            .await
+            .expect("the statement runs — it is not refused, it matches nothing");
+        assert_eq!(
+            members(theirs.id.as_str().to_string()).await,
+            1,
+            "an administrator of one organisation removed somebody from \
+             another organisation's team"
+        );
+
+        // **And it still does its job here**, which is the half that stops
+        // this passing against a statement that removes nobody.
+        access
+            .as_org(&org)
+            .remove_member(ours.id.as_str(), ana.as_str())
+            .await
+            .expect("removing somebody from a team here");
+        assert_eq!(
+            members(ours.id.as_str().to_string()).await,
+            0,
+            "the control: removing somebody from a team in the acting \
+             organisation has to still work"
+        );
+    }
+
+    /// **Nobody reaches anything: an unknown person, and a real person from
+    /// the wrong organisation, see nothing through any of the three.**
+    ///
+    /// `org_of` used to make this true *by construction*. The predicate's
+    /// first conjunct was
+    /// `{alias}.org_id = (SELECT me.org_id FROM principals me WHERE me.id =
+    /// $person)`, and for an id nobody has that subquery is `NULL` —
+    /// `org_id = NULL` is never true, so no row matched whatever the four
+    /// clauses did. Step 2 replaced it with a bound `${org}`, which cannot be
+    /// null.
+    ///
+    /// **So the property is now a consequence rather than a construction**,
+    /// and it holds only while every clause keeps resolving the asker through
+    /// `principals` by `(user_id, org_id)`. That is exactly the shape of claim
+    /// this programme has found expiring in comments six times — true when
+    /// written, unprotected, and silently wrong later. The difference between
+    /// this and those is that this is a test.
+    ///
+    /// Asked of all three entry points, because they are three
+    /// implementations of one question and a clause fixed in one is not fixed
+    /// in the others.
+    ///
+    /// **The control is the same fixture answering for somebody real**, so a
+    /// predicate that matched nothing at all could not pass this.
+    ///
+    /// And the *bait* row is the other half of that: one of this
+    /// organisation's rows, filed under the stranger's slug and naming their
+    /// `extra_perms` key, so an unpinned clause has something to wrongly
+    /// match. Without it this test held for any predicate at all — see
+    /// `docs/org-scoping.md`, "A negative assertion needs bait", which this
+    /// test is the worked example for.
+    #[tokio::test]
+    async fn an_unknown_person_and_a_stranger_reach_nothing() {
+        let (db, _access, accounts, org, _admin) = set_up().await;
+        let ana = person(&accounts, &org, "ana").await;
+        let pool = db.pool();
+
+        // Three rows of this organisation's, one per clause that does not need
+        // a grant. **Built unguarded**, for the reason the other probe table
+        // here is: `firetower_tenant` has USAGE on the schema and not CREATE.
+        // Everything read below goes through the ordinary guarded pool.
+        sqlx::query(
+            "CREATE TABLE probe (id text primary key, org_id text not null,
+                                 path ltree not null,
+                                 extra_perms jsonb not null default '{}')",
+        )
+        .execute(&pool.unguarded())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO probe (id, org_id, path, extra_perms) VALUES
+               ('hers',  $1, ('u.' || $2)::ltree, '{}'),
+               ('named', $1, 'u.admin',           ('{\"u/' || $2 || '\": \"writer\"}')::jsonb)",
+        )
+        .bind(org.as_str())
+        .bind("ana")
+        .execute(&pool.unguarded())
+        .await
+        .unwrap();
+
+        // Somebody real, in a different organisation, with a principal there
+        // — and a **row of this organisation's filed under their slug**, so
+        // an unpinned clause has something to wrongly match. Without this the
+        // stranger assertion would hold for any predicate at all.
+        let made = Accounts::new(db.pool().unguarded())
+            .create_organization("Second", "sam", "sam@next-door.test")
+            .await
+            .expect("an organisation next door");
+        let stranger = made.administrator.id.as_str().to_string();
+        sqlx::query(
+            "INSERT INTO probe (id, org_id, path, extra_perms) VALUES
+               ('bait', $1, ('u.' || $2)::ltree,
+                ('{\"u/' || $2 || '\": \"writer\"}')::jsonb)",
+        )
+        .bind(org.as_str())
+        .bind(&made.administrator.username)
+        .execute(&pool.unguarded())
+        .await
+        .unwrap();
+
+        let seen = |who: String, fast: bool| {
+            let pool = pool.clone();
+            let org = org.clone();
+            async move {
+                let sql = if fast {
+                    format!(
+                        "WITH {cte} SELECT p.id FROM probe p WHERE {pred} ORDER BY 1",
+                        cte = reachable(1, 2, Level::Viewer),
+                        pred = filed_within("p", 1, 2, Level::Viewer),
+                    )
+                } else {
+                    format!(
+                        "SELECT p.id FROM probe p WHERE {pred} ORDER BY 1",
+                        pred = filed_where("p", 1, 2, Level::Viewer),
+                    )
+                };
+                // **Read unguarded, and that is the whole design of this
+                // test.** Measured on 17.11: with `me.org_id = $org` removed
+                // from clause 1, a guarded read still answers *nothing*,
+                // because the `org_isolation` policy on `principals` hides
+                // the other organisation's row before the clause can match
+                // it. The same read unguarded answers the leaking row. So a
+                // guarded assertion here is a check that cannot fail — it
+                // would pin the policy, which is already pinned in
+                // `isolation::rls`, and not the predicate.
+                //
+                // This is `isolation::surfaces`'s rationale in one test: with
+                // the policies off, the clauses are the only guard there is,
+                // which is the layer this release changes.
+                sqlx::query_scalar::<_, String>(&sql)
+                    .bind(who)
+                    .bind(org.as_str())
+                    .fetch_all(&pool.unguarded())
+                    .await
+                    .unwrap()
+            }
+        };
+
+        for fast in [false, true] {
+            let how = if fast {
+                "reachable + filed_within"
+            } else {
+                "filed_where"
+            };
+
+            // **The control.** Ana reaches her own rows, so the predicate is
+            // live and the two negatives below are not a predicate that
+            // matches nothing.
+            let hers = seen(ana.as_str().to_string(), fast).await;
+            assert!(
+                hers.contains(&"hers".to_string()) && hers.contains(&"named".to_string()),
+                "{how}: the control failed — somebody real reaches none of their \
+                 own rows, so this test cannot see a fail-open: {hers:?}"
+            );
+
+            // An id nobody has.
+            assert!(
+                seen("u_01nobodyhasthisidatall000000".into(), fast)
+                    .await
+                    .is_empty(),
+                "{how}: an unknown person id reached a row. `org_of` made this \
+                 impossible by answering NULL; it is now a consequence of every \
+                 clause resolving the asker by (user_id, org_id), and one of \
+                 them has stopped"
+            );
+
+            // A real person — with a real principal — in another organisation.
+            assert!(
+                seen(stranger.clone(), fast).await.is_empty(),
+                "{how}: somebody from another organisation reached a row here. \
+                 They have a principal, so this is not the unknown-id case: a \
+                 clause is resolving them without pinning the organisation"
+            );
+        }
+    }
+
     /// The fast predicate and the per-row one answer the same question.
     ///
     /// This is the test that lets `reachable`/`filed_within` exist at all. Two
@@ -2637,21 +3241,23 @@ mod tests {
 
         let seen = |who: String, level: Level, fast: bool| {
             let pool = pool.clone();
+            let org = org.clone();
             async move {
                 let sql = if fast {
                     format!(
                         "WITH {cte} SELECT p.id FROM probe p WHERE {pred} ORDER BY 1",
-                        cte = reachable(1, level),
-                        pred = filed_within("p", 1, level),
+                        cte = reachable(1, 2, level),
+                        pred = filed_within("p", 1, 2, level),
                     )
                 } else {
                     format!(
                         "SELECT p.id FROM probe p WHERE {pred} ORDER BY 1",
-                        pred = filed_where("p", 1, level),
+                        pred = filed_where("p", 1, 2, level),
                     )
                 };
                 sqlx::query_scalar::<_, String>(&sql)
                     .bind(who)
+                    .bind(org.as_str())
                     .fetch_all(&pool)
                     .await
                     .unwrap()

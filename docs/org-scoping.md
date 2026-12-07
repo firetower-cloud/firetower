@@ -1103,6 +1103,233 @@ Two shapes of control satisfy the rule:
 If you cannot write either, the fixture is wrong and the convenient
 constructor is why.
 
+## A guard must not share a premise with the thing it guards
+
+**The rule.** This document already says elsewhere that *a count in prose goes
+stale*, so this does not carry one — but the species it names has been found
+repeatedly in this programme, and the instance below is the only one so far
+that had a **passing test** in front of it:
+
+> A guard must not derive its subject from the same premise as the thing it
+> guards. The test for whether it does is **what would make this red?** If the
+> answer is "nothing the implementation could get wrong", it is not a guard.
+
+`isolation::rls::every_org_bearing_table_is_under_a_policy` is the worked
+example, and it is this document's own recommendation turned against it.
+It asks the catalogue for every table with an `org_id` and insists each has a
+policy. `20261206120000_row_level_security.sql` creates those policies by
+asking the catalogue for every table with an `org_id` — the identical
+selector, `a.attname = 'org_id'`, in both.
+
+So the assertion does not check that the perimeter is complete. It checks that
+the migration did what the migration does. **It is a tautology wearing a
+test's name**, and that is worse than having no test: no test leaves a visible
+gap, and this one fills the gap with a green tick.
+
+What it cannot see is a table that needs protecting and has no `org_id`.
+`grants` and `team_members` are both keyed only by foreign keys, both have no
+such column, and both therefore have no policy — which is how
+`Access::remove_member` came to be a cross-tenant write with nothing beneath
+it. The test was green throughout.
+`docs/grants-and-team-members-have-no-organisation.md` is the ticket.
+
+**There are three classes of relationship here and a guard has to say which
+it covers**, because an assertion that looks complete is how the above
+happened:
+
+| how the relationship is expressed | what sees it |
+|---|---|
+| a column named `org_id` | the policy migration, and the existing test |
+| a **foreign key** to an org-bearing table | nothing yet — the assertion that ticket asks for |
+| a **string convention** | nothing, and nothing proposed |
+
+The third is not hypothetical. `access::filed_where` decides partly on
+`extra_perms` keys — bare strings like `t/eng` and `u/ana` — and two
+organisations that each have a team called `eng` both write the identical key.
+**A JSONB key is not a foreign key**, so no catalogue query describes that
+relationship at all: it exists only in a string convention agreed between the
+writer and the reader. That is where step 2's team-clause leak came from, and
+it is why the list above has three rows rather than two.
+
+## A negative assertion needs bait
+
+**The companion to the rule above, found by asking the same question of a
+test rather than of a guard:**
+
+> A test that something **cannot** be seen must plant something that **would**
+> be seen if the code were wrong. Without it the assertion is not weak — it is
+> not an assertion.
+
+`access::tests::an_unknown_person_and_a_stranger_reach_nothing` is the worked
+example and it was worthless twice before it was worth anything.
+
+**The first version asserted through the guarded pool.** Removing
+`AND me.org_id = ${org}` from `filed_where`'s first clause left it passing,
+because the `org_isolation` policy on `principals` hides the other
+organisation's row before the clause can match it. Measured on 17.11 rather
+than reasoned:
+
+| | clause 1 unpinned | clause 1 pinned |
+|---|---|---|
+| **guarded** read | nothing | nothing |
+| **unguarded** read | **the row leaks** | nothing |
+
+So **the clause pinning is only observable with the policies off**, and a
+guarded assertion about it pins the policy — which `isolation::rls` already
+pins — rather than the predicate.
+
+**The second version read unguarded and was still worthless**, because there
+was nothing in the fixture the stranger would have reached. The assertion held
+for any predicate at all, including none. What fixed it is a **bait row**: one
+of *this* organisation's rows, filed under the stranger's slug and naming
+their `extra_perms` key, so an unpinned clause has something to wrongly match.
+With the bait, removing the pin from either `filed_where` or `reachable` makes
+the test red and names which path broke.
+
+## Your instrument inherits your assumptions
+
+**The three principles above and below are one meta-failure in three
+costumes**, and they are collected here because three worked examples in one
+place is worth more than three notes in three files:
+
+| the instrument | what it could not see | why |
+|---|---|---|
+| `every_org_bearing_table_is_under_a_policy` | two tables with no `org_id` | it selects on `a.attname = 'org_id'` — **the migration's own selector** |
+| `an_unknown_person_and_a_stranger_reach_nothing` | an unpinned clause | nothing in the fixture the stranger **would** have reached |
+| a grep for `FROM principals WHERE id = $n` | `vault::WHERE_A_NEW_SECRET_LANDS` | that statement is **aliased** — `FROM principals u WHERE u.id = $3` |
+
+> **Searching by the shape you expect finds the shapes you expected.**
+
+The third is the one worth dwelling on, because the first two were caught by
+asking *what would make this red?* and the third was not caught by asking
+anything — it fell out of a bind-count check written for an unrelated reason.
+What found it was a **different instrument**, not a better version of the same
+one.
+
+So: when a sweep comes back clean, the question is not "did I search
+carefully" but "what shape would this search have missed". The three
+instruments this programme now has — a catalogue audit over declared foreign
+keys, a bind-count check over `$n` placeholders, and prose searches by
+statement — have three different blind spots, and each has caught something
+the other two could not:
+
+- the **catalogue audit** found `invitations::outstanding`, which no grep for
+  `created_by` would reach because the column is `invited_by`;
+- the **bind-count check** found `consumption_totals` and `consumption_series`
+  binding six parameters where the SQL named seven — invisible to the
+  compiler, because a wrong `$n` compiles and fails at run time;
+- a **statement search** found the eight `JOIN principals p ON p.id = u.id`,
+  which carry no foreign key to audit and no placeholder to count.
+
+Keep all three. The argument for each is that it caught what the others
+could not.
+
+**Two of the three are gates now**, which is the only part of this that
+needed building rather than writing down: `isolation::joins` and
+`isolation::binds`. The third is a habit and cannot be one.
+
+And the bind-count check earned its promotion the hard way. Step 2 moved
+**64** predicate call sites and a sweep by hand reported them all moved; the
+rule, run afterwards, found **four that were not**. One of the four —
+`skills::first_of_that_name`'s `JOIN principals me ON me.id = $1` — was
+invisible to *both* of the other two instruments, because the right-hand side
+is a placeholder rather than a column, so there is no foreign key to audit,
+and because a grep for the id equality finds the shape you thought of
+(`p.id = u.id`) rather than the one in the code.
+
+### A relationship has a direction, and reading it backwards is silent
+
+**Two different tools made the same mistake in one afternoon**, which is what
+makes it a principle rather than a slip:
+
+| the tool | what it got backwards | what it reported |
+|---|---|---|
+| the join audit | "both columns reference the same table" treated as safe — but `users.id` references `principals(id)` and not the reverse | **zero findings** on a tree holding the defect it was written for |
+| the bind-count check | a predicate is interpolated into the statement *before* it in one shape and *after* it in the other | four correct sites wrong searching one way, twenty-nine the other |
+
+Neither failed loudly. The first was reassuring, which is worse than wrong.
+The second was noisy enough to be read, and reading one flagged site and
+finding nothing wrong with it is the only reason either was caught.
+
+> **A check whose rule has a direction must be run against a case you already
+> know the answer to, in both directions.**
+
+Both now carry one: `joins::the_rule_still_finds_the_defect_it_was_written_for`
+and `binds::the_rule_still_finds_a_short_bind`. The second holds **both**
+statement shapes, because a rule that handles one and not the other is the
+mistake it was written after.
+
+### A test checks what runs; a rule checks what exists
+
+**The complete answer to "do these rules not just duplicate the suite".** They
+do not, and the proof is the fourth thing `isolation::binds` found.
+
+`db::tx_overhead::query_for` was binding one parameter for a statement that
+names two. It is in a benchmark marked `#[ignore = "benchmark"]`, so **no
+suite runs it** — which means no amount of test coverage could ever have
+reached that statement. Not a better fixture, not another assertion, not the
+two-organisation surfaces fixture, not a hundred percent line coverage of
+everything CI executes. A test can only check code it executes. A static rule
+reads code whether anybody runs it or not.
+
+That is the region the suite cannot enter by construction, and it is larger
+than one benchmark: ignored tests, branches nothing reaches, code behind a
+feature nobody enables in CI, and the statement somebody adds next spring with
+no test beside it. Every one of those is invisible to the best test suite
+anybody could write and plainly visible to a rule that reads the source.
+
+So the two kinds of check are not redundant and neither replaces the other.
+Keep both, and when somebody proposes deleting `isolation::joins` or
+`isolation::binds` as covered by the tests, this is the paragraph to read
+them.
+
+### A detector needs a standing known-positive, not a one-off validation
+
+The bait principle, one level up, and it is the conclusion rather than a
+fourth example.
+
+**A healthy tree and a broken detector report the same thing: nothing.** That
+is not a weakness of a particular rule, it is the shape of every detector
+whose findings go to zero when the code is fixed — which is every detector
+worth having. The defect the join audit was written for was fixed in the
+release before the audit landed, so on the day it became a gate it reported
+zero, and would have gone on reporting zero through any rewrite of its rules.
+
+Checking a detector once, by hand, against a case you know, is **not
+sufficient**, because the check does not survive the next edit to the rule.
+Both detectors here were validated that way and both then had their rules
+changed — the bind check three times — and each change was checked against
+nothing until the known positive was made part of the suite.
+
+> **Build the case the detector must still flag, and run it on every build.**
+
+The shape is a synthetic input with the answer written down: a catalogue the
+rule must call a finding, a statement it must call short. It costs one test
+and it is the only thing standing between a rule and a silent zero.
+
+This generalises the earlier three rather than sitting beside them. "A
+negative assertion needs bait" is about a test that cannot fail; this is about
+a *detector* that cannot find. "A guard must not share a premise with the
+thing it guards" is why the premise has to come from outside; this is where
+that outside case lives.
+
+### Where a test runs decides whether it can fail
+
+The same lesson arrived three times in one day wearing three costumes, and
+they are worth listing together because only the third is written down
+anywhere:
+
+| | |
+|---|---|
+| as the database **owner** | row-level security is inert — `relforcerowsecurity` is false by design, so a measurement taken as the owner says nothing about the product |
+| through the **guarded** pool | the policy hides the row before the predicate can judge it, so a wrong predicate is invisible |
+| in `isolation::surfaces` | policies are **off on purpose** — which is this codebase having already learned the first two |
+
+The third is the resolution of the other two. An assertion about typed
+scoping belongs where the policies are off; an assertion about the policies
+belongs in `isolation::rls`; and one written in the wrong place is green
+either way.
+
 ## The inventory, and why it is derived rather than written
 
 Everything above is about *a query*. This is about *the set of tables*, which
@@ -1361,10 +1588,9 @@ conflated them before**, so they are written out separately.
 
 A second organisation created through the supported path is **isolated** —
 `isolation/` proves it over every table carrying `org_id`, now against an
-organisation that arrived the way production makes one. It is **not usable
-for agent work.** In one sentence: somebody can create an organisation, its
-administrator can sign in, and the first thing they try to do in it will
-fail.
+organisation that arrived the way production makes one. It is **not yet usable
+for agent work**, and the list below is shorter than it was: the credential
+store has moved from the second table to the first.
 
 **What works**
 
@@ -1376,13 +1602,16 @@ fail.
   moment it is created;
 - inviting somebody — *subject to* one person holding one `principals` row,
   so only an address nobody on the installation has;
+- **the credential store.** A git token, an agent credential, a tracker key,
+  a connector authorization and an SSH identity can all be stored and read
+  back, because `Vault` opens each statement from the organisation on the
+  `Key`. See below;
 - isolation from every other organisation, in both layers.
 
 **What does not**
 
 | | |
 |---|---|
-| **the credential store, and it is first** | `Vault::put` opens its transaction from `self.pool`, which on the state a handler is handed is the **installation's**, and `secrets` carries `org_id` and the `org_isolation` policy — so the insert is refused by the `WITH CHECK`. No git token, no agent credential, no tracker key, no connector authorization, no SSH identity. Without those there is no repository to clone and no agent that can sign in, which is the whole of agent work |
 | background work on its sessions | `delegate`, `schedules::launch` and `schedules::settle` resolve `installation_org()` from the process's state. Recorded already under *what a request's organisation does not reach yet* |
 | preview hostnames | `preview::Names` derives one key at start-up, for the installation's organisation. `AppState::acting_in` has carried that note since M3 and slice E deliberately did not move it: changing the derivation invalidates every hostname in flight |
 | the organisation switcher | draws nothing, because one person is in one organisation. `desktop/src/ui/orgs.tsx` hides it below two. That is the principal-per-organisation ticket, not this one |
@@ -1392,52 +1621,127 @@ ticket* and *do not turn this on*: every one of those is a refused write or
 an empty read with an error, not a row filed in the wrong organisation and
 not a cross-tenant read.
 
-### The boundary the vault ticket needs
+### The boundary the vault ticket needed, and what it cost
 
-The fix for the first row above is one idea — **`Vault` opens its statements
-from a handle keyed to the organisation it already has in hand** — and the
-useful part is that it almost always has one. Of the thirteen statements in
-`vault.rs` that reach `self.pool`:
+**Landed.** `Vault` opens each statement from a handle keyed to the
+organisation it already has in hand — `Vault::keyed`, which is
+`self.pool.as_org(org)` and nothing more. Of the thirteen statements in
+`vault.rs` that reached `self.pool`:
 
-| | the organisation | what to do |
+| | the organisation | what happened |
 |---|---|---|
-| `put`, `hand_over`, `open`, `holds`, `forget`, `record` | on the `Key<'_>` — `key.org` | key the statement from it |
+| `put`, `hand_over`, `open`, `holds`, `forget`, `record` | on the `Key<'_>` — `key.org` | keyed from it |
 | `forget_all`, `names_for`, `owner_for`, `names_in`, `access` | an `&Org` parameter | the same |
-| `names`, `verify` | **none, and correctly** | deployment-wide sweeps — every secret name, and whether every row still opens. These are the two written opt-outs, in `DELIBERATELY_UNGUARDED`'s shape |
+| `names`, `verify` | **none, and correctly** | `Pool::unguarded()`, with a reason each, and an entry on `DELIBERATELY_UNGUARDED` |
 
-**And the boundary, which is the question to settle before touching any of
-them: `mail::secret_key` is the only caller that must stay on the
-installation's organisation.** Not "the only one found" — the set was
-enumerated by scope:
+**The boundary was enumerated by scope rather than by call site, and it held
+when it was checked.** `mail::secret_key` is the only caller that must stay on
+the installation's organisation, and it needs no special case because it names
+that organisation *on the key* — `where_the_secret_is_filed` is
+`org::of_installation`, and keying from the key is therefore right for mail
+too. `GIT`, `AGENT`, `TRACKER` and `CONNECTOR` are per person per
+organisation; `CONNECTOR_CLIENT`'s *owned by the installation* is about its
+empty **owner** column and both call sites pass the caller's organisation —
+the write from `acting_in`, the callback from what `connector_pending.org_id`
+wrote down; `firetower/ssh-identity` is a tenant's and `sshkey`'s own
+documentation says why. One rule, applied consistently, which is what turns
+`AppState::acting_in`'s sentence — *the vault's organisation is on the key,
+not on the handle* — from a convention into something the database enforces.
 
-- `GIT`, `AGENT`, `TRACKER`, `CONNECTOR` are per person per organisation;
-- `CONNECTOR_CLIENT` reads *owned by the installation, not by anybody* in its
-  own documentation, and that sentence is about the empty **owner** column
-  rather than the organisation: both call sites pass the caller's `org`,
-  which for the callback is the one `connector_pending.org_id` wrote down;
-- `firetower/ssh-identity` is explicitly a tenant's, and `sshkey`'s own
-  documentation says why in as many words — *resolving the installation
-  inside these functions would have been shorter and would have made every
-  one of them silently wrong the day a request can act in an organisation
-  other than the installation's own*;
-- `MAIL` is the deployment's. One relay sends for every organisation,
-  `mail_settings` is a singleton with no `org_id`, and
-  `where_the_secret_is_filed` already says plainly that the installation's
-  organisation is a **stand-in** for the deployment there — `secrets.org_id`
-  is `not null` and the vault seals an organisation into every secret's
-  associated data, so there is no slot for a secret belonging to no tenant.
+#### What the enumeration missed, which is the part worth reading
 
-Keying each statement from the organisation on its own key or parameter is
-therefore correct for mail as well, because mail names the installation's
-organisation *on the key*. That is what makes this one change rather than a
-special case: it turns `AppState::acting_in`'s sentence — *the vault's
-organisation is on the key, not on the handle* — from a convention into
-something the database enforces.
+**Counting the statements that reach `self.pool` was the right question and an
+incomplete one.** Keying a *transaction* changes what every statement inside
+it sees, including the ones that never mentioned `self.pool`:
+
+> `Vault::append` writes the audit log, inside the transaction `put`,
+> `forget`, `hand_over` and `record` open. The statement it took the previous
+> digest from — `SELECT digest FROM secret_access ORDER BY id DESC LIMIT 1` —
+> had **no organisation in it at all**, and a comment above it saying that was
+> deliberate: the chain was one chain across the installation, so taking the
+> previous digest from one organisation's entries alone would build a chain
+> `verify` could not walk. Both halves of that were true. The moment the
+> transaction was keyed to `key.org`, the `org_isolation` policy on
+> `secret_access` started answering that statement per organisation anyway —
+> and `verify`, now `unguarded`, still walked every row as one chain.
+
+Measured rather than argued: with one organisation's entry, then another's,
+then the first's again, `verify` answered `Broken { at: 2 }`. `GET
+/api/v1/secrets` fills `VaultView::intact` from that, so every administrator
+on every two-organisation installation would have been told the audit log of
+their credential store had been tampered with — permanently, and correctly as
+far as the code could tell.
+
+**The resolution is that the chain is per organisation and both ends say so.**
+`append` carries an explicit `WHERE org_id = $1` — which is not what changed
+the answer but what makes the answer visible on the line, the whole thesis of
+this document — and `verify` keeps one running digest per organisation. It
+still reads every row in `id` order, so `Broken` is still the first entry in
+the installation that does not follow from the one before it in its own chain.
+**On one organisation it is the same walk it always was**, down to the reported
+id, because every row carries the same `org_id` and the map holds one key.
+That is the owner's standing standard, and
+`the_chain_an_installation_already_has_verifies_unchanged` plants a chain
+before `vault_per_org` runs and holds both the verdict and the id.
+
+The general form, which is the third time this document has had to write one:
+**a written reason for an unfiltered statement is only half of it, and the
+other half is the handle.** `api::connectors::claim_pending` is the same
+lesson from the other direction — a statement with no organisation in it that
+was nonetheless held to one, by the pool key, with its own comment treating
+the absence of a filter as the end of the matter.
+
+#### Two corrections to what was written here
+
+- **`vault::names` has no callers.** Its doc comment claimed "re-sealing every
+  secret when the root key rotates, and the start-up sweep"; there is no
+  re-sealing pass and no start-up sweep over the vault anywhere in the crate,
+  and `grep -rn '\.names()'` over `crates/` answers nothing. It is the third
+  wrong sentence about that one method — B3 found it claiming it was "never
+  reachable from a request" while two handlers called it, and this is the same
+  sentence failing the other way once they stopped. It keeps its opt-out and
+  its entry, with the truth written on it, and
+  `the_deployment_wide_listing_sees_every_organisation` is now the only thing
+  exercising it. **An opt-out from the default with no caller behind it guards
+  nothing**, and taking a `pub` method out of the credential store is a
+  decision for its own ticket.
+- **`vault::verify` is reached from a request.** Its doc said it was
+  "something you run, not something a page calls"; `GET /api/v1/secrets` has
+  called it for as long as that handler has existed. Nothing of a secret
+  leaves it — a boolean and an entry id — so it is a cost question rather than
+  a disclosure one, but the sentence was wrong and is now right.
+
+#### The test that proved it, and the one that was deleted
 
 `api::organizations::tests::a_second_organisation_cannot_hold_a_credential_yet`
-holds the limitation and **fails the day it is fixed**, with the
-installation's own organisation succeeding beside it as the control. Whoever
-fixes it should delete that test.
+held the limitation and failed the day it was fixed, exactly as it was written
+to. It is replaced by
+`a_second_organisation_can_hold_a_credential`, which stores a credential in an
+organisation created through the supported path **and reads it back** — the
+half a refused-write assertion could never reach — with the installation's own
+organisation succeeding beside it as the control and a cross-organisation row
+count proving they are two rows and not one.
+
+The isolation property is
+`isolation::rls::a_credential_next_door_is_not_reachable_on_the_default_path`:
+`SELECT org_id FROM secrets`, no filter, on the default handle, as
+`firetower_tenant`, with both secrets planted by `Vault::put` rather than by a
+hand-rolled insert — which is itself something this ticket made possible. It
+is the only assertion about the vault in this programme that would fail with
+the policies dropped, and it carries its own policy-off control to prove that.
+
+`vault.rs`'s own test fixture stopped reaching for `db.pool().unguarded()`,
+which is the cheapest proof the change landed: all twenty-nine tests in that
+module now run through a keyed handle under the real policy, with no
+`installation` row to resolve, and putting `self.pool` back into any one of
+the eleven statements fails the test that exercises it.
+
+`tools/mutation/vault_keying.py` is the eleven-arm harness over all of it:
+eleven caught, none missed, none inconclusive. It has no arm for `append`'s
+`WHERE org_id = $1`, deliberately and with the reason written in its header —
+removing that clause is a mutation nothing can catch, because the policy
+already holds the statement, and the two are kept as genuinely different
+layers rather than one being removed.
 
 ### The fixture, which is worth more than the endpoint
 
@@ -1462,7 +1766,7 @@ is not laziness:
 
 | | why |
 |---|---|
-| `isolation::rls::an_installation_with_a_neighbour` | it writes the `installation` row itself, so that it can name the installation's organisation something awkward — `an_organisation_called_unknown_is_an_organisation`. The supported path requires that row to be there already |
+| `isolation::rls::an_installation_with_a_neighbour` | it writes the `installation` row itself, so that it can name the installation's organisation something awkward — `an_organisation_called_unknown_is_an_organisation`. The supported path requires that row to be there already. It is also what `a_credential_next_door_is_not_reachable_on_the_default_path` is built on, for the reason that test gives |
 | `accounts::tests::an_organisation_with_nobody_in_it` | an organisation with no members, which the supported path cannot produce and which those tests are about |
 | `accounts::tests::a_second_organisation_with` and the component fixtures in `invitations`, `skills`, `connectors`, `backfill` | they name their organisation with a greppable literal and are about one component's queries. Converting them is mechanical and changes no claim |
 

@@ -16,14 +16,29 @@ export interface Invited {
   /** What writing it did: `joined`, `waiting`, or `accountCreated`. */
   outcome: InvitationOutcome;
   /**
-     * The temporary password of the account this created, said once and
-     * never again.
+     * **Always absent, and kept so that its absence is the only change a
+     * client has to notice.**
      *
-     * Present only for `accountCreated`. Pass it to the person the way a
-     * password from `POST /api/v1/users` is passed on; nothing emails it,
-     * deliberately — a credential in a mailbox is the secret link this
-     * design rejected. `POST /api/v1/users/{id}/password` is how an account
-     * that has lost it gets another.
+     * It used to carry the temporary password of an account this call
+     * created, for the administrator to read out to the person it belonged
+     * to. That hand-over is what this release removes: an invited account
+     * is created with no password at all and chooses its own through
+     * `code+password`, so there is no longer a password here to return,
+     * for any outcome.
+     *
+     * **The field stays rather than going.** Dropping a response field is a
+     * narrowing, which `.github/scripts/additive-only.mjs` refuses, and the
+     * clients were already written to open the hand-over panel on a
+     * password being *present* rather than on the outcome being named
+     * `accountCreated` — exactly so that this change makes the panel stop
+     * opening with nothing redrawn. A client that switched on the outcome
+     * instead would now show an empty panel, which is why they do not.
+     *
+     * `POST /api/v1/users` still answers with a password, and
+     * `POST /api/v1/users/{id}/password` still resets one. Both are
+     * deliberate: they are how somebody is added on a deployment that
+     * cannot send email, and how an invitation is rescued when a relay is
+     * not delivering.
      * @nullable
      */
   password?: string | null;

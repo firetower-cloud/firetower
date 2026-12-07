@@ -81,6 +81,30 @@ pub enum Way {
     /// it — is already here.
     #[serde(rename = "google")]
     Google,
+    /// An emailed code, **then** a password the person chooses. The first
+    /// sign-in of an account that has never had one.
+    ///
+    /// **The only way in this product whose first step is a code**, and the
+    /// exception is argued where the rule is written — see [`Step::Code`].
+    /// In one line: an account that has never had a password has no weaker
+    /// credential for a code to stand in front of, so there is nothing for
+    /// the code to be a downgrade from.
+    ///
+    /// It is what closes the bootstrap paradox `crate::invitations` names. A
+    /// brand-new person could not sign in, so could not be sent a code, so
+    /// could not prove their address — and the answer was a password the
+    /// server minted and an administrator read out. This is the way in that
+    /// an account with no password can walk, so there is no longer a
+    /// credential passing through a third person.
+    ///
+    /// **Who may walk it is a fact in the database, not a check here.**
+    /// `users.has_had_a_password` is `true` for every account that has ever
+    /// had one, set by a trigger on any write of `password_hash` and refused
+    /// back to `false`, so an administrator resetting or clearing a password
+    /// cannot reopen this. `20261217120000_a_password_once_set_is_never_unset.sql`
+    /// is where that is enforced.
+    #[serde(rename = "code+password")]
+    CodeThenPassword,
 }
 
 /// What a person is asked for, at one step of a [`Way`].
@@ -95,11 +119,57 @@ pub enum Step {
     Password,
     /// Eight digits, emailed to the address on the account.
     ///
-    /// Never the first step of anything. *No link and no code ever signs
-    /// anybody in on its own* — signing in is a password and then a code, or
-    /// Google — so there is no `Way` whose first step is this one.
+    /// **The rule this used to state, and the one case that breaks it.**
+    /// What was written here was: *never the first step of anything. No link
+    /// and no code ever signs anybody in on its own — signing in is a
+    /// password and then a code, or Google — so there is no `Way` whose
+    /// first step is this one.*
+    ///
+    /// [`Way::CodeThenPassword`] makes that false, and it is said here
+    /// rather than quietly deleted, because this repository has produced
+    /// around fifteen assertions that could not fail by letting a comment
+    /// and the code drift until nobody could tell which was the decision.
+    ///
+    /// **What changed.** A code may come first on an account that has
+    /// **never had a password**, and on no other.
+    ///
+    /// **Why that one case is not the rule failing.** The rule is not about
+    /// codes, it is about *downgrades*: a code that signs somebody in on its
+    /// own turns mailbox access into account access, which is strictly
+    /// weaker than the password it skipped. An account that has never had a
+    /// password has nothing to skip. There is no weaker credential being
+    /// stood in front of, and the way does not end in a session — it ends in
+    /// the person choosing the password that was missing, which is the
+    /// account becoming *stronger* than it was.
+    ///
+    /// **What stops it applying anywhere else**, which is the half that has
+    /// to be structural rather than remembered:
+    ///
+    /// | | |
+    /// |---|---|
+    /// | the `Way` | [`Way::only_without_a_password`] is read off the steps, so a way whose first step is a code can never be offered to an account with one |
+    /// | the account | `users.has_had_a_password` is `true` from the moment any `password_hash` is written, by a database trigger, and the same trigger refuses it back to `false` |
+    /// | the statement | `accounts::set_first_password` carries `WHERE NOT has_had_a_password`, so the race resolves in the database |
+    /// | the upgrade | the column is `not null default true`, so every account that already exists reads as *has had one* with no backfill to forget |
+    ///
+    /// An administrator clearing or resetting a password does not reopen
+    /// this, and that is the difference between *has no password now* and
+    /// *has never had one* — the first is a state somebody can put an
+    /// account back into, and the second is not.
     Code,
     Google,
+    /// A password this account does not have yet, chosen by the person it
+    /// belongs to.
+    ///
+    /// **Not [`Step::Password`], and the difference is not pedantry.** That
+    /// one is a username and a password *checked* against what is kept here,
+    /// and it is a credential standing in front of a session. This one takes
+    /// no username — the person has already been named by the code that
+    /// reached their mailbox — and checks nothing, because there is nothing
+    /// yet to check. Writing them as one step would make
+    /// [`Way::starts_with_password`] and the door's whole password path
+    /// reason about a step that cannot answer them.
+    SetPassword,
 }
 
 impl Step {
@@ -111,7 +181,7 @@ impl Step {
     /// application registered with Google.
     pub const fn needs(self) -> Option<&'static str> {
         match self {
-            Step::Password => None,
+            Step::Password | Step::SetPassword => None,
             Step::Code => Some("a way to send mail"),
             Step::Google => Some("a registered Google client"),
         }
@@ -120,7 +190,7 @@ impl Step {
     /// Whether what this step needs is here.
     fn reached(self, there: &Reachable) -> bool {
         match self {
-            Step::Password => true,
+            Step::Password | Step::SetPassword => true,
             Step::Code => there.mail,
             Step::Google => there.google,
         }
@@ -218,13 +288,19 @@ impl Way {
     /// and the order the interface lists, so the answer never depends on how
     /// somebody happened to type an environment variable or on what order a
     /// `text[]` came back in.
-    pub const EVERY: &'static [Way] = &[Way::Password, Way::PasswordCode, Way::Google];
+    pub const EVERY: &'static [Way] = &[
+        Way::Password,
+        Way::PasswordCode,
+        Way::CodeThenPassword,
+        Way::Google,
+    ];
 
     /// The one name for this way, everywhere.
     pub const fn name(self) -> &'static str {
         match self {
             Way::Password => "password",
             Way::PasswordCode => "password+code",
+            Way::CodeThenPassword => "code+password",
             Way::Google => "google",
         }
     }
@@ -239,6 +315,7 @@ impl Way {
         match self {
             Way::Password => &[Step::Password],
             Way::PasswordCode => &[Step::Password, Step::Code],
+            Way::CodeThenPassword => &[Step::Code, Step::SetPassword],
             Way::Google => &[Step::Google],
         }
     }
@@ -251,6 +328,27 @@ impl Way {
     /// `contains Step::Code` beside it, and the pair of them is the set model.
     pub fn starts_with_password(self) -> bool {
         self.steps().first() == Some(&Step::Password)
+    }
+
+    /// Whether this way may **only** be walked by an account that has never
+    /// had a password.
+    ///
+    /// **The other half of [`Step::Code`]'s exception, expressed where it
+    /// can be read off rather than remembered.** A way that opens with a
+    /// code is a way that asks for nothing but a mailbox, so offering it to
+    /// an account that holds a password would be a downgrade of that
+    /// account — the whole thing the rule under `Step::Code` exists to
+    /// forbid. Asked of the first step rather than of the `Way`, for
+    /// [`Way::proves_email`]'s reason: a second way in with this shape is a
+    /// sequence with an answer rather than a branch somebody has to
+    /// remember to add.
+    ///
+    /// **Not a check on a person.** It says which *ways* are in this class;
+    /// which *accounts* may walk them is `users.has_had_a_password`, which
+    /// is a database fact with a trigger behind it.
+    /// `api::auth::first_signin` is where the two meet.
+    pub fn only_without_a_password(self) -> bool {
+        self.steps().first() == Some(&Step::Code)
     }
 
     /// Whether finishing this way proves the person holds the address on
@@ -309,6 +407,9 @@ impl Way {
             // `POST /auth/challenge` and `POST /auth/challenge/answer`, and
             // the code step on both clients.
             Way::PasswordCode => true,
+            // `POST /auth/first-signin`, its two follow-ons, and the
+            // address, code and password steps on both clients.
+            Way::CodeThenPassword => true,
             // Modelled, named, storable — and there is no sign-in for it
             // anywhere. See the note on [`Way::Google`].
             Way::Google => false,
@@ -412,6 +513,29 @@ pub(super) fn allowed_from_env(list: Option<String>) -> Result<Option<Arc<[Way]>
     let ceiling = canonical(ways);
     if !ceiling.iter().any(|w| w.implemented()) {
         bail!("{}", super::copy::nothing_this_build_can_finish(&ceiling));
+    }
+
+    // **An allowlist of nothing but the first sign-in is the same locked
+    // door wearing the one way in that works.** `code+password` is
+    // implemented, so the check above is satisfied and the deployment comes
+    // up — and every account that has ever had a password is shut out of it,
+    // which on any installation that has been running is everybody.
+    //
+    // Refused here rather than warned about, on `nothing_this_build_can
+    // _finish`'s line and not `locked_out`'s: a relay that is not configured
+    // yet can start working without a new binary, and this cannot. No
+    // account that is locked out by this will ever stop being locked out by
+    // it, because the thing that locks them out is a password they already
+    // have.
+    //
+    // **Only when it is the whole list.** `password,code+password` has a
+    // door in it for everybody.
+    if ceiling
+        .iter()
+        .filter(|w| w.implemented())
+        .all(|w| w.only_without_a_password())
+    {
+        bail!("{}", super::copy::nothing_an_existing_account_can_walk());
     }
     for way in ceiling.iter().copied().filter(|w| !w.implemented()) {
         tracing::warn!("{}", super::copy::not_wired_here(way));
@@ -578,8 +702,44 @@ pub fn standing(allowed: Option<&[Way]>, disabled: bool, stored: &Stored) -> Vec
     canonical(ceiling.iter().copied().filter(|w| {
         stored
             .opinion(*w)
-            .unwrap_or(if narrowed { true } else { *w == Way::Password })
+            .unwrap_or(if narrowed { true } else { on_by_default(*w) })
     }))
+}
+
+/// What stands on a deployment whose administrator has said nothing and
+/// whose operator has named no allowlist.
+///
+/// **`password`, because that is what every installation did before any of
+/// this existed**, and the upgrade story depends on it: an empty row, no
+/// allowlist, a password.
+///
+/// **And `code+password`, which is the one addition and is argued here
+/// rather than in the `unwrap_or` it used to be spelt in.** The alternative
+/// was leaving it off and making an administrator turn it on. That reads
+/// safer and is worse: an invitation creates an account with no password, so
+/// a deployment where this way is off is a deployment where inviting
+/// somebody produces an account nobody can ever get into — and there is no
+/// pane in either client to turn it on with.
+///
+/// **It costs nothing on a deployment that has never invited anybody**,
+/// which is the claim worth checking rather than taking. The way can only be
+/// walked by an account whose `users.has_had_a_password` is false; the
+/// column is `not null default true`, so on every installation that upgrades
+/// into this release that set is empty, and `accounts::create_invited_user`
+/// is the only thing in the product that can add to it. A door with nothing
+/// behind it is not a door.
+///
+/// **And it is still off wherever a code cannot be sent.** This answers what
+/// the *administrator* permits; [`Way::completable`] is what decides whether
+/// it is offered, and it needs `mail::available` — configured and proven.
+/// So the visible difference at `/bootstrap` appears only on a deployment
+/// with a working relay, which is already the only kind that can invite
+/// anybody.
+///
+/// An administrator who wants it off forbids it, and that is recorded as an
+/// opinion like any other.
+const fn on_by_default(way: Way) -> bool {
+    matches!(way, Way::Password | Way::CodeThenPassword)
 }
 
 fn names(ways: &[Way]) -> String {
@@ -798,11 +958,52 @@ impl SignIn {
     /// without this clause invitations would be written on the one
     /// deployment where literally nobody can sign in.
     pub async fn can_prove_an_address(&self, there: &Reachable) -> bool {
+        self.offered_ways(there)
+            .await
+            .into_iter()
+            .any(|w| w.proves_email() && w.completable(there) && !w.only_without_a_password())
+    }
+
+    /// Whether an account that has **never had a password** could get in
+    /// here, and prove its address on the way.
+    ///
+    /// **A different question from [`SignIn::can_prove_an_address`], and the
+    /// `!only_without_a_password` on that one is why both exist.** An
+    /// invitation completes when the address is proven, and *who* has to
+    /// prove it decides which way has to be standing:
+    ///
+    /// | the address | what has to be walkable |
+    /// |---|---|
+    /// | is on an account with a password | a way that proves an address and that such an account can walk — `password+code` today |
+    /// | is on no account at all | this one, because the account an invitation makes has no password |
+    ///
+    /// Reading one question for both would be wrong in both directions. A
+    /// deployment standing only `code+password` would accept an invitation
+    /// to an existing colleague's address and leave it waiting for ever,
+    /// which is exactly what `copy::NO_WAY_TO_PROVE_AN_ADDRESS` exists to
+    /// prevent; and a deployment standing only `password+code` would refuse
+    /// to invite a stranger it could in fact have got all the way in.
+    ///
+    /// `api::invitations::invite` asks whichever of the two the address in
+    /// front of it calls for.
+    pub async fn can_walk_a_first_signin(&self, there: &Reachable) -> bool {
+        self.offered_ways(there)
+            .await
+            .into_iter()
+            .any(|w| w.only_without_a_password() && w.completable(there))
+    }
+
+    /// [`SignIn::ways_offered`] as `Way`s rather than as names.
+    ///
+    /// The two questions above both want to ask something of a way, and
+    /// `ways_offered` answers in the strings `/bootstrap` reports. Parsing
+    /// them back is a round trip through a format that exists for the wire.
+    async fn offered_ways(&self, there: &Reachable) -> Vec<Way> {
         self.ways_offered(there)
             .await
             .into_iter()
             .filter_map(Way::parse)
-            .any(|w| w.proves_email() && w.completable(there))
+            .collect()
     }
 
     /// The ways half of [`SignIn::modes`], without the proxy or the fallback.
@@ -1142,14 +1343,51 @@ mod tests {
     }
 
     /// **The upgrade story, as one assertion.** A deployment that has
-    /// configured nothing signs in with a password and nothing else — not
-    /// with everything, and not with nothing.
+    /// configured nothing signs in with a password, and the one other way
+    /// silence permits is the one no existing account can use.
+    ///
+    /// **It is not `[Password]` any more and that is a decision rather than
+    /// a drift.** `code+password` is on by default — `on_by_default` carries
+    /// the argument — so `standing` names it here. What makes that still the
+    /// upgrade story is the two assertions under it: nothing is *offered*
+    /// without a relay, and the way is unwalkable by every account that
+    /// exists, because `users.has_had_a_password` is true for all of them.
     #[test]
     fn an_installation_that_has_configured_nothing_signs_in_with_a_password() {
         let (allowed, off) = plain();
         let nothing = Stored::default();
-        assert_eq!(standing(allowed, off, &nothing), vec![Way::Password]);
-        assert_eq!(effective(allowed, off, &nothing), vec![Way::Password]);
+        assert_eq!(
+            standing(allowed, off, &nothing),
+            vec![Way::Password, Way::CodeThenPassword]
+        );
+        assert_eq!(
+            effective(allowed, off, &nothing),
+            vec![Way::Password, Way::CodeThenPassword]
+        );
+
+        // **What an installation nobody has configured actually offers.**
+        // `code+password` opens with a code, so it needs a relay that has
+        // been proved, and a deployment that has configured nothing has
+        // none. `/bootstrap` therefore answers exactly what it answered
+        // before this release.
+        let bare = Reachable::default();
+        assert_eq!(
+            standing(allowed, off, &nothing)
+                .into_iter()
+                .filter(|w| w.completable(&bare))
+                .collect::<Vec<_>>(),
+            vec![Way::Password],
+            "with no mail there is nothing to offer but the password, which \
+             is every installation that upgrades into this release"
+        );
+
+        // And where there *is* a relay, the extra way is the one that can
+        // only ever be walked by an account with no password.
+        assert!(
+            Way::CodeThenPassword.only_without_a_password(),
+            "if this ever stops being true, the default above hands every \
+             account a way in that skips their password"
+        );
     }
 
     /// The three states a way can be in, and the third one is the useful one.
@@ -1165,8 +1403,9 @@ mod tests {
         assert_eq!(said_yes.opinion(Way::PasswordCode), Some(true));
         assert_eq!(
             standing(allowed, off, &said_yes),
-            vec![Way::Password, Way::PasswordCode],
-            "password still has no opinion, so it still falls to the default"
+            vec![Way::Password, Way::PasswordCode, Way::CodeThenPassword],
+            "password and code+password still have no opinion, so they still \
+             fall to the default"
         );
 
         // Forbidden explicitly.
@@ -1175,7 +1414,12 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(said_no.opinion(Way::Password), Some(false));
-        assert_eq!(standing(allowed, off, &said_no), vec![Way::PasswordCode]);
+        assert_eq!(
+            standing(allowed, off, &said_no),
+            vec![Way::PasswordCode, Way::CodeThenPassword],
+            "forbidding one way that is on by default leaves the other one \
+             standing. The three states are per way"
+        );
 
         // Nothing said at all.
         assert_eq!(Stored::default().opinion(Way::Google), None);
@@ -1240,8 +1484,9 @@ mod tests {
         );
         assert_eq!(
             standing(None, false, &silent),
-            vec![Way::Password],
-            "and with no allowlist the same silence means today's behaviour"
+            vec![Way::Password, Way::CodeThenPassword],
+            "and with no allowlist the same silence means a password, plus the \
+             first sign-in that no account with one can use"
         );
     }
 
@@ -1258,13 +1503,51 @@ mod tests {
         );
         assert_eq!(
             effective(None, false, &shut),
-            vec![Way::Password, Way::PasswordCode, Way::Google],
+            vec![
+                Way::Password,
+                Way::PasswordCode,
+                Way::CodeThenPassword,
+                Way::Google
+            ],
             "a running process offers what the operator permits rather than nothing"
         );
 
         // And the fallback is the *ceiling*, not everything.
         let narrow: &[Way] = &[Way::Password];
         assert_eq!(effective(Some(narrow), false, &shut), vec![Way::Password]);
+    }
+
+    /// **An allowlist of nothing but the first sign-in refuses to start.**
+    ///
+    /// `code+password` is implemented, so the check that refuses a ceiling
+    /// this build cannot finish is satisfied and the deployment would come
+    /// up — with every account that has ever had a password locked out of
+    /// it, which on any installation that has been running is everybody.
+    ///
+    /// Refused at boot rather than warned about, on
+    /// `nothing_this_build_can_finish`'s line: nothing an operator can do
+    /// later makes it work, because what locks those accounts out is a
+    /// password they already have.
+    ///
+    /// The control is the same entry with a door beside it, which must
+    /// still start.
+    #[test]
+    fn an_allowlist_of_only_the_first_signin_is_refused() {
+        let refused = allowed_from_env(Some("code+password".to_string()))
+            .expect_err("a building nobody with a password can enter");
+        let said = format!("{refused:#}");
+        assert!(said.contains("code+password"), "{said}");
+        assert!(
+            said.contains("never had a password"),
+            "it has to say who it is for, or an operator cannot tell this \
+             from a typo: {said}"
+        );
+
+        // The control: a door beside it, and it starts.
+        let fine = allowed_from_env(Some("password,code+password".to_string()))
+            .expect("there is a way in for everybody here")
+            .expect("an allowlist");
+        assert_eq!(&*fine, &[Way::Password, Way::CodeThenPassword]);
     }
 
     /// Nothing stands in front of an open deployment, and the fallback does
@@ -1353,12 +1636,17 @@ mod tests {
             "the second step is wired on the server and drawn by both clients"
         );
         assert!(
+            Way::CodeThenPassword.implemented(),
+            "three endpoints on the server, and the address, code and password \
+             steps on both clients"
+        );
+        assert!(
             !Way::Google.implemented(),
             "there is no OIDC exchange and no Google screen anywhere in this build"
         );
         assert_eq!(
             Way::every_implemented(),
-            vec![Way::Password, Way::PasswordCode]
+            vec![Way::Password, Way::PasswordCode, Way::CodeThenPassword]
         );
 
         // **The ceiling, not a parallel rule.** Whatever a deployment has,

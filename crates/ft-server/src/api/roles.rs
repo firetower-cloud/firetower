@@ -899,7 +899,14 @@ pub(super) async fn apply_role_import(
                 // Writer, now, through the one predicate — and inside the
                 // transaction, so the answer cannot change between the check
                 // and the write it decides.
-                if !crate::roles::may_write_in(&mut *tx, me.id.as_str(), profile).await? {
+                if !crate::roles::may_write_in(
+                    &mut *tx,
+                    me.id.as_str(),
+                    profile,
+                    acting_in(&principal)?.as_str(),
+                )
+                .await?
+                {
                     return Err(ApiError::new(
                         ErrorCode::InvalidRequest,
                         format!(

@@ -34,25 +34,45 @@ import { cleartext, firetowerId, reach, type Bootstrap } from "~/api/probe";
 import {
   again,
   answer,
+  answerFirstCode,
+  askForAFirstCode,
+  AT_THE_ADDRESS,
   AT_THE_PASSWORD,
+  canSetUpAnAccount,
+  chooseFirstPassword,
   DIGITS,
   digits,
   knock,
   minutes,
   onward,
   pastThePassword,
+  settingUp,
   type Door,
 } from "~/api/signin";
 import {
   ANOTHER_CODE,
   ANOTHER_CODE_SENT,
+  AT_LEAST,
   BACK_TO_PASSWORD,
+  BACK_TO_SIGN_IN,
   CHECK_YOUR_EMAIL,
+  CHOOSE_THIS_PASSWORD,
+  CHOOSE_YOUR_PASSWORD,
   CODE_FIELD,
+  codeMaybeSent,
+  CONFIRM_THIS_ADDRESS,
+  EMAIL_FIELD,
+  FIRST_TIME_HERE,
   NO_ADDRESS_HERE,
   NOTHING_SENT,
+  PASSWORD_AGAIN,
+  PASSWORD_FIELD,
+  SEND_A_CODE,
   SENDING,
+  SET_UP_YOUR_ACCOUNT,
   sentTo,
+  WHERE_TO_SEND,
+  THE_SAME_AGAIN,
   triesLeft,
 } from "~/ui/signin-copy";
 import { remember, servers } from "~/native/servers";
@@ -461,6 +481,12 @@ function Who({
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [door, setDoor] = useState<Door>(AT_THE_PASSWORD);
+  /* The first sign-in's own three fields, kept apart from the two above for
+     the desk's reason: it is a different form, and an address left in the
+     username box after going back is a confusing start. */
+  const [email, setEmail] = useState("");
+  const [chosen, setChosen] = useState("");
+  const [chosenAgain, setChosenAgain] = useState("");
 
   const open = boot.authModes.includes("open");
   const proxyOnly = !boot.authModes.includes("password") && boot.authModes.includes("proxy");
@@ -535,6 +561,52 @@ function Who({
     setDoor(AT_THE_PASSWORD);
   };
 
+  /* ── Setting up an account that has never had a password ──────────── */
+
+  /** Into the first sign-in, from the link under the password form. */
+  const toTheAddress = () => {
+    setCode("");
+    setChosen("");
+    setChosenAgain("");
+    setDoor(AT_THE_ADDRESS);
+  };
+
+  /** Ask for a code, and ask again. One handler, because it is one request. */
+  const sendAFirstCode = async () => {
+    const asking = door.at === "first-code";
+    const typed = door.at === "first-code" ? door.email : email;
+    if (asking) setSending(true);
+    else setBusy(true);
+    const next = await askForAFirstCode(url, typed);
+    setSending(false);
+    setBusy(false);
+    if (next.at === "first-code") setCode("");
+    apply(next);
+  };
+
+  /** The code, answered. The parameter defaults to the field, as `send`. */
+  const confirmTheAddress = async (typed: string = code) => {
+    if (door.at !== "first-code") return;
+    setBusy(true);
+    const next = await answerFirstCode(url, door, typed);
+    setBusy(false);
+    if (next.at === "first-code") setCode("");
+    apply(next);
+  };
+
+  /** The password, chosen. The two fields are compared in the sequencer. */
+  const choosePassword = async () => {
+    if (door.at !== "first-password") return;
+    setBusy(true);
+    const next = await chooseFirstPassword(url, door, chosen, chosenAgain);
+    setBusy(false);
+    if (next.at !== "in") {
+      setChosen("");
+      setChosenAgain("");
+    }
+    apply(next);
+  };
+
   const ready = username.trim().length > 0 && password.length > 0;
 
   return (
@@ -582,7 +654,25 @@ function Who({
         )}
       </View>
 
-      {past ? (
+      {settingUp(door) ? (
+        <FirstStep
+          door={door}
+          email={email}
+          onEmail={setEmail}
+          code={code}
+          onCode={setCode}
+          password={chosen}
+          onPassword={setChosen}
+          again={chosenAgain}
+          onAgainTyped={setChosenAgain}
+          onSend={sendAFirstCode}
+          onAnswer={confirmTheAddress}
+          onChoose={choosePassword}
+          onBack={toThePassword}
+          busy={busy}
+          sending={sending}
+        />
+      ) : past ? (
         <SecondStep
           door={door}
           code={code}
@@ -645,6 +735,19 @@ function Who({
             Forgotten it? An administrator resets it, or{" "}
             <Text className="font-mono text-micro text-dim">firetower passwd</Text> on the server.
           </Text>
+
+          {/* **Only where the deployment offers it.** `code+password` needs a
+              relay that has been proved, so on a Firetower that cannot send
+              email this is not drawn at all rather than drawn and dead. */}
+          {canSetUpAnAccount(boot) ? (
+            <Pressable
+              testID="first-signin"
+              onPress={toTheAddress}
+              className="mt-2 min-h-[44px] items-center justify-center"
+            >
+              <Text className="font-sans text-meta text-slate underline">{FIRST_TIME_HERE}</Text>
+            </Pressable>
+          ) : null}
         </>
       )}
 
@@ -788,6 +891,197 @@ function SecondStep({
       <Pressable onPress={onPassword} className="min-h-[44px] items-center justify-center">
         <Text className="font-sans text-meta text-mute">{BACK_TO_PASSWORD}</Text>
       </Pressable>
+    </View>
+  );
+}
+
+/**
+ * Setting up an account that has never had a password: an address, a code,
+ * and a password of your own.
+ *
+ * `code+password`, drawn by [`Who`] in place of the password fields. A port
+ * of the desk's `ui/FirstSignIn.tsx`, with the same three states and the
+ * same words; what differs is the same thing that differs for [`SecondStep`]
+ * — the controls are React Native's, and the code field is the phone's
+ * single input under eight boxes rather than the desk's eight inputs.
+ *
+ * **[`CodeBoxes`] is the one below, not a second one.** Everything that
+ * field decided — paste, the keyboard, the eighth digit sending itself — was
+ * decided once and is reused as it is.
+ *
+ * **No *tries left* counter and no masked address.** The server answers
+ * every refusal on this path with one sentence, so there is no count to
+ * draw; and the address on screen is the one they typed, so there is nothing
+ * to tell them about it.
+ */
+function FirstStep({
+  door,
+  email,
+  onEmail,
+  code,
+  onCode,
+  password,
+  onPassword,
+  again: againTyped,
+  onAgainTyped,
+  onSend,
+  onAnswer,
+  onChoose,
+  onBack,
+  busy,
+  sending,
+}: {
+  door: Door;
+  email: string;
+  onEmail: (v: string) => void;
+  code: string;
+  onCode: (v: string) => void;
+  password: string;
+  onPassword: (v: string) => void;
+  /** The second password field, which the server never sees. */
+  again: string;
+  onAgainTyped: (v: string) => void;
+  /** Ask for a code, and ask again from the code screen. */
+  onSend: () => void;
+  /** Answer the code. Takes it as a parameter, for [`SecondStep`]'s reason. */
+  onAnswer: (code?: string) => void;
+  onChoose: () => void;
+  /** Back to the password form, which is where this was entered from. */
+  onBack: () => void;
+  busy: boolean;
+  sending: boolean;
+}) {
+  if (door.at === "first-address") {
+    return (
+      <View>
+        <Text className="text-center font-medium text-title text-bone">
+          {SET_UP_YOUR_ACCOUNT}
+        </Text>
+        <Text className="mb-5 mt-2 text-center font-sans text-read text-dim">
+          {WHERE_TO_SEND}
+        </Text>
+
+        <Field
+          testID="first-email"
+          autoFocus
+          value={email}
+          onChangeText={onEmail}
+          placeholder={EMAIL_FIELD}
+          textContentType="emailAddress"
+          returnKeyType="go"
+          onSubmitEditing={() => email.trim() && onSend()}
+        />
+
+        {door.said ? (
+          <Text className="mt-3 text-center font-sans text-meta text-brick">{door.said}</Text>
+        ) : null}
+
+        <Primary
+          label={SEND_A_CODE}
+          onPress={onSend}
+          disabled={email.trim().length === 0}
+          busy={busy}
+        />
+
+        <Pressable onPress={onBack} className="mt-4 min-h-[44px] items-center justify-center">
+          <Text className="font-sans text-meta text-mute">{BACK_TO_SIGN_IN}</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  if (door.at === "first-code") {
+    return (
+      <View>
+        <Text className="text-center font-medium text-title text-bone">{CHECK_YOUR_EMAIL}</Text>
+        <Text className="mb-5 mt-2 text-center font-sans text-read text-dim">
+          {codeMaybeSent(minutes(door.expiresInSeconds))}
+        </Text>
+
+        {/* Remounted when the attempt moves on, which is what empties the
+            field and puts the keyboard back. `SecondStep` keys on the
+            challenge and the guesses spent; there is neither here, so it is
+            the sentence under the field that changes when a code is
+            refused. */}
+        <CodeBoxes
+          key={`${door.email}:${door.said ?? ""}`}
+          code={code}
+          onCode={onCode}
+          onFull={onAnswer}
+          busy={busy}
+        />
+
+        {door.said ? (
+          <Text className="mt-3 text-center font-sans text-meta text-brick">{door.said}</Text>
+        ) : null}
+
+        <Primary
+          label={CONFIRM_THIS_ADDRESS}
+          onPress={() => onAnswer()}
+          disabled={digits(code).length !== DIGITS}
+          busy={busy}
+        />
+
+        <Pressable
+          onPress={onSend}
+          disabled={sending || busy}
+          className="mt-4 min-h-[44px] items-center justify-center"
+        >
+          <Text className="font-sans text-meta text-slate underline">
+            {sending ? SENDING : ANOTHER_CODE}
+          </Text>
+        </Pressable>
+
+        <Pressable onPress={onBack} className="min-h-[44px] items-center justify-center">
+          <Text className="font-sans text-meta text-mute">{BACK_TO_SIGN_IN}</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  if (door.at !== "first-password") return null;
+
+  const ready = password.length > 0 && againTyped.length > 0;
+  return (
+    <View>
+      <Text className="mb-5 text-center font-medium text-title text-bone">
+        {CHOOSE_YOUR_PASSWORD}
+      </Text>
+
+      <Field
+        testID="first-password"
+        autoFocus
+        value={password}
+        onChangeText={onPassword}
+        placeholder={AT_LEAST}
+        accessibilityLabel={PASSWORD_FIELD}
+        secureTextEntry
+        textContentType="newPassword"
+        returnKeyType="next"
+      />
+      <View className="h-2" />
+      <Field
+        testID="first-password-again"
+        value={againTyped}
+        onChangeText={onAgainTyped}
+        placeholder={THE_SAME_AGAIN}
+        accessibilityLabel={PASSWORD_AGAIN}
+        secureTextEntry
+        textContentType="newPassword"
+        returnKeyType="go"
+        onSubmitEditing={() => ready && onChoose()}
+      />
+
+      {door.said ? (
+        <Text className="mt-3 text-center font-sans text-meta text-brick">{door.said}</Text>
+      ) : null}
+
+      <Primary
+        label={CHOOSE_THIS_PASSWORD}
+        onPress={onChoose}
+        disabled={!ready}
+        busy={busy}
+      />
     </View>
   );
 }
