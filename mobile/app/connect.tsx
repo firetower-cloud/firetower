@@ -745,7 +745,14 @@ function Who({
               onPress={toTheAddress}
               className="mt-2 min-h-[44px] items-center justify-center"
             >
-              <Text className="font-sans text-meta text-slate underline">{FIRST_TIME_HERE}</Text>
+              {/* **Quiet, as the desk draws it.** It was `text-slate` and
+                  underlined, which made the same four words the brightest
+                  thing under the password field — and most people who read
+                  that line have a password and should read past it. The desk
+                  says it in `--color-dim` with no rule under it; a line that
+                  claims two different degrees of importance on two surfaces
+                  is one of them being wrong, and it was this one. */}
+              <Text className="font-sans text-meta text-dim">{FIRST_TIME_HERE}</Text>
             </Pressable>
           ) : null}
         </>
