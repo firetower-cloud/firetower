@@ -752,7 +752,10 @@ async fn what_a_session_starts_on_is_a_model_pi_can_resolve() {
         reader.models().iter().any(|c| c.value == start_on),
         "the default is not in the list pi offers"
     );
-    println!("── pi resolved it, and offers it among {} models", reader.models().len());
+    println!(
+        "── pi resolved it, and offers it among {} models",
+        reader.models().len()
+    );
     session.finish().await;
 }
 
