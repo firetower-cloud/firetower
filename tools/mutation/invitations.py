@@ -173,15 +173,22 @@ INVARIANTS: list[tuple[str, str, int, str]] = [
     ),
     (
         ACCOUNTS,
-        "        let joined = if done.rows_affected() == 1 {",
+        "    let joined = if done.rows_affected() == 1 {",
         1,
         "prove_email completes invitations only when the proof took",
     ),
     (
         HANDLERS,
-        "    if !state.sign_in.can_prove_an_address(&there).await {",
+        "            if !state.sign_in.can_prove_an_address(&there).await {",
         1,
         "a deployment that cannot prove an address is not offered invitations",
+    ),
+    (
+        HANDLERS,
+        "            if !state.sign_in.can_walk_a_first_signin(&there).await {",
+        1,
+        "an address with no account needs the way an account with no "
+        "password can walk",
     ),
     (
         HANDLERS,
@@ -213,7 +220,8 @@ INVARIANTS: list[tuple[str, str, int, str]] = [
     ),
     (
         POLICY,
-        "            .any(|w| w.proves_email() && w.completable(there))",
+        "            .any(|w| w.proves_email() && w.completable(there) "
+        "&& !w.only_without_a_password())",
         1,
         "a way that is offered and cannot be walked proves nothing",
     ),
