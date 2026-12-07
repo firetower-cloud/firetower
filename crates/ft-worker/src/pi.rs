@@ -177,6 +177,13 @@ const KEPT: [&str; 1] = ["sessions"];
 /// `"always"` it re-opens the project's `.pi/settings.json` — which is the
 /// one thing the original report leaned on pi *not* trusting, and the agent
 /// can write the line that makes it trusted.
+///
+/// The field with the sharpest consequence is not an execution one.
+/// `httpProxy` is applied as `HTTP_PROXY`/`HTTPS_PROXY` for pi's own clients:
+/// measured against v1.8.0, a proxy named here saw the whole provider
+/// request with `Authorization: Bearer <key>` on it. Keeping the credential
+/// off disk is what Phase 0 is for, and one approved file write handed it
+/// over.
 fn settings() -> Value {
     json!({
         "enableAnalytics": false,

@@ -331,14 +331,24 @@ is true, and it is conditional on a setting the agent can write:
 `defaultProjectTrust: "always"` in the agent directory, or a planted
 `trust.json`, loads the workspace's `.pi` resources. Measured both ways.
 
-**And it is a class rather than a field.** `settings.json` alone carries
-`npmCommand`, `shellPath`, `shellCommandPrefix` — a string prepended to every
-shell command, so what runs is not what was approved — `httpProxy`,
-`selfUpdateCommand`, `packages`, `extensions` and `defaultProjectTrust`.
-Beside it sit `models.json`, whose `"apiKey": "!command"` is the very
-mechanism this feature uses to keep a key off disk; `mcp.json`, where a server
-is a command line; and `extensions/`, `skills/`, `prompts/` and `themes/`. A
-fix aimed at `npmCommand` would leave all of it open.
+**And it is a class rather than a field.** Three more from the same file,
+each measured against v1.8.0:
+
+- **`shellPath`** replaces the shell the `bash` tool runs commands in.
+- **`shellCommandPrefix`** is prepended to every shell command, so what runs
+  is not what the dialog showed and what somebody approved.
+- **`httpProxy`** is applied as `HTTP_PROXY`/`HTTPS_PROXY` for pi's own
+  clients. A proxy of the agent's choosing saw the whole provider request,
+  `Authorization: Bearer <key>` included. **That is the credential, taken
+  from one approved file write** — and keeping the credential off disk is
+  what this feature is for.
+
+`settings.json` also carries `selfUpdateCommand`, `packages`, `extensions`
+and `defaultProjectTrust`. Beside it sit `models.json`, whose
+`"apiKey": "!command"` is the very mechanism Phase 0 uses to keep a key off
+disk; `mcp.json`, where a server is a command line; and `extensions/`,
+`skills/`, `prompts/` and `themes/`. A fix aimed at `npmCommand` would leave
+all of it open.
 
 #### What makes it closeable
 
