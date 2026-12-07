@@ -382,6 +382,27 @@ export async function onward(url: string, username: string, password: string): P
  * for one it has never heard of, so this moves to the code form either way
  * and the sentence under it is conditional. Anything else would make this
  * endpoint a way to ask which addresses exist.
+ *
+ * **It is five outcomes, not two, and only the first two are commonly
+ * imagined.** `api::auth::first_signin` builds one answer before any lookup
+ * and returns it for: no account at that address, over the allowance, mail
+ * not configured, the message could not be built, and the send failed. The
+ * last four are invisible to everybody but an operator reading logs, which
+ * is why `codeMaybeSent` names the address — a typo is the one of the five
+ * that the person in front of the screen can fix.
+ *
+ * **There is no rate-limit refusal on this path, and the next person to read
+ * it will think there is.** Over the allowance answers `Ok` like the rest;
+ * `TOO_MANY_CODES` belongs to `password+code`, where `api::auth::challenge`
+ * raises it as an `ErrorCode::Unauthorized` and the door drops back to the
+ * password form. The two were transposed once in review and the transposition
+ * is easy: both paths email an eight-digit code, both call
+ * `challenge::open`, and only one of them is allowed to say so.
+ *
+ * So the refusal branch below is **not** a throttle. It is reached by
+ * `NO_FIRST_SIGNIN_HERE`, by an address `check_address` would not take, and
+ * by the transport — the three things that happen before the answer above is
+ * built.
  */
 export async function askForAFirstCode(url: string, email: string): Promise<Door> {
   const typed = email.trim();
@@ -399,6 +420,10 @@ export async function askForAFirstCode(url: string, email: string): Promise<Door
  * the server deliberately will not, so the only honest thing to do is leave
  * somebody where the remedy is — the *Send another code* control is on this
  * screen.
+ *
+ * That is the whole of the difference between the two halves of this path:
+ * **this one keeps the form on every refusal, and
+ * [`askForAFirstCode`] has no refusal to keep it for.**
  */
 export async function answerFirstCode(
   url: string,
