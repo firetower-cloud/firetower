@@ -19,6 +19,8 @@
  * Change one, change both, and move the numbers in the test with them.
  */
 
+import type { Agent } from "~/api/generated/model";
+
 /**
  * Roughly what each agent will carry in descriptions, in tokens.
  *
@@ -28,18 +30,29 @@
  * `skills.max_context_tokens`; 2,000 reconciles with `docs/skills.md` §3's
  * "about 8,000 characters" at roughly four characters a token.
  *
- * **Cursor is here because it was silently taking Claude Code's.** `Agent` has
+ * **Cursor is here because it was silently taking Claude Code's.** `Agent` had
  * five variants and this had three, so `BUDGET[agent] ?? 3000` gave a Cursor
  * session a 3,000 limit under a quiet meter. Cursor reads the same per-session
  * directory the others do and states no budget of its own, so it takes the
  * floor rather than the ceiling: being told you have less than you do costs a
  * skill, and being told you have more costs all of them.
+ *
+ * **`Record<Agent, number>` rather than `Record<string, number>`, so the next
+ * omission does not compile.** It was keyed by `string`, which is why a
+ * missing harness read as a lookup miss rather than as an error. The desk's
+ * copy carries the same change and the same reasoning.
  */
-export const BUDGET: Record<string, number> = {
+export const BUDGET: Record<Agent, number> = {
   ClaudeCode: 3000,
   Codex: 2000,
   KimiCode: 2250,
   CursorAgent: 2000,
+  // pi reads no skills at all yet — `skills_home` answers `None` and #653 owns
+  // whether it should. The floor is what Cursor took for the same reason: a
+  // budget that is too generous costs every description rather than the last.
+  Pi: 2000,
+  // Not offered, and nothing writes a skills directory for it.
+  Shell: 2000,
 };
 
 /** The smallest budget anything could run under, for a profile that pins no

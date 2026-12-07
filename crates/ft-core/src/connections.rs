@@ -151,8 +151,18 @@ pub struct Connection {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// What a custom endpoint said it serves, read from it when it was
-    /// connected. Empty for a provider pi already knows, which brings its own.
+    /// What this connection's endpoint said it serves, read from it when it
+    /// was connected.
+    ///
+    /// **Filled for every connection with an address, not only a custom
+    /// endpoint.** A pi session has to be given a model before it starts and
+    /// pi lists its own only once it is running, so the picker is drawn from
+    /// this. Empty means nobody has asked yet, or the endpoint could not be
+    /// reached — never that the provider serves nothing.
+    ///
+    /// Only a custom endpoint's list reaches `models.json`; see
+    /// [`models_json`](Connection::models_json) for why a provider pi ships
+    /// with must keep its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<Model>,
 }
@@ -230,8 +240,54 @@ impl Connection {
     ///
     /// In the picker's shape, `<provider>/<id>`, so what the picker shows and
     /// what the session runs are the same string.
+    ///
+    /// **Checked against what this connection serves, when it has said.** See
+    /// [`starts_on`](Connection::starts_on) for what happens when the name
+    /// written down is no longer one of them.
     pub fn start_on(&self) -> Option<String> {
-        known_by(&self.provider).map(|known| format!("{}/{}", known.id, known.start_on))
+        self.starts_on().model()
+    }
+
+    /// The same answer, with the reason attached.
+    ///
+    /// [`PROVIDERS`] pins one model per provider by name, and a provider can
+    /// retire a model whenever it likes. A pinned name nothing checks is a
+    /// default that breaks on somebody's first session, on a day nobody
+    /// changed anything, saying nothing — pi answers `set_model` with
+    /// `Model not found` and the session runs on pi's own pick instead.
+    ///
+    /// So the catalogue the connection reported wins over the name written
+    /// here. The fallback is the first model the endpoint itself listed: not a
+    /// judgement that it is a good one, only that it is a model this
+    /// connection definitely serves. What makes that safe is that the start
+    /// picker **shows** its current value — so the person sees the model they
+    /// will run on before pressing Start, and the degradation is a different
+    /// name in the picker rather than a sentence nobody reads.
+    ///
+    /// An empty catalogue is **not** evidence that the pinned model is gone.
+    /// Nobody has asked yet, or the endpoint could not be reached, and both of
+    /// those leave the written-down answer as the best one there is.
+    pub fn starts_on(&self) -> StartOn {
+        let Some(known) = known_by(&self.provider) else {
+            // A custom endpoint. Firetower has never seen it, and naming a
+            // model it may not serve would trade one surprise for a worse one.
+            return StartOn::Nothing;
+        };
+        let pinned = format!("{}/{}", known.id, known.start_on);
+        if self.models.is_empty() {
+            return StartOn::Pinned(pinned);
+        }
+        let offered = |model: &Model| format!("{}/{}", self.provider, model.id);
+        if self.models.iter().any(|model| offered(model) == pinned) {
+            return StartOn::Pinned(pinned);
+        }
+        match self.models.first() {
+            Some(first) => StartOn::Rotted {
+                pinned,
+                instead: offered(first),
+            },
+            None => StartOn::Pinned(pinned),
+        }
     }
 
     /// pi's `models.json`, naming this connection and nothing else.
@@ -262,6 +318,48 @@ impl Connection {
             );
         }
         json!({ "providers": { &self.provider: Value::Object(provider) } })
+    }
+}
+
+/// What a session on a connection starts on, and how that answer was reached.
+///
+/// Three outcomes rather than an `Option`, because "there is no default" and
+/// "the default is not the one written down" are different facts and only one
+/// of them is worth a line in the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartOn {
+    /// Nothing to go on. A custom endpoint, which Firetower has never seen.
+    Nothing,
+    /// The model [`PROVIDERS`] names for this provider. Either the
+    /// connection's own catalogue confirms it, or there is no catalogue yet to
+    /// check it against.
+    Pinned(String),
+    /// The model [`PROVIDERS`] names is not among those this connection
+    /// reported serving, so `instead` — the first that it did — is the answer.
+    ///
+    /// Worth logging where a session is started: it means a provider retired
+    /// a model Firetower still names, and the line in `PROVIDERS` wants
+    /// changing.
+    Rotted { pinned: String, instead: String },
+}
+
+impl StartOn {
+    /// What the session actually starts on.
+    pub fn model(&self) -> Option<String> {
+        match self {
+            StartOn::Nothing => None,
+            StartOn::Pinned(model) => Some(model.clone()),
+            StartOn::Rotted { instead, .. } => Some(instead.clone()),
+        }
+    }
+
+    /// The name that was written down and is no longer served, when that is
+    /// what happened.
+    pub fn rotted(&self) -> Option<&str> {
+        match self {
+            StartOn::Rotted { pinned, .. } => Some(pinned),
+            StartOn::Nothing | StartOn::Pinned(_) => None,
+        }
     }
 }
 
@@ -382,58 +480,32 @@ pub struct Known {
     pub start_on: &'static str,
 }
 
-/// What a connection row says about itself.
-///
-/// **Verbatim from the approved prototype.** Both halves are here so the two
-/// clients cannot drift from each other or from the server, and so a review can
-/// read every string a person sees in one place.
-pub mod copy {
-    use super::{Connection, Kind};
-
-    /// The line under a connection's name.
-    ///
-    /// A custom endpoint reports no pricing, so it says so and shows tokens
-    /// without a cost — never a zero.
-    pub fn connection_note(connection: &Connection) -> String {
-        match connection.kind().priced() {
-            false => UNPRICED_ROW.to_string(),
-            true => models_on_a_key(connection.models.len()),
-        }
-    }
-
-    /// `<n> models on a key`, for a connection that reported a count.
-    pub fn models_on_a_key(n: usize) -> String {
-        format!("{n} models on a key")
-    }
-
-    pub const UNPRICED_ROW: &str = "unpriced — tokens only";
-
-    /// `<connection> · unpriced, tokens only`, on the turn line.
-    pub fn unpriced_turn(connection: &str) -> String {
-        format!("{connection} · unpriced, tokens only")
-    }
-
-    /// `<connection> · <price>`, on the turn line.
-    pub fn priced_turn(connection: &str, price: &str) -> String {
-        format!("{connection} · {price}")
-    }
-
-    /// `No provider matched “<term>”. Add it by URL.`
-    pub fn no_provider_matched(term: &str) -> String {
-        format!("No provider matched “{term}”. Add it by URL.")
-    }
-
-    pub const ADD_A_CONNECTION: &str = "Add a connection";
-    pub const USE_A_CUSTOM_ENDPOINT: &str = "Use a custom endpoint";
-    pub const BASE_URL: &str = "Base URL";
-    pub const SERVED_BY: &str = "Served by";
-    pub const ONLY_HARNESS_WITH_A_BASE_URL: &str = "the only harness that takes a base URL";
-
-    /// The four words a connection's kind can be.
-    pub fn kind_label(kind: Kind) -> &'static str {
-        kind.label()
-    }
-}
+// **The words a connection row says are the clients', not this crate's.**
+//
+// There was a `copy` module here, holding the row's strings beside the
+// server's. Its doc said it existed "so the two clients cannot drift from
+// each other or from the server", and nothing outside it ever referenced a
+// single member — because the premise was wrong in two ways.
+//
+// **Nothing in Rust renders a connection.** The other `copy` modules in this
+// repository (`auth`, `mail`, `invitations`, `provisioning`) each say "this
+// is the server's half only", and they are load-bearing because the server
+// emits those strings. A connection row is drawn by a client and by nothing
+// else, so a copy of its words here has no caller and cannot acquire one.
+//
+// **And a client cannot read it.** There is no codegen path from Rust to the
+// clients for anything but the API contract, which carries shapes rather than
+// words. Two copies with nothing holding them together is the drift the
+// module claimed to prevent, with one more file to keep.
+//
+// The one manifest is `desktop/src/ui/config/connections.ts`, and
+// `connections-copy.test.ts` beside it holds the set together. When mobile
+// grows a connections screen it copies that file under the rule
+// `mobile/src/api/workspaces.ts` states for a second client, and the pin goes
+// between the two clients — the way `BUDGET` already works.
+//
+// [`Kind::label`] stays: the four words are the enum's own vocabulary and
+// `Kind` is in the API schema. Nothing in Rust draws them.
 
 #[cfg(test)]
 mod tests {
@@ -523,7 +595,9 @@ mod tests {
         };
         let provider = connection.models_json()["providers"]["venice"].clone();
         assert_eq!(provider["models"], json!([]));
-        assert_eq!(copy::connection_note(&connection), "unpriced — tokens only");
+        // Unpriced, which is the fact. The words the row says about it are the
+        // client's — see `desktop/src/ui/config/connections.ts`.
+        assert!(!connection.kind().priced());
     }
 
     /// It still round-trips as JSON, which is how it reaches a client — the
@@ -658,22 +732,12 @@ mod tests {
         assert_eq!(listed, Some(424));
     }
 
+    /// The four words a connection's kind can be.
+    ///
+    /// The clients render these; the note where the `copy` module used to be
+    /// says why none of them is written down twice any more.
     #[test]
-    fn the_rows_say_what_the_prototype_says() {
-        assert_eq!(
-            copy::connection_note(&key_connection()),
-            "0 models on a key"
-        );
-        assert_eq!(copy::models_on_a_key(312), "312 models on a key");
-        assert_eq!(
-            copy::unpriced_turn("Venice"),
-            "Venice · unpriced, tokens only"
-        );
-        assert_eq!(copy::priced_turn("Work key", "$0.004"), "Work key · $0.004");
-        assert_eq!(
-            copy::no_provider_matched("venice"),
-            "No provider matched “venice”. Add it by URL."
-        );
+    fn a_kind_says_which_of_the_four_it_is() {
         assert_eq!(Kind::Subscription.label(), "subscription");
         assert_eq!(Kind::ApiKey.label(), "API key");
         assert_eq!(Kind::Gateway.label(), "gateway");
@@ -741,5 +805,93 @@ mod tests {
         };
         assert_eq!(custom.kind(), Kind::CustomEndpoint);
         assert_eq!(custom.start_on(), None);
+    }
+
+    /// A key connection to `provider`, serving exactly `models`.
+    fn serving(provider: &str, models: &[&str]) -> Connection {
+        Connection {
+            provider: provider.into(),
+            name: "A key".into(),
+            base_url: None,
+            models: models
+                .iter()
+                .map(|id| Model {
+                    id: (*id).to_string(),
+                    name: (*id).to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    /// **The invariant, and the point of the whole thing**: what the start
+    /// picker shows as current is always something it also offers.
+    ///
+    /// `startOn` and `modelChoices` reach the client as two fields of one
+    /// account and the picker draws the first as the selected value of the
+    /// second. Before this they were computed independently — a pinned name
+    /// out of `PROVIDERS` and a list out of the endpoint — so a model the
+    /// provider retired left the picker showing a value that was not in its
+    /// own list, and a session starting on a model pi answers `Model not
+    /// found` to. Nothing said so at any layer.
+    #[test]
+    fn what_a_session_starts_on_is_a_model_the_connection_offers() {
+        for known in PROVIDERS {
+            // The catalogue has the pinned model in it, alongside others.
+            let catalogue = serving(known.id, &["something-else", known.start_on]);
+            let start_on = catalogue.start_on().expect("a known provider has one");
+            assert_eq!(start_on, format!("{}/{}", known.id, known.start_on));
+            assert!(
+                catalogue
+                    .model_choices()
+                    .iter()
+                    .any(|choice| choice.value == start_on),
+                "{}'s default is not among the models it offers",
+                known.id
+            );
+            assert_eq!(catalogue.starts_on().rotted(), None);
+        }
+    }
+
+    /// A provider retiring the model `PROVIDERS` names does not take the
+    /// session with it, and does not pass silently either.
+    #[test]
+    fn a_default_the_provider_retired_falls_back_to_one_it_serves() {
+        let gone = serving("groq", &["llama-4-70b", "whisper-large-v4"]);
+        // The pinned name is in no part of this catalogue.
+        assert!(!gone.models.iter().any(|m| m.id == "openai/gpt-oss-120b"));
+
+        let settled = gone.starts_on();
+        assert_eq!(
+            settled,
+            StartOn::Rotted {
+                pinned: "groq/openai/gpt-oss-120b".into(),
+                instead: "groq/llama-4-70b".into(),
+            }
+        );
+        // The session runs on a model the connection really serves, and the
+        // picker shows that one rather than the name that rotted.
+        assert_eq!(settled.model().as_deref(), Some("groq/llama-4-70b"));
+        assert!(gone
+            .model_choices()
+            .iter()
+            .any(|choice| choice.value == "groq/llama-4-70b"));
+        // And the server has something to log, which is the half a person
+        // never sees.
+        assert_eq!(settled.rotted(), Some("groq/openai/gpt-oss-120b"));
+    }
+
+    /// **An empty catalogue is not evidence that the model is gone.**
+    ///
+    /// Nobody has asked the endpoint yet, or it could not be reached. Reading
+    /// that as "the pinned model is not served" would move every connection
+    /// off its default the first time a provider had a bad minute.
+    #[test]
+    fn a_catalogue_nobody_has_read_leaves_the_written_down_answer_alone() {
+        let unasked = serving("groq", &[]);
+        assert_eq!(
+            unasked.starts_on(),
+            StartOn::Pinned("groq/openai/gpt-oss-120b".into())
+        );
+        assert_eq!(unasked.starts_on().rotted(), None);
     }
 }

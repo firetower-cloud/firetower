@@ -95,19 +95,23 @@ export function Composer({
   const attach = useAttachFile();
   const interrupt = useInterruptSession();
   const choose = useChooseControl();
-  /* **The agents that confirm a setting, rather than take it on the next
-     turn.** Named by what they do with a pick and not by their protocol: all
-     three are told over an RPC, answer with what is now in force or with a
-     reason, and the request fails when they refuse. pi was missing from here
-     and took the optimistic path — so a model it had rejected sat in the
-     picker, over a session running something else, which is the whole of
-     Kevin's complaint seen from this end. */
-  const confirms =
-    session.agent === "KimiCode" || session.agent === "CursorAgent" || session.agent === "Pi";
-  /* Only for this agent's name. `ClaudeCode` is how it is stored and sent;
-     `Claude Code` is what this install calls it, and the menu is a place a
-     person reads. */
+  /* This agent's own answers. For its name — `ClaudeCode` is how it is stored
+     and sent, `Claude Code` is what this install calls it — and for whether it
+     confirms a setting change.
+
+     **`confirmsAChange` is the server's answer, not a list kept here.** This
+     was `agent === "KimiCode" || agent === "CursorAgent"`, pi was missing from
+     it, and a pi session took the optimistic path: a model pi had *rejected*
+     sat in the picker over a session running something else. Adding a third
+     name would have fixed that session and left the next harness to find the
+     same bug — so the question is answered once, exhaustively, in
+     `ft_core::Agent::confirms_a_change`, and a sixth harness cannot reach this
+     file without an answer because it cannot compile without one. */
   const agents = useAgents();
+  /* Unknown until that list arrives, and unknown reads as *confirms*. Waiting
+     is wrong for a moment; claiming a value the agent may refuse is wrong
+     until something else corrects it, which is the failure above. */
+  const confirms = agents.data.find((a) => a.kind === session.agent)?.confirmsAChange ?? true;
   const controls = useSessionControls(session.id, { query: { refetchInterval: confirms ? 2000 : false } });
 
   // What a session can be asked to change is not known when it opens: an

@@ -12168,9 +12168,14 @@
           "signsInWithACode",
           "providers",
           "takesABaseUrl",
+          "confirmsAChange",
           "hosts"
         ],
         "properties": {
+          "confirmsAChange": {
+            "type": "boolean",
+            "description": "Whether this agent answers a setting change, rather than taking it on\nthe next turn.\n\nWhat a picker does while a choice is in flight: an agent that confirms\nshows what it has confirmed and nothing sooner, and one that does not\nshows the pick immediately because there is no answer coming. Sent\nrather than left to each client — see\n[`ft_core::Agent::confirms_a_change`] for what a client keeping its own\nlist of three agent names cost."
+          },
           "credentialSet": {
             "type": "boolean",
             "description": "Whether the default account holds a credential that travels: a\nsubscription token or an API key. False when nothing is connected yet."

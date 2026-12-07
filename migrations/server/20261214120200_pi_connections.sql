@@ -10,13 +10,25 @@
 -- key; the same provider somewhere else is a gateway; a provider pi has never
 -- heard of is a custom endpoint and is nothing without a URL.
 --
--- `models` is what a custom endpoint said it serves, read from its own
+-- `models` is what the connection's endpoint said it serves, read from its own
 -- `/models` when the connection was made or last tested. **Stored rather than
 -- asked per session**: a session start that waits on a third party's endpoint
 -- fails for a reason nobody can see. Null means never asked; `[]` means asked
--- and told nothing, which is a finding rather than an error. Nothing is stored
--- for a provider pi ships with — it brings its own catalogue and its own
--- prices, and a copy here would be a second list to go stale.
+-- and told nothing, which is a finding rather than an error.
+--
+-- **Every connection with an address is asked, including a provider pi ships
+-- with.** An earlier draft of this comment said nothing was stored for those,
+-- on the reasoning that pi brings their catalogue and prices itself. pi does
+-- bring the prices, and the catalogue is still needed here: a pi session has
+-- to be given a model before it starts, and pi only lists its own once it is
+-- running. So the model picker is drawn from this column for every kind of
+-- connection, and `models_json` still writes the list into the file for a
+-- custom endpoint alone, which is the part pi cannot supply.
+--
+-- What is *not* stored is a catalogue Firetower maintains. This is the
+-- endpoint's own answer, read with that person's key, at the moment they
+-- connected — see `ft_core::connections::PROVIDERS` for why the table beside
+-- it is addresses and not models.
 --
 -- ── what this locks, and why the answer is not the usual one ────────────
 --
