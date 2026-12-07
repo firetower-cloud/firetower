@@ -153,13 +153,18 @@ struct Saved {
 /// (whose `"apiKey": "!command"` is re-run on every provider request),
 /// `mcp.json` (a server is a command line), `trust.json`, `SYSTEM.md`, and
 /// the `extensions/`, `skills/`, `prompts/` and `themes/` directories. Naming
-/// the dangerous ones
-/// means the next release of pi adds one nobody here knows about. So
-/// everything goes except what Firetower put there on purpose, and a file
-/// Firetower starts needing has to be added here — which is the review nobody
-/// gets from a deny-list.
+/// the dangerous ones means the next release of pi adds one nobody here knows
+/// about. So everything goes except what Firetower put there on purpose, and
+/// a file Firetower starts needing has to be added here — which is the review
+/// nobody gets from a deny-list.
 ///
 /// `sessions` is pi's own session store, which is what a resume reopens.
+///
+/// Nothing else needs keeping, which is worth saying because the directory is
+/// not empty after a run. pi writes `auth.json` and `models-store.json` at
+/// startup and both are `{}` here — no credential is ever written to disk for
+/// pi, and the model catalogue is not cached in this directory. Removing them
+/// costs a rewrite of two bytes, not a refetch.
 const KEPT: [&str; 1] = ["sessions"];
 
 /// The settings pi is given, written fresh before every read it makes.
