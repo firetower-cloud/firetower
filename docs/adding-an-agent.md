@@ -150,7 +150,8 @@ remember to prepare.
   readable by anything on the machine, including whatever the agent in that
   workspace decides to run. There was nowhere else to put a key until pi, whose
   `models.json` takes `apiKey: "!command"`: its key stops at the worker daemon,
-  is served from memory over a 0700 socket, and what travels is the path of a
+  is served from memory over a 0600 socket in a 0700 directory — both modes
+  set rather than inherited from a umask — and what travels is the path of a
   script. See `ft_worker::keyserver`, and `Agent::key_through_a_command` for
   which harnesses can be handed a key that way.
 

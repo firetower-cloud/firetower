@@ -23,6 +23,11 @@
 //! * **Every IANA special-purpose range is refused**, v4 and v6, including the
 //!   metadata addresses — `169.254.169.254` and Azure's `168.63.129.16` — and
 //!   the names that resolve to them.
+//! * **And the names that can only mean the local machine**, `localhost`
+//!   among them, refused at the point the URL is submitted rather than at the
+//!   fetch that follows it. An address typed as digits was judged there
+//!   already; a name was not, so `https://localhost/v1` was stored as a
+//!   working connection and failed later with nothing on screen.
 //! * **Every address the host resolves to is checked, and the request is then
 //!   pinned to one that passed.** Validating DNS and letting the client
 //!   resolve again is a rebinding hole; `reqwest`'s `resolve` overrides the
@@ -162,18 +167,53 @@ async fn ask(base_url: &str, path: &str, key: &str) -> Result<Vec<Model>, Refuse
         )));
     }
 
-    let body = answer
-        .bytes()
-        .await
-        .map_err(|e| Refused::Unreachable(format!("that endpoint stopped mid-answer: {e}")))?;
-    if body.len() > MOST {
-        return Err(Refused::Unreachable(
-            "that endpoint sent more than Firetower will read".into(),
-        ));
-    }
+    let body = within_bounds(answer).await?;
     let parsed: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|_| Refused::Unreachable("that endpoint did not answer with JSON".into()))?;
     Ok(read(&parsed))
+}
+
+/// Read an answer, giving up the moment it is longer than [`MOST`].
+///
+/// **The bound is applied while reading, not after.** This used to call
+/// `bytes()` — which buffers the whole body — and check the length
+/// afterwards, so the check was reached only if the far end chose to stop.
+/// Against an endpoint that does not, the check is never reached at all:
+/// measured here, a chunked answer with no declared length ran until the test
+/// harness gave up at ten seconds, by which point it had been handed hundreds
+/// of megabytes.
+///
+/// That matters more than the usual size-limit argument because **the control
+/// plane is shared by every session on the installation**. The URL is one
+/// person's connection setting, typed into a form or arrived at by being
+/// talked into it; spending the host's memory from there reaches everybody
+/// else on it.
+///
+/// A declared `Content-Length` over the limit is refused without reading a
+/// byte. A body that declares nothing, or declares a lie, is caught chunk by
+/// chunk — so what is ever held is [`MOST`] plus the one chunk in hand, and
+/// the declared length is never used to size an allocation.
+async fn within_bounds(mut answer: reqwest::Response) -> Result<Vec<u8>, Refused> {
+    let too_much =
+        || Refused::Unreachable("that endpoint sent more than Firetower will read".into());
+    if answer
+        .content_length()
+        .is_some_and(|size| size > MOST as u64)
+    {
+        return Err(too_much());
+    }
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = answer
+        .chunk()
+        .await
+        .map_err(|e| Refused::Unreachable(format!("that endpoint stopped mid-answer: {e}")))?
+    {
+        if body.len() + chunk.len() > MOST {
+            return Err(too_much());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// The models in an OpenAI-shaped `/models` answer, less the ones that
@@ -327,14 +367,19 @@ pub fn check_url(base: &str) -> Result<(), String> {
     }
     if let Some(host) = url.host_str() {
         if metadata_name(host) {
-            return Err(format!("{host} is a metadata service, not an endpoint"));
+            return Err(cannot_reach(host));
+        }
+        // A name that can only mean this machine. Judged here and not left to
+        // the lookup, because the lookup happens after the row is written.
+        if local_name(host) && !relaxed {
+            return Err(cannot_reach(host));
         }
         // An address typed as digits needs no lookup to judge, and judging it
         // now is the difference between refusing a connection and storing one
         // that will never fetch.
         if let Ok(address) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
-            if let Some(why) = out_of_bounds(address, relaxed) {
-                return Err(format!("{host} is {why}"));
+            if out_of_bounds(address, relaxed).is_some() {
+                return Err(cannot_reach(host));
             }
         }
     }
@@ -381,10 +426,8 @@ async fn checked(url: &reqwest::Url) -> Result<(String, u16, IpAddr), Refused> {
     if host.contains('%') {
         return Err(Refused::Url("that URL names a zone, not a host".into()));
     }
-    if metadata_name(&host) {
-        return Err(Refused::Url(format!(
-            "{host} is a metadata service, not an endpoint"
-        )));
+    if metadata_name(&host) || (local_name(&host) && !relaxed) {
+        return Err(Refused::Url(cannot_reach(&host)));
     }
     let port = url
         .port_or_known_default()
@@ -408,11 +451,52 @@ async fn checked(url: &reqwest::Url) -> Result<(String, u16, IpAddr), Refused> {
     // Every one of them, not the first: a name that answers with one address
     // Firetower will reach and one it will not is a name it will not reach.
     for address in &addresses {
-        if let Some(why) = out_of_bounds(*address, relaxed) {
-            return Err(Refused::Url(format!("{host} resolves to {why}")));
+        if out_of_bounds(*address, relaxed).is_some() {
+            return Err(Refused::Url(cannot_reach(&host)));
         }
     }
     Ok((host, port, addresses[0]))
+}
+
+/// What somebody sees when the address they typed is one this will not fetch.
+///
+/// **The non-obvious fact is where the request is made from.** Nothing on the
+/// form says the control plane makes it, so "that is a private address" reads
+/// as a rule rather than a reason — and the obvious next move, checking the
+/// address from the machine they are sitting at, confirms the wrong thing.
+///
+/// The internal reason (`a private address`, `a metadata service`) is kept
+/// out of it deliberately: it does not change what to type instead, and
+/// naming the range a refusal came from tells somebody probing exactly which
+/// ones are interesting.
+fn cannot_reach(host: &str) -> String {
+    format!(
+        "Firetower cannot reach {host}. It connects from its own server, \
+         so use an address reachable from the internet."
+    )
+}
+
+/// The names that can only mean the machine they were typed on.
+///
+/// **This is the gap that let `https://localhost/v1` be stored as a working
+/// connection.** The address rules below judge a host typed as digits, and
+/// `localhost` is the same address typed as a word — so it passed, the row
+/// was written saying `connected`, and the fetch that would have refused it
+/// happened afterwards where nobody saw it. `a_base_url_has_to_look_like_one`
+/// passed throughout, because every local case it named was a literal.
+///
+/// `.localhost` is reserved for loopback by RFC 6761. `.local` is mDNS, so a
+/// name on somebody's own network rather than this machine — refused for the
+/// same reason and with the same sentence, because the distinction does not
+/// change what they have to type instead.
+fn local_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost"
+        || host == "localhost.localdomain"
+        || host == "ip6-localhost"
+        || host == "ip6-loopback"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
 }
 
 /// The names a cloud hands its own instances, which are not endpoints.
@@ -569,6 +653,121 @@ mod tests {
         assert!(read(&json!({"error": "no"})).is_empty());
     }
 
+    /// A local endpoint that answers `headers`, then streams forever when
+    /// `endless`. No fence in the way: these exercise [`within_bounds`]
+    /// itself rather than the URL policy above it.
+    async fn stub(headers: &'static str, endless: bool) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let serving = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request).await;
+            if stream.write_all(headers.as_bytes()).await.is_err() || !endless {
+                return;
+            }
+            // 64 kB at a time, for as long as anybody is reading.
+            let filler = vec![b'a'; 64 * 1024];
+            let header = format!("{:x}\r\n", filler.len()).into_bytes();
+            loop {
+                if stream.write_all(&header).await.is_err()
+                    || stream.write_all(&filler).await.is_err()
+                    || stream.write_all(b"\r\n").await.is_err()
+                {
+                    return;
+                }
+            }
+        });
+        (format!("http://{address}/models"), serving)
+    }
+
+    async fn fetched(url: &str) -> reqwest::Response {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// **An endpoint cannot spend the control plane's memory.**
+    ///
+    /// Chunked, no declared length, and it never stops. Buffering first and
+    /// checking after — which is what this used to do — never reaches the
+    /// check: asserted directly, by reading the same answer both ways. The
+    /// old way does not come back inside ten seconds; the new way refuses
+    /// well inside it.
+    ///
+    /// The control plane is shared by every session on the installation, so
+    /// this is one person's connection setting reaching all of them.
+    #[tokio::test]
+    async fn an_endless_answer_is_refused_rather_than_buffered() {
+        let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                       Transfer-Encoding: chunked\r\n\r\n";
+
+        // The instrument first: the read this replaced, against the same
+        // endpoint, does not terminate. Without this the assertion below
+        // would also pass on an endpoint that simply answered quickly.
+        let (url, serving) = stub(headers, true).await;
+        let buffered = tokio::time::timeout(Duration::from_secs(10), fetched(&url).await.bytes());
+        assert!(
+            buffered.await.is_err(),
+            "the endless endpoint ended by itself, so this test proves nothing"
+        );
+        serving.abort();
+
+        let (url, serving) = stub(headers, true).await;
+        let refused =
+            tokio::time::timeout(Duration::from_secs(30), within_bounds(fetched(&url).await))
+                .await
+                .expect("reading an endless answer never came back: the bound is not bounding it")
+                .expect_err("an endless answer was read to the end");
+        serving.abort();
+        assert_eq!(
+            refused.to_string(),
+            "that endpoint sent more than Firetower will read"
+        );
+        assert!(matches!(refused, Refused::Unreachable(_)), "{refused}");
+    }
+
+    /// A declared length over the limit is refused before the body is read.
+    #[tokio::test]
+    async fn a_declared_length_over_the_limit_is_refused_unread() {
+        let (url, serving) = stub(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+             Content-Length: 99999999\r\n\r\n",
+            false,
+        )
+        .await;
+        let refused = within_bounds(fetched(&url).await).await.unwrap_err();
+        serving.abort();
+        assert_eq!(
+            refused.to_string(),
+            "that endpoint sent more than Firetower will read"
+        );
+    }
+
+    /// And an answer of an ordinary size still arrives whole.
+    #[tokio::test]
+    async fn an_answer_within_the_limit_is_read_whole() {
+        let (url, serving) = stub(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+             Content-Length: 28\r\n\r\n{\"data\":[{\"id\":\"venice-x\"}]}",
+            false,
+        )
+        .await;
+        let body = within_bounds(fetched(&url).await).await.unwrap();
+        serving.abort();
+        assert_eq!(body.len(), 28, "{}", String::from_utf8_lossy(&body));
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(read(&parsed)[0].id, "venice-x");
+    }
+
     fn out_of_bounds_strict(address: &str) -> Option<&'static str> {
         out_of_bounds(address.parse().unwrap(), false)
     }
@@ -623,6 +822,56 @@ mod tests {
         assert!(check_url("https://[::1]/v1").is_err());
         assert!(check_url("https://metadata.google.internal/v1").is_err());
         assert!(check_url("https://1.1.1.1/v1").is_ok());
+
+        // **The same addresses spelled so they do not look like addresses.**
+        // The URL parser normalises every one of these to the dotted form
+        // before `host_str` is read, so the range check sees what was meant
+        // rather than what was typed — asserted because that is a property of
+        // the parser rather than of anything written here, and a parser that
+        // stopped doing it would open the whole fence quietly.
+        for spelled in [
+            "https://2130706433/v1",               // 127.0.0.1, decimal
+            "https://0x7f.0.0.1/v1",               // hex
+            "https://0177.0.0.1/v1",               // octal
+            "https://2852039166/v1",               // 169.254.169.254, decimal
+            "https://169.254.169.254./v1",         // a trailing dot
+            "https://[::ffff:169.254.169.254]/v1", // v4 in a v6 wrapper
+            "https://metadata.google.internal./v1",
+        ] {
+            assert!(check_url(spelled).is_err(), "{spelled} was allowed");
+        }
+
+        // A backslash is a slash to the URL parser, so the host here really
+        // is Venice and the `@` is part of the path. Allowed, and correctly:
+        // this is the case that looks like credentials in the authority and
+        // is not.
+        assert!(check_url("https://api.venice.ai\\@evil.example/v1").is_ok());
+
+        // **A name that can only mean the machine it is typed on.** This
+        // check used to judge addresses typed as digits and nothing else, so
+        // `localhost` — which is the same address spelled as a word — went
+        // through, was stored as a working connection, and failed later with
+        // nothing on screen saying why. The test above it passed throughout,
+        // because every local case it names is a literal.
+        for local in [
+            "https://localhost/v1",
+            "https://localhost./v1",
+            "https://LOCALHOST/v1",
+            "https://localhost.localdomain/v1",
+            "https://api.localhost/v1",
+            "https://ip6-localhost/v1",
+            "https://my-gateway.local/v1",
+        ] {
+            assert!(check_url(local).is_err(), "{local} was accepted");
+        }
+
+        // And the reason says what to do about it, rather than naming the
+        // rule that refused it.
+        let why = check_url("https://localhost/v1").unwrap_err();
+        assert!(
+            why.contains("Firetower"),
+            "a refusal has to say who cannot reach it: {why}"
+        );
     }
 
     #[test]
@@ -655,6 +904,32 @@ mod tests {
         let url = reqwest::Url::parse("https://user:secret@example.com/v1/models").unwrap();
         let refused = checked(&url).await.unwrap_err();
         assert!(matches!(refused, Refused::Url(_)), "{refused}");
+    }
+
+    /// **Which refusal it is decides whether the connection is stored.**
+    ///
+    /// `api::accounts::discover` keeps a connection standing when the
+    /// endpoint merely could not be reached, because a self-hosted server the
+    /// worker can reach is the ordinary case. It refuses one whose URL the
+    /// policy rules out, because that is permanent and the person can act on
+    /// it. So these two have to arrive as different variants, and a local
+    /// name has to be the second — which is the whole of why
+    /// `https://localhost/v1` was stored as connected.
+    #[tokio::test]
+    async fn a_local_name_is_a_refused_url_and_not_an_unreachable_one() {
+        if std::env::var_os(LOOPBACK_ALLOWED).is_some() {
+            return;
+        }
+        let refused = models("https://localhost/v1", "k").await.unwrap_err();
+        assert!(
+            matches!(refused, Refused::Url(_)),
+            "a local name has to be refused as a URL, or the connection is stored: {refused}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "Firetower cannot reach localhost. It connects from its own server, \
+             so use an address reachable from the internet."
+        );
     }
 
     #[tokio::test]

@@ -177,8 +177,10 @@ nothing without a URL. pi's own sign-ins are a later phase.
 `models.json` takes `apiKey: "!command"` — pi runs a command and reads its
 standard output. So the key stops at the worker daemon: it is taken out of the
 session's environment before tmux is asked for anything, held in memory, and
-served over a 0700 socket by a one-line script whose path is what travels. See
-`ft_worker::keyserver`, and the rule in
+served over a 0600 socket, in a 0700 directory, by a one-line script whose
+path is what travels. Both modes are set rather than inherited: the default for
+each is `0o777 & !umask`, and connecting to a unix socket needs only the write
+bit. See `ft_worker::keyserver`, and the rule in
 [`adding-an-agent.md`](adding-an-agent.md#keep-the-credential-and-travel-it)
 about why a session's environment is the wrong place for a secret.
 
@@ -227,10 +229,20 @@ That is the finding, and nothing is invented to fill it.
 The fetch is server-side request forgery if it is not fenced, and
 `ft_server::endpoint` is the fence: HTTPS on port 443, no credentials in the
 URL, no query string, no redirects, no ambient proxy, every IANA
-special-purpose range refused in both families, and the request pinned to an
-address that was checked so the name cannot answer differently the second time.
+special-purpose range refused in both families, the names that can only mean
+the local machine refused with them, and the request pinned to an address that
+was checked so the name cannot answer differently the second time.
+
+**A URL the fence rules out is refused when it is submitted**, not stored and
+discovered later. The two failures are different and were treated as one: an
+endpoint that could not be *reached* leaves the connection standing, because a
+self-hosted server the worker can reach is the ordinary case, but a URL the
+policy will never fetch from is permanent and is said to the person typing it.
+`https://localhost/v1` used to pass the form, store as connected, and come out
+with no models and no diagnosis.
+
 `FIRETOWER_ALLOW_LOOPBACK_ENDPOINTS` relaxes it to loopback over plain HTTP for
-local development and widens nothing else.
+local development and widens nothing else, including the name `localhost`.
 
 **It is made from the control plane, and that is the weakest part of this.** A
 worker is the machine that has to reach the endpoint at turn time and is often

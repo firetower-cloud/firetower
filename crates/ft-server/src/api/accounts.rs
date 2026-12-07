@@ -929,11 +929,19 @@ fn fingerprint_of(account: &Account, identity: &str) -> String {
 /// does not churn; what churns is fetched from it, with this person's key, at
 /// the moment they connect.
 ///
-/// **A refused key is a refused connection.** Everything else is not: an
-/// endpoint this machine cannot reach may be one the worker reaches perfectly
-/// well — a self-hosted server on the worker's own network is the ordinary
-/// case — so being unable to ask leaves the connection standing and its model
-/// list as it was.
+/// **A refused key is a refused connection, and so is an address this will
+/// never fetch from.** The two are different failures and were treated as
+/// one: `Refused::Url` means the policy in [`crate::endpoint`] rules this URL
+/// out on every machine and every retry, which is a permanent property of
+/// what was typed and belongs in front of the person typing it. Swallowing it
+/// is what stored `https://localhost/v1` as a working connection with no
+/// models and nothing on screen saying why.
+///
+/// **`Refused::Unreachable` stays lenient, which is the distinction.** An
+/// endpoint this machine could not reach *this time* may be one the worker
+/// reaches perfectly well — a self-hosted server on the worker's own network
+/// is the ordinary case — so a failure to ask leaves the connection standing
+/// and its model list as it was.
 async fn discover(
     account: &Account,
     secret: &str,
@@ -949,6 +957,8 @@ async fn discover(
     match crate::endpoint::models(base, secret).await {
         Ok(models) => Ok(Some(models)),
         Err(crate::endpoint::Refused::Credential(why)) => Err(invalid(why)),
+        // Permanent, and about the URL itself. Said now, not discovered later.
+        Err(why @ crate::endpoint::Refused::Url(_)) => Err(invalid(why.to_string())),
         Err(why) => {
             tracing::info!(
                 account = %account.id,
@@ -2239,14 +2249,22 @@ mod tests {
     /// duplicate of the first. pi digests the provider, the base URL and the
     /// credential together.
     ///
-    /// **Nothing here touches the network, and the shapes are chosen to keep
-    /// it that way.** The providers are ones Firetower does not ship with, so
-    /// a connection with no base URL has no address to ask; the base URLs are
-    /// `http://` on documentation addresses, which `endpoint::models` refuses
-    /// on the scheme before it looks anything up. Written with `openrouter`
-    /// once, this reached the real API on every run — and passed only because
-    /// its plain `/models` answers without a valid key, which `/models/user`
-    /// does not.
+    /// **No HTTP request is made, and the shapes are chosen to keep it that
+    /// way.** The providers are ones Firetower does not ship with, so a
+    /// connection with no base URL has no address to ask; the base URLs are
+    /// `.invalid` names, which RFC 2606 reserves never to resolve, so the
+    /// lookup fails and nothing is dialled. Written with `openrouter` once,
+    /// this reached the real API on every run — and passed only because its
+    /// plain `/models` answers without a valid key, which `/models/user` does
+    /// not.
+    ///
+    /// **They were `http://` on documentation addresses until `discover`
+    /// learned to tell the two refusals apart.** That is a `Refused::Url` —
+    /// a URL the policy rules out — which now fails the connection instead of
+    /// leaving it standing, so it would refuse all three of these. A name
+    /// that cannot be looked up is `Refused::Unreachable`, which is the
+    /// lenient case this test needs and the one a self-hosted endpoint
+    /// actually lands in.
     #[tokio::test]
     async fn two_pi_connections_on_one_key_can_both_exist() {
         let (db, owner) = Db::open_for_test_owned().await.unwrap();
@@ -2260,7 +2278,7 @@ mod tests {
             "public",
             "Acme",
             "acme",
-            Some("http://192.0.2.1/v1"),
+            Some("https://acme.invalid/v1"),
         )
         .await;
         connect(&db, &vault, &org, &owner, "public", key)
@@ -2275,7 +2293,7 @@ mod tests {
             "regional",
             "Acme EU",
             "acme",
-            Some("http://192.0.2.9/v1"),
+            Some("https://acme-eu.invalid/v1"),
         )
         .await;
         connect(&db, &vault, &org, &owner, "regional", key)
@@ -2289,7 +2307,7 @@ mod tests {
             "venice",
             "Venice",
             "venice",
-            Some("http://192.0.2.2/api/v1"),
+            Some("https://venice.invalid/api/v1"),
         )
         .await;
         connect(&db, &vault, &org, &owner, "venice", key)
@@ -2304,7 +2322,7 @@ mod tests {
             "again",
             "Acme twice",
             "acme",
-            Some("http://192.0.2.1/v1"),
+            Some("https://acme.invalid/v1"),
         )
         .await;
         let refused = connect(&db, &vault, &org, &owner, "again", key)
@@ -2324,6 +2342,55 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(live, 3);
+    }
+
+    /// **A base URL that cannot work is refused, not stored as connected.**
+    ///
+    /// Reported from the form: `https://localhost/v1` was accepted, written
+    /// as a working connection, and left with no models and nothing on screen
+    /// saying why. Two things let it through and both are fixed — `check_url`
+    /// judged addresses typed as digits and not names, and `discover` treated
+    /// "this URL is ruled out" as "could not reach it just now".
+    ///
+    /// This covers the second. It inserts the row directly, which is the only
+    /// way past the first, so the two are tested independently rather than
+    /// one hiding the other.
+    #[tokio::test]
+    async fn a_base_url_the_policy_refuses_does_not_become_a_connection() {
+        let (db, owner) = Db::open_for_test_owned().await.unwrap();
+        let vault = vault::Vault::new(db.pool().clone(), vault::crypto::RootKey::generate());
+        let org = org(&db).await;
+
+        for (id, base) in [
+            ("local", "https://localhost/v1"),
+            ("private", "https://10.0.0.1/v1"),
+            ("plain", "http://192.0.2.1/v1"),
+        ] {
+            pi_account(&db, &owner, id, id, "acme", Some(base)).await;
+            let refused = connect(&db, &vault, &org, &owner, id, "sk-whatever")
+                .await
+                .expect_err(&format!("{base} was stored as a connection"));
+            // And the reason is the one the person can act on, not a rule.
+            assert!(
+                refused.message.contains("Firetower cannot reach")
+                    || refused.message.contains("has to be https"),
+                "{base}: {}",
+                refused.message
+            );
+        }
+
+        // Nothing was left behind saying it works.
+        let live: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_accounts WHERE user_id=$1 AND state='connected'",
+        )
+        .bind(&owner)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            live, 0,
+            "a URL that cannot be fetched was stored as connected"
+        );
     }
 
     /// **A connection's models must not reach the session's environment.**

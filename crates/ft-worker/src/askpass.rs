@@ -13,8 +13,15 @@
 //! things want it now: git, through `GIT_ASKPASS` and [`Askpass`]; and pi,
 //! whose `models.json` takes `apiKey: "!command"` and reads the command's
 //! standard output — see [`crate::keyserver`]. Both are the same three parts:
-//! a 0700 socket, a generated shell script that reaches it, and a value that
-//! never lands on disk.
+//! a socket only this user can reach, a generated shell script that reaches
+//! it, and a value that never lands on disk.
+//!
+//! **The modes are set, not inherited.** A 0700 directory holding a 0600
+//! socket, both asked for explicitly, because the default for each is
+//! `0o777 & !umask` — 0755 under the usual `022`, 0775 under the `002` that
+//! CI images carry. Connecting to a unix socket needs only the write bit, so
+//! the umask was the single thing standing between the key and every other
+//! account on the machine, and nothing enforced it.
 //!
 //! None of this defends against something already running as you — an agent in
 //! a workspace could read our memory. What it does buy is that nothing durable
@@ -23,10 +30,10 @@
 use anyhow::{Context, Result};
 use ft_proto::Credential;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 /// One line of request to one line of reply.
 type Answer = Arc<dyn Fn(&str) -> String + Send + Sync>;
@@ -39,6 +46,8 @@ pub(crate) struct Served {
     dir: tempfile::TempDir,
     socket: PathBuf,
     server: JoinHandle<()>,
+    /// The tasks answering connections, so dropping this stops them too.
+    connections: Arc<Mutex<JoinSet<()>>>,
 }
 
 impl Served {
@@ -53,21 +62,55 @@ impl Served {
     where
         F: Fn(&str) -> String + Send + Sync + 'static,
     {
-        // 0700 by construction, so the socket isn't world-connectable.
-        let dir = tempfile::Builder::new()
-            .prefix("firetower-cred-")
+        // **The mode is set here rather than inherited.** `tempdir()` creates
+        // a directory with `0o777 & !umask`, which is 0755 under the usual
+        // `022` and 0775 under the `002` that CI images and multi-user setups
+        // often carry — and connecting to a unix socket needs only the write
+        // bit, so 0775 hands the provider key to the worker's group. Asking
+        // for 0700 is exact: a umask can only clear bits, and there are no
+        // group or other bits here to clear.
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("firetower-cred-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder
             .tempdir()
             .context("creating the credential socket directory")?;
         let socket = dir.path().join("sock");
 
         let listener =
             UnixListener::bind(&socket).with_context(|| format!("binding {}", socket.display()))?;
+        // `bind` makes the socket `0o777 & !umask` too, and takes no mode. So
+        // it is narrowed immediately afterwards, and the gap that leaves is
+        // closed by the directory above: nothing can reach this path without
+        // the search bit on a directory only this user holds.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("restricting {} to this user", socket.display()))?;
+        }
 
         let answer: Answer = Arc::new(answer);
+        // **Every connection is tracked, not just the loop that accepts
+        // them.** These were bare `tokio::spawn`s, so a connection accepted
+        // before teardown went on answering after it — handing over the key
+        // after the directory holding the socket had been removed. The
+        // credential's lifetime has to be the session's, and an untracked
+        // task is outside it.
+        let connections: Arc<Mutex<JoinSet<()>>> = Arc::new(Mutex::new(JoinSet::new()));
+        let spawning = connections.clone();
         let server = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let answer = answer.clone();
-                tokio::spawn(async move {
+                let Ok(mut set) = spawning.lock() else { break };
+                // Reap what has finished, so a session asking per provider
+                // request does not keep a handle for every request it made.
+                while set.try_join_next().is_some() {}
+                set.spawn(async move {
                     let _ = respond(stream, answer).await;
                 });
             }
@@ -77,14 +120,18 @@ impl Served {
             dir,
             socket,
             server,
+            connections,
         })
     }
 
     /// Write an executable one-line script beside the socket.
     ///
-    /// Beside it on purpose: the directory is already 0700 and already goes
-    /// away with the server, so a script that outlived the socket it reaches
-    /// cannot be left behind.
+    /// Beside it on purpose: the directory is 0700 — set in [`Self::start`]
+    /// rather than inherited from a umask — and goes away with the server, so
+    /// the script is no more reachable than the socket it names and cannot be
+    /// left behind once the socket is gone. Its own mode is set below rather
+    /// than left at the umask default, 0700 and not the socket's 0600 because
+    /// this one has to be executable. It holds a path and never the value.
     pub(crate) async fn script(&self, name: &str, line: &str) -> Result<PathBuf> {
         let path = self.dir.path().join(name);
         tokio::fs::write(&path, format!("#!/bin/sh\n{line}\n"))
@@ -113,6 +160,14 @@ impl Served {
 impl Drop for Served {
     fn drop(&mut self) {
         self.server.abort();
+        // Aborting the accept loop does not reach the tasks it spawned, and
+        // those are the ones holding a stream the key can still be read from.
+        // Done here rather than by letting the loop's own cancellation drop
+        // the set, because that is asynchronous: a task marked cancelled is
+        // never polled again, so once this returns no answer can be produced.
+        if let Ok(mut connections) = self.connections.lock() {
+            connections.abort_all();
+        }
     }
 }
 
@@ -353,6 +408,112 @@ mod tests {
             args.lines().next(),
             Some("askpass"),
             "git's prompt has to arrive after our own subcommand: {args:?}"
+        );
+    }
+
+    /// **The modes are set here, not inherited from whatever umask is in
+    /// force.**
+    ///
+    /// `tempfile`'s `tempdir()` creates a directory with `0o777 & !umask` —
+    /// documented upstream, and measured at **0755** against 3.27.0 under the
+    /// usual `022`. `bind` makes the socket the same way. Two comments in this
+    /// file used to claim 0700 by construction and both were wrong: the only
+    /// thing between the provider key and every other account on the machine
+    /// was a umask nobody sets deliberately. Under `002`, common in CI images,
+    /// the socket is group-writable — and connecting to a unix socket needs
+    /// only the write bit. Demonstrated at `0777`: a second local account read
+    /// the key straight off the socket.
+    ///
+    /// **Asserted as exact bits, which is what makes this test an
+    /// instrument.** A test that connected and got the key would pass on a
+    /// 0777 socket too. And exact equality cannot be satisfied by a narrow
+    /// ambient umask the way `& 0o077 == 0` could: the old code produced
+    /// `0o777 & !umask` for both, which is never `0o600` for the socket at any
+    /// umask a machine could actually run under. So this fails on the old
+    /// construction wherever it is run, rather than only where the umask is
+    /// wide.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_directory_and_the_socket_are_shut_to_everybody_else() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777
+        };
+
+        // What the replaced construction yields in this process's umask,
+        // reported alongside any failure so the bits can be read against the
+        // environment that produced them rather than guessed at.
+        let inherited = tempfile::Builder::new()
+            .prefix("firetower-cred-canary-")
+            .tempdir()
+            .unwrap();
+        let inherited = mode(inherited.path());
+
+        let served = Served::start(|_| "s3cret".to_string()).await.unwrap();
+        let script = served.script("provider-key", "echo hi").await.unwrap();
+
+        assert_eq!(
+            mode(served.path()),
+            0o700,
+            "the credential directory is reachable by somebody else (a plain tempdir here is {inherited:o})"
+        );
+        // Not merely "nothing for other" — nothing for the group either. The
+        // worker's group is not a trust boundary.
+        assert_eq!(
+            mode(served.socket()),
+            0o600,
+            "the credential socket is connectable by somebody else (a plain tempdir here is {inherited:o})"
+        );
+        assert_eq!(
+            mode(&script),
+            0o700,
+            "the key command is readable by somebody else"
+        );
+    }
+
+    /// **A connection accepted before teardown cannot answer after it.**
+    ///
+    /// The accept loop was tracked and the task serving each connection was
+    /// not, so a connection already accepted when the server was dropped went
+    /// on to hand over the credential — after the directory had been removed.
+    /// The lifetime of the key has to be the session's, which is the whole
+    /// claim this arrangement makes.
+    #[tokio::test]
+    async fn a_connection_accepted_before_teardown_cannot_answer_after_it() {
+        let served = Served::start(|_| "s3cret".to_string()).await.unwrap();
+        let socket = served.socket().to_path_buf();
+
+        // Accepted, and deliberately not asked anything yet.
+        let mut early = UnixStream::connect(&socket).await.unwrap();
+
+        // **The canary.** A second connection, opened after `early` and
+        // answered, is proof the loop has already taken `early` off the
+        // backlog and handed it to a task — the accept order is the connect
+        // order. Without this the assertion below would pass on a server that
+        // had never accepted anything at all.
+        assert_eq!(
+            ask(&socket.display().to_string(), "key").await.unwrap(),
+            "s3cret",
+            "the server never answered, so this test proves nothing"
+        );
+
+        drop(served);
+
+        // The peer is gone, so the write may fail outright or succeed into a
+        // socket nobody is reading. Either is fine; what must not happen is
+        // a key coming back.
+        early.write_all(b"key\n").await.ok();
+        early.flush().await.ok();
+        let mut got = String::new();
+        BufReader::new(early).read_line(&mut got).await.ok();
+        assert!(
+            !got.contains("s3cret"),
+            "the credential outlived the server that was holding it: {got:?}"
         );
     }
 

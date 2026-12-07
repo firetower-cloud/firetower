@@ -11,8 +11,10 @@
 //!
 //! So the key stops at the worker daemon. It arrives in the start frame, is
 //! taken out of the environment before tmux is asked for anything, and is
-//! served from memory over a 0700 socket for as long as the session runs. What
-//! travels in `argv` is the path of a one-line script, which is not a secret.
+//! served from memory over a 0600 socket, in a 0700 directory, for as long as
+//! the session runs. Both modes are set rather than left to the umask — see
+//! [`crate::askpass`]. What travels in `argv` is the path of a one-line
+//! script, which is not a secret.
 //!
 //! Three consequences worth stating, because each is a thing that would
 //! otherwise be found the hard way:
