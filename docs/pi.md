@@ -177,8 +177,10 @@ nothing without a URL. pi's own sign-ins are a later phase.
 `models.json` takes `apiKey: "!command"` — pi runs a command and reads its
 standard output. So the key stops at the worker daemon: it is taken out of the
 session's environment before tmux is asked for anything, held in memory, and
-served over a 0700 socket by a one-line script whose path is what travels. See
-`ft_worker::keyserver`, and the rule in
+served over a 0600 socket, in a 0700 directory, by a one-line script whose
+path is what travels. Both modes are set rather than inherited: the default for
+each is `0o777 & !umask`, and connecting to a unix socket needs only the write
+bit. See `ft_worker::keyserver`, and the rule in
 [`adding-an-agent.md`](adding-an-agent.md#keep-the-credential-and-travel-it)
 about why a session's environment is the wrong place for a secret.
 
