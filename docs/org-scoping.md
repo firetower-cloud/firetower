@@ -1330,6 +1330,90 @@ scoping belongs where the policies are off; an assertion about the policies
 belongs in `isolation::rls`; and one written in the wrong place is green
 either way.
 
+### Two implementations agreeing is not either of them being right
+
+**A parity check answers a different question than the green tick suggests**,
+and the gap between the two is invisible until somebody changes both copies
+at once.
+
+`desktop/src/ui/signin-copy.ts` and `mobile/src/ui/signin-copy.ts` are held
+character for character by `signin-copy-port.test.ts`. That check is real and
+it earns its place: there is no shared package between the two clients, and a
+person moves between the two surfaces, so a sentence that drifts on one of
+them is a product defect nothing else would catch.
+
+What it cannot do is notice that both are wrong. `codeMaybeSent` read *If
+**that address** has an account waiting, a code is on its way* on both
+clients, and the demonstrative had no referent — the field it points at is a
+screen behind by the time anybody reads the sentence. The two modules agreed
+perfectly about a sentence that could not do its job, and a reword in both
+would have shipped green.
+
+> **A test that compares two implementations proves they agree. Something has
+> to assert against the world.**
+
+`org-copy.ts`'s header had already said so, in as many words, and said it
+about itself: *"nothing anchors either to what was designed: a word changed in
+both stays green while both have moved."* The codebase knew. The knowledge was
+in a comment rather than in a check, so it stopped nothing — which is the
+argument for this file existing at all, and the argument against this file
+being the last word on anything it can instead make executable.
+
+Which is the honest limit here. The anchor that file wanted — the approved
+prototype — is a session artefact and not in the repository, so a test reading
+it would pass on one machine and fail everywhere else. Where there is no
+anchor, the parity check plus a sentence saying what it does **not** cover is
+the whole of what is available, and writing that sentence is not a
+consolation prize: it is what stops the next reader taking the tick for more
+than it is.
+
+Where there *is* an anchor, use it. The three kinds in this repository:
+
+| anchor | example |
+|---|---|
+| the other side of the wire | `invite-copy-port.test.ts` reads `invitations/copy.rs`, so a client sentence that drifts from the server's is red |
+| the real thing, driven | `first-signin.test.tsx` runs the real sequencer against a scripted control plane and mounts the real card at the door it returned |
+| a value with a reason | `binds::the_rule_still_finds_a_short_bind` — a case whose answer was decided before the rule existed |
+
+The middle one is what the parity check could not be. The address on the
+screen is the one the request carried, so the two mutations that matter both
+go red: hard-coding an address in the card instead of reading `door.email`,
+and the screen saying something extra for an address the server knows. Neither
+is reachable by comparing two copies of a string to each other.
+
+### A check that cannot pass is the same mistake as a check that cannot fail
+
+Everything above is about checks that cannot go red. This is the mirror
+image, and it belongs here because the root is identical.
+
+The first version of the check that holds both clients' *First time here? Set
+up your account* to the same weight sliced a few hundred characters either
+side of the line and asserted the word `underline` was not among them. It went
+red on the commit that **fixed** the drift — because the comment explaining
+the fix names the two things it removed.
+
+> **A check a correct implementation cannot satisfy is the same error as one
+> a broken implementation cannot fail: the check measured the wrong thing.**
+
+Here it measured prose near the code rather than the code. It reads the class
+attribute on the element now, which is the thing the claim is actually about,
+and the three mutations that should break it do — slate, underlined, and the
+colour dropped — while the comment is free to say whatever it needs to.
+
+**The two failure modes are not equally dangerous, and not in the direction
+you would guess.** A check that cannot fail hides until somebody asks *what
+would make this red?*, which is a habit this programme now has. A check that
+cannot pass announces itself on the first run, so it cannot hide at all — but
+the pressure in that moment is to weaken the assertion until the suite goes
+green, and a weakened assertion is how you arrive at a check that cannot fail.
+**One failure mode converts into the other under time pressure, and the
+conversion looks like progress.**
+
+So the rule when a check goes red on work you believe is correct is the same
+rule as when it goes green on work you have not verified: ask what the check
+is measuring. If the answer is not the claim, the fix is to measure the claim
+— never to measure less of the wrong thing.
+
 ## The inventory, and why it is derived rather than written
 
 Everything above is about *a query*. This is about *the set of tables*, which
