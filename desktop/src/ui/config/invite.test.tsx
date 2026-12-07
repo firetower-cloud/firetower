@@ -88,14 +88,23 @@ const UNPROVEN = mail({ host: "smtp.acme.com", port: 587 });
 /** The same relay, with a test send delivered. */
 const PROVEN = mail({ host: "smtp.acme.com", port: 587, provenBy: "test", available: true });
 
+/**
+ * Midday UTC, deliberately.
+ *
+ * The day drawn is the reader's local one, which is right — an expiry is an
+ * instant and a person reads it where they are. Noon keeps every runner from
+ * UTC-12 to UTC+11 on the same date, so what these assert is the **format**:
+ * *20 December* rather than *December 20*, *20/12/2026* or a year nobody
+ * needed. See `onDay`, which pins `en-GB` for that reason.
+ */
 const ROSA: Invitation = {
   id: "i_rosa",
   email: "rosa@acme.com",
   role: "member",
   orgId: "org_1",
   invitedBy: "kevin",
-  createdAt: "2026-12-06T09:00:00Z",
-  expiresAt: "2026-12-20T09:00:00Z",
+  createdAt: "2026-12-06T12:00:00Z",
+  expiresAt: "2026-12-20T12:00:00Z",
 };
 /** The inviter's account has since been removed, so there is no name to use. */
 const TOMAS: Invitation = {
@@ -104,7 +113,7 @@ const TOMAS: Invitation = {
   email: "tomas@northwind.example",
   role: "admin",
   invitedBy: null,
-  expiresAt: "2026-12-17T09:00:00Z",
+  expiresAt: "2026-12-17T12:00:00Z",
 };
 
 function draw({
@@ -312,6 +321,31 @@ describe("the invited group", () => {
     const tomas = html.slice(html.indexOf("invitation-row-i_tomas"));
     expect(rosa).toContain("Member");
     expect(tomas).toContain("Administrator");
+  });
+
+  /**
+   * **Sending it again takes the sub-line**, which is where this pane already
+   * puts what a row is doing. The menu entry says what it costs rather than
+   * what it calls: the server upserts on the address and sets a new
+   * `expires_at`, so pressing it starts the fourteen days over.
+   */
+  it("says when one is being sent again", async () => {
+    vi.resetModules();
+    vi.doMock("~/api/generated/organization/organization", async (orig) => ({
+      ...(await orig<typeof import("~/api/generated/organization/organization")>()),
+      useInvite: () => ({ mutateAsync: async () => {}, isPending: true, error: null }),
+    }));
+    const { People } = await import("./People");
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={draw()}>
+        <People />
+      </QueryClientProvider>,
+    );
+    const row = html.slice(html.indexOf("invitation-row-i_rosa"), html.indexOf("invitation-row-i_tomas"));
+    expect(row).toContain("Sending…");
+    expect(row).not.toContain("Invited by kevin");
+    vi.doUnmock("~/api/generated/organization/organization");
+    vi.resetModules();
   });
 
   /** A static render cannot open a menu, so what is asserted is that the row
