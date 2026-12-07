@@ -1120,7 +1120,15 @@ mod tests {
 
         // A second organisation whose administrator **already slugs as
         // `ana`** — a different person, and the collision is reachable
-        // through the supported path rather than planted.
+        // through the supported path rather than planted — and the
+        // precondition is **ordinary rather than exotic**, which is a
+        // severity correction rather than a nicety. "A slug collision"
+        // sounds like something somebody has to arrange; this is two people
+        // whose names differ only in case signing up normally, because the
+        // two indexes are not case-symmetric. `docs/global-uniques.md`
+        // records the pair and `docs/org-scoping.md` has the general form:
+        // asymmetries are where latent defects live, since a reader checks
+        // one direction and generalises.
         //
         // **`Ana`, with a capital.** `users_by_username` is unique across the
         // installation, so two accounts cannot both be `ana` — which is M2's

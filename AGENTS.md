@@ -67,6 +67,21 @@ More corollaries of the same question, each paid for:
   audit that treated the relationship as symmetric reported **zero findings**
   on a tree holding the defect it was written for. Confident, reassuring, and
   worthless;
+- **discard a superseded run's greens, keep its reds.** A pass on a tree you
+  rebased past is worthless — it inherits every assumption in that run. A
+  failure usually still holds: it is a claim about a specific thing that
+  happened, and the commits you rebased past rarely unmake it. Read the
+  failures of a run you have written off;
+- **an assertion earns its place only if some mutation reddens it and not its
+  neighbour.** Two assertions no single mutation can distinguish are one,
+  written twice, with twice the maintenance and none of the coverage — and
+  they make a reviewer more confident rather than less. "Add another assert to
+  be safe" is the instinct this corrects;
+- **cite the thing, not its position.** A line number inherits your assumption
+  about a file somebody else may be changing, and the failure is silent when
+  the drift is small. Name the heading, the constant or the signature, and
+  give the coordinate as a hint beside it. If the thing at a cited coordinate
+  is not what the citation described, the coordinate is stale — say so;
 - **a detector needs a standing known-positive, not a one-off validation.** A
   healthy tree and a broken detector both report nothing. Build the case the
   rule must still flag and run it on every build —

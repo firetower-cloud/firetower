@@ -148,14 +148,31 @@ anybody *from* and the two acts below could not come apart in practice.
 moment an installation can hold somebody whose work is in one organisation
 and an administrator of another who can reach `DELETE /api/v1/users/{id}`.
 
-What makes it still *not* reachable today is narrower than it looks, and it
-is worth being exact: a person holds exactly one `principals` row, so slice E
-makes the first administrator of a new organisation a **new person** and
-invitations refuse an address filed elsewhere. Nobody is in two
-organisations, so the cascade below cannot cross one. The day a principal per
-organisation lands, it can — and that ticket's first job is the count in
-`accounts::delete_user_in`, which already refuses to remove an account
-belonging to more than one organisation for exactly this reason.
+**That day has come, and this paragraph used to say it had not.** It read:
+*a person holds exactly one `principals` row, so slice E makes the first
+administrator of a new organisation a new person and invitations refuse an
+address filed elsewhere. Nobody is in two organisations, so the cascade below
+cannot cross one.* Both halves are now false —
+`20261215120000_a_principal_is_a_membership.sql` gave a person a principal
+per organisation, the invitation refusal lifted, and
+`POST /api/v1/organizations/for-existing-account` makes an existing person
+the administrator of a new organisation directly.
+
+**What stands between the cascade and a cross-organisation deletion is the
+count, not the constraint.** `accounts::delete_user_in` refuses to remove an
+account belonging to more than one organisation, and it was written for
+exactly this moment —
+`invitations::tests::an_account_in_two_organisations_cannot_be_removed` is
+the assertion, with a person in one organisation as its control so a build
+that refuses everybody fails too. That refusal is now load-bearing rather
+than belt-and-braces: it is the only thing stopping an administrator of one
+organisation destroying somebody's work in another.
+
+So the gap below is unchanged in shape and sharper in consequence: there is
+still no way to *leave* one organisation, and the way to remove an account
+now refuses whenever leaving is what was meant. **A person in two
+organisations cannot be removed from either**, which is a closed door rather
+than a wrong answer, and it is the next ticket's subject.
 
 So there are two acts where this document describes one, and only the second
 exists:

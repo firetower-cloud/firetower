@@ -85,7 +85,7 @@ export const CreateOrganizationHeader = zod.object({
 })
 
 export const CreateOrganizationBody = zod.object({
-  "email": zod.string().describe('Their email address. **Required**, unlike the first administrator of\nthe installation itself — see [`copy::NEEDS_AN_ADDRESS`].\n\nUnique across the installation. An address that already has an\naccount is refused rather than joined, because a person holds exactly\none identity and can be in one organisation.'),
+  "email": zod.string().describe('Their email address. **Required**, unlike the first administrator of\nthe installation itself — see [`copy::NEEDS_AN_ADDRESS`].\n\nUnique across the installation, so an address that already has an\naccount is refused here — **not** because a person may only be in one\norganisation, which has not been true since\n`20261215120000_a_principal_is_a_membership.sql`, but because this\nendpoint *creates* the administrator and there is nothing to create\nfor an address that already has an account.\n\n[`AdoptedOrganizationRequest`] is the other door:\n`POST /api/v1/organizations/for-existing-account` takes an address\nthat does have an account and makes that person the administrator.\n[`copy::ADDRESS_IS_TAKEN`] names it.'),
   "name": zod.string().describe('What the organisation is called. Shown wherever an organisation is\nnamed, and changeable afterwards in the organisation\'s own settings.'),
   "username": zod.string().describe('The first administrator\'s username, which they sign in with.\n\nUnique across the installation, not within the organisation: a\nusername names a person here. A name somebody already has is refused.')
 }).describe('An organisation to create, and the one person who will administer it.')
@@ -108,6 +108,53 @@ export const CreateOrganizationResponse = zod.object({
 }),
   "password": zod.string().describe('Their password, **said once**.\n\nNot stored anywhere readable and not repeated by any later request.\nPass it on the way the one from `POST /api/v1/users` is passed on; the\naccount has to replace it before it can do anything else, so whoever\ncreated the organisation is not left holding a working credential for\nit. `POST /api/v1/users/{id}/password` is how an account that has lost\nit gets another.')
 }).describe('An organisation that has just been created, and how to get into it.\n\nReturned by [`Accounts::create_organization`] and answered whole by\n`POST /api/v1/organizations`. The password is in it because there is\nnowhere else it can go: nothing emails a credential, for\n`invitations`\' reason, and this is the only moment it exists.')
+
+/**
+ * Needs this deployment's provisioning credential in
+ * `X-Firetower-Provisioning`, exactly as `POST /api/v1/organizations` does
+ * — the same [`permitted`], so neither endpoint can be opened without the
+ * other.
+ *
+ * **There is no password in the response and no field for one.** The
+ * account existed before the call and keeps the credential it had;
+ * [`AdoptedOrganization`] has the argument for why that is a second type
+ * rather than a nullable field.
+ *
+ * **The body carries no organisation identifier**, which is the security
+ * property rather than a convenience: the organisation is always created by
+ * the call, so this cannot be used to gain or grant administration of one
+ * that already exists. [`AdoptedOrganizationRequest`] states it on the type
+ * and `tests::the_adoption_request_names_no_organisation` holds it against
+ * the generated contract.
+ * @summary Create an organisation for somebody who already has an account here.
+ */
+export const AdoptOrganizationHeader = zod.object({
+  "X-Firetower-Provisioning": zod.string().describe('This deployment\'s provisioning credential, from FIRETOWER_PROVISIONING_TOKEN')
+})
+
+export const AdoptOrganizationBody = zod.object({
+  "email": zod.string().describe('The address of the account that will administer it.\n\nIt must already have an account on this installation;\n[`copy::NO_ACCOUNT_AT_THAT_ADDRESS`] is the refusal if it does not,\nand it names the other endpoint. An address rather than a username\nbecause that is what the operator automating this has, and because\none identifier means there is no pair that can disagree.'),
+  "name": zod.string().describe('What the organisation is called. The same rules as\n[`NewOrganizationRequest::name`]: shown wherever an organisation is\nnamed, changeable afterwards, and not unique — two organisations may\nshare a name, which is part of why a name cannot be used to reach an\nexisting one.')
+}).describe('An organisation to create for somebody who already has an account here.\n\n**Two fields, and the absence of a third is the security property.**\nThere is no organisation identifier of any kind — no id, no slug, no name\nthat resolves to an existing one. The organisation is always created by\nthe call, so there is nothing a caller can put in this body that names an\norganisation that already exists.\n\nThat is deliberate and it is load-bearing. An endpoint that accepted an\norganisation id would be a privilege-escalation primitive one careless\ncommit away: whoever holds the provisioning credential could name any\norganisation on the deployment and be made its administrator. One that\ncannot name an existing organisation is safe by construction rather than\nby a check somebody could remove.\n\n`api::organizations::tests::the_adoption_request_names_no_organisation`\nholds this against the generated contract, so adding a field here is a\nfailing test rather than a review somebody has to catch.')
+
+export const AdoptOrganizationResponse = zod.object({
+  "administrator": zod.object({
+  "disabled": zod.boolean().optional().describe('Switched off by an administrator: cannot sign in, keeps what they made.'),
+  "email": zod.string().nullish().describe('Where to write to them. Absent on accounts made before one was asked\nfor, and never filled in with a guess: a placeholder address cannot be\ntold apart from a real one that bounces.'),
+  "emailProven": zod.boolean().optional().describe('Whether this person has demonstrated that they can read mail sent to\n[`User::email`].\n\nFalse where there is no address at all, and false on every account on\na deployment that has never sent a sign-in code — which is every\ndeployment that has not configured one. It is not a quality of the\naccount and nothing refuses anything on the strength of it today.\n\n**What it will be read for** is membership that follows an address:\ninviting `kevin@gmail.com` and having whoever signs in at that address\nsee the organisation is only safe if the address was proven, because\notherwise anybody could set theirs to somebody else\'s and inherit the\ninvitation.\n\nFinishing `password+code` is what sets it — the code went to the\naddress and came back — and **changing the address clears it**.\n`auth::policy::Way::proves_email` is the one place the list of ways\nthat prove lives.'),
+  "id": zod.string().describe('Identifies someone who can sign in.'),
+  "mustChangePassword": zod.boolean().describe('True while the password in use was chosen by somebody other than its\nowner: out of a file for the first administrator, and by an\nadministrator for everybody invited or reset since.\n\nUntil this clears the server refuses everything but replacing it,\nsigning out, and the two reads the form for that is drawn from\n(`permitted_while_locked`, in `auth.rs`). The interface reads it to ask\nbefore anything else: in the desktop app and in a browser alike, `Gate`\nputs a "Choose your own password" form in front of every screen, which\nsends `POST /auth/password` with the temporary password and the new one.'),
+  "orgId": zod.string().describe('The organisation this record was **read in** — the one the request was\nmade in, not a property of the person.\n\n**Deprecated, and kept only because the API is additive-only.** It\nused to be `users.org_id`, the single organisation an account belonged\nto. A person can be in more than one, so "their organisation" is no\nlonger a question with one answer, and this field answers a narrower\none instead: a lookup that named an organisation answers with that\none, and a lookup by id, by session or by password answers with the\norganisation the session is looking at.\n\nRead `Me.current` for which organisation a session is looking at, and\n`Me.organizations` for the ones a person belongs to.\n\nDeterministic. Where nothing named an organisation and no session is\nlooking at one, it is the oldest of their memberships — the first\nentry of `Me.organizations`.'),
+  "role": zod.string(),
+  "slug": zod.string().describe('The label their own space is named with — the `kevin` in\n`u/kevin/ledger_rounding`.\n\nSent because a client cannot otherwise tell whether a path it is looking\nat is *theirs*. "Is this mine" is the first half of "may I decide where\nthis goes", and a client that has to guess gets it wrong in the generous\ndirection: it offers a control that the server then refuses.\n\nNot the username. That is chosen by people and may yet become an email\naddress; this is derived once and never changes, so renaming somebody\nnever moves anything.'),
+  "username": zod.string()
+}).describe('The account that now administers it, as it stands after the call.\n\n`role` is `admin` **in this organisation**, which is what\n`memberships` says and nothing more. Whatever they are in any other\norganisation is untouched — see\n`api::organizations::tests::adopting_somebody_changes_no_other_organisation`,\nwhich is the assertion that would catch a future change making role\nglobal again.'),
+  "emailAlreadyProven": zod.boolean().describe('Whether they had already proven they can read that address.\n\n**Repeated from `administrator.email_proven` on purpose**, because it\nis the one fact an operator automating this needs at the top level: an\nunproven address on a deployment configured for `password+code` is an\nadministrator who cannot sign in yet. The other endpoint\'s answer is\nalways `false` — it has just invented the address — so there was\nnothing to surface there.'),
+  "organization": zod.object({
+  "id": zod.string().describe('Identifies an organisation.'),
+  "name": zod.string()
+})
+}).describe('An organisation created for an account that **already existed**, and who\nadministers it.\n\nReturned by [`Accounts::adopt_organization`] and answered whole by\n`POST /api/v1/organizations/for-existing-account`.\n\n## Why this is a second type rather than `NewOrganization` with an\n## optional `password`\n\n**Because the absence has to be in the type.** There is no password here\nand there never can be: the account existed before the call and holds a\ncredential this deployment cannot read. A nullable field would say *there\nmay or may not be one*, which is false in both directions — it is never\npresent on this path and always present on the other.\n\nIt is also what `.github/scripts/additive-only.mjs` requires. Dropping\n`password` from `NewOrganization`\'s `required` list narrows a guarantee a\nclient is already reading, and that check exists because independent\nrelease channels let a desktop copy and a control plane drift arbitrarily\nfar apart: there is no version window in which a client is known to have\ncaught up. So the promise is that nothing a client may already read is\ntaken away, and a new path with a new type keeps it.\n\n## What this type\'s absence of a password implies about the transaction\n\n**Nothing is written to `users`.** Not the password, not\n`must_change_password`, not `email`, not `disabled`. That is the security\nproperty the shape is arranged around, and it is stronger than "role is\nper-membership": the provisioning credential can create an organisation\nand name its administrator, and it **cannot reach into an account that\nalready exists**. The transaction touches `organizations`, `principals`\nand `memberships` and nothing else.\n\nSo every field of `administrator` below describes the account as it\nalready was, except `role` and `viewedIn`, which are about the new\nmembership. It is read back through [`Accounts::user_of`] rather than\nconstructed, so the response cannot claim a role that `memberships` does\nnot say.')
 
 /**
  * @summary Everyone in the organisation.

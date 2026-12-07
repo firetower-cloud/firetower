@@ -110,9 +110,35 @@ impl Fixture {
     /// `POST /api/v1/organizations`, with whatever credential the test wants
     /// to present.
     async fn ask(&self, credential: Option<&str>, body: Value) -> (StatusCode, Value) {
+        self.ask_at("/api/v1/organizations", credential, body).await
+    }
+
+    /// `POST /api/v1/organizations/for-existing-account`, the same way.
+    ///
+    /// Its own method rather than a parameter at every call site, so a test
+    /// about adoption reads as one. Both go through [`Self::ask_at`], which
+    /// is what makes "the second endpoint is behind the same gate" a thing
+    /// the fixture cannot accidentally stop asking.
+    async fn adopt(&self, credential: Option<&str>, body: Value) -> (StatusCode, Value) {
+        self.ask_at(
+            "/api/v1/organizations/for-existing-account",
+            credential,
+            body,
+        )
+        .await
+    }
+
+    /// A `POST` to either organisation path, through the real router with
+    /// `auth::require` layered on it.
+    async fn ask_at(
+        &self,
+        path: &str,
+        credential: Option<&str>,
+        body: Value,
+    ) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method("POST")
-            .uri("/api/v1/organizations")
+            .uri(path)
             .header("content-type", "application/json");
         if let Some(credential) = credential {
             request = request.header(crate::provisioning::HEADER, credential);
@@ -877,6 +903,717 @@ async fn an_existing_person_cannot_be_the_first_administrator_of_a_new_organisat
     assert_eq!(mine, vec![on.here.clone()]);
 }
 
+// ── adopting somebody who already has an account ──────────────────────
+
+/// **The security requirement, asserted: adopting somebody changes nothing
+/// about any organisation they were already in.**
+///
+/// The product owner's line is that *it should be absolutely impossible for
+/// someone not in an org or not creator of an org to make someone admin of
+/// another org*. The shape of the endpoint is what makes that so — its
+/// request body carries no organisation identifier, so there is nothing to
+/// put anywhere — and this is the assertion that would catch the *other* way
+/// it could break: a build where a role stopped being per-membership and the
+/// `admin` written for the new organisation became an `admin` everywhere.
+///
+/// **The fixture is one where the two candidate behaviours disagree.** Dana
+/// administers one organisation and is an ordinary member of another, and
+/// those two facts have to survive the call unchanged. A build with a global
+/// role answers `admin` in both afterwards and fails the second assertion; a
+/// build that moved her membership instead of adding one fails the first.
+///
+/// `20261213120200_users_carry_no_organisation.sql` dropped `users.role` and
+/// `users.org_id`, so there is no column left that *could* be global — which
+/// is why this reads as a regression test rather than as a live risk. It is
+/// here because a future change restoring one would be caught by nothing
+/// else.
+#[tokio::test]
+async fn adopting_somebody_changes_no_other_organisation() {
+    let on = provisioning_on().await;
+    let here = crate::org::Org::resolved(on.here.clone());
+
+    // Dana, an administrator of the installation's own organisation.
+    let (dana, _) = on
+        .accounts
+        .create_user(&here, "dana", "dana@westlabs.com", "admin")
+        .await
+        .expect("an administrator here");
+
+    // And an ordinary member of a second organisation, reached the way the
+    // product reaches it: `create_organization` makes the neighbour through
+    // the supported path, and an invitation puts her in it.
+    let (status, made) = on
+        .ask(
+            Some(CREDENTIAL),
+            json!({ "name": "Next Door", "username": "nd-admin", "email": "admin@next-door.test" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let next_door = made["organization"]["id"]
+        .as_str()
+        .expect("an id")
+        .to_string();
+    let next_door_org = crate::org::Org::resolved(next_door.clone());
+    let account = on
+        .accounts
+        .account_at("dana@westlabs.com")
+        .await
+        .expect("looking her up")
+        .expect("her account");
+    crate::invitations::Invitations::new(on.db.pool().clone())
+        .invite(
+            &next_door_org,
+            "dana@westlabs.com",
+            "member",
+            &ft_core::UserId::from_stored(
+                made["administrator"]["id"]
+                    .as_str()
+                    .expect("an id")
+                    .to_string(),
+            ),
+            "admin",
+            &account,
+        )
+        .await
+        .expect("next door invites her");
+    on.accounts
+        .prove_email(&dana.id, "dana@westlabs.com")
+        .await
+        .expect("she proves her address and the membership lands");
+
+    // **The control.** The two roles differ before the call, or "the roles
+    // are unchanged" holds against a build that answers one thing
+    // everywhere.
+    let role_in = |org: String| {
+        let accounts = on.accounts.clone();
+        let who = dana.id.clone();
+        async move {
+            accounts
+                .user_of(&crate::org::Org::resolved(org), &who)
+                .await
+                .expect("reading her")
+                .map(|u| u.role)
+        }
+    };
+    assert_eq!(role_in(on.here.clone()).await.as_deref(), Some("admin"));
+    assert_eq!(role_in(next_door.clone()).await.as_deref(), Some("member"));
+
+    // She is adopted into a third organisation.
+    let (status, adopted) = on
+        .adopt(
+            Some(CREDENTIAL),
+            json!({ "name": "Dana's Own", "email": "dana@westlabs.com" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+    let third = adopted["organization"]["id"]
+        .as_str()
+        .expect("an id")
+        .to_string();
+
+    // ── the assertion the requirement is about ────────────────────────
+    assert_eq!(
+        role_in(on.here.clone()).await.as_deref(),
+        Some("admin"),
+        "adopting her into a new organisation changed what she is in the \
+         one she already administered. A role is per membership — \
+         `memberships (user_id, org_id, role)` — and a build where this \
+         answers anything else has made it global again"
+    );
+    assert_eq!(
+        role_in(next_door.clone()).await.as_deref(),
+        Some("member"),
+        "adopting her made her an administrator of an organisation she was \
+         an ordinary member of. This is the escalation the product owner \
+         named: the provisioning credential must never be a way to gain or \
+         grant administration of an organisation that already exists"
+    );
+    assert_eq!(
+        role_in(third.clone()).await.as_deref(),
+        Some("admin"),
+        "and she administers the one that was just created, or the call did \
+         nothing and the two assertions above are about a no-op"
+    );
+
+    // **The organisation is new**, which is the other half of the structural
+    // claim: no input to the call could name one that existed.
+    assert!(
+        third != on.here && third != next_door,
+        "the adopted organisation is {third}, which is one that already \
+         existed. Nothing in the request body names an organisation, so \
+         this would mean `adopt_organization` resolved one from somewhere \
+         else"
+    );
+
+    // Three memberships, not two moved into three places.
+    let mine: Vec<(String, String)> =
+        sqlx::query_as("SELECT org_id, role FROM memberships WHERE user_id = $1 ORDER BY org_id")
+            .bind(dana.id.as_str())
+            .fetch_all(&on.db.pool().unguarded())
+            .await
+            .expect("her memberships");
+    assert_eq!(
+        mine.len(),
+        3,
+        "she holds {} membership(s) and should hold three — the two she had \
+         and the one this created: {mine:?}",
+        mine.len()
+    );
+}
+
+/// **Adoption writes no row of `users`, so it cannot touch an account that
+/// already exists.**
+///
+/// Stronger than "role is per-membership", and the claim
+/// [`crate::accounts::AdoptedOrganization`]'s documentation rests on: the
+/// provisioning credential may create an organisation and name its
+/// administrator, and may not reach into the account. Not their password,
+/// not `must_change_password`, not `email`, not `disabled`,
+/// not `email_proven_at`.
+///
+/// Asserted by comparing the **whole row** before and after rather than the
+/// fields somebody thought to list, because a column added next year is one
+/// this endpoint must also not write and nobody will remember to add it
+/// here. `row_to_json` is what makes that possible in one value.
+///
+/// What mutation makes it red: adding `UPDATE users SET must_change_password
+/// = TRUE` to `adopt_organization` — the obvious "make them set a password
+/// for their new organisation" change, which would be this endpoint altering
+/// an account it does not own.
+#[tokio::test]
+async fn adopting_writes_no_row_of_users() {
+    let on = provisioning_on().await;
+    let here = crate::org::Org::resolved(on.here.clone());
+    let (dana, _) = on
+        .accounts
+        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .await
+        .expect("somebody here");
+
+    // **An established account, and this is the half the first version of
+    // this test left out.** `create_user` leaves `must_change_password` and
+    // `email_proven_at` at their initial values — true and null — so an
+    // endpoint that wrote `must_change_password = TRUE` would change
+    // nothing, and the whole-row comparison below would be satisfied by a
+    // build doing exactly the thing it exists to refuse. Measured: with the
+    // fixture as it was, adding that `UPDATE` to `adopt_organization` left
+    // this test **green**.
+    //
+    // So she is somebody who has used this Firetower: her own password,
+    // chosen through the product, and an address she has proven. Both are
+    // facts an adopted administrator would already have, and both are
+    // columns the tempting change would move.
+    //
+    // `docs/org-scoping.md`, "A negative assertion needs bait", one layer
+    // along: a *no-change* assertion needs state that a change would alter.
+    on.accounts
+        .set_password(&here, &dana.id, "a long enough password of her own")
+        .await
+        .expect("she chooses her own password");
+    on.accounts
+        .prove_email(&dana.id, "dana@westlabs.com")
+        .await
+        .expect("and proves her address");
+
+    let row_of = || {
+        let pool = on.db.pool().unguarded();
+        let who = dana.id.as_str().to_string();
+        async move {
+            sqlx::query_scalar::<_, Value>("SELECT row_to_json(u) FROM users u WHERE u.id = $1")
+                .bind(who)
+                .fetch_one(&pool)
+                .await
+                .expect("her account row")
+        }
+    };
+
+    let before = row_of().await;
+    // **The bait, asserted.** These are the two columns the plausible
+    // changes move, and if the fixture ever stops planting them this test
+    // goes back to being satisfied by the build it exists to refuse.
+    assert_eq!(
+        before["must_change_password"], false,
+        "she has chosen her own password, or an endpoint setting \
+         `must_change_password = TRUE` changes nothing here: {before}"
+    );
+    assert!(
+        !before["email_proven_at"].is_null(),
+        "and proven her address, for the same reason: {before}"
+    );
+
+    let (status, adopted) = on
+        .adopt(
+            Some(CREDENTIAL),
+            json!({ "name": "Dana's Own", "email": "dana@westlabs.com" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+    let after = row_of().await;
+
+    assert_eq!(
+        before, after,
+        "adopting her changed her account row. This endpoint is behind the \
+         provisioning credential and is reached with no session and no \
+         principal, so anything it writes to `users` is the operator's \
+         credential reaching into a person's account — see \
+         `accounts::AdoptedOrganization`"
+    );
+
+    // The control: the call did something. Without it this passes against a
+    // build where `adopt_organization` returns early and writes nothing at
+    // all, which would also leave the row untouched.
+    assert_eq!(
+        adopted["administrator"]["role"], "admin",
+        "the call has to have created the organisation and made her its \
+         administrator, or the assertion above is about a no-op: {adopted}"
+    );
+}
+
+/// **The request body names no organisation, held against the contract.**
+///
+/// The structural guarantee, in the one place a reviewer and both generated
+/// clients read: `AdoptedOrganizationRequest` has exactly `name` and
+/// `email`. An endpoint that accepted an organisation id would be a
+/// privilege-escalation primitive one careless commit away — whoever holds
+/// the provisioning credential could name any organisation on the deployment
+/// and be made its administrator — so adding a field here is a failing test
+/// rather than a review somebody has to catch.
+///
+/// Asked of the **serialised** document for
+/// `every_path_outside_the_gate_carries_only_the_operations_it_declares`'s
+/// reason: that is what the clients are generated from, and utoipa's own
+/// types are not.
+///
+/// It fires on *any* new field rather than on a list of forbidden names,
+/// which is the difference between a check and a denylist: `orgId`,
+/// `organizationId`, `organization`, `slug` and whatever the next one is
+/// called are all caught by the same assertion.
+#[test]
+fn the_adoption_request_names_no_organisation() {
+    let (_, api) = crate::api::router().split_for_parts();
+    let doc = serde_json::to_value(api).expect("the contract");
+    let schema = &doc["components"]["schemas"]["AdoptedOrganizationRequest"];
+    let properties = schema["properties"]
+        .as_object()
+        .expect("the request type is in the contract, or nothing here is about anything");
+
+    let mut fields: Vec<&str> = properties.keys().map(String::as_str).collect();
+    fields.sort_unstable();
+    assert_eq!(
+        fields,
+        vec!["email", "name"],
+        "`AdoptedOrganizationRequest` carries {fields:?}. This endpoint is \
+         reached with no session and no principal, behind a credential an \
+         operator put in the environment, and it makes whoever it names an \
+         administrator. The only thing that stops it being a way to take \
+         over an existing organisation is that it cannot name one. A field \
+         here that identifies an organisation — an id, a slug, anything \
+         resolvable — removes that, and no amount of checking inside the \
+         handler puts it back"
+    );
+
+    // And the two it does carry are both required, so neither can be left
+    // out and defaulted to something.
+    let mut required: Vec<&str> = schema["required"]
+        .as_array()
+        .expect("both fields are required")
+        .iter()
+        .map(|v| v.as_str().expect("a field name"))
+        .collect();
+    required.sort_unstable();
+    assert_eq!(required, vec!["email", "name"]);
+}
+
+/// **No password in the response, and no field for one.**
+///
+/// The absence is in the type rather than expressed as a null, which is what
+/// `.github/scripts/additive-only.mjs` forces and what
+/// [`crate::accounts::AdoptedOrganization`] argues. A nullable `password` on
+/// the shared type would have meant dropping it from `NewOrganization`'s
+/// `required` list, which narrows a guarantee a client is already reading.
+///
+/// Both halves, because either alone is weak: the response this endpoint
+/// actually sends, and the schema both clients are generated from.
+#[tokio::test]
+async fn an_adopted_organisation_answers_with_no_password() {
+    let on = provisioning_on().await;
+    let here = crate::org::Org::resolved(on.here.clone());
+    on.accounts
+        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .await
+        .expect("somebody here");
+
+    let (status, adopted) = on
+        .adopt(
+            Some(CREDENTIAL),
+            json!({ "name": "Dana's Own", "email": "dana@westlabs.com" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+    assert!(
+        adopted.get("password").is_none(),
+        "the response carries a password for an account that already had \
+         one. There is nothing to say here — the credential is the \
+         person's and this deployment cannot read it: {adopted}"
+    );
+
+    // The control, from the other endpoint: a password *is* said when one is
+    // minted, so the assertion above is about this path rather than about a
+    // build that stopped answering passwords anywhere.
+    let (status, made) = on
+        .ask(
+            Some(CREDENTIAL),
+            json!({ "name": "Minted", "username": "minted-admin", "email": "minted@acme.test" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert!(
+        made["password"].as_str().is_some_and(|p| !p.is_empty()),
+        "the endpoint that mints an administrator still says their password \
+         once: {made}"
+    );
+
+    // And in the contract, which is what the clients are generated from.
+    let (_, api) = crate::api::router().split_for_parts();
+    let doc = serde_json::to_value(api).expect("the contract");
+    let adopted = &doc["components"]["schemas"]["AdoptedOrganization"];
+    assert!(
+        adopted["properties"].get("password").is_none(),
+        "`AdoptedOrganization` declares a password field, so a generated \
+         client offers one to read: {adopted}"
+    );
+    assert!(
+        doc["components"]["schemas"]["NewOrganization"]["required"]
+            .as_array()
+            .expect("the other type still requires its fields")
+            .iter()
+            .any(|v| v == "password"),
+        "`NewOrganization.password` left its `required` list, which is the \
+         breach `additive-only.mjs` exists to refuse — a client reading it \
+         today would start seeing it absent"
+    );
+}
+
+/// **The second door is behind the same credential as the first.**
+///
+/// A second endpoint on a path outside `auth::require`'s gate is an
+/// unauthenticated way to create organisations unless it checks the
+/// credential itself, and a copied `match` is how that gets forgotten.
+/// `api::organizations::permitted` is one implementation for both handlers;
+/// this is what holds it.
+///
+/// All three ways the credential can fail, and the control that the same
+/// request succeeds when it is right — without which this would pass on a
+/// build where the route was never registered and every call was a 404.
+#[tokio::test]
+async fn adopting_needs_the_provisioning_credential() {
+    let on = provisioning_on().await;
+    let here = crate::org::Org::resolved(on.here.clone());
+    on.accounts
+        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .await
+        .expect("somebody here");
+    let body = || json!({ "name": "Dana's Own", "email": "dana@westlabs.com" });
+
+    let before = on.organisations().await;
+    for credential in [None, Some("not-the-credential")] {
+        let (status, refusal) = on.adopt(credential, body()).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{credential:?} was admitted: {refusal}"
+        );
+        assert_eq!(
+            refusal["message"],
+            crate::provisioning::copy::NEEDS_THE_CREDENTIAL,
+            "the refusal has to be the one sentence that distinguishes \
+             nothing, or it tells a stranger whether there is a secret here \
+             worth guessing at: {refusal}"
+        );
+    }
+
+    // A deployment that set none refuses even the right-looking credential.
+    let off = provisioning_off().await;
+    let there = crate::org::Org::resolved(off.here.clone());
+    off.accounts
+        .create_user(&there, "dana", "dana@westlabs.com", "member")
+        .await
+        .expect("somebody there");
+    let (status, refusal) = off.adopt(Some(CREDENTIAL), body()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refusal}");
+
+    assert_eq!(
+        on.organisations().await,
+        before,
+        "a refused call created an organisation"
+    );
+
+    // The control.
+    let (status, adopted) = on.adopt(Some(CREDENTIAL), body()).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the right credential has to work, or every assertion above holds \
+         for a build that refuses everybody: {adopted}"
+    );
+}
+
+/// **An address with no account is refused, and the refusal names the other
+/// endpoint.**
+///
+/// The two must not overlap ambiguously: one creates an administrator and
+/// one adopts one, so each refusal points at the other door. An operator who
+/// has reached the wrong one should be able to read which one they wanted.
+#[tokio::test]
+async fn an_address_with_no_account_is_refused_and_names_the_other_endpoint() {
+    let on = provisioning_on().await;
+    let before = (on.organisations().await, on.principals().await);
+
+    let (status, refusal) = on
+        .adopt(
+            Some(CREDENTIAL),
+            json!({ "name": "Nobody's Own", "email": "nobody@westlabs.com" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(
+        message.contains("/api/v1/organizations"),
+        "the refusal has to name the endpoint that would have worked: {message}"
+    );
+    assert!(
+        !message.contains("for-existing-account"),
+        "it names *this* endpoint, which is the one the caller already \
+         reached: {message}"
+    );
+
+    assert_eq!(
+        (on.organisations().await, on.principals().await),
+        before,
+        "a refused call left rows behind. The organisation insert is in the \
+         same transaction as the lookup, so a refusal has to roll the whole \
+         of it back"
+    );
+
+    // The symmetric half: the *other* endpoint names this one when the
+    // address does have an account. Asserted here so the pair cannot drift
+    // apart into two refusals that each say the other is impossible.
+    let here = crate::org::Org::resolved(on.here.clone());
+    on.accounts
+        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .await
+        .expect("somebody here");
+    let (status, refusal) = on
+        .ask(
+            Some(CREDENTIAL),
+            json!({ "name": "Dana's Own", "username": "dana-again", "email": "dana@westlabs.com" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .expect("a message")
+            .contains("/api/v1/organizations/for-existing-account"),
+        "the endpoint that mints an administrator has to name the one that \
+         adopts one: {refusal}"
+    );
+}
+
+/// **A switched-off account is not adopted.**
+///
+/// `users.disabled` is per account rather than per membership — the one
+/// thing about a person that is still global — so adopting one as the sole
+/// administrator of a new organisation would produce an organisation with
+/// one member who cannot sign in and nobody who can let anybody else in.
+///
+/// **And the endpoint must not switch it back on**, which is the sharper
+/// half: doing so would be the provisioning credential altering an account
+/// that already exists. So the refusal is checked *and* the account is
+/// checked to be as it was.
+#[tokio::test]
+async fn a_switched_off_account_is_not_adopted() {
+    let on = provisioning_on().await;
+    let here = crate::org::Org::resolved(on.here.clone());
+    let (dana, _) = on
+        .accounts
+        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .await
+        .expect("somebody here");
+    on.accounts
+        .set_disabled(&here, &dana.id, true)
+        .await
+        .expect("switching her off");
+
+    let before = on.organisations().await;
+    let (status, refusal) = on
+        .adopt(
+            Some(CREDENTIAL),
+            json!({ "name": "Dana's Own", "email": "dana@westlabs.com" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+    assert_eq!(
+        refusal["message"],
+        crate::provisioning::copy::ACCOUNT_IS_DISABLED,
+        "{refusal}"
+    );
+    assert_eq!(on.organisations().await, before, "it created one anyway");
+
+    let still_off: bool = sqlx::query_scalar("SELECT disabled FROM users WHERE id = $1")
+        .bind(dana.id.as_str())
+        .fetch_one(&on.db.pool().unguarded())
+        .await
+        .expect("her account");
+    assert!(
+        still_off,
+        "the endpoint switched her account back on. It is reached with no \
+         session and no principal, so that would be the provisioning \
+         credential undoing an administrator's decision in an organisation \
+         it has nothing to do with"
+    );
+}
+
+/// **An adopted administrator can use the organisation**, which is the whole
+/// point of the endpoint and the thing a refusal-shaped test cannot see.
+///
+/// The five properties step 2's acceptance test asks of an invited person,
+/// asked of an adopted one: she is offered it, has an identity in it, has a
+/// personal root in it, is on its list of people, and a session moves to it
+/// and acts there as its administrator.
+///
+/// Through the shipped router with her own session for the last of those,
+/// because *can she act in it* is a question about `auth::admit` rather than
+/// about the rows.
+#[tokio::test]
+async fn an_adopted_administrator_can_use_the_organisation() {
+    let on = provisioning_on().await;
+    let here = crate::org::Org::resolved(on.here.clone());
+    let (dana, password) = on
+        .accounts
+        .create_user(&here, "dana", "dana@westlabs.com", "member")
+        .await
+        .expect("somebody here");
+
+    let (status, adopted) = on
+        .adopt(
+            Some(CREDENTIAL),
+            json!({ "name": "Dana's Own", "email": "dana@westlabs.com" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+    let mine = adopted["organization"]["id"]
+        .as_str()
+        .expect("an id")
+        .to_string();
+    let org = crate::org::Org::resolved(mine.clone());
+
+    // 1. the switcher offers it, beside the one she was already in
+    let belongs: Vec<String> = on
+        .accounts
+        .memberships_of(&dana.id)
+        .await
+        .expect("which organisations she is in")
+        .into_iter()
+        .map(|m| m.id.as_str().to_string())
+        .collect();
+    assert!(
+        belongs.contains(&mine) && belongs.contains(&on.here),
+        "both organisations: {belongs:?}"
+    );
+
+    // 2. an identity of its own in it, with an id that is not her account's
+    let identities: Vec<(String, String)> =
+        sqlx::query_as("SELECT org_id, id FROM principals WHERE user_id = $1 ORDER BY org_id")
+            .bind(dana.id.as_str())
+            .fetch_all(&on.db.pool().unguarded())
+            .await
+            .expect("her identities");
+    assert_eq!(identities.len(), 2, "one per membership: {identities:?}");
+    let theirs = identities
+        .iter()
+        .find(|(o, _)| *o == mine)
+        .expect("one in the new organisation");
+    assert_ne!(
+        theirs.1,
+        dana.id.as_str(),
+        "her second principal has an id of its own — the first one took her \
+         account id and `principals.id` is a primary key"
+    );
+
+    // 3. a personal root in it, through the component
+    let root = crate::access::Access::new(on.db.pool().clone())
+        .as_org(&org)
+        .personal_root(dana.id.as_str())
+        .await
+        .expect("a root in the organisation she was adopted into");
+    assert_eq!(root, "dana");
+
+    // 4. on its list of people
+    let people: Vec<String> = on
+        .accounts
+        .as_org(&org)
+        .users_of(&org)
+        .await
+        .expect("the people there")
+        .into_iter()
+        .map(|u| u.username)
+        .collect();
+    assert_eq!(
+        people,
+        vec!["dana".to_string()],
+        "she is the only person in it, and she is in it"
+    );
+
+    // 5. a session moves to it and acts there as its administrator
+    let signed_in = on.sign_in("dana", &password).await;
+    let token = signed_in["token"].as_str().expect("a token").to_string();
+    assert!(
+        on.accounts
+            .switch_session_org(&token, &org)
+            .await
+            .expect("switching"),
+        "the switch did not take"
+    );
+    let me = on.get("/api/v1/auth/me", &token).await;
+    // `current` is the organisation the session is looking at. `organization`
+    // is the *installation's*, which `/bootstrap` answers as `serverId` and
+    // which a switch must never move — it is null here because this fixture
+    // never named the installation, and asserting on it was this test's own
+    // first mistake.
+    assert_eq!(
+        me["current"]["id"], mine,
+        "the request acts in the organisation she switched to: {me}"
+    );
+    assert_eq!(
+        me["user"]["role"], "admin",
+        "and as its administrator: {me}"
+    );
+
+    // **The switcher reports a different role in each**, which is the
+    // per-membership role answering rather than one global answer. Without
+    // this the assertion above holds on a build where she is `admin`
+    // everywhere, which is the escalation this endpoint must not cause.
+    let roles: Vec<(String, String)> = me["organizations"]
+        .as_array()
+        .expect("the organisations she is in")
+        .iter()
+        .map(|o| {
+            (
+                o["id"].as_str().expect("an id").to_string(),
+                o["role"].as_str().expect("a role").to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        roles.contains(&(mine.clone(), "admin".to_string()))
+            && roles.contains(&(on.here.clone(), "member".to_string())),
+        "she administers the organisation she was adopted into and is an \
+         ordinary member of the one she came from, and `/auth/me` is where a \
+         client reads that: {roles:?}"
+    );
+}
+
 // ── the first screen their administrator sees ─────────────────────────
 
 /// **What the client draws for a new organisation's administrator, end to
@@ -1002,52 +1739,127 @@ async fn the_setup_screen_a_new_organisations_administrator_sees_is_their_own() 
     );
 }
 
-/// **Creating one is the only thing on this path, and it has to stay that
-/// way.**
+/// **Every path outside the gate carries only the operations it declares,
+/// and the set of paths comes from the gate rather than from this list.**
 ///
 /// `auth::require`'s holes are exact *paths* and say nothing about methods,
-/// so every operation on `/api/v1/organizations` is outside the gate — this
-/// one deliberately, and any future one by accident. A `GET` added here to
-/// list organisations would be an unauthenticated read of every tenant on the
-/// deployment, and nothing on the line would say so.
+/// so **every** operation on one of them is outside the gate — each one
+/// deliberately, and any future one by accident. A `GET` added to
+/// `/api/v1/organizations` to list organisations would be an unauthenticated
+/// read of every tenant on the deployment, and nothing on the line would say
+/// so.
+///
+/// **It was one path until this ticket, and that was the weakness.** The
+/// previous version asserted about `/api/v1/organizations` alone, so
+/// `organizations/for-existing-account` — a second door on the same feature,
+/// behind the same credential — would have been outside the gate with
+/// nothing holding its operations at all. The second endpoint is what made
+/// "one path, hand-named" visibly insufficient, so the paths are now **read
+/// out of `auth.rs`** and only the methods are written down here. A hole
+/// added to that matcher with no entry below is a failing test.
 ///
 /// Asked of the **serialised** document rather than of utoipa's own types,
 /// because that is what both clients are generated from and what a reviewer
-/// reads. The control is that the path is there at all — without it this
-/// would pass for a build where the route was never registered, which is
+/// reads. The control is that each path is there at all — without it this
+/// would pass for a build where a route was never registered, which is
 /// exactly how the first version of this test failed: it asked
 /// `ApiDoc::openapi()`, whose `paths` are **empty**. The paths come from the
 /// router — `bin/gen-openapi.rs` merges `router().split_for_parts().1` into
 /// the derived document, and this takes the same half from the same place.
 #[test]
-fn creating_one_is_the_only_operation_on_a_path_that_is_outside_the_gate() {
+fn every_path_outside_the_gate_carries_only_the_operations_it_declares() {
+    /// What each hole in the gate is allowed to answer.
+    ///
+    /// The judgement; the *set* of paths is not — it comes from `auth.rs`
+    /// below. Every one of these is a single operation today and that is
+    /// not a coincidence: a path outside the gate wants to do one thing, so
+    /// that the argument for it being outside is about one thing.
+    const DECLARED: &[(&str, &[&str])] = &[
+        ("/api/v1/auth/login", &["post"]),
+        ("/api/v1/auth/challenge", &["post"]),
+        ("/api/v1/auth/challenge/answer", &["post"]),
+        ("/api/v1/auth/first-signin", &["post"]),
+        ("/api/v1/auth/first-signin/answer", &["post"]),
+        ("/api/v1/auth/first-signin/password", &["post"]),
+        // A browser arriving back from a provider follows a link, so this
+        // one is a `GET` and cannot be anything else.
+        ("/api/v1/bootstrap", &["get"]),
+        ("/api/v1/connectors/callback", &["get"]),
+        ("/api/v1/organizations", &["post"]),
+        ("/api/v1/organizations/for-existing-account", &["post"]),
+    ];
+
+    // **The paths, read out of the gate.** `auth::require`'s matcher is a
+    // list of string literals, which is greppable precisely because it is
+    // not computed — and taking them from the source is what stops this
+    // test and the thing it checks from being two hand-written lists that
+    // agree with each other and not with the code.
+    let gate = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/auth.rs"),
+    )
+    .expect("the gate's own source");
+    let matcher = gate
+        .split_once("matches!(\n        request.uri().path(),")
+        .expect("`auth::require`'s path matcher, which this test reads its list from")
+        .1
+        .split_once("\n    ) {")
+        .expect("the end of the matcher")
+        .0;
+    let mut holes: Vec<&str> = matcher
+        .split('"')
+        .filter(|piece| piece.starts_with("/api/"))
+        .collect();
+    holes.sort_unstable();
+    holes.dedup();
+    assert!(
+        holes.len() >= 9,
+        "{} path(s) were read out of `auth::require`'s matcher, which is not \
+         its list. The parser below would then be checking nothing, and a \
+         hole with a stray operation on it would pass: {holes:?}",
+        holes.len()
+    );
+
+    let mut declared: Vec<&str> = DECLARED.iter().map(|(p, _)| *p).collect();
+    declared.sort_unstable();
+    assert_eq!(
+        holes, declared,
+        "\nthe holes in `auth::require` are not the paths this test holds to \
+         their operations.\n\nIn the gate: {holes:?}\nDeclared here:  \
+         {declared:?}\n\nA path let past the gate with no entry here is a \
+         path whose *methods* nothing checks — and the gate matches paths, \
+         not methods, so every operation on it answers with no session and \
+         no principal. Add it with the operations it is meant to carry."
+    );
+
     let (_, api) = crate::api::router().split_for_parts();
     let doc = serde_json::to_value(api).expect("the contract");
-    let path = doc["paths"]["/api/v1/organizations"]
-        .as_object()
-        .expect("the path is in the contract, or nothing here is about anything");
 
     // Everything on a path item that is not an operation. From the
     // specification rather than from what happens to be there, so a key
     // utoipa starts emitting does not read as a method.
     const NOT_A_METHOD: &[&str] = &["summary", "description", "servers", "parameters", "$ref"];
-    let mut methods: Vec<&str> = path
-        .keys()
-        .map(String::as_str)
-        .filter(|k| !NOT_A_METHOD.contains(k))
-        .collect();
-    methods.sort_unstable();
-    assert_eq!(
-        methods,
-        vec!["post"],
-        "`/api/v1/organizations` carries {methods:?}. `auth::require` lets \
-         *every* method on this path past the gate, because its holes are \
-         paths — so a second operation here answers with no session and no \
-         principal. A `GET` listing organisations would be an \
-         unauthenticated read of every tenant on the deployment. If one \
-         belongs, it needs its own path or the gate needs to learn about \
-         methods; either way it is a decision rather than a line in a router"
-    );
+    for (path, allowed) in DECLARED {
+        let item = doc["paths"][path].as_object().unwrap_or_else(|| {
+            panic!("{path} is not in the contract, so nothing here is about anything")
+        });
+        let mut methods: Vec<&str> = item
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !NOT_A_METHOD.contains(k))
+            .collect();
+        methods.sort_unstable();
+        assert_eq!(
+            &methods, allowed,
+            "`{path}` carries {methods:?} and declares {allowed:?}. \
+             `auth::require` lets *every* method on this path past the gate, \
+             because its holes are paths — so a second operation here \
+             answers with no session and no principal. A `GET` listing \
+             organisations would be an unauthenticated read of every tenant \
+             on the deployment. If one belongs, it needs its own path or the \
+             gate needs to learn about methods; either way it is a decision \
+             rather than a line in a router"
+        );
+    }
 }
 
 /// **One product call site, and a second one is a failing test.**
