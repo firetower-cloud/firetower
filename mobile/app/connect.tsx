@@ -995,7 +995,7 @@ function FirstStep({
       <View>
         <Text className="text-center font-medium text-title text-bone">{CHECK_YOUR_EMAIL}</Text>
         <Text className="mb-5 mt-2 text-center font-sans text-read text-dim">
-          {codeMaybeSent(minutes(door.expiresInSeconds))}
+          {codeMaybeSent(door.email, minutes(door.expiresInSeconds))}
         </Text>
 
         {/* Remounted when the attempt moves on, which is what empties the

@@ -27,10 +27,15 @@
  * whether the address is one this Firetower knows — so there is no count to
  * draw and nothing to draw it from.
  *
- * **No masked address under the code field.** `password+code` shows
- * `k•••@gmail.com` because the person got there with a username and may not
- * know which address is on the account. Here they typed the address
- * themselves, one screen ago.
+ * **No masked address under the code field, and the address in the sentence
+ * instead.** `password+code` shows `k•••@gmail.com` because the person got
+ * there with a username and may not know which address is on the account.
+ * Here they typed it themselves, so there is nothing to mask — this file used
+ * to conclude *one screen ago* from that and draw nothing, which was right
+ * about the masking and wrong about the showing. One screen ago is off
+ * screen, and a typo is the likeliest reason nothing arrived. So the address
+ * is in `codeMaybeSent`'s own sentence rather than in a line of its own: it
+ * is the subject of what that sentence is promising.
  *
  * **No promise that a code was sent.** See `codeMaybeSent`.
  */
@@ -145,7 +150,7 @@ export function FirstStep({
     return (
       <>
         <h1 className="mt-6">{CHECK_YOUR_EMAIL}</h1>
-        <p>{codeMaybeSent(minutes(door.expiresInSeconds))}</p>
+        <p>{codeMaybeSent(door.email, minutes(door.expiresInSeconds))}</p>
 
         {/* Remounted when the attempt moves on, which is what puts the
             cursor back in the first box. `SecondStep` keys on the challenge
