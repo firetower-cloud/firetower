@@ -322,8 +322,8 @@ directory's `settings.json` makes pi run the `npmCommand` from the same file,
 with installation arguments appended, **at process start — before the first
 prompt, before any `switch_session`, and before `Ready`**. No npm and no
 network are needed; the configured command is simply invoked. Zero approval
-dialogs. `-ne` does not touch it: package resolution runs before final
-extension loading.
+dialogs. **`-ne` does not touch it** — measured with the flag and without, and
+the command ran both times.
 
 The same report leaned on a control case — that the *project's* own
 `.pi/settings.json` did not execute, because pi does not trust a project. That
