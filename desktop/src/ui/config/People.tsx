@@ -51,35 +51,68 @@
  * question here, a round trip earlier, so the reason lands on the row before
  * the request is made; when the server refuses anyway, its sentence lands in
  * the same place.
+ *
+ * ## The pane has one primary action and the deployment picks which
+ *
+ * Where an address can be proven, it is *Invite somebody* and **`Add a
+ * person` is not drawn at all**: everything it did, inviting does, minus the
+ * premature membership. Two doors to one act is how this pane came to have a
+ * greyed control in the first place.
+ *
+ * Where it cannot, it is *Add a person*, and the pane says **nothing** about
+ * what this installation cannot do — no banner, no greyed *Invite*, no line.
+ * `invitations::copy::NO_WAY_TO_PROVE_AN_ADDRESS` already made that decision
+ * in the server's own words, and a self-hoster on day one must see no
+ * evidence they are missing anything: no mail configured is a state, not a
+ * failure.
+ *
+ * The one line this pane ever draws about mail is about **the relay**, when a
+ * relay is set and nothing has got through it. That is a standing fault in
+ * the installation whether or not anybody wanted to invite anybody, and there
+ * is no mail pane in this client to send anybody to — so it names the remedy
+ * that works without a screen. See `invite-copy.ts`.
  */
 import { useState } from "react";
 import {
   KeyRound,
   Check,
   ChevronDown,
+  MailPlus,
   Power,
+  RotateCw,
   Search,
   Trash2,
+  TriangleAlert,
   UserPlus,
   UserRound,
+  X,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Avatar, Badge, Icon } from "~/components/ui";
 import { getListColleaguesQueryKey, useListColleagues } from "~/api/generated/access/access";
 import { useMe } from "~/api/generated/auth/auth";
+import { useBootstrap } from "~/api/generated/meta/meta";
+import { useMailSettings } from "~/api/generated/mail/mail";
 import {
+  getListInvitationsQueryKey,
   getListUsersQueryKey,
   useChangeUser,
+  useInvite,
+  useListInvitations,
   useListUsers,
   useResetUserPassword,
+  useRevokeInvitation,
 } from "~/api/generated/organization/organization";
-import type { Colleague, User } from "~/api/generated/model";
+import type { Colleague, Invitation, MailSettings, User } from "~/api/generated/model";
+import { canProveAnAddress, canSetUpAnAccount } from "~/signin";
 import { trouble, why } from "~/data";
 import { Pop } from "~/ui/Pop";
 import { RowMenu, type RowMenuItem } from "~/ui/RowMenu";
 import { useConfirm } from "~/ui/Confirm";
-import { Group, Note, Rows, Section, Typed } from "~/ui/config/bits";
+import { Group, Note, Rows, Section, Typed, WhereTo } from "~/ui/config/bits";
 import { AddPerson, HandOver, type Handed } from "~/ui/config/AddPerson";
+import { Invite } from "~/ui/config/Invite";
+import * as invites from "~/ui/config/invite-copy";
 import { Offboard } from "~/ui/config/Offboard";
 import {
   actionsFor,
@@ -106,10 +139,20 @@ export function People() {
   const reads = readsFor(mine);
   const users = useListUsers({ query: { enabled: reads.users } });
   const colleagues = useListColleagues({ query: { enabled: reads.colleagues } });
+  /* **The same gate the user list has**, and for the same acceptance
+     criterion: a member's session makes no request a member may not make.
+     Both of these are administrators-only and both answer a member with a
+     403. */
+  const outstanding = useListInvitations({ query: { enabled: reads.users } });
+  const mail = useMailSettings({ query: { enabled: reads.users } });
+  /* Already in cache by the time anybody reaches ⌘8: `/bootstrap` is the
+     first request this client makes and everything else is behind it. */
+  const boot = useBootstrap({ query: { staleTime: 60_000 } });
 
   const [find, setFind] = useState("");
   const [handed, setHanded] = useState<Handed | null>(null);
   const [adding, setAdding] = useState(false);
+  const [inviting, setInviting] = useState(false);
   /* One at a time. Removing somebody is a decision about everything that is
      theirs, and a decision per row cannot be made for four people at once. */
   const [leaving, setLeaving] = useState<User | null>(null);
@@ -123,7 +166,24 @@ export function People() {
     Promise.all([
       cache.invalidateQueries({ queryKey: getListUsersQueryKey() }),
       cache.invalidateQueries({ queryKey: getListColleaguesQueryKey() }),
+      cache.invalidateQueries({ queryKey: getListInvitationsQueryKey() }),
     ]);
+
+  /**
+   * Which door this deployment has, as one value.
+   *
+   * **Two questions, and the pane cannot know which applies.** Whether the
+   * address needs a way that proves it or the way an account with no password
+   * can walk depends on who is at the address, and only the server knows
+   * that. So the control is drawn when either is true and the refusal arrives
+   * at submit, in the server's own words. On a deployment where both are true
+   * neither refusal is ever seen.
+   *
+   * Unknown is read as *cannot*, which draws the pane that ships today. The
+   * answer is in cache before this pane can be reached, so this is a
+   * correctness fallback rather than a state anybody meets.
+   */
+  const canInvite = !!boot.data && (canProveAnAddress(boot.data) || canSetUpAnAccount(boot.data));
 
   /* Whichever read applies. The administrator's rows carry the facts only an
      administrator is told; a member's carry a name and an id, which is the
@@ -174,14 +234,24 @@ export function People() {
       onRetry={() => void (reads.users ? users.refetch() : reads.colleagues ? colleagues.refetch() : me.refetch())}
       /* The screen's one primary action, top right. Not drawn at all for
          somebody the server will not take an account from — a greyed *Add a
-         person* is how an interface says you are being withheld from. */
+         person* is how an interface says you are being withheld from.
+
+         **One of the two, never both.** Where an address can be proven,
+         inviting does everything adding did minus the premature membership,
+         and a second door to one act is what put a greyed control on this
+         pane before. */
       action={
-        mayInvite(mine) ? (
-          <button onClick={() => setAdding(true)} className="btn primary">
+        !mayInvite(mine) ? undefined : canInvite ? (
+          <button data-testid="people-invite" onClick={() => setInviting(true)} className="btn primary">
             <Icon of={UserPlus} size={14} />
-            Add a person
+            {invites.INVITE}
           </button>
-        ) : undefined
+        ) : (
+          <button data-testid="people-add" onClick={() => setAdding(true)} className="btn primary">
+            <Icon of={UserPlus} size={14} />
+            {invites.ADD_A_PERSON}
+          </button>
+        )
       }
       /* Under the title, where it plainly governs what is beneath it. **Not
          over the blank**: there is nothing to narrow. */
@@ -201,6 +271,13 @@ export function People() {
         ) : undefined
       }
     >
+      {/* **Gated on the read rather than on the answer.** `useQuery` hands
+          back whatever is in the cache even when it is disabled, so a member
+          whose cache had once held this — another tab, a role that changed
+          under them — would be shown an administrator's fact by a pane that
+          never asked for it. */}
+      <MailTrouble of={reads.users ? mail.data : undefined} />
+
       <Group>
         <Rows
           feed={{
@@ -241,6 +318,19 @@ export function People() {
         </Rows>
       </Group>
 
+      {/* **Who this organisation is waiting for.** Expired and accepted
+          invitations are filtered out by the server, so a row here is always
+          something an administrator can still act on — and a group with
+          nothing in it is not drawn, because an empty list is the finding and
+          nothing is drawn to announce it. */}
+      {reads.users && (outstanding.data?.length ?? 0) > 0 && (
+        <Group title={invites.INVITED} count={outstanding.data!.length} testId="invitations">
+          {outstanding.data!.map((i) => (
+            <Invited key={i.id} invitation={i} onChanged={refresh} />
+          ))}
+        </Group>
+      )}
+
       {adding && (
         <AddPerson
           onClose={() => setAdding(false)}
@@ -252,12 +342,155 @@ export function People() {
         />
       )}
 
+      {/* **Nothing is handed over and nothing is carried out of this sheet.**
+          `Invited.password` is always absent since `code+password` shipped, so
+          there is no `Handed` to make and the panel below is never opened from
+          here. The two callers it has left are `AddPerson` above and *Reset
+          password* on a row, and both of those are answered a password. */}
+      {inviting && (
+        <Invite
+          onClose={() => setInviting(false)}
+          onInvited={() => {
+            setInviting(false);
+            void refresh();
+          }}
+        />
+      )}
+
       {/* Shown once and never again: the server keeps a hash, so a screen that
           loses this produces an account nobody can get into. */}
       {handed && <HandOver handed={handed} onClose={() => setHanded(null)} />}
 
       {leaving && <Offboard person={leaving} onClose={() => setLeaving(null)} />}
     </Section>
+  );
+}
+
+/**
+ * The one line this pane ever says about mail.
+ *
+ * **It is about the relay, and never about invitations.** A relay with one
+ * wrong character looks configured and delivers nothing, which is a standing
+ * fault in the installation whether or not anybody wanted to invite anybody.
+ * Explaining an absent button instead would make a deliberate state — *no
+ * mail configured* — read as the same kind of trouble, which it is not: that
+ * state draws nothing at all.
+ *
+ * Two states reach it and the second one is the server's own sentence.
+ * `MailSettings.trouble` is written for exactly this and the pane must not
+ * write a second one.
+ *
+ * **There is no pane to send anybody to.** `useMailSettings`,
+ * `useSetMailSettings` and `useSendTestMail` are generated and nothing in
+ * this client calls them; the web administration site that held that screen
+ * was deleted. So the remedy has to be in the words, and the words name the
+ * one that works without a screen.
+ */
+function MailTrouble({ of }: { of: MailSettings | undefined }) {
+  if (!of) return null;
+  /* **The server's sentence outranks the pane's, and is drawn as written.**
+     It names the same variable and is deliberately not given the treatment
+     below: the pane must not write a second sentence here, and decorating
+     one is halfway to writing it. */
+  if (of.trouble) {
+    return (
+      <WhereTo testId="people-mail-unproven" icon={<Icon of={TriangleAlert} size={16} />}>
+        {of.trouble}
+      </WhereTo>
+    );
+  }
+
+  /* Configured, and nothing has ever got through it. `provenBy` is the whole
+     of that question: it is `environment` for a relay named in
+     `FIRETOWER_SMTP_URL`, which is trusted without a test, and `test` once a
+     message has been delivered. A relay with neither is this state. */
+  if (!of.host || of.provenBy) return null;
+
+  /* The variable is a thing somebody types, so it is drawn in the face this
+     product types things in. Split rather than interpolated, so the sentence
+     stays one reviewable string in `invite-copy.ts`. */
+  const [before, after] = invites.MAIL_UNPROVEN.split(invites.SMTP_URL);
+  return (
+    <WhereTo testId="people-mail-unproven" icon={<Icon of={TriangleAlert} size={16} />}>
+      {before}
+      <code className="font-mono text-bone">{invites.SMTP_URL}</code>
+      {after}
+    </WhereTo>
+  );
+}
+
+/**
+ * One invitation, in the group under People.
+ *
+ * The row People already draws, with the address where the handle goes: this
+ * is somebody who is not a member yet, and the address is the whole of what
+ * is known about them. The role sits where a person's role sits.
+ *
+ * **Withdrawing opens no confirmation.** It destroys nothing a person owns
+ * and inviting again undoes it; a confirmation on a reversible act teaches
+ * people to dismiss confirmations. A refusal lands on the sub-line, which is
+ * where this pane already puts a row's trouble.
+ *
+ * *Send it again* is the same write as the first one — the server upserts on
+ * the address and sets a new `expires_at` — which is why the menu says what
+ * it costs rather than what it calls.
+ */
+function Invited({ invitation, onChanged }: { invitation: Invitation; onChanged: () => void }) {
+  const again = useInvite();
+  const withdraw = useRevokeInvitation();
+  const [said, setSaid] = useState<string | null>(null);
+
+  const act = (p: Promise<unknown>) => {
+    setSaid(null);
+    p.then(() => onChanged()).catch((e) => setSaid(why(e)));
+  };
+
+  const sending = again.isPending;
+  const day = invites.onDay(invitation.expiresAt);
+
+  return (
+    <div className="r" data-testid={`invitation-row-${invitation.id}`}>
+      <span className="g">
+        <Icon of={MailPlus} size={16} />
+      </span>
+      <span className="tx">
+        <b>{invitation.email}</b>
+        {said ? (
+          <s className="!text-brick" data-testid={`invitation-error-${invitation.id}`}>
+            {said}
+          </s>
+        ) : (
+          <s>
+            {sending
+              ? invites.SENDING
+              : invitation.invitedBy
+                ? invites.invitedBy(invitation.invitedBy, day)
+                : invites.expires(day)}
+          </s>
+        )}
+      </span>
+
+      <span className="shrink-0 text-meta text-dim">{saidRole(invitation.role)}</span>
+
+      <RowMenu
+        label={invites.whatToDoWith(invitation.email)}
+        testId={`invitation-menu-${invitation.id}`}
+        items={[
+          {
+            label: invites.SEND_AGAIN,
+            icon: RotateCw,
+            note: invites.SEND_AGAIN_NOTE,
+            onPick: () =>
+              act(again.mutateAsync({ data: { email: invitation.email, role: invitation.role } })),
+          },
+          {
+            label: invites.WITHDRAW,
+            icon: X,
+            onPick: () => act(withdraw.mutateAsync({ id: invitation.id })),
+          },
+        ]}
+      />
+    </div>
   );
 }
 
