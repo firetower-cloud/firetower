@@ -336,7 +336,7 @@ pub(crate) async fn nameable(
     Ok(sqlx::query_as::<_, Account>(&format!(
         "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a \
           WHERE a.id=$2 AND a.org_id=$3 AND {visible}",
-        visible = filed_where("a", 1, Level::Viewer)
+        visible = filed_where("a", 1, 3, Level::Viewer)
     ))
     .bind(person)
     .bind(id)
@@ -359,7 +359,7 @@ pub(crate) async fn usable(
     sqlx::query_as::<_, Account>(&format!(
         "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a \
           WHERE a.id=$2 AND a.org_id=$3 AND {visible}",
-        visible = filed_where("a", 1, Level::Writer)
+        visible = filed_where("a", 1, 3, Level::Writer)
     ))
     .bind(person)
     .bind(id)
@@ -383,7 +383,7 @@ pub(super) async fn selected(
            JOIN workspaces w ON w.id = s.workspace_id
            JOIN agent_accounts a ON a.id = s.agent_account_id
           WHERE s.id=$2 AND s.org_id=$3 AND w.org_id=$3 AND a.org_id=$3 AND {visible}",
-        visible = filed_where("w", 1, Level::Viewer)
+        visible = filed_where("w", 1, 3, Level::Viewer)
     ))
     .bind(owner)
     .bind(session.as_str())
@@ -648,7 +648,7 @@ pub(crate) async fn spendable(state: &AppState, owner: &str) -> Result<Vec<Accou
         "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a
           WHERE a.enabled AND a.state = 'connected' AND a.org_id=$2 AND {visible}
           ORDER BY (a.user_id=$1) DESC, a.kind, a.is_default DESC, a.created_at",
-        visible = filed_where("a", 1, Level::Writer)
+        visible = filed_where("a", 1, 2, Level::Writer)
     ))
     .bind(owner)
     .bind(scoped.org_id())
@@ -702,7 +702,7 @@ pub(super) async fn list_accounts(
         "SELECT {ACCOUNT_COLUMNS} FROM agent_accounts a
           WHERE a.org_id=$2 AND {visible}
           ORDER BY (a.user_id=$1) DESC, a.kind, a.is_default DESC, a.created_at",
-        visible = filed_where("a", 1, Level::Viewer)
+        visible = filed_where("a", 1, 2, Level::Viewer)
     ))
     .bind(owner(&p)?)
     .bind(scoped.org_id())

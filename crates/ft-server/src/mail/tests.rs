@@ -1078,10 +1078,35 @@ async fn the_same_read_on_a_guarded_handle_is_refused_until_there_is_an_organisa
 /// same string.
 ///
 /// The second half is the control, and it is the failure mode spelled out
-/// rather than described: a vault keyed to a *different* organisation cannot
-/// reach this row by any key. That is what an administrator in organisation B
+/// rather than described: asking for this row **under another organisation's
+/// name** finds nothing, which is what an administrator in organisation B
 /// would get if the secret were filed under whoever saved it — `has_secret`
 /// on the shared settings row still `true`, and nothing to open.
+///
+/// ## What the vault-keying ticket changed here, and why it is the point
+///
+/// The third assertion used to read the other way round: a vault whose
+/// **pool** was keyed to another organisation could not reach this row *by
+/// any key*, because `Vault` ran every statement on its own handle and the
+/// `org_isolation` policy was set from that. It was a true statement about
+/// the build that shipped it and it described the mechanism rather than the
+/// requirement — and it is now false by design.
+///
+/// `Vault` opens each statement from the organisation on the `Key`. So a
+/// handle keyed anywhere still reaches this row when the key names the
+/// installation's organisation, and that is **what mail needs rather than
+/// something it tolerates**: one relay sends for every organisation on the
+/// deployment, `mail_settings` is a singleton with no `org_id`, and a request
+/// acting in organisation B has to be able to send email. The old behaviour
+/// only looked correct because `AppState::acting_in` never moves `vault`, so
+/// production never built the handle this test builds by hand.
+///
+/// **It is not a widening.** The organisation on the key is the only thing
+/// that reaches the row, and it has no public constructor: `secret_key` is
+/// private to this module and takes what `where_the_secret_is_filed`
+/// resolved. An administrator in organisation B asking `api::secrets` for
+/// `mail/smtp` builds `Key::of(B, …)` and gets nothing, which is the second
+/// assertion below and is unchanged.
 #[tokio::test]
 async fn the_relays_password_is_filed_under_the_installation_not_the_caller() {
     let db = crate::db::Db::open_for_test().await.unwrap();
@@ -1138,22 +1163,37 @@ async fn the_relays_password_is_filed_under_the_installation_not_the_caller() {
         .expect("a whole configuration");
     assert!(config.relay.has_secret());
 
-    // The control. A vault next door reaches it by neither key — not under
-    // its own organisation, because nothing was written there, and not under
-    // the installation's, because the `org_isolation` policy on `secrets` is
-    // evaluated against the organisation its pool is keyed to.
+    // The control, and the one that carries the claim: asking **under the
+    // organisation next door's name** finds nothing. That is the state an
+    // administrator in organisation B would be in if `secret_key` resolved
+    // the caller rather than the installation — a settings row saying
+    // `has_secret` and no password behind it.
     assert!(
         !elsewhere.holds(secret_key(&next_door)).await.unwrap(),
         "nothing was ever written under the organisation next door"
     );
-    assert!(
+
+    // And the key is what reaches the row, not the handle. `elsewhere`'s pool
+    // is keyed to `org_globex`; `secret_key(&home)` names the installation's
+    // organisation, and `Vault` opens the statement from the key — so this
+    // opens, which is what lets a request acting in any organisation send
+    // email through the one relay the deployment has.
+    //
+    // **This assertion was inverted before the vault-keying ticket**, and the
+    // doc comment above says why the old form described the mechanism rather
+    // than the requirement.
+    assert_eq!(
         elsewhere
             .get(secret_key(&home), "sending email")
             .await
             .unwrap()
-            .is_none(),
-        "a handle keyed to another organisation must not reach this row — and \
-         this is why the organisation on the key is resolved from the \
-         installation rather than from the caller"
+            .as_deref()
+            .map(String::as_str),
+        Some("hunter2"),
+        "the relay's password has to be reachable from a handle keyed \
+         anywhere, because the organisation that reaches it is on the key and \
+         is the installation's. If this is `None`, `Vault` is keying its \
+         statements from its own pool again and a request acting in a second \
+         organisation cannot send email"
     );
 }

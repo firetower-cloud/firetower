@@ -38,14 +38,29 @@ pub struct Invited {
     pub invitation: Invitation,
     /// What writing it did: `joined`, `waiting`, or `accountCreated`.
     pub outcome: InvitationOutcome,
-    /// The temporary password of the account this created, said once and
-    /// never again.
+    /// **Always absent, and kept so that its absence is the only change a
+    /// client has to notice.**
     ///
-    /// Present only for `accountCreated`. Pass it to the person the way a
-    /// password from `POST /api/v1/users` is passed on; nothing emails it,
-    /// deliberately — a credential in a mailbox is the secret link this
-    /// design rejected. `POST /api/v1/users/{id}/password` is how an account
-    /// that has lost it gets another.
+    /// It used to carry the temporary password of an account this call
+    /// created, for the administrator to read out to the person it belonged
+    /// to. That hand-over is what this release removes: an invited account
+    /// is created with no password at all and chooses its own through
+    /// `code+password`, so there is no longer a password here to return,
+    /// for any outcome.
+    ///
+    /// **The field stays rather than going.** Dropping a response field is a
+    /// narrowing, which `.github/scripts/additive-only.mjs` refuses, and the
+    /// clients were already written to open the hand-over panel on a
+    /// password being *present* rather than on the outcome being named
+    /// `accountCreated` — exactly so that this change makes the panel stop
+    /// opening with nothing redrawn. A client that switched on the outcome
+    /// instead would now show an empty panel, which is why they do not.
+    ///
+    /// `POST /api/v1/users` still answers with a password, and
+    /// `POST /api/v1/users/{id}/password` still resets one. Both are
+    /// deliberate: they are how somebody is added on a deployment that
+    /// cannot send email, and how an invitation is rescued when a relay is
+    /// not delivering.
     pub password: Option<String>,
 }
 
@@ -74,17 +89,6 @@ pub(super) async fn invite(
     ))?;
     let org = super::access::acting_in(&principal)?;
 
-    // **Before anything is written.** An invitation on a deployment that
-    // cannot prove an address would wait for ever and say nothing, so it is
-    // refused rather than accepted and silently stranded.
-    let there = Reachable::of(&state).await;
-    if !state.sign_in.can_prove_an_address(&there).await {
-        return Err(ApiError::new(
-            ErrorCode::InvalidRequest,
-            copy::NO_WAY_TO_PROVE_AN_ADDRESS,
-        ));
-    }
-
     let email = crate::accounts::check_address(&request.email)
         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, format!("{e:#}")))?
         .to_string();
@@ -103,42 +107,74 @@ pub(super) async fn invite(
         if state.accounts.is_member(org, &who).await? {
             return Err(ApiError::new(ErrorCode::InvalidRequest, copy::ALREADY_HERE));
         }
-        // **The seam M4 could not close, refused rather than left to
-        // surprise somebody.** A person has exactly one `principals` row, in
-        // one organisation, and everything that decides what they may see is
-        // built from it. Writing the membership anyway would give them a
-        // switcher entry leading to an empty product, and would not even
-        // show them to the administrator who invited them —
-        // `Access::is_filed_in` carries the argument and
-        // `invitations::tests::a_membership_without_a_principal_is_an_organisation_you_cannot_use`
-        // measures all three.
+        // **The refusal that was here is gone, and this is the release that
+        // earned it.** It read, in full: an address whose account is filed in
+        // another organisation cannot be invited, because a person had exactly
+        // one `principals` row and a membership anywhere else was a switcher
+        // entry leading to an empty product — they saw nothing in it, had no
+        // personal root, and did not appear on its list of people.
         //
-        // The pattern is the one `accounts::delete_user_in` uses for the
-        // same reason: where the correct behaviour is undesigned, close the
-        // door loudly rather than leave a silent wrong answer.
+        // All three were true and all three are now false.
+        // `20261215120000_a_principal_is_a_membership.sql` made a principal
+        // per `(person, organisation)` possible, `invitations::seat` mints one
+        // alongside the membership, and `access::filed_where` takes the
+        // organisation from the request rather than from the asker's single
+        // principal. The question this asked was `Access::is_filed_in`, which
+        // is deleted rather than left unused — the last caller was here.
         //
-        // **It is reachable as of slice E**, which is the ticket this was
-        // written against being ambushed by. `POST /api/v1/organizations`
-        // creates a second organisation, so an administrator of it can now
-        // invite somebody whose account is filed in the first one and get
-        // this refusal. `api::organizations` refuses the mirror image — an
-        // existing address cannot be a new organisation's first
-        // administrator — so the two features agree about the one
-        // limitation rather than each discovering it separately.
-        if !state.access.is_filed_in(org, &account.id).await? {
-            return Err(ApiError::new(
-                ErrorCode::InvalidRequest,
-                copy::FILED_SOMEWHERE_ELSE,
-            ));
+        // **Nothing replaces it**, deliberately: inviting somebody who
+        // already has an account elsewhere is now an ordinary invitation and
+        // answers exactly as any other does. The only path that still refuses
+        // an existing address is `accounts::create_organization`, and for a
+        // different reason — that endpoint *mints* an administrator and says a
+        // password once, so it has no account to make and no password to say.
+        // Its copy says that now rather than asserting a limitation this
+        // release removes.
+    }
+
+    // **Before anything is written, and which question is asked depends on
+    // who is at this address.** An invitation completes when the address is
+    // proven, so a deployment where nobody could ever prove it would accept
+    // the invitation and strand it for ever with nothing to say so. That is
+    // refused rather than written.
+    //
+    // The two questions are different and reading one for both is wrong in
+    // both directions — `SignIn::can_walk_a_first_signin` carries the table.
+    // In short: an address with **no account** needs the way an account with
+    // no password can walk, because that is the account this is about to
+    // make; an address on an account that **already has a password** needs a
+    // way that proves an address and that such an account can walk.
+    //
+    // An address already proven needs neither: the membership is written
+    // when this answers and nobody has to go anywhere.
+    let there = Reachable::of(&state).await;
+    match &found {
+        Some(account) if account.email_proven => {}
+        Some(_) => {
+            if !state.sign_in.can_prove_an_address(&there).await {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    copy::NO_WAY_TO_PROVE_AN_ADDRESS,
+                ));
+            }
+        }
+        None => {
+            if !state.sign_in.can_walk_a_first_signin(&there).await {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    copy::NO_WAY_IN_FOR_A_NEW_ACCOUNT,
+                ));
+            }
         }
     }
 
     // **The account is made before the invitation, in its own transaction.**
     // It has to be: `invitations::invite` needs something for the membership
-    // to land on, and the password it mints is returned here and nowhere
-    // else. An account left behind by an invitation that then fails is an
-    // account with no membership, which is exactly the state an outstanding
-    // invitation puts one in anyway — so there is nothing stranded.
+    // to land on. An account left behind by an invitation that then fails is
+    // an account with no membership, which is exactly the state an
+    // outstanding invitation puts one in anyway — so there is nothing
+    // stranded, and it has no password either, so there is nothing to strand
+    // *with* it.
     let account = match found {
         Some(account) => account,
         None => state
@@ -180,7 +216,8 @@ pub(super) async fn invite(
     Ok(Json(Invited {
         invitation: written.invitation,
         outcome: written.outcome,
-        password: written.password,
+        // **Never a password, for any outcome.** See the field.
+        password: None,
     }))
 }
 

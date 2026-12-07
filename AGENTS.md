@@ -9,7 +9,9 @@ are easy to get wrong.
 `main` is read by release-please: it decides the next version from the commits
 and writes `CHANGELOG.md` from their subjects. Pull requests here are merged
 with a **merge commit**, so every commit you write lands on `main` and every
-one of them is read — and the pull request's title is read by nothing.
+one of them is read. The pull request's **title** is read too: a squash
+merge takes it as the single commit's subject, and `commits.yml` checks it
+for that reason — a prose title ships no release at all (#618).
 
 So write [Conventional Commits], every commit, no exceptions:
 
@@ -30,6 +32,51 @@ Three packages version separately — `.`, `desktop` and `mobile` — and a comm
 is attributed to one by **the files it touches**, not by its scope. See
 `release-please-config.json`, and the Commit messages section of
 CONTRIBUTING.md for the rest.
+
+## A guard must not share a premise with the thing it guards
+
+Before you write a check, a ratchet or a test whose job is to stop a class of
+defect, ask **what would make this red?** If the answer is "nothing the
+implementation could get wrong", it is not a guard.
+
+The standing example is in this repository:
+`isolation::rls::every_org_bearing_table_is_under_a_policy` selects its tables
+with `a.attname = 'org_id'`, and the migration that creates those policies
+selects its tables with `a.attname = 'org_id'`. The test cannot fail unless
+the migration fails to do what it just did, and it was green over a live
+cross-tenant write on a table that has no such column.
+`docs/org-scoping.md` has the whole of it.
+
+More corollaries of the same question, each paid for:
+
+- **a negative assertion needs bait.** "They reach nothing" passes against a
+  fixture holding nothing for them to reach. Plant the row the broken build
+  would have returned;
+- **ask a guard for one good thing, not for the absence of the bad ones.** A
+  condition written as *none of the bad things are here* becomes true by
+  accident the moment a new kind of thing appears, and the sets it is about
+  are usually enums anybody can add to. `api::auth::change_sign_in_policy`
+  asked *are all the standing ways ones only a brand-new account can walk*,
+  and a review defeated it by **permitting `google` as well** — not one of
+  those, so the answer was false; unwired, so it stood without opening
+  anybody's door. It now asks for at least one standing way that is **both**
+  finishable here **and** walkable by an account that has a password, and
+  each half has its own test because one could not tell them apart;
+- **a rule with a direction must be checked against a known answer, both
+  ways.** `users.id` references `principals(id)` and not the reverse; a join
+  audit that treated the relationship as symmetric reported **zero findings**
+  on a tree holding the defect it was written for. Confident, reassuring, and
+  worthless;
+- **a detector needs a standing known-positive, not a one-off validation.** A
+  healthy tree and a broken detector both report nothing. Build the case the
+  rule must still flag and run it on every build —
+  `isolation::joins::the_rule_still_finds_the_defect_it_was_written_for` and
+  `isolation::binds::the_rule_still_finds_a_short_bind` are the two here;
+- **a test checks what runs; a rule checks what exists.** The fourth defect
+  `isolation::binds` found was in a benchmark marked `#[ignore]`, so no suite
+  runs it and no amount of coverage could have reached the statement. That is
+  the region a static rule covers and a test cannot enter by construction —
+  the answer to "do these not duplicate the suite".
 
 ## Before you push
 

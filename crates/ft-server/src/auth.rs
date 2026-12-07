@@ -473,6 +473,18 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
     // was given unless they got that password right, and gives five guesses
     // at eight digits before the attempt is over. See `auth::challenge`.
     //
+    // The three `auth/first-signin` paths are the whole of `code+password`,
+    // and they are the one way in that asks for **no credential at the first
+    // step** — so they are worth reading as a group rather than as three
+    // more holes. What makes that safe is not here: it is
+    // `users.has_had_a_password`, which a database trigger sets on any write
+    // of a password and refuses back to false, so the only accounts these
+    // can reach are ones that have never held a credential to be weaker
+    // than. `auth::policy::Step::Code` argues it in full, and
+    // `api::auth::first_signin` has the rest — every answer is the same
+    // answer, the code is `challenge.rs`'s with `challenge.rs`'s limits, and
+    // nothing opens a session until a password has been chosen.
+    //
     // `organizations` because creating one is the operator's act and there is
     // no account to make it as — it is the request that *produces* the first
     // one. **It is not unauthenticated**, and it is the same shape as
@@ -486,6 +498,9 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
         "/api/v1/auth/login"
             | "/api/v1/auth/challenge"
             | "/api/v1/auth/challenge/answer"
+            | "/api/v1/auth/first-signin"
+            | "/api/v1/auth/first-signin/answer"
+            | "/api/v1/auth/first-signin/password"
             | "/api/v1/bootstrap"
             | "/api/v1/connectors/callback"
             | "/api/v1/organizations"

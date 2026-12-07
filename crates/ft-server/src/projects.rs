@@ -233,7 +233,7 @@ fn columns(person: usize, org: usize) -> String {
          p.created_at, p.updated_at, \
          (SELECT count(*) FROM workspaces w \
            WHERE w.project_id = p.id AND w.org_id = ${org} AND {visible}) AS workspaces",
-        visible = filed_where("w", person, Level::Viewer),
+        visible = filed_where("w", person, org, Level::Viewer),
     )
 }
 
@@ -317,8 +317,8 @@ impl Projects {
             "SELECT {columns}, {writable} AS may_write \
                FROM projects p WHERE {visible} ORDER BY lower(p.name)",
             columns = columns(1, 2),
-            visible = filed_where("p", 1, Level::Viewer),
-            writable = filed_where("p", 1, Level::Writer),
+            visible = filed_where("p", 1, 2, Level::Viewer),
+            writable = filed_where("p", 1, 2, Level::Writer),
         );
         let rows = sqlx::query(&sql)
             .bind(person)
@@ -348,8 +348,8 @@ impl Projects {
             "SELECT {columns}, {writable} AS may_write \
                FROM projects p WHERE p.id = $2 AND {visible}",
             columns = columns(1, 3),
-            visible = filed_where("p", 1, at_least),
-            writable = filed_where("p", 1, Level::Writer),
+            visible = filed_where("p", 1, 3, at_least),
+            writable = filed_where("p", 1, 3, Level::Writer),
         );
         sqlx::query(&sql)
             .bind(person)
@@ -487,14 +487,16 @@ impl Projects {
     /// `workspaces.project_id` releases them, in the database, where no code
     /// path can forget it. Nothing in them stops and none of them move.
     pub async fn delete(&self, person: &str, id: &str) -> Result<bool> {
+        let scoped = self.scoped().await?;
         let sql = format!(
-            "DELETE FROM projects p WHERE p.id = $2 AND {writable}",
-            writable = filed_where("p", 1, Level::Writer),
+            "DELETE FROM projects p WHERE p.id = $2 AND p.org_id = $3 AND {writable}",
+            writable = filed_where("p", 1, 3, Level::Writer),
         );
         let done = sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .execute(&self.pool)
+            .bind(scoped.org_id())
+            .execute(scoped.pool())
             .await
             .context("deleting a project")?;
         Ok(done.rows_affected() == 1)
@@ -559,11 +561,12 @@ impl Projects {
         // something is not administering that thing.
         let found: Option<(String, String)> = sqlx::query_as(&format!(
             "SELECT p.name, p.path::text FROM projects p \
-              WHERE p.id = $2 AND {visible} FOR UPDATE",
-            visible = filed_where("p", 1, Level::Viewer),
+              WHERE p.id = $2 AND p.org_id = $3 AND {visible} FOR UPDATE",
+            visible = filed_where("p", 1, 3, Level::Viewer),
         ))
         .bind(person)
         .bind(project)
+        .bind(scoped.org_id())
         .fetch_optional(&mut *tx)
         .await
         .context("holding a project still while a workspace joins it")?;
@@ -594,8 +597,8 @@ impl Projects {
                 AND w.org_id = $4 AND p.org_id = $4 \
                 AND subpath(p.path, 0, 2) = subpath(w.path, 0, 2) \
                 AND {writable} AND {visible}",
-            writable = filed_where("w", 1, Level::Writer),
-            visible = filed_where("p", 1, Level::Viewer),
+            writable = filed_where("w", 1, 4, Level::Writer),
+            visible = filed_where("p", 1, 4, Level::Viewer),
         );
         let done = sqlx::query(&sql)
             .bind(person)
@@ -621,7 +624,7 @@ impl Projects {
         let sql = format!(
             "UPDATE workspaces w SET project_id = NULL \
               WHERE w.id = $2 AND w.org_id = $3 AND {writable}",
-            writable = filed_where("w", 1, Level::Writer),
+            writable = filed_where("w", 1, 3, Level::Writer),
         );
         let done = sqlx::query(&sql)
             .bind(person)
@@ -642,7 +645,7 @@ impl Projects {
         let sql = format!(
             "SELECT subpath(w.path, 0, 2)::text FROM workspaces w \
               WHERE w.id = $2 AND w.org_id = $3 AND {writable}",
-            writable = filed_where("w", 1, Level::Writer),
+            writable = filed_where("w", 1, 3, Level::Writer),
         );
         sqlx::query_scalar::<_, String>(&sql)
             .bind(person)
