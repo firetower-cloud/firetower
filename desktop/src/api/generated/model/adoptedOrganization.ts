@@ -15,8 +15,7 @@ import type { User } from './user.ts';
  * Returned by [`Accounts::adopt_organization`] and answered whole by
  * `POST /api/v1/organizations/for-existing-account`.
  *
- * ## Why this is a second type rather than `NewOrganization` with an
- * ## optional `password`
+ * ## Why this is a second type rather than an optional `password`
  *
  * **Because the absence has to be in the type.** There is no password here
  * and there never can be: the account existed before the call and holds a
@@ -38,9 +37,29 @@ import type { User } from './user.ts';
  * `must_change_password`, not `email`, not `disabled`. That is the security
  * property the shape is arranged around, and it is stronger than "role is
  * per-membership": the provisioning credential can create an organisation
- * and name its administrator, and it **cannot reach into an account that
- * already exists**. The transaction touches `organizations`, `principals`
- * and `memberships` and nothing else.
+ * and name its administrator, and it cannot alter the account's own row.
+ * The transaction touches `organizations`, `principals` and `memberships`
+ * and nothing else, which
+ * `api::organizations::tests::adopting_writes_no_row_of_users` holds as
+ * `before ⊆ after` over every row of every table.
+ *
+ * **The precise claim is about the row, not about the person, and an
+ * independent review was right to make the distinction.** An earlier
+ * version of this sentence said the credential *cannot reach into an account
+ * that already exists*, which is true of the row and false of the account's
+ * standing elsewhere: adoption leaves them in two organisations, and
+ * [`Accounts::delete_user_in`] then refuses to remove them from **either**,
+ * because it will not delete an account belonging to more than one. So an
+ * adopted administrator cannot be offboarded until there is a way to leave
+ * one organisation.
+ *
+ * That lock is **not this endpoint's to own** — the same review established
+ * it is already reachable on `main` by any organisation administrator
+ * through `POST /api/v1/invitations` against any proven address, which is a
+ * cheaper attacker than one holding the provisioning credential. This widens
+ * an existing limitation rather than creating one, and the fix is the
+ * *remove somebody from one organisation* ticket `docs/offboarding.md`
+ * already names.
  *
  * So every field of `administrator` below describes the account as it
  * already was, except `role` and `viewedIn`, which are about the new
