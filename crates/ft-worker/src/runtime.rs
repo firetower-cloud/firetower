@@ -891,12 +891,57 @@ async fn executable(path: &Path) -> Result<()> {
 /// whatever either prints next year.
 /// How long an install may wait for the binary it just unpacked to answer.
 ///
-/// Longer than a probe's ordinary limit because this is the first time the
-/// file has ever been read, so nothing is in the page cache. An agent that
-/// needs longer still says so — see [`ft_core::Agent::probe_patience`] — and
-/// the greater of the two applies, so no agent's install gets *less* patience
-/// than it had before this was per agent.
-const INSTALL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+/// **The first execution of a newly written binary is not a cheap thing on
+/// macOS, and it is not the page cache.** pi's release is an ad-hoc signed
+/// Mach-O — `Signature=adhoc`, `linker-signed`, no Developer ID, and
+/// `spctl --assess` rejects it — whose code directory carries **25,107 page
+/// hashes over 103 MB**. The kernel validates all of them the first time that
+/// inode is executed, and caches the result against the vnode afterwards. An
+/// install writes a fresh inode every time, so it pays that cost every time —
+/// on a host seeing pi for the first time and on one that has had it for
+/// months.
+///
+/// Four readings, and the ratio between them is what settles the mechanism:
+///
+/// | machine | wall | our CPU |
+/// |---|---|---|
+/// | worker, loaded | 21.5 s | 0.3 s |
+/// | laptop at load 115 | 22.4 s | 0.49 s |
+/// | the same laptop at load 2.7 | 5.6 s | 0.21 s |
+/// | second run of the same inode | 0.38 s | — |
+///
+/// Twenty seconds of wall clock against half a second of our own CPU is not
+/// this process reading a file; it is `syspolicyd` and the kernel doing it
+/// elsewhere, and what that work competes with is everything else on the host.
+/// So the cost is **per inode** — a fresh copy of content this machine has run
+/// before still pays it — and its *size* is set by how busy the machine is.
+///
+/// An earlier version of this comment said "nothing is in the page cache".
+/// That was the natural guess, and it is wrong: a wrong reason is worse than
+/// none, because the next person sizes against it. It also nearly went wrong a
+/// second way — an install on an idle machine completes in eight seconds end
+/// to end, so ten seconds was enough here right up until somebody ran it on a
+/// busy host.
+///
+/// **Sixty seconds, which is about 2.7× the worst reading.** Sized for a busy
+/// host, because a worker installing agents usually is one. The ceiling is the
+/// control plane's `fleet::INSTALL_TIMEOUT` — **300 s**, not the thirty
+/// `fleet::PROBE_TIMEOUT` gives a probe, because installing is not probing —
+/// so this takes a fifth of that budget and leaves the rest for the fetch,
+/// which is the part that varies with the host's line.
+///
+/// Why it has to fit rather than fall through: `install` reads the version
+/// **out of the binary** to name the directory it lands in, and at ten seconds
+/// that read timed out on every macOS install. The fallback chain then named
+/// the directory from whatever was *asked for*, or `unknown` when nothing
+/// was — which is the comment four lines above the call being false, and
+/// Cursor Agent's `unknown` directory arriving by another road. The chain
+/// stays; it should just not be load-bearing.
+///
+/// An agent that needs longer still says so — see
+/// [`ft_core::Agent::probe_patience`] — and the greater of the two applies, so
+/// no agent's install gets *less* patience than it had.
+const INSTALL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
 async fn version_of(
     binary: &Path,

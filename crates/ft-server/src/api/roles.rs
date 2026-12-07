@@ -899,7 +899,14 @@ pub(super) async fn apply_role_import(
                 // Writer, now, through the one predicate — and inside the
                 // transaction, so the answer cannot change between the check
                 // and the write it decides.
-                if !crate::roles::may_write_in(&mut *tx, me.id.as_str(), profile).await? {
+                if !crate::roles::may_write_in(
+                    &mut *tx,
+                    me.id.as_str(),
+                    profile,
+                    acting_in(&principal)?.as_str(),
+                )
+                .await?
+                {
                     return Err(ApiError::new(
                         ErrorCode::InvalidRequest,
                         format!(
@@ -1086,6 +1093,9 @@ mod tests {
         let fleet = crate::fleet::Fleet::new(db.clone());
         (
             AppState {
+                // Off, which is every deployment that has not set the variable.
+                provisioning: Default::default(),
+                invitations: crate::invitations::Invitations::new(db.pool().clone()),
                 skills: crate::skills::Skills::new(db.pool().clone()),
                 roles: crate::roles::Roles::new(db.pool().clone()),
                 agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),

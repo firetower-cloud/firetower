@@ -6,8 +6,12 @@
 //! have one, and the failure mode of that work is an *absence* — a filter
 //! nobody wrote, which looks exactly like a filter nobody needed. Review
 //! cannot be the control for that, and neither can the type system: there are
-//! around 776 query sites in this crate and not one `sqlx::query!` macro, so
-//! every one of them is a runtime string with `.bind()` on the end. B3 found
+//! **697 query sites in this crate's product code** — 1,163 counting its
+//! tests — and not one `sqlx::query!` macro, so every one of them is a
+//! runtime string with `.bind()` on the end. The figure read "around 776"
+//! until step 2 and is counted rather than estimated now;
+//! `isolation::binds` is the gate that exists because the parameter count of
+//! a runtime string is nothing's job to check. B3 found
 //! fifteen raw queries reaching `secrets` that no type safety flagged. This
 //! suite is the control that would have caught them.
 //!
@@ -57,13 +61,46 @@
 //! it is for. `docs/org-scoping.md` has all three and the two shapes of
 //! control that satisfy the rule; [`World::audit`] is one of them.
 //!
-//! **What it cannot prove.** The second organisation goes in with raw
-//! `INSERT INTO organizations`, because there is no supported way to create
-//! one: `create_first_admin` refuses once any user exists, and giving an
-//! installation a second organisation is slice E's job. So these prove the
-//! *queries* isolate. They do not prove that an organisation created through
-//! a supported path isolates, because no such path exists yet. When E lands,
-//! [`World::next_door`] is the one function that changes.
+//! **What it proves, as of slice E.** The organisation next door is created
+//! by [`Accounts::create_organization`] — the same method
+//! `POST /api/v1/organizations` calls — so every assertion below is about an
+//! organisation that arrived the way production makes one, with the rows a
+//! real one has, written by the statements that write a real one.
+//!
+//! **That is the change worth naming, because of what it replaced.** This
+//! paragraph used to read:
+//!
+//! > The second organisation goes in with raw `INSERT INTO organizations`,
+//! > because there is no supported way to create one. So these prove the
+//! > *queries* isolate. They do not prove that an organisation created
+//! > through a supported path isolates, because no such path exists yet.
+//!
+//! A suite built on a hand-planted row is a test of SQL. One built on the
+//! product's own creation path is a test of the product: anything a future
+//! ticket adds to what an organisation *is* arrives in this fixture without
+//! anybody remembering to copy it here, and anything it forgets shows up as
+//! an organisation these tests cannot stand up.
+//!
+//! **The thing it could not prove for three slices, and now can.** Neither
+//! of these tenants held **somebody who is in both organisations**, because
+//! a person had exactly one `principals` row — so every surface in
+//! `surfaces.rs` asked *can A reach B's rows* with every person belonging to
+//! one organisation. That is why all of them were green over two
+//! cross-tenant leaks in `access::filed_where`: the collisions were planted,
+//! but the *direction* was reversed and the person could not be in both, so
+//! the leaking arrangement was **unconstructible**.
+//!
+//! `20261215120000_a_principal_is_a_membership.sql` made the shape possible
+//! and `surfaces::somebody_in_two_organisations_reaches_each_through_its_own_names`
+//! is the fixture that uses it — two people, each a member of both, each in
+//! one organisation's `Eng` and holding one organisation's `Backend`,
+//! asserted in both directions. Its doc comment carries the diagnosis table.
+//!
+//! `resolution.rs` still plants its second membership by hand rather than
+//! inviting, because what that file is about is the resolution path and an
+//! invitation would add a proven address and an acceptance to every fixture
+//! in it. It plants the identity beside the membership, which is what
+//! `invitations::seat` does and what the product now requires.
 
 mod surfaces;
 
@@ -97,6 +134,26 @@ mod resolution;
 /// tells the two layers apart.
 mod rls;
 
+/// **Is a column joined to a table it does not reference?**
+///
+/// The third catalogue-driven gate, and the one that asks about *joins*
+/// rather than about columns or policies. `principals.id` and `users.id` held
+/// equal values on every installation that existed, so a query could join one
+/// where the other was meant and be right by coincidence — and one did, for
+/// months, with nothing in the crate able to say so. A newtype cannot see it
+/// (there is no parameter: it is two table names in a SQL string) and a grep
+/// finds the shapes you thought of.
+mod joins;
+
+/// **Does every statement bind as many parameters as its SQL names?**
+///
+/// The one defect class here that neither the compiler nor the surfaces
+/// suite can see: `sqlx::query` takes a runtime string, so a `$7` with six
+/// binds compiles and fails when the statement runs. Step 2 moved 64
+/// predicate call sites and a sweep by hand reported them all done; this
+/// rule found four that were not.
+mod binds;
+
 use std::collections::BTreeMap;
 
 use anyhow::Result;
@@ -105,6 +162,7 @@ use crate::access::Access;
 use crate::accounts::Accounts;
 use crate::agent_teams::AgentTeams;
 use crate::db::Db;
+use crate::invitations::Invitations;
 use crate::limits::Limits;
 use crate::org::Org;
 use crate::projects::Projects;
@@ -112,14 +170,26 @@ use crate::roles::Roles;
 use crate::skills::Skills;
 use crate::vault::crypto::RootKey;
 use crate::vault::Vault;
-use ft_core::{OrgId, SessionId, UserId, WorkspaceId};
+use ft_core::{SessionId, UserId, WorkspaceId};
 
-/// The organisation the suite plants next door.
+/// What the organisation next door is **called**.
 ///
-/// A literal rather than a ULID, so a failure message names something a
-/// person can grep for. Nothing depends on its shape: `organizations.id` is
-/// free text and `Org` is a proven id rather than a parsed one.
-pub(crate) const NEXT_DOOR: &str = "org_next_door";
+/// It used to be its *id*, a literal rather than a ULID so that a failure
+/// message named something greppable. [`World::next_door`] creates the
+/// organisation through the supported path now, which mints an id like every
+/// other organisation's, so what is chosen here is the name — which is on
+/// the row, prints beside the id, and is enough to tell the two tenants apart
+/// by eye.
+const NEXT_DOOR_NAME: &str = "Next Door";
+
+/// The address organisation B's administrator is created with.
+///
+/// Required by [`crate::accounts::Accounts::create_organization`], and that
+/// is not a fixture inconvenience — `auth::policy::SignIn::would_not_prove`
+/// rests on `create_first_admin` being the only path in the product that can
+/// make an addressless account, and an organisation whose administrator has
+/// no address is one nobody can sign in to where a code is asked for.
+const ADMIN_NEXT_DOOR_ADDRESS: &str = "admin@next-door.test";
 
 /// The **slug** both organisations' administrators file under, so that every
 /// personal path and every `filed_where` clause built from a name collides.
@@ -187,6 +257,27 @@ pub(crate) struct Tenant {
     /// installation's own handle; for B it is [`Db::as_org`], which is the
     /// one seam this crate has and deliberately the one production will use.
     pub db: Db,
+    /// Access, acting as this organisation.
+    ///
+    /// **The same seam as [`Tenant::db`], and step 2 is what made it
+    /// necessary.** `Access::personal_root` and `Access::reach` used to
+    /// answer from a person's id alone, because a person had one principal
+    /// and it named one organisation. A person with a principal per
+    /// organisation has a root and a reach *per organisation*, so both now
+    /// resolve through the handle's own — which means a fixture asking about
+    /// the organisation next door has to hold that organisation's handle,
+    /// exactly as production's [`crate::AppState::acting_in`] does.
+    ///
+    /// Before this, `w.access.personal_root(w.b.id("admin"))` read as a
+    /// question about B and was answered about A. It did not answer wrongly —
+    /// `personal_root` would rather refuse than hand back the wrong root, so
+    /// it said *is not somebody here* — but the shape that reads naturally
+    /// and is wrong is the one to remove.
+    ///
+    /// Unguarded like everything else the fixture holds: `Access::as_org`
+    /// carries the pool's guard setting across, so this is [`World::bare`]'s
+    /// unguarded pool keyed to one organisation rather than a second way in.
+    pub access: Access,
     /// What the fixture planted here, by name.
     ///
     /// A map rather than fields, so that a new surface in `surfaces.rs` is
@@ -227,6 +318,10 @@ impl Tenant {
         }
     }
 
+    pub fn admin(&self) -> UserId {
+        UserId::from_stored(self.id("admin").to_string())
+    }
+
     pub fn deputy(&self) -> UserId {
         UserId::from_stored(self.id("deputy").to_string())
     }
@@ -253,6 +348,7 @@ pub(crate) struct World {
     /// from the queries and the derivations, not from running two of
     /// everything.
     pub accounts: Accounts,
+    pub invitations: Invitations,
     pub access: Access,
     pub skills: Skills,
     pub roles: Roles,
@@ -345,6 +441,7 @@ impl World {
         // layer is asked about, and it asks on the default path.
         let plain = db.pool().unguarded();
         let accounts = Accounts::new(plain.clone());
+        let invitations = Invitations::new(plain.clone());
         let access = Access::new(plain.clone());
         let skills = Skills::new(plain.clone());
         let roles = Roles::new(plain.clone());
@@ -353,25 +450,33 @@ impl World {
         let limits = Limits::new(plain.clone());
         let vault = std::sync::Arc::new(Vault::new(plain.clone(), RootKey::generate()));
 
-        let theirs = Self::next_door(&db).await;
+        let (theirs, admin_next_door) = Self::next_door(&db).await;
 
         let mut a = Tenant {
             db: db.as_org(ours.clone()),
+            access: access.as_org(&ours),
             org: ours,
             planted: BTreeMap::new(),
         };
         a.plant("admin", admin);
 
-        let b = Tenant {
+        let mut b = Tenant {
             db: db.as_org(theirs.clone()),
+            access: access.as_org(&theirs),
             org: theirs,
             planted: BTreeMap::new(),
         };
+        // **Planted here rather than in `surfaces::users`**, which is where
+        // it was while a second organisation had to be written in by hand.
+        // Both tenants' administrators now come out of a supported creation
+        // path and are planted in the same place, one line apart.
+        b.plant("admin", admin_next_door);
 
         Self {
             a,
             b,
             accounts,
+            invitations,
             access,
             skills,
             roles,
@@ -383,43 +488,80 @@ impl World {
         }
     }
 
-    /// A second organisation, by raw insert.
+    /// A second organisation, **through the supported path**.
     ///
-    /// **There is no supported way to do this, and that is the limitation
-    /// this suite carries.** `create_first_admin` refuses once any user
-    /// exists — deliberately, because "first" is a property of the
-    /// installation and a second unclaimed organisation would be a second way
-    /// in — and nothing else creates one. Making an installation able to hold
-    /// two is slice E.
+    /// **This is the one function slice E was written to change, and it is
+    /// worth more than the endpoint it uses.** What it was:
     ///
-    /// So what follows proves the *queries* isolate. It does not prove that
-    /// an organisation arriving through a supported path isolates, because
-    /// there is no such path to test. `accounts.rs`, `skills.rs` and `db.rs`
-    /// all reach for the same insert for the same reason; this is the one
-    /// copy the suite uses, and the one line slice E replaces.
-    async fn next_door(db: &Db) -> Org {
-        let org = OrgId::from_stored(NEXT_DOOR.to_string());
-        // Unguarded: this writes a second organisation's rows from an
-        // installation that belongs to the first, which is the one thing a
-        // policy is there to refuse. See `bare`.
-        let plain = db.pool().unguarded();
-        let mut tx = plain.begin().await.expect("a transaction");
-        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
-            .bind(org.as_str())
-            .bind("Next Door")
-            .execute(tx.tx().as_mut())
+    /// ```ignore
+    /// sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
+    /// ```
+    ///
+    /// — because there was no supported way to create one, so every isolation
+    /// claim in this programme proved that the *queries* isolate and not that
+    /// an organisation *arriving the way production makes one* isolates. The
+    /// module documentation carried that limitation for three slices and
+    /// named this function as the line that would replace it.
+    ///
+    /// It now calls [`Accounts::create_organization`], which is the same
+    /// method `POST /api/v1/organizations` calls. So everything below is
+    /// asked of an organisation with the rows a real one has, written by the
+    /// statements that write a real one, in the order they write them — and a
+    /// future change to what an organisation is made of arrives here without
+    /// anybody having to remember to copy it.
+    ///
+    /// **The credential is not checked here, and that is the same split
+    /// `create_first_admin` already has.** Who may create an organisation is
+    /// `crate::provisioning`'s question, answered in the handler;
+    /// `Accounts::create_organization` is the write. `Db::open_for_test_owned`
+    /// calls `create_first_admin` directly for exactly the same reason, and
+    /// what *this* suite is about is whether the rows isolate. The
+    /// credential, the gate hole and the refusals are asserted through the
+    /// real router in `api::organizations::tests`.
+    ///
+    /// ## What the administrator it creates is
+    ///
+    /// Organisation B's administrator, which `surfaces::users` used to create
+    /// with `create_user` and no longer does — so the row counts that surface
+    /// declares are unchanged, because the account has moved rather than been
+    /// added. It is planted as `b`'s `"admin"` in [`World::bare`], which is
+    /// where `a`'s has always been planted, and the two tenants are symmetric
+    /// for the first time: **both organisations' administrators now come from
+    /// a supported creation path.**
+    ///
+    /// Re-filing them under the colliding [`ADMIN`] slug stays in
+    /// `surfaces::users`, because that is the act no request can do and the
+    /// collision is that surface's subject.
+    ///
+    /// ## The id is a ULID now, and that is a real loss
+    ///
+    /// It used to be the literal `org_next_door`, so a failure message named
+    /// something greppable. A supported path mints a `ft_core::OrgId` like
+    /// every other organisation, and taking the id as a parameter would be a
+    /// test-only shape in the one function whose whole point is that it is
+    /// not one. What is kept is the **name**: `Next Door`, which is on the
+    /// row, is what a failure message about an `Org` prints alongside the id,
+    /// and is enough to tell the two tenants apart by eye.
+    async fn next_door(db: &Db) -> (Org, String) {
+        // Unguarded, like every component in `bare`: this writes a second
+        // organisation from an installation that belongs to the first.
+        // `Accounts::create_organization` turns the guard off itself, for the
+        // reason its own documentation gives — the organisation does not
+        // exist when its transaction opens — so this handle only has to be
+        // able to reach it.
+        let accounts = Accounts::new(db.pool().unguarded());
+        let made = accounts
+            .create_organization(NEXT_DOOR_NAME, ADMIN_NEXT_DOOR, ADMIN_NEXT_DOOR_ADDRESS)
             .await
-            .expect("a second organisation");
-        // The team that is everybody and the directory they share. A first
-        // boot writes these in the same transaction as the organisation, so
-        // an organisation without them is a shape production never has — and
-        // `filed_where` would then be answering about a tenant that cannot
-        // share anything, which is not the tenant being modelled.
-        Access::provision_organization(tx.tx(), &org)
-            .await
-            .expect("the everyone team and the shared directory");
-        tx.commit().await.expect("committing a second organisation");
-        Org::resolved(NEXT_DOOR)
+            .expect("a second organisation, through the supported path");
+        (
+            // The id off the row the supported path wrote. `Org::resolved` is
+            // the resolution path, and what it is resolving here is an
+            // organisation this process has just created rather than a string
+            // a test chose.
+            Org::resolved(made.organization.id.as_str()),
+            made.administrator.id.as_str().to_string(),
+        )
     }
 
     // ── the control on the controls ───────────────────────────────────

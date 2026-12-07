@@ -173,12 +173,16 @@ users {
         // `(org_id, slug)`, so two organisations filing somebody at
         // `u.admin` still is, and that is the collision every assertion
         // below is about.
-        let (admin, _) = w.accounts
-            .create_user(&w.b.org, ADMIN_NEXT_DOOR, "admin@next-door.test", "admin")
-            .await
-            .expect("an administrator next door");
-        w.b.plant("admin", admin.id.as_str());
-        refile(w, admin.id.as_str(), ADMIN).await;
+        //
+        // **B's administrator is not created here any more.** Slice E gave
+        // organisations a creation path, and that path makes the first
+        // administrator in the same transaction as the organisation — so
+        // `World::next_door` has already planted them and this block would
+        // be adding a second one. What stays here is the **re-filing**,
+        // because that is the act no request can do and the collision is
+        // this surface's subject. The row counts below are unchanged: the
+        // account moved, it was not added.
+        refile(w, w.b.id("admin"), ADMIN).await;
 
         let (deputy, password) = w.accounts
             .create_user(&w.b.org, DEPUTY_NEXT_DOOR, "deputy@next-door.test", "member")
@@ -201,14 +205,14 @@ users {
         // the re-filing, so a `refile` that silently did nothing fails here
         // rather than turning every assertion below into a tautology.
         assert_eq!(
-            w.access.personal_root(w.a.id("admin")).await.unwrap(),
-            w.access.personal_root(w.b.id("admin")).await.unwrap(),
+            w.a.access.personal_root(w.a.id("admin")).await.unwrap(),
+            w.b.access.personal_root(w.b.id("admin")).await.unwrap(),
             "the two organisations' administrators must slug the same, or \
              nothing below is testing a collision"
         );
         assert_eq!(
-            w.access.personal_root(w.a.id("deputy")).await.unwrap(),
-            w.access.personal_root(w.b.id("deputy")).await.unwrap(),
+            w.a.access.personal_root(w.a.id("deputy")).await.unwrap(),
+            w.b.access.personal_root(w.b.id("deputy")).await.unwrap(),
             "and so must their deputies"
         );
 
@@ -305,6 +309,76 @@ users {
                 .authenticate(&w.b.org, DEPUTY, INTRUDERS_PASSWORD)
                 .await,
         );
+    }
+}
+
+// ── invitations ───────────────────────────────────────────────────────
+
+/// `invitations` — both organisations waiting for one address, and one
+/// address only the organisation next door is waiting for.
+///
+/// **The collision is the address**, and it is the sharpest one this table
+/// allows: `invitations_outstanding` is `(org_id, lower(email))`, so two
+/// organisations may both hold a live offer to the same person and `org_id`
+/// is the only column telling the two rows apart. That is also the state the
+/// whole feature exists to produce — somebody in two companies — so it is a
+/// shape production reaches rather than one invented for a test.
+///
+/// The second address exists for `surfaces.rs`'s second rule. An assertion
+/// aimed only at the collision can pass by luck when the filter is removed,
+/// because two rows match and which one comes back is the planner's choice;
+/// a row only the organisation next door has comes back every time.
+invitations {
+    plants(w) {
+        // Somebody this organisation is waiting for.
+        w.invitations
+            .invite(&w.a.org, SHARED_INVITEE, "member", &w.a.admin(), ADMIN, &waiting("u_waiting_here"))
+            .await
+            .expect("an invitation here");
+
+        // The same address, next door, at the other role — so a leak shows
+        // up as the wrong *answer* and not only as the wrong row.
+        let theirs = w.invitations
+            .invite(&w.b.org, SHARED_INVITEE, "admin", &w.b.admin(), ADMIN_NEXT_DOOR, &waiting("u_waiting_there"))
+            .await
+            .expect("an invitation next door");
+        w.b.plant("invitation", theirs.invitation.id.as_str());
+
+        // And one nobody here is waiting for.
+        let only = w.invitations
+            .invite(&w.b.org, NEXT_DOOR_INVITEE, "member", &w.b.admin(), ADMIN_NEXT_DOOR, &waiting("u_waiting_solo"))
+            .await
+            .expect("an invitation only next door has");
+        w.b.plant("invitation-solo", only.invitation.id.as_str());
+    }
+
+    rows { "invitations" => 2 }
+
+    refuses(w) {
+        w.none_of_theirs(
+            "invitations::outstanding",
+            w.invitations.outstanding(&w.a.org).await
+                .map(|all| all.into_iter().map(|i| i.id.as_str().to_string()).collect::<Vec<_>>()),
+            &[w.b.id("invitation"), w.b.id("invitation-solo")],
+        );
+
+        // **Withdrawing next door's.** An invitation id is unguessable, so
+        // this is not exploitable today; an id that leaks in a log or a
+        // support ticket must still not be enough to cancel somebody else's
+        // joiner. `revoke` answers `false` rather than raising, so this is
+        // `denied` and not `refused`.
+        let before = w.rows_next_door("invitations", "id || ':' || coalesce(revoked_at::text, '-')").await;
+        w.denied(
+            "invitations::revoke — an invitation next door",
+            w.invitations.revoke(
+                &w.a.org,
+                &ft_core::InvitationId::from_stored(w.b.id("invitation").to_string()),
+            ).await,
+        );
+        // Denied is not the same as untouched: the key carries `revoked_at`,
+        // so a write that reported nothing and still landed is caught here.
+        let after = w.rows_next_door("invitations", "id || ':' || coalesce(revoked_at::text, '-')").await;
+        w.none_of_theirs_destroyed("invitations::revoke", &before, &after);
     }
 }
 
@@ -683,7 +757,7 @@ repositories {
         // about the colliding slug passed on a build with no filter at all —
         // by luck, which is the failure mode this file's second rule is
         // about. A day older and the broken build returns theirs every time.
-        let root = w.access.personal_root(w.b.id("admin")).await.unwrap();
+        let root = w.b.access.personal_root(w.b.id("admin")).await.unwrap();
         sqlx::query(
             "INSERT INTO repos (id, org_id, added_by, path, slug, remote, created_at)
              VALUES ($1, $2, $3, $4::ltree, $5, $6, now() - interval '1 day')",
@@ -931,8 +1005,8 @@ offboarding {
 
         // The collision is the premise, so it is checked rather than assumed.
         assert_eq!(
-            w.access.personal_root(w.a.id("kevin")).await.unwrap(),
-            w.access.personal_root(w.b.id("kevin")).await.unwrap(),
+            w.a.access.personal_root(w.a.id("kevin")).await.unwrap(),
+            w.b.access.personal_root(w.b.id("kevin")).await.unwrap(),
             "the two kevins have to slug the same, or this surface is not \
              testing the collision that destroyed a tenant's machines"
         );
@@ -1562,7 +1636,13 @@ profiles {
         // change the row.
         w.denied(
             "roles::may_write_in — whether this organisation may change it",
-            crate::roles::may_write_in(w.a.db.pool(), w.a.id("admin"), w.b.id("profile")).await,
+            crate::roles::may_write_in(
+                w.a.db.pool(),
+                w.a.id("admin"),
+                w.b.id("profile"),
+                w.a.org.as_str(),
+            )
+            .await,
         );
     }
 }
@@ -1644,7 +1724,13 @@ agent_teams {
         );
         w.denied(
             "agent_teams::may_write_in — whether this organisation may change it",
-            crate::agent_teams::may_write_in(w.a.db.pool(), w.a.id("admin"), w.b.id("team")).await,
+            crate::agent_teams::may_write_in(
+                w.a.db.pool(),
+                w.a.id("admin"),
+                w.b.id("team"),
+                w.a.org.as_str(),
+            )
+            .await,
         );
     }
 }
@@ -2157,6 +2243,34 @@ signing_keys {
 
 // ── what the blocks above reach for ───────────────────────────────────
 
+/// The address both organisations have an outstanding invitation for, so that
+/// `invitations_outstanding`'s `(org_id, lower(email))` is the only thing
+/// telling the two rows apart. See the `invitations` block.
+pub(super) const SHARED_INVITEE: &str = "joiner@both.test";
+/// And an address only the organisation next door is waiting for.
+pub(super) const NEXT_DOOR_INVITEE: &str = "joiner@next-door.test";
+
+/// An account that exists and has not proven its address.
+///
+/// `Invitations::invite` takes what the caller found for the address rather
+/// than looking it up, so that `api::invitations` can make the account and
+/// keep the password it mints. Here it is built directly: what these blocks
+/// are about is the `WHERE org_id = $1` in four statements, and an account
+/// row would add nothing to that.
+///
+/// **Unproven on purpose.** A proven address completes the invitation in the
+/// same transaction, and a completed invitation is not outstanding — so a
+/// fixture that proved one would leave every assertion below asking about an
+/// empty table, which is the failure `World::audit` exists to catch.
+fn waiting(id: &str) -> crate::invitations::Account {
+    crate::invitations::Account {
+        id: id.to_string(),
+        username: id.to_string(),
+        email_proven: false,
+        made_now: false,
+    }
+}
+
 /// A username only the organisation next door has.
 pub(super) const SOLO: &str = "solo";
 /// A settings key, a secret name and a skill name only it has.
@@ -2277,6 +2391,232 @@ fn an_event() -> ft_core::EventKind {
     }
 }
 
+/// **The arrangement none of the surfaces above can express: one person in
+/// two organisations.**
+///
+/// Every surface in this file asks *can A reach B's rows*, and every person in
+/// them belongs to **one** organisation. That is why all of them were green
+/// over two cross-tenant leaks in `access::filed_where`, and the diagnosis is
+/// worth stating as a table because it explains all of them at once:
+///
+/// | | `the_other_three_routes` has | the leak needs |
+/// |---|---|---|
+/// | the row | next door (B) | **in the acting organisation (A)** |
+/// | the team / directory | here (A) | **next door (B)** |
+/// | the person | in **one** organisation | in **both** |
+///
+/// The collisions were already planted — a team of one name in each
+/// organisation, and `d.shared` in each. The *direction* was reversed, and the
+/// person could not be in both organisations, so the leaking arrangement was
+/// **unconstructible**. A fixture that reproduces production's accidental
+/// symmetry cannot see code that depends on it.
+///
+/// So this plants the mirror: two people, each a member of both
+/// organisations, each belonging to one organisation's `Eng` team and holding
+/// one organisation's `Backend` grant — and rows in **both** organisations
+/// that name `t/eng` and sit under `d.backend`.
+///
+/// **Asserted in both directions**, because the leak is not directional and
+/// checking one is a smaller version of the mistake being fixed.
+///
+/// **And both controls carried across**, or a refactor that stopped the
+/// clauses matching anything would turn every assertion here green: each
+/// person *does* reach the rows of the organisation their team and grant are
+/// actually in. Without that half the negatives are vacuous — see
+/// `docs/org-scoping.md`, "A negative assertion needs bait".
+///
+/// Policies off, like every other test in this file, and for the reason that
+/// document records under "Where a test runs decides whether it can fail":
+/// with them on, the `org_isolation` policy on `principals` and `directories`
+/// hides the other organisation's rows before a clause can match them, so a
+/// wrong clause is invisible. Measured — the same unpinned clause answers
+/// nothing guarded and leaks unguarded.
+#[tokio::test]
+async fn somebody_in_two_organisations_reaches_each_through_its_own_names() {
+    let w = World::without_the_policies().await;
+    let plain = w.a.db.pool().unguarded();
+
+    // Two people, each in both organisations.
+    let mut made = Vec::new();
+    for (name, home) in [("duala", &w.a), ("dualb", &w.b)] {
+        let (who, _) = w
+            .accounts
+            .create_user(&home.org, name, &format!("{name}@westlabs.com"), "member")
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        // The other organisation: the identity first, then the membership.
+        // **The same two statements, in the same order, as
+        // `invitations::seat`** — copied rather than called because `seat`
+        // wants an invitation to mark accepted and this fixture is about what
+        // the predicate does afterwards. `an_organisation_you_can_use` is
+        // the one that walks the supported path end to end.
+        let other = if home.org.as_str() == w.a.org.as_str() {
+            &w.b
+        } else {
+            &w.a
+        };
+        crate::access::Access::provision_principal_on(
+            &mut plain.acquire().await.unwrap(),
+            &ft_core::OrgId::from_stored(other.org.as_str().to_string()),
+            crate::access::Whose::PersonAlsoIn(&who.id),
+            name,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{name}'s identity next door: {e:#}"));
+        sqlx::query(
+            "INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'member')
+             ON CONFLICT (user_id, org_id) DO NOTHING",
+        )
+        .bind(who.id.as_str())
+        .bind(other.org.as_str())
+        .execute(&plain)
+        .await
+        .unwrap_or_else(|e| panic!("{name}'s membership next door: {e:#}"));
+        made.push(who.id);
+    }
+    let (duala, dualb) = (made[0].clone(), made[1].clone());
+
+    // A team and a directory of the **same name** in each organisation, with
+    // one person in each organisation's pair. The names colliding is the
+    // whole point: `principals_by_slug` and `directories_by_slug` are both
+    // `(org_id, slug)`, so `t/eng` and `d.backend` mean a different thing in
+    // each and the predicate has to tell them apart.
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for (side, tenant, who) in [("a", &w.a, &duala), ("b", &w.b, &dualb)] {
+        let team = w
+            .access
+            .create_team(&tenant.org, "Eng")
+            .await
+            .unwrap_or_else(|e| panic!("a team in {}: {e:#}", tenant.org));
+        // Read off `principals`, which is where a team's slug lives and
+        // what clause 4 joins — rather than off the returned struct, which
+        // does not carry one.
+        let team_slug: String = sqlx::query_scalar("SELECT slug FROM principals WHERE id = $1")
+            .bind(team.id.as_str())
+            .fetch_one(&plain)
+            .await
+            .expect("the team's slug");
+        assert_eq!(
+            team_slug, "eng",
+            "both organisations' team has to slug the same or `t/eng` is not \
+             one key written by two organisations"
+        );
+        w.access
+            .add_member(team.id.as_str(), who.as_str())
+            .await
+            .expect("joining it");
+        let dir = w
+            .access
+            .create_directory(&tenant.org, "Backend", &tenant.admin(), &[])
+            .await
+            .unwrap_or_else(|e| panic!("a directory in {}: {e:#}", tenant.org));
+        assert_eq!(
+            dir.slug, "backend",
+            "both organisations' directory has to slug the same or there is \
+             no collision to tell apart"
+        );
+        // The subject of a grant is a **principal**, and in the person's own
+        // organisation that is still their account id — `20261215120000`
+        // backfilled `user_id = id` for every principal that existed. Which
+        // is the point: the grant is written the way the product writes it.
+        w.access
+            .set_grant(
+                dir.id.as_str(),
+                crate::access::SubjectKind::Person,
+                who.as_str(),
+                Level::Viewer,
+                &tenant.admin(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("a grant in {}: {e:#}", tenant.org));
+
+        // One row reachable only by the team clause, one only by the
+        // directory clause.
+        for (suffix, path, perms) in [
+            // Under the **administrator's** root, not theirs: clause 1 must
+            // not be what answers, or the team clause is never consulted and
+            // removing its pin would leave this green. Both administrators
+            // slug `admin` — the `users` surface above asserts it.
+            ("team", format!("u.{ADMIN}.x"), r#"{"t/eng": "writer"}"#),
+            ("dir", format!("d.{}.y", dir.slug), "{}"),
+        ] {
+            let name = format!("dual-{side}-{suffix}");
+            let host = tenant
+                .db
+                .ensure_test_host(&name, tenant.id("admin"))
+                .await
+                .expect("a machine");
+            sqlx::query("UPDATE hosts SET path = $2::ltree, extra_perms = $3::jsonb WHERE id = $1")
+                .bind(host.id.as_str())
+                .bind(&path)
+                .bind(perms)
+                .execute(&plain)
+                .await
+                .unwrap_or_else(|e| panic!("filing {name} at {path}: {e}"));
+            rows.push((tenant.org.as_str().to_string(), name));
+        }
+    }
+
+    let seen = |tenant: &Tenant, who: String| {
+        let db = tenant.db.clone();
+        async move {
+            db.hosts_for(&who, Level::Viewer)
+                .await
+                .expect("the machines they may see")
+                .into_iter()
+                .map(|h| h.name)
+                .collect::<Vec<_>>()
+        }
+    };
+    let named = |org: &str| -> Vec<String> {
+        let found: Vec<String> = rows
+            .iter()
+            .filter(|(o, _)| o == org)
+            .map(|(_, n)| n.clone())
+            .collect();
+        // Refuses to assert about nothing: an empty list here would make
+        // every loop body below a no-op and the whole test vacuous.
+        assert_eq!(found.len(), 2, "two machines were filed in {org}");
+        found
+    };
+
+    // ── both directions, and both controls ─────────────────────────────
+    for (who, mine, theirs, label) in [
+        (&duala, &w.a, &w.b, "duala, whose team and grant are A's"),
+        (&dualb, &w.b, &w.a, "dualb, whose team and grant are B's"),
+    ] {
+        // **The control.** They reach the rows of the organisation their team
+        // and grant are actually in — so the negative below is about the
+        // organisation and not about a predicate that matches nothing.
+        let ours = seen(mine, who.as_str().to_string()).await;
+        for name in named(mine.org.as_str()) {
+            assert!(
+                ours.contains(&name),
+                "{label}: the control failed — they do not reach {name}, which \
+                 is in the organisation their own team and grant are in, so \
+                 every assertion below would pass against a predicate that \
+                 matches nothing: {ours:?}"
+            );
+        }
+
+        // **The leak.** Acting next door, their *other* organisation's `t/eng`
+        // and `d.backend` must reach nothing — the two names are that
+        // organisation's, not theirs.
+        let next_door = seen(theirs, who.as_str().to_string()).await;
+        for name in named(theirs.org.as_str()) {
+            assert!(
+                !next_door.contains(&name),
+                "{label}: acting in {} they reached {name} through a team or a \
+                 directory that belongs to {}. Both organisations have an \
+                 `Eng` and a `Backend`, so the names match and only the \
+                 organisation tells them apart: {next_door:?}",
+                theirs.org,
+                mine.org
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod coverage {
     use super::*;
@@ -2295,9 +2635,9 @@ mod coverage {
             "every surface registers its rows, even when there are none"
         );
         assert!(
-            COVERED.len() >= 19,
-            "nineteen surfaces were declared when `connectors` gained an \
-             organisation and {} are declared now. Lower is a surface that \
+            COVERED.len() >= 20,
+            "twenty surfaces were declared when `invitations` landed and {} \
+             are declared now. Lower is a surface that \
              stopped running — if that is deliberate, say which in the pull \
              request body and move this number. It was ten when this suite \
              landed; six arrived with the organisation going into \
@@ -2306,9 +2646,11 @@ mod coverage {
              `filed_within`, and the three routes into the predicate that are \
              not the path. The seventeenth is `offboarding`, the only one here \
              that asserts about survival, the eighteenth is `repositories`, \
-             which is outside that predicate entirely, and the nineteenth is \
+             which is outside that predicate entirely, the nineteenth is \
              `connectors`, where what collided was the name a credential is \
-             filed under rather than a row",
+             filed under rather than a row, and the twentieth is \
+             `invitations`, where two organisations may hold a live offer to \
+             one address",
             COVERED.len()
         );
     }

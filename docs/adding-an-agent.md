@@ -338,6 +338,27 @@ Two smaller ones worth carrying forward:
   reason given above about Kimi. It has no permission modes at all, and cannot
   report a plan limit: it can be *refused* by a provider, which is not a window.
 
+### A check that never ran looks exactly like a check that passed
+
+The one sentence to take from adding pi, because it cost hours twice and the
+same shape appeared four times in one feature:
+
+- a permission gate proved a *command* rather than the hook that was supposed
+  to call it, and reported success;
+- a tmux read errored and returned an **empty list**, which every caller read
+  as "no panes" rather than "no answer";
+- a watcher read a TLS timeout as a settled verdict;
+- a pull request with a merge conflict has no merge ref, so GitHub runs **no**
+  `pull_request` workflows on it at all — and a pull request with no checks
+  looks, on every screen, like one whose checks are not finished.
+
+In each case the absent signal was read as a positive one. The habit that
+catches it is cheap: **ask what the thing would look like if the mechanism had
+never run, and if that is indistinguishable from success, make it
+distinguishable.** `gh pr view --json mergeable` would have answered the last
+one in one command, and two of us went to run lists and status pages for hours
+instead of asking the pull request about itself.
+
 ## Skills
 
 Two things to get right for every new agent, and neither comes for free. See

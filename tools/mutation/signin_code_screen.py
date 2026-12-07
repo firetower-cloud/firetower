@@ -214,7 +214,7 @@ INVARIANTS: list[tuple[str, str, int, str]] = [
     ),
     (
         "mobile/app/connect.tsx",
-        "      {past ? (\n        <SecondStep",
+        "      ) : past ? (\n        <SecondStep",
         1,
         "the phone draws the second step",
     ),
@@ -226,9 +226,12 @@ INVARIANTS: list[tuple[str, str, int, str]] = [
     ),
     (
         "desktop/src/signin.ts",
-        'return door.at === "code" || door.at === "no-address" || door.at === "cannot-send";',
+        '    door.at === "code" ||\n'
+        '    door.at === "no-address" ||\n'
+        '    door.at === "cannot-send" ||\n'
+        "    settingUp(door)",
         1,
-        "three of the five states replace the password form",
+        "the states that replace the password form",
     ),
     (
         "desktop/src/signin.ts",
@@ -280,7 +283,7 @@ INVARIANTS: list[tuple[str, str, int, str]] = [
     ),
     (
         "desktop/src/ui/Connect.tsx",
-        "{pastThePassword(door) ? (",
+        ") : pastThePassword(door) ? (",
         1,
         "the second step replaces the form only past the password",
     ),
@@ -424,8 +427,17 @@ INVARIANTS: list[tuple[str, str, int, str]] = [
     ),
     (
         "mobile/app/connect.tsx",
-        "        onFull={onAnswer}",
-        1,
+        # Unindented, because the two sites sit at different depths: the
+        # first sign-in's three states are each inside an `if`, and the
+        # second step's last one is not. The string appears nowhere else in
+        # this file.
+        "onFull={onAnswer}",
+        # **Two, and the count is the check.** The phone draws `CodeBoxes`
+        # from both of its code steps — the second step of `password+code`
+        # and the code step of `code+password` — and each has to be handed
+        # the handler that answers. One would mean the other draws a field
+        # whose eighth digit goes nowhere.
+        2,
         "the phone's field is handed the handler that answers",
     ),
     (
@@ -467,7 +479,10 @@ INVARIANTS: list[tuple[str, str, int, str]] = [
     (
         'crates/ft-server/src/mail/copy.rs',
         '             {code}\\n\\n\\\n',
-        1,
+        # Two messages carry a code now: the second step of `password+code`,
+        # and the first sign-in. Both have to put it on a line of its own,
+        # because the bug this guards is a pointer selecting the line.
+        2,
         'the code has its own line in the message, with nothing beside it',
     ),
     # **Counted at zero**, which is the one shape of invariant that says a

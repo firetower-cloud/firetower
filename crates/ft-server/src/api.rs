@@ -23,10 +23,12 @@ mod conversation;
 mod events;
 mod forwards;
 pub(crate) mod hosts;
+mod invitations;
 mod library;
 pub(crate) mod limits;
 mod mail;
 mod marketplaces;
+mod organizations;
 mod projects;
 mod providers;
 mod repos;
@@ -800,6 +802,10 @@ async fn credential_on(
         users::CreatedUser,
         users::UserChange,
         users::TemporaryPassword,
+        invitations::NewInvitation,
+        invitations::Invited,
+        crate::invitations::Invitation,
+        crate::invitations::InvitationOutcome,
         ft_core::Compute,
         ft_core::SshKey,
         crate::sshkey::PublicIdentity,
@@ -882,6 +888,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::login))
         .routes(routes!(auth::open_challenge))
         .routes(routes!(auth::answer_challenge))
+        .routes(routes!(auth::first_signin))
+        .routes(routes!(auth::answer_first_code))
+        .routes(routes!(auth::choose_first_password))
         .routes(routes!(auth::sign_in_policy, auth::change_sign_in_policy))
         .routes(routes!(auth::logout))
         .routes(routes!(auth::me))
@@ -893,6 +902,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(setup::complete_setup))
         .routes(routes!(users::rename_organization))
         .routes(routes!(users::list_users, users::create_user))
+        .routes(routes!(invitations::list_invitations, invitations::invite))
+        .routes(routes!(organizations::create_organization))
+        .routes(routes!(invitations::revoke_invitation))
         .routes(routes!(users::change_user, users::delete_user))
         .routes(routes!(users::user_reach))
         .routes(routes!(users::offboard_user))
@@ -1182,6 +1194,88 @@ mod tests {
         ))
         .unwrap();
         assert!(json.contains("\"code\":\"HostUnreachable\""), "{json}");
+    }
+
+    /// **No two schemas claim one name, and this was found the expensive
+    /// way.**
+    ///
+    /// `components(schemas(...))` above is a **flat namespace keyed by each
+    /// type's last path segment**. Two types in different modules with the
+    /// same final name are one entry: utoipa keeps whichever it saw, writes
+    /// one `#/components/schemas/<Name>`, and says nothing. Every `$ref` to
+    /// either then points at the survivor.
+    ///
+    /// It happened. `crate::invitations::InvitationOutcome` was written as
+    /// `Outcome`, `ft_core::schedule::Outcome` was already registered, and
+    /// both generated clients came out declaring the invitation field as
+    /// `clean | kept | needs_you | overran | unknown` — the *scheduler's*
+    /// values, on a field that can only ever hold `joined`, `waiting` or
+    /// `accountCreated`. `just gen-check` passed, because the output was
+    /// exactly what the sources produced; the sources were wrong.
+    ///
+    /// **So the check is on the list rather than on the document**, which is
+    /// the only side the collision is visible from: by the time the document
+    /// exists there is one entry where there should have been two, and
+    /// nothing in it records that anything was dropped. This reads the list
+    /// out of this file — the way `isolation::rls` counts `.unguarded()` in
+    /// source — takes the last segment of each path, and refuses a repeat.
+    #[test]
+    fn no_two_schemas_claim_one_name() {
+        let source = include_str!("api.rs");
+        let opened = source
+            .find("components(schemas(")
+            .expect("the schema list is declared with `components(schemas(`");
+        let list = &source[opened + "components(schemas(".len()..];
+        // To the matching close, counting depth: entries carry `::` and no
+        // brackets, so the first unbalanced `)` ends the list.
+        let mut depth = 1usize;
+        let mut end = 0usize;
+        for (at, c) in list.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = at;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(end > 0, "the schema list is not closed");
+
+        let mut seen: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+        for entry in list[..end].split(',') {
+            let path = entry.trim();
+            if path.is_empty() || path.starts_with("//") {
+                continue;
+            }
+            let name = path.rsplit("::").next().expect("a path has a last segment");
+            seen.entry(name).or_default().push(path);
+        }
+        assert!(
+            seen.len() > 100,
+            "only {} schemas were read out of the list, so the parser above has \
+             drifted from the file and this test is asserting about nothing",
+            seen.len()
+        );
+
+        let clashing: Vec<String> = seen
+            .iter()
+            .filter(|(_, paths)| paths.len() > 1)
+            .map(|(name, paths)| format!("{name}: {paths:?}"))
+            .collect();
+        assert!(
+            clashing.is_empty(),
+            "two or more types are registered under one schema name, and the \
+             contract can only hold one of them — every `$ref` to either will \
+             point at whichever utoipa kept, with nothing to say so:\n{}\n\n\
+             Rename the Rust type. `#[schema(as = …)]` would also work and is \
+             worse: the collision then returns the moment somebody adds a \
+             third type with the plain name.",
+            clashing.join("\n")
+        );
     }
 
     #[test]

@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 42] = [
+const THE_PROGRAMME: [i64; 46] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -582,6 +582,49 @@ const THE_PROGRAMME: [i64; 42] = [
     20261213120000, // the_mirror_comes_down         the trigger, and its function
     20261213120100, // everyone_is_the_memberships   the view stops reading the column
     20261213120200, // users_carry_no_organisation   org_id and role go
+    // ── M4: somebody is invited to an organisation by address ───────────
+    //
+    // One file, and the first in the programme that an installation can see
+    // the effect of. It adds a table and nothing else: no existing table is
+    // altered, no column is added to one, no row anywhere is read or
+    // written. An installation that takes it and never calls the three new
+    // endpoints behaves exactly as it did before — there is no trigger, no
+    // default, no view and no constraint through which an empty table could
+    // reach anything.
+    //
+    // **Can it refuse?** One way: the `lock_timeout` running out thirty
+    // times over, which is `20261205130210`'s shape for its reason. There is
+    // no gate, no count, and no constraint validated against existing rows,
+    // so there is nothing an installation's *data* can make untrue — the
+    // table it creates is empty, so its three foreign keys validate nothing
+    // and its two index builds scan nothing. When it gives up, nothing has
+    // been applied and the next start of the control plane tries again.
+    //
+    // **What does it lock?** `ShareRowExclusive` on `organizations`, on
+    // `principals` and on `users`, for the three foreign keys, held to the
+    // commit. It conflicts with `RowExclusive`, so writes to those three
+    // wait; it does not conflict with `AccessShare`, so **no read anywhere
+    // waits**. Everything else it touches — the table, both indexes, the
+    // policy — is on a relation created in the same transaction, which no
+    // other session can see.
+    //
+    // Measured on PostgreSQL 17 against a fully migrated schema: **10 ms at
+    // a thousand users and 38 ms at a million**, three runs each. It grows
+    // with the row count even though it scans nothing, which is M3b's
+    // finding repeated — catalogue work and the invalidation after it. And
+    // against a writer holding `users` for six seconds it waited 5.02 s and
+    // then applied, with a `SELECT` on `users` one second into that wait
+    // returning in 3.1 ms.
+    //
+    // **May it share a transaction?** With itself, and it must: the indexes
+    // and the policy name the table the first statement creates. Nothing
+    // else in this release would want to.
+    //
+    // **It lands after `20261206120000_row_level_security.sql`, so it
+    // writes its own policy** — that migration chose its tables from the
+    // catalogue at the moment it ran. `20261208120000_memberships.sql` did
+    // the same, and the predicate is character-for-character the same one.
+    20261214120000, // invitations                  a standing offer of membership
     // cost_from_provider. The same three questions:
     //
     // **Can it refuse?** No, and there is nothing in it that could. One
@@ -628,7 +671,145 @@ const THE_PROGRAMME: [i64; 42] = [
     // one catalogue write on one table: nothing in the set depends on it,
     // it depends on nothing, and it cannot hold a lock on one table while
     // waiting for another because it only ever names one.
-    20261214120000, // cost_from_provider            billed or estimated, beside the amount
+    20261214120100, // cost_from_provider            billed or estimated, beside the amount
+    // a_principal_is_a_membership. The **expand** half of making a principal
+    // a person *in an organisation*: `principals.user_id`, backfilled to
+    // `principals.id` for every person, a foreign key behind it and one
+    // partial unique index. **Nothing reads the column in this release.**
+    //
+    // **Can it refuse?** The `ADD COLUMN` and the `CREATE INDEX` cannot: the
+    // column is nullable with no default, and the index is over
+    // `(user_id, org_id)` where the backfill has just written one distinct
+    // pair per person — a duplicate would need two `kind = 'user'`
+    // principals sharing an id, which `principals_pkey` forbids.
+    //
+    // The foreign key **can**, on a `kind = 'user'` principal whose id is
+    // not a `users` row. No release in this programme produces one —
+    // `delete_user_in` retires the principal rather than deleting it, and
+    // `users_are_principals` has always required the pair — but a database
+    // that predates `retire_principal` could hold one, so the backfill
+    // excludes exactly that case with an `exists` rather than leaving the
+    // constraint to find it. A refusal here is an unattended upgrade that
+    // stops with nobody at the keyboard.
+    //
+    // **What does it lock?** `AccessExclusive` on `principals` for the
+    // `ADD COLUMN` and for the constraint — the latter validating every
+    // existing row, with `ShareRowExclusive` on `users` beside it — then
+    // `RowExclusive` for the backfill and `Share` for the index build.
+    // **No read of `principals` is blocked by the last two**; writers wait
+    // for the index.
+    //
+    // Measured on 17.11 with a concurrent reader and a concurrent writer on
+    // `principals` throughout, as `psql` reports it: **19 ms in total at a
+    // thousand principals, and 26.2 s at a million.** The backfill is 23.1 s
+    // of that million-row figure and was the statement that looked cheapest
+    // — setting a value in a newly-added column rewrites every row version.
+    // The file carries the table and says why it is not batched: this table
+    // holds one row per person and per team, so hundreds on a large
+    // installation, where the whole file is under 20 ms.
+    //
+    // **May it share a transaction?** With itself, and it must — the
+    // constraint and the index both name the column the first statement
+    // adds, and the backfill has to run before the constraint validates.
+    // Nothing else in this release would want to.
+    //
+    // **It does not touch `directory_access`**, and that is the one thing
+    // worth knowing when reading it beside
+    // `20261213120100_everyone_is_the_memberships.sql`. That file argued the
+    // person arm should join `users` rather than `principals`, for
+    // *existence rather than organisation*, and the argument still holds
+    // while `grants.subject_id` is always a user id. The arm has to become a
+    // `principals` join in the release that makes it not one, and what makes
+    // that safe is this file's `ON DELETE SET NULL` — measured, because
+    // without it a departed person's backfilled `user_id` outlives their
+    // account and the rewritten arm hands their access back.
+    20261215120000, // a_principal_is_a_membership   a principal per (person, organisation)
+    // **Can it refuse?** Only on the lock, after thirty attempts over ninety
+    // seconds — which is the good outcome: sqlx leaves the version
+    // unrecorded and the next start tries again. Nothing in it depends on the
+    // data. There is no gate, no count and no constraint validated against
+    // existing rows; `create or replace view` either succeeds or does not
+    // exist as a half-state.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `directory_access`, which
+    // is a **view**: no rows, no scan, no rewrite, and the lock is held for a
+    // catalogue write. `AccessShareLock` on the five relations the definition
+    // names while the planner resolves them, which blocks nothing. What waits
+    // is every reader of the view — the sixty-odd sites pasting
+    // `access::filed_where`. `20261213120100` measured the same replacement
+    // on the same view and this definition names the same number of
+    // relations: **5.2 ms idle, 25.8 ms under a reader and a writer at a
+    // million users.** No backfill, nothing to batch.
+    //
+    // **May it share a transaction?** It is one statement, so the question
+    // only arises between files, and the answer is that it does not need to.
+    // `create or replace view` reads `grants`, `principals`, `teams` and
+    // `memberships` through the planner and writes nothing but the
+    // catalogue, so it does not care whether `20261215120000`'s column is
+    // committed or merely visible — sqlx applies in version order either
+    // way. Nothing here needs another file's statements uncommitted, which
+    // is what sharing one would buy.
+    //
+    // **What it must not be separated from is not a migration.** This file
+    // and `access::filed_where`'s per-clause organisation pinning move
+    // together or not at all. On the release before this one the directory
+    // clause was partly protected *by the defect this file fixes*: the broken
+    // `users` join resolved an other-organisation grant to nobody, so there
+    // was no grant for an unpinned clause to match. Measured on 17.11 — view
+    // fixed and clause unpinned, a person granted on another organisation's
+    // `shared` reached two of this organisation's machines; clause pinned,
+    // none. A cherry-pick that takes one and not the other opens a
+    // cross-tenant read that is closed today, which is why the file says so
+    // in its own first screen.
+    20261216120000, // a_grant_names_a_principal     a grant resolves through principals
+    // ── the code-first first sign-in ────────────────────────────────────
+    //
+    // One file, and the only one in the programme that touches `users` in
+    // this release. It adds `has_had_a_password`, drops the `not null` on
+    // `password_hash`, and puts a trigger and a check constraint around the
+    // pair so the column can only ever move from *never had one* to *has
+    // had one*.
+    //
+    // **The default is the security property, not a tidy-up.** The new way
+    // in is open to an account whose `has_had_a_password` is false, so the
+    // question this file has to answer is what every account that already
+    // exists reads as. `boolean not null default true` answers it for all of
+    // them at once, with no backfill to forget and no null state that could
+    // be read as permission — and every later way of omitting the column
+    // lands on the door being shut rather than open.
+    // `an_upgrade_shuts_the_code_first_door_on_every_account_that_has_a_password`
+    // is that driven from rows seeded before the programme.
+    //
+    // **Can it refuse?** Two ways, neither of them an installation's data:
+    // the `lock_timeout` running out thirty times over, which is
+    // `20261205130210`'s shape for its reason; and the check constraint, if
+    // a row held a hash with the door open, which the `not null default
+    // true` two statements earlier makes unreachable. Nothing is applied
+    // either way and the next start of the control plane retries.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `users`, held to the
+    // commit. Three statements want it and `CREATE TRIGGER`'s `SHARE ROW
+    // EXCLUSIVE` is already covered by it. So **reads wait here**, which is
+    // the one way this file is more expensive than `20261208120100`, and it
+    // is bounded by the file's own length rather than by anybody else's
+    // transaction.
+    //
+    // Measured on PostgreSQL 17.11 against a fully migrated schema, three
+    // runs each: **4.1/3.6/14.5 ms at a thousand users and 63/97/67 ms at a
+    // million**. Almost all of it is the check constraint's scan — 76.3 ms
+    // of it at a million — because `ADD COLUMN` with a non-volatile default
+    // is catalogue-only on 11+ and touches no row.
+    //
+    // **The draft before it cost two hundred times that**, and the figure is
+    // in the file because it is the other half of the shape argument: a
+    // nullable `password_set_at` needed `UPDATE users SET password_set_at =
+    // created_at`, which rewrote every row and measured **15.9 s** at a
+    // million.
+    //
+    // **May it share a transaction?** With itself, and it must: the
+    // constraint needs the column, and the trigger and the constraint are
+    // two halves of one claim.
+    20261217120000, // a_password_once_set_is_never_unset   the one-way stamp
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -843,6 +1024,63 @@ async fn an_installation_in_use(pool: &sqlx::PgPool, org: &str, slug: &str) {
             .execute(pool)
             .await
             .unwrap_or_else(|e| panic!("seeding {org}: {sql}\n{e}"));
+    }
+}
+
+/// The sharing an organisation has set up: a team, the team that is
+/// everybody, a directory, and a grant of each kind.
+///
+/// **Its own helper rather than more rows on [`AN_INSTALLATION_IN_USE`]**,
+/// because several tests assert exact counts over that seed and a row added
+/// there changes what they are about. This is additive: a test asks for it
+/// when it needs the access graph to exist, and nothing that does not ask
+/// for it sees a different fixture than it saw before.
+///
+/// Everything here is a table that predates the programme —
+/// `20260929120000_people_teams_and_paths.sql` creates all four — so it can
+/// be planted before any of the migrations run, which is the whole point of
+/// it. `$1` is the organisation and `$2` the one person's slug, matching
+/// [`an_installation_in_use`], which has to have run first: the grants below
+/// name its principal.
+const AND_THE_SHARING_THEY_SET_UP: &[&str] = &[
+    // The team that is everybody, which every organisation has from its first
+    // boot. `teams.id` references `principals`, so the identity comes first.
+    "INSERT INTO principals (id, org_id, kind, slug, name) \
+     VALUES ($1 || '_everyone', $1, 'team', 'everyone', 'Everyone')",
+    "INSERT INTO teams (id, org_id, name, everyone) \
+     VALUES ($1 || '_everyone', $1, 'Everyone', TRUE)",
+    // And a team somebody made, with the one person in it — so the
+    // `team_members` arm of `directory_access` has a row and is not an empty
+    // join that would agree with anything.
+    "INSERT INTO principals (id, org_id, kind, slug, name) \
+     VALUES ($1 || '_eng', $1, 'team', 'engineering', 'Engineering')",
+    "INSERT INTO teams (id, org_id, name, everyone) \
+     VALUES ($1 || '_eng', $1, 'Engineering', FALSE)",
+    "INSERT INTO team_members (team_id, user_id) VALUES ($1 || '_eng', $1 || '_p')",
+    "INSERT INTO directories (id, org_id, name, slug, created_by) \
+     VALUES ($1 || '_dir', $1, 'Shared', 'shared', $1 || '_p')",
+    // One grant of each kind, so all three arms of `directory_access` are
+    // reached. The person grant is the one that matters here: its
+    // `subject_id` is a principal id that is also a user id, which is the
+    // equality `20261215120000_a_principal_is_a_membership.sql` leaves
+    // standing.
+    "INSERT INTO grants (directory_id, subject_kind, subject_id, level, granted_by) \
+     VALUES ($1 || '_dir', 'person', $1 || '_p', 'admin', $1 || '_p')",
+    "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+     VALUES ($1 || '_dir', 'team', $1 || '_eng', 'writer')",
+    "INSERT INTO grants (directory_id, subject_kind, subject_id, level) \
+     VALUES ($1 || '_dir', 'team', $1 || '_everyone', 'viewer')",
+];
+
+/// Plant one organisation's sharing. [`an_installation_in_use`] first.
+async fn and_the_sharing_they_set_up(pool: &sqlx::PgPool, org: &str, slug: &str) {
+    for sql in AND_THE_SHARING_THEY_SET_UP {
+        sqlx::query(sql)
+            .bind(org)
+            .bind(slug)
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("seeding the sharing in {org}: {sql}\n{e}"));
     }
 }
 
@@ -1372,15 +1610,51 @@ async fn an_installation_that_configures_nothing_signs_in_exactly_as_it_did() {
         "and must not require something no account on this installation has"
     );
 
-    // Control 2, and the claim. `Reachable::all()` is a deployment that could
-    // complete every way there is; the answer is still a password, because
-    // that is what silence means with no allowlist set.
-    let everything = crate::auth::policy::Reachable::all();
+    // Control 2, and the claim. **An installation that has configured
+    // nothing has no relay**, so what it offers after the upgrade is exactly
+    // what it offered before: a password.
+    let bare = crate::auth::policy::Reachable::default();
     assert_eq!(
-        sign_in.modes(&everything).await,
+        sign_in.modes(&bare).await,
         vec!["password"],
         "a client asking how to sign in after an upgrade has to be told \
          exactly what it was told before it"
+    );
+
+    // **And the one difference a relay makes, measured rather than
+    // promised.** `code+password` is on by default and needs mail, so a
+    // deployment that has proved its relay is offered one more way than it
+    // was. This used to assert `["password"]` under `Reachable::all()`, and
+    // it is changed deliberately: the way is the feature, and what has to
+    // stay true is not that it is absent but that **no account on this
+    // installation can walk it**.
+    //
+    // Which is the next three lines, over the real upgraded row: the person
+    // the seed planted, with the password they have always used, asked
+    // through the exact read the endpoint uses.
+    let everything = crate::auth::policy::Reachable::all();
+    assert_eq!(
+        sign_in.modes(&everything).await,
+        vec!["password", "code+password"],
+    );
+    // An address, because the way is asked for by one. The seed does not
+    // write one — `create_first_admin` never asks for an address either —
+    // so it is set here, which is the state an administrator who filled it
+    // in would leave the row in.
+    sqlx::query("UPDATE users SET email = 'kevin@westlabs.com' WHERE id = 'org_one_p'")
+        .execute(&pool)
+        .await
+        .expect("an address on the account");
+    let theirs = "kevin@westlabs.com";
+    assert!(
+        accounts
+            .account_without_a_password_at(theirs)
+            .await
+            .expect("asking the way in")
+            .is_none(),
+        "somebody who has been signing in with a password since before any \
+         of this existed came out of the upgrade able to replace it with an \
+         emailed code"
     );
     assert_eq!(
         sign_in.password_way(&everything).await,
@@ -2314,7 +2588,11 @@ fn a_published_migration_is_never_edited() {
         (20261213120000, "0.77.0"), // the_mirror_comes_down
         (20261213120100, "0.77.0"), // everyone_is_the_memberships
         (20261213120200, "0.77.0"), // users_carry_no_organisation
-        (20261214120000, "0.77.0"), // cost_from_provider
+        (20261214120000, "0.77.0"), // invitations
+        (20261214120100, "0.77.0"), // cost_from_provider
+        (20261215120000, "0.77.0"), // a_principal_is_a_membership
+        (20261216120000, "0.77.0"), // a_grant_names_a_principal
+        (20261217120000, "0.77.0"), // a_password_once_set_is_never_unset
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
@@ -3481,6 +3759,153 @@ async fn the_memberships_m1_wrote_survive_the_columns_they_came_from() {
     );
 }
 
+/// **The upgrade shuts the code-first door on every account that already
+/// exists, and this is the single most important test on this branch.**
+///
+/// `Way::CodeThenPassword` lets whoever can read a mailbox set a password on
+/// an account that has never had one. If an installation upgrades into this
+/// release and any existing account reads as *never had a password*, then
+/// mailbox access is account takeover for that account — for everybody, in
+/// the general case — delivered by the upgrade itself, with nothing on
+/// screen to say so.
+///
+/// So this plants a populated installation **before** the programme, applies
+/// the whole set the way an operator's unattended upgrade applies it, and
+/// asserts the negative three ways over:
+///
+/// 1. **no row** is left with the door open, counted rather than sampled;
+/// 2. the **product's own question** — `account_without_a_password_at`, which
+///    is what the endpoint reads — answers `None` for each of them by
+///    address;
+/// 3. and the thing that makes it stay true: an administrator **cannot** put
+///    one of them back into that state, because the database refuses.
+///
+/// ## The controls, and why there are three of them
+///
+/// A test of a negative passes on a build where nothing works, so each claim
+/// has something beside it that would have to be true for it to mean
+/// anything:
+///
+/// * the column exists after the upgrade and did not before it, so the rows
+///   below are genuinely being read through this release's schema;
+/// * there are accounts to be wrong about, with addresses, counted;
+/// * and the same question answers `Some` for an account created **after**
+///   the upgrade with no password — so `None` above is a fact about those
+///   rows rather than a function that answers `None` to everything.
+#[tokio::test]
+async fn an_upgrade_shuts_the_code_first_door_on_every_account_that_has_a_password() {
+    let pool = before_the_programme().await;
+    two_organisations_of_people(&pool).await;
+
+    // Control 1. The column is not there yet, so nothing below is reading a
+    // value this test planted.
+    let column: Option<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'users' AND column_name = 'has_had_a_password'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        column.is_none(),
+        "`users.has_had_a_password` already exists, so these accounts are not \
+         being planted before the migration and this test cannot fail"
+    );
+
+    // Give them addresses, which is what makes them reachable by the new way
+    // at all. An account with no address could not be sent a code whatever
+    // the column said, so a fixture without this would pass for the wrong
+    // reason.
+    sqlx::query("UPDATE users SET email = id || '@westlabs.com'")
+        .execute(&pool)
+        .await
+        .expect("addresses on every account");
+
+    // Control 2. There are accounts here, and they all have passwords —
+    // which every account on every installation that exists does, because
+    // `password_hash` has been `not null` since the first migration.
+    let before = count(&pool, "SELECT count(*) FROM users").await;
+    assert!(
+        before >= 4,
+        "two organisations of people is {before} accounts, which is not \
+         enough to be wrong about"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    // ── 1. not one row is left with the door open ────────────────────
+    let open = count(
+        &pool,
+        "SELECT count(*) FROM users WHERE NOT has_had_a_password",
+    )
+    .await;
+    assert_eq!(
+        open, 0,
+        "{open} of {before} accounts came out of the upgrade able to set a \
+         password with nothing but an emailed code. Every one of them is \
+         mailbox access becoming account takeover"
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM users").await,
+        before,
+        "and the accounts this is about are the ones that were planted"
+    );
+
+    // ── 2. the product's own question, by address, for each of them ──
+    let db = crate::db::Db::adopt(pool.clone());
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+    let addresses: Vec<String> = sqlx::query_scalar("SELECT email FROM users ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .expect("their addresses");
+    for address in &addresses {
+        assert!(
+            accounts
+                .account_without_a_password_at(address)
+                .await
+                .expect("asking the way in")
+                .is_none(),
+            "{address} can walk the first sign-in after upgrading, and they \
+             have had a password all along"
+        );
+    }
+
+    // ── 3. and an administrator cannot put one back ──────────────────
+    let refused = sqlx::query("UPDATE users SET has_had_a_password = FALSE")
+        .execute(&pool)
+        .await
+        .expect_err("the database refuses to reopen the door");
+    assert!(
+        format!("{refused}").contains("cannot be unset"),
+        "the refusal should say what it is protecting: {refused}"
+    );
+
+    // Control 3. The question is not one that answers `None` to everything:
+    // an account made after the upgrade with no password reads as open, which
+    // is the one state the way in is for.
+    let org = crate::org::Org::resolved(
+        crate::org::of_installation(db.pool())
+            .await
+            .expect("the installation's organisation")
+            .as_str()
+            .to_string(),
+    );
+    accounts
+        .create_invited_user(&org, "newcomer@westlabs.com", "member")
+        .await
+        .expect("somebody invited after the upgrade");
+    assert!(
+        accounts
+            .account_without_a_password_at("newcomer@westlabs.com")
+            .await
+            .expect("asking")
+            .is_some(),
+        "the door has to open for somebody, or the three claims above are \
+         about a function that always says no"
+    );
+}
+
 /// **With the trigger gone, the product writes the membership itself.**
 ///
 /// `20261208120100`'s trigger existed so that a membership appeared for every
@@ -3494,6 +3919,16 @@ async fn the_memberships_m1_wrote_survive_the_columns_they_came_from() {
 /// **The control is that the trigger is really gone**, asked of the
 /// catalogue. Without it this would pass on a build where the trigger was
 /// still doing the work and neither statement had been written.
+///
+/// **It asks what the triggers on `users` *do* rather than how many there
+/// are**, and it did not have to until `20261217120000` put one back.
+/// `count(*) = 0` was the right control while `users` carried no trigger at
+/// all; the one-way stamp on `password_set_at` is a trigger on the same
+/// table that cannot write a membership, so a count would now fail for a
+/// reason that has nothing to do with this claim. Reading the function
+/// bodies keeps the control saying the thing it is for — *no trigger here
+/// writes `memberships`* — and keeps it true of the next trigger somebody
+/// adds as well.
 #[tokio::test]
 async fn the_product_writes_the_membership_the_trigger_used_to() {
     // `open_for_test`, not `open_for_test_owned`: the second one calls
@@ -3505,18 +3940,21 @@ async fn the_product_writes_the_membership_the_trigger_used_to() {
     let accounts = crate::accounts::Accounts::new(db.pool().clone());
 
     // The control.
-    let triggers: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    let writing_memberships: Vec<String> = sqlx::query_scalar(
+        "SELECT t.tgname FROM pg_trigger t
+           JOIN pg_class c ON c.oid = t.tgrelid
+           JOIN pg_proc p ON p.oid = t.tgfoid
           WHERE c.relname = 'users' AND c.relnamespace = current_schema()::regnamespace
-            AND NOT t.tgisinternal",
+            AND NOT t.tgisinternal AND p.prosrc ~* 'memberships'",
     )
-    .fetch_one(&db.pool().unguarded())
+    .fetch_all(&db.pool().unguarded())
     .await
     .expect("asking the catalogue");
-    assert_eq!(
-        triggers, 0,
-        "`users` still carries a trigger, so the memberships below may be \
-         the database's work rather than the product's and this proves nothing"
+    assert!(
+        writing_memberships.is_empty(),
+        "`users` still carries a trigger that writes memberships ({writing_memberships:?}), \
+         so the memberships below may be the database's work rather than the \
+         product's and this proves nothing"
     );
 
     // First boot. `create_first_admin` writes the organisation, the account
@@ -3636,6 +4074,220 @@ async fn users_left_the_perimeter_and_memberships_holds_it() {
     );
 }
 
+// ── M4: an invitation follows a proven address ──────────────────────────
+
+/// **An upgraded installation behaves identically until somebody invites.**
+///
+/// The owner's standing acceptance criterion, asked of the one release where
+/// it is a live question rather than a formality: M4 puts a statement on the
+/// **sign-in path** — `invitations::complete_for`, inside
+/// `accounts::prove_email` — and that path runs for everybody on every
+/// deployment that asks for a code. A defect there is not a feature that does
+/// not work, it is an upgrade that changes what signing in does.
+///
+/// So the shape is: an installation with history, upgraded, and then the
+/// whole of the sign-in path walked over it. Nothing moves. Then one
+/// invitation is written through the real component and the *same call* on
+/// the *same person* produces a membership.
+///
+/// **That second half is what makes the first half mean anything.** Every
+/// assertion before it would hold on a build where `complete_for` does
+/// nothing at all, or is never reached, or where the migration did not apply.
+/// The two halves differ by one row in `invitations` and nothing else.
+#[tokio::test]
+async fn an_upgraded_installation_is_unchanged_until_somebody_invites() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_in_use(&pool, "org_two", "ana").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // **Control 1.** The table does not exist yet, asked of the catalogue
+    // rather than assumed — so what is asserted below is the result of an
+    // upgrade and not of a fresh schema that always had it.
+    let table: Option<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.tables
+          WHERE table_schema = current_schema() AND table_name = 'invitations'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        table.is_none(),
+        "`invitations` already exists, so this installation is not older than \
+         the migration that adds it and this test cannot fail"
+    );
+
+    // An address and a password from before any of this, on the person the
+    // seed planted. The seed writes `'x'` as the hash, which hashes nothing.
+    const PASSWORD: &str = "the password they have always used";
+    sqlx::query(
+        "UPDATE users SET email = 'kevin@westlabs.com', password_hash = $1 WHERE id = 'org_one_p'",
+    )
+    .bind(crate::accounts::hash_password(PASSWORD).expect("hashing"))
+    .execute(&pool)
+    .await
+    .expect("an address and a password from before the upgrade");
+
+    let sessions_before: Vec<(String, String)> =
+        sqlx::query_as("SELECT token_hash, user_id FROM user_sessions ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("the browsers that were open");
+    assert_eq!(sessions_before.len(), 2, "two browsers, from the seed");
+
+    and_then_the_upgrade(&pool).await;
+
+    // Nothing was invented. An upgrade cannot know who anybody meant to
+    // invite, and a row here would be a membership waiting to happen.
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM invitations").await,
+        0,
+        "an upgrade must not write an invitation"
+    );
+
+    // Who is in what, read before the sign-in path is walked. This is the
+    // list every assertion below is about not changing.
+    let memberships = |pool: sqlx::PgPool| async move {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT user_id, org_id, role FROM memberships ORDER BY 1, 2",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("who is in what")
+    };
+    let before = memberships(pool.clone()).await;
+    assert_eq!(
+        before.len(),
+        2,
+        "the two people the seed planted are each in their own organisation, \
+         which is what M1's backfill wrote: {before:?}"
+    );
+
+    // Nobody was signed out.
+    let sessions_after: Vec<(String, String)> =
+        sqlx::query_as("SELECT token_hash, user_id FROM user_sessions ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("the browsers that are still open");
+    assert_eq!(sessions_before, sessions_after);
+
+    let db = crate::db::Db::adopt(pool.clone());
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+
+    // **The sign-in path, as the handlers walk it.** `api::auth::login` and
+    // `api::auth::answer_challenge` are these calls; what they add is an
+    // HTTP envelope and a failure counter.
+    let (user, home) = accounts
+        .authenticate_person("kevin", PASSWORD)
+        .await
+        .expect("the lookup ran")
+        .expect("the password that worked before the upgrade still works");
+    assert_eq!(user.username, "kevin");
+    assert_eq!(
+        home.as_ref().map(|o| o.as_str()),
+        Some("org_one"),
+        "and they are at home where they always were"
+    );
+
+    // **And the code coming back, which is the statement M4 adds.** On an
+    // installation nobody has invited anybody on, it has to change nothing.
+    let proof = accounts
+        .prove_email(&user.id, "kevin@westlabs.com")
+        .await
+        .expect("proving an address an upgrade left unproven");
+    assert!(
+        proof.proven,
+        "the address on the row is the one that proved"
+    );
+    assert!(
+        proof.joined.is_empty(),
+        "nobody has invited anybody on this installation, so proving an \
+         address must join nothing"
+    );
+    assert_eq!(
+        memberships(pool.clone()).await,
+        before,
+        "and who is in what is byte-for-byte what the upgrade left"
+    );
+
+    // ── until somebody invites ─────────────────────────────────────────
+    //
+    // The control, and the only difference between it and everything above.
+    // Ana is invited into the organisation she is not in, by its
+    // administrator, through the component the endpoint calls.
+    let invitations = crate::invitations::Invitations::new(db.pool().clone());
+    let org_one = crate::org::Org::resolved("org_one");
+    let ana = ft_core::UserId::from_stored("org_two_p".to_string());
+    let account = accounts
+        .account_at("ana@westlabs.com")
+        .await
+        .expect("looking for her account");
+    assert!(
+        account.is_none(),
+        "the seed gives her no address, so the one set below is the only one"
+    );
+    sqlx::query("UPDATE users SET email = 'ana@westlabs.com' WHERE id = 'org_two_p'")
+        .execute(&pool)
+        .await
+        .expect("an address for her");
+    let account = accounts
+        .account_at("ana@westlabs.com")
+        .await
+        .expect("looking for her account")
+        .expect("she has one");
+    assert!(!account.email_proven);
+
+    invitations
+        .invite(
+            &org_one,
+            "ana@westlabs.com",
+            "member",
+            &user.id,
+            &user.username,
+            &account,
+        )
+        .await
+        .expect("kevin invites her");
+
+    assert_eq!(
+        memberships(pool.clone()).await,
+        before,
+        "an invitation is not a membership — nothing has changed yet"
+    );
+
+    let hers = accounts
+        .prove_email(&ana, "ana@westlabs.com")
+        .await
+        .expect("she answers a code");
+    assert_eq!(
+        hers.joined.len(),
+        1,
+        "the same call that changed nothing above has to do something now, \
+         or every assertion in the first half is about a build where it \
+         never does"
+    );
+    assert_eq!(hers.joined[0].org.as_str(), "org_one");
+
+    let after = memberships(pool.clone()).await;
+    assert_eq!(
+        after.len(),
+        3,
+        "and she is in two organisations now: {after:?}"
+    );
+    assert!(
+        after.contains(&(
+            "org_two_p".to_string(),
+            "org_one".to_string(),
+            "member".to_string()
+        )),
+        "{after:?}"
+    );
+    assert!(
+        before.iter().all(|row| after.contains(row)),
+        "and nobody who was already somewhere lost it: {before:?} -> {after:?}"
+    );
+}
+
 /// **No migration in this programme drops a dependent object by `cascade`.**
 ///
 /// PostgreSQL refuses to drop a column something depends on, and names what:
@@ -3682,4 +4334,533 @@ fn nothing_in_this_release_drops_a_dependent_object_by_cascade() {
          refusal — the loud, safe outcome — into a success that silently takes \
          the dependent object with it:\n{offenders:#?}"
     );
+}
+
+// ── slice E: an installation that upgrades creates no organisations ───
+
+/// **The standing standard, proven as an upgrade.** An installation that
+/// takes this release still holds exactly one organisation, and nothing a
+/// caller can send gives it a second.
+///
+/// **This release adds no migration**, which is itself worth asserting
+/// rather than stating: creating an organisation needs no column that is not
+/// already there, so the schema after this upgrade is the schema before it.
+/// What makes the feature *off* is not the schema but
+/// `FIRETOWER_PROVISIONING_TOKEN` being unset, and an upgrade cannot set an
+/// environment variable.
+///
+/// Rows are planted **before the migrations run**, so this is an upgrade and
+/// not a fresh install — the two can differ, and the owner's standard is
+/// about the one that has data in it.
+///
+/// **The fixture is one where the two candidate behaviours disagree.** The
+/// same request against the same upgraded database, with the credential set,
+/// creates an organisation. So "nothing happened" is a claim about the
+/// variable rather than about an endpoint that never worked, a route that was
+/// never mounted, or a gate that refused everybody.
+#[tokio::test]
+async fn an_upgraded_installation_creates_no_organisations_until_its_operator_says_so() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    an_installation_of(&pool, "org_one").await;
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM organizations").await,
+        1,
+        "the premise: one organisation, planted before any of this ran"
+    );
+
+    and_then_the_upgrade(&pool).await;
+
+    // Still one, and still the one that was planted. The upgrade neither
+    // added an organisation nor repointed the installation at a different
+    // one.
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM organizations").await,
+        1,
+        "the upgrade added an organisation"
+    );
+    let named: String = sqlx::query_scalar("SELECT org_id FROM installation")
+        .fetch_one(&pool)
+        .await
+        .expect("the installation row");
+    assert_eq!(
+        named, "org_one",
+        "the upgrade moved which organisation this is"
+    );
+
+    // And now ask the product, through the shipped router and the shipped
+    // gate, on the schema the upgrade left.
+    let db = crate::db::Db::adopt(pool.clone());
+    let asked = |provisioning: crate::provisioning::Provisioning, credential: Option<&str>| {
+        let db = db.clone();
+        let credential = credential.map(str::to_string);
+        async move {
+            use tower::ServiceExt as _;
+            let app = app_over(db, provisioning).await;
+            let mut request = axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/organizations")
+                .header("content-type", "application/json");
+            if let Some(credential) = &credential {
+                request = request.header(crate::provisioning::HEADER, credential.as_str());
+            }
+            let mut request = request
+                .body(axum::body::Body::from(
+                    r#"{"name":"Acme","username":"acme-admin","email":"admin@acme.test"}"#,
+                ))
+                .expect("a request");
+            request.extensions_mut().insert(axum::extract::ConnectInfo(
+                std::net::SocketAddr::from(([203, 0, 113, 9], 44000)),
+            ));
+            app.oneshot(request)
+                .await
+                .expect("the application answered")
+                .status()
+        }
+    };
+
+    // An upgraded installation whose operator has set nothing.
+    //
+    // **`from_env(None)` rather than `Default::default()`**, and a mutation
+    // run is why: `Default` is a fixture convenience and `from_env(None)` is
+    // the thing that actually means *the variable is unset*. A mutation that
+    // gave `Default` a credential left this passing, because the request sent
+    // none either — so it was asserting that a caller with no credential is
+    // refused, which is a different and weaker claim.
+    //
+    // The credential is sent as well, for the same reason: with nothing set,
+    // **no** value gets past, including the one another deployment uses.
+    // `provisioning::tests::the_default_is_a_deployment_that_set_nothing` is
+    // where the default itself is pinned, which is where that mutation now
+    // fails.
+    const CREDENTIAL: &str = "a-provisioning-credential-long-enough";
+    let off =
+        || crate::provisioning::Provisioning::from_env(None).expect("no variable is not an error");
+    for offered in [None, Some(CREDENTIAL)] {
+        assert_eq!(
+            asked(off(), offered).await,
+            axum::http::StatusCode::FORBIDDEN,
+            "an upgraded installation offered to create an organisation for {offered:?}"
+        );
+    }
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM organizations").await,
+        1,
+        "a refused request wrote an organisation into an upgraded installation"
+    );
+
+    // The control: the same database, the same request, with the credential
+    // its operator chose.
+    assert_eq!(
+        asked(
+            crate::provisioning::Provisioning::with_token(CREDENTIAL),
+            Some(CREDENTIAL)
+        )
+        .await,
+        axum::http::StatusCode::OK,
+        "the credential is the only difference between the two, and it has to \
+         be enough — otherwise the refusal above says nothing about the \
+         variable"
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM organizations").await,
+        2,
+        "an organisation created on an installation with history"
+    );
+
+    // And the installation is *still* the one it was. The second organisation
+    // is a tenant on this Firetower, not a new identity for it.
+    let after: String = sqlx::query_scalar("SELECT org_id FROM installation")
+        .fetch_one(&pool)
+        .await
+        .expect("the installation row");
+    assert_eq!(
+        after, "org_one",
+        "creating an organisation repointed the installation at it"
+    );
+
+    // **And the person who was here before the upgrade is untouched**, which
+    // is the half an assertion about counts would miss: a new tenant must not
+    // move anybody's membership, their identity or their role.
+    //
+    // Read through the product rather than off the row, so this is the answer
+    // a request would get. `user_by_id` resolves the organisation from
+    // `memberships` and reads the identity row beside it — the two statements
+    // slice E had to correct — so it is also the assertion that those
+    // corrections did not change the single-organisation answer.
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+    let who: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'kevin'")
+        .fetch_one(&pool)
+        .await
+        .expect("the account planted before the upgrade");
+    let who = ft_core::UserId::from_stored(who);
+    let theirs = accounts
+        .user_by_id(&who)
+        .await
+        .expect("asking for the account")
+        .expect("the account that existed before the upgrade is still readable");
+    assert_eq!(theirs.viewed_in.as_str(), "org_one");
+    assert_eq!(
+        theirs.role, "admin",
+        "the role of somebody who was here before the upgrade changed"
+    );
+    assert_eq!(
+        accounts
+            .memberships_of(&who)
+            .await
+            .expect("which organisations they are in")
+            .into_iter()
+            .map(|m| m.id.as_str().to_string())
+            .collect::<Vec<_>>(),
+        vec!["org_one".to_string()],
+        "creating an organisation put somebody who was already here into it"
+    );
+}
+
+// ── M5: a principal becomes a membership, in the schema only ────────────
+
+/// **The expand half, proven as an upgrade: the shape arrives and nothing
+/// moves.**
+///
+/// `20261215120000_a_principal_is_a_membership.sql` adds
+/// `principals.user_id`, backfills it to `principals.id` for every person,
+/// and puts a foreign key and a partial unique index behind it. The owner's
+/// standing standard — *a user who upgrades does not have any issue or see
+/// any major difference* — is the whole of what this asks, and it is a live
+/// question rather than a formality because the backfill touches the row
+/// every path of every person's is built from.
+///
+/// So: an installation with history, including the **sharing** — teams, a
+/// directory and a grant of each kind — planted before any migration runs,
+/// then the whole programme, then every one of the four things that decide
+/// what somebody may see, read back.
+///
+/// **What makes the negatives mean anything** is the pair at the bottom. The
+/// schema now permits a principal in a second organisation and refuses a
+/// second one in the same organisation, and both are driven — because every
+/// assertion above would hold on a build where the migration did nothing at
+/// all, and those two would not.
+#[tokio::test]
+async fn a_principal_becomes_a_membership_and_nothing_moves() {
+    let pool = before_the_programme().await;
+    an_installation_in_use(&pool, "org_one", "kevin").await;
+    and_the_sharing_they_set_up(&pool, "org_one", "kevin").await;
+    an_installation_in_use(&pool, "org_two", "ana").await;
+    and_the_sharing_they_set_up(&pool, "org_two", "ana").await;
+    an_installation_of(&pool, "org_one").await;
+
+    // **A person who left before `retire_principal` was how that happened:**
+    // a `kind = 'user'` principal with no `users` row behind it. No release in
+    // this programme can produce one, which is exactly why it is planted here
+    // rather than assumed away — it is the only thing the migration's foreign
+    // key can refuse on, and an upgrade that stops has nobody at the keyboard
+    // to read the hint.
+    //
+    // It is what makes the `exists` in the backfill load-bearing: without it
+    // this row is given `user_id = 'org_one_departed'`, the constraint
+    // validates against a `users` table that has no such id, and the whole
+    // upgrade refuses.
+    sqlx::query(
+        "INSERT INTO principals (id, org_id, kind, slug, name)
+         VALUES ('org_one_departed', 'org_one', 'user', 'jo', 'Jo')",
+    )
+    .execute(&pool)
+    .await
+    .expect("somebody who left a long time ago");
+
+    // **Control 1.** The column does not exist yet, asked of the catalogue
+    // rather than assumed, so what is asserted below is the result of an
+    // upgrade and not of a fresh schema that always had it.
+    let column: Option<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'principals' AND column_name = 'user_id'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("asking the catalogue");
+    assert!(
+        column.is_none(),
+        "`principals.user_id` already exists, so this installation is not \
+         older than the migration that adds it and this test cannot fail"
+    );
+
+    // Everything that decides what somebody may see, read before the
+    // upgrade. These are the four properties
+    // `invitations::tests::a_membership_without_a_principal_is_an_organisation_you_cannot_use`
+    // measures, asked of the installation that already works.
+    let principals = |pool: sqlx::PgPool| async move {
+        sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT id, org_id, kind, slug FROM principals ORDER BY 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("every identity")
+    };
+    let reach = |pool: sqlx::PgPool| async move {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT directory_id, user_id, level FROM directory_access ORDER BY 1, 2",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("who can reach which directory")
+    };
+    let identities_before = principals(pool.clone()).await;
+    let reach_before = reach(pool.clone()).await;
+    let sessions_before: Vec<(String, String)> =
+        sqlx::query_as("SELECT token_hash, user_id FROM user_sessions ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("the browsers that were open");
+
+    // **Control 2.** Each of the three is non-empty, so the comparisons
+    // below are between two populated sets rather than two empty ones. This
+    // is the shape of check this programme has shipped more than ten of, and
+    // `directory_access` is the one that would be empty if
+    // `and_the_sharing_they_set_up` had not run.
+    assert_eq!(
+        identities_before.len(),
+        7,
+        "two people and two teams each from the two seeds, plus the one who \
+         left: {identities_before:?}"
+    );
+    assert!(
+        reach_before.len() >= 2,
+        "the seed has to grant something, or every assertion about \
+         `directory_access` below passes against nothing: {reach_before:?}"
+    );
+    // **And specifically that the *person* arm has a row**, which is the one
+    // whose meaning step 2 changes: it is `join users u on u.id =
+    // g.subject_id` today and has to become a `principals` join when
+    // `subject_id` can be a principal id that is not a user id.
+    //
+    // A count is not enough and a mutation run is how that was found rather
+    // than by anybody noticing. Deleting the person grant from the fixture
+    // left this view with the same number of rows, because the two *team*
+    // grants reach the same person — so the check passed against a fixture
+    // with nothing in the arm it exists to cover.
+    //
+    // **The level is what distinguishes them.** The person grant is `admin`
+    // and the best team grant is `writer`, so `max(rank)` is 3 with the
+    // person arm and 2 without it. Nothing but that arm can produce `admin`
+    // here.
+    assert!(
+        reach_before.iter().any(|(_, _, level)| level == "admin"),
+        "no row in `directory_access` is at `admin`, and only the person arm \
+         can put one there — the team grants are `writer` and `viewer`. So \
+         the arm whose meaning this programme changes is empty and the \
+         comparison below would hold without covering it: {reach_before:?}"
+    );
+    assert_eq!(sessions_before.len(), 2, "two browsers, from the seed");
+
+    and_then_the_upgrade(&pool).await;
+
+    // ── nothing moved ──────────────────────────────────────────────────
+
+    // **Every identity is the one it was**, byte for byte. This is the
+    // assertion that the backfill is the identity function rather than
+    // something that happens to produce a working installation: a migration
+    // that reissued ids, or moved a slug, or retired a row would fail here.
+    assert_eq!(
+        principals(pool.clone()).await,
+        identities_before,
+        "the upgrade moved somebody's identity. Every path in the product is \
+         `u.<slug>` on one of these rows, so a slug that changed is work \
+         filed where nobody can reach it"
+    );
+
+    // **And `user_id` is their own id, for every person and no team.**
+    let links: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT id, kind, user_id FROM principals ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("the new column");
+    for (id, kind, user_id) in &links {
+        // The person who left has no account to be named, and the backfill
+        // had to leave them alone rather than refuse. Checked before the
+        // loop's `user` arm, which would otherwise demand a link they
+        // cannot have.
+        if id == "org_one_departed" {
+            assert_eq!(
+                user_id.as_deref(),
+                None,
+                "the backfill gave an account to somebody whose account is \
+                 gone. The foreign key validates against `users`, so the \
+                 whole upgrade would have refused — and the only reason it \
+                 did not is the `exists` in the backfill's `where`"
+            );
+            continue;
+        }
+        match kind.as_str() {
+            "user" => assert_eq!(
+                user_id.as_deref(),
+                Some(id.as_str()),
+                "{id} is a person and the backfill did not name their account. \
+                 Every existing principal has to come out of this release with \
+                 `user_id = id`, because that equality is what makes the \
+                 release invisible"
+            ),
+            "team" => assert_eq!(
+                user_id.as_deref(),
+                None,
+                "{id} is a team and has an account on it. `kind = 'user' AND \
+                 user_id IS NULL` is how a departed person is spelled, and a \
+                 team with a link would make that reading wrong"
+            ),
+            other => panic!("{id} is a {other}, which is not a kind this schema has"),
+        }
+    }
+    assert_eq!(
+        links.iter().filter(|(_, k, _)| k == "user").count(),
+        3,
+        "the two people the seed planted, and the one who left before it"
+    );
+
+    // **Who can reach what is unchanged.** `directory_access` is the view
+    // sixty-odd query sites reach through `access::filed_where`, and it is
+    // the one reader a `grep` of the crate cannot find.
+    assert_eq!(
+        reach(pool.clone()).await,
+        reach_before,
+        "the upgrade changed who can reach which directory"
+    );
+
+    // Nobody was signed out.
+    let sessions_after: Vec<(String, String)> =
+        sqlx::query_as("SELECT token_hash, user_id FROM user_sessions ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("the browsers that are still open");
+    assert_eq!(sessions_before, sessions_after);
+
+    // **And the product answers the same.** Read through the components a
+    // request reaches rather than off the rows, because the rows agreeing is
+    // half of it: `users_of` joins `principals` on `p.id = u.id`, which is
+    // the join the read move will change, and `personal_root` reads the slug
+    // the backfill touched.
+    let db = crate::db::Db::adopt(pool.clone());
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+    let access = crate::access::Access::new(db.pool().clone());
+    let org_one = crate::org::Org::resolved("org_one");
+    let people: Vec<String> = accounts
+        .users_of(&org_one)
+        .await
+        .expect("the people here")
+        .into_iter()
+        .map(|u| u.username)
+        .collect();
+    assert_eq!(
+        people,
+        vec!["kevin".to_string()],
+        "the one person this organisation has, still on its list of people"
+    );
+    assert_eq!(
+        access
+            .as_org(&org_one)
+            .personal_root("org_one_p")
+            .await
+            .expect("their own root"),
+        "kevin",
+        "and their personal root is the slug it has always been"
+    );
+
+    // ── and what the shape now permits, which is the control ───────────
+    //
+    // Everything above would hold on a build where the migration did
+    // nothing. These two would not, and they are the whole of what this
+    // release adds: the schema can hold a person's principal in a second
+    // organisation, and it refuses a second one in the same organisation.
+    //
+    // Straight at the schema, deliberately. No supported path mints either
+    // row — that is the read move, a release of its own — so driving this
+    // through a component would be asserting against a branch that does not
+    // exist yet.
+    sqlx::query(
+        "INSERT INTO principals (id, org_id, kind, slug, name, user_id)
+         VALUES ('org_two_p_in_one', 'org_one', 'user', 'ana', 'Ana', 'org_two_p')",
+    )
+    .execute(&pool)
+    .await
+    .expect(
+        "the schema has to permit a second principal for one person in a \
+         second organisation — that is the whole of what this migration is \
+         for, and without it the read move has nothing to read",
+    );
+
+    let refused = sqlx::query(
+        "INSERT INTO principals (id, org_id, kind, slug, name, user_id)
+         VALUES ('org_one_p_again', 'org_one', 'user', 'kevin_2', 'Kevin', 'org_one_p')",
+    )
+    .execute(&pool)
+    .await;
+    let Err(e) = refused else {
+        panic!(
+            "two principals for one person in one organisation were allowed. \
+             `access::personal_root` would then have two answers and no \
+             reason to prefer either, which is a person with two roots and \
+             their work split between them"
+        );
+    };
+    assert!(
+        e.to_string().contains("principals_person_per_org"),
+        "the second principal was refused by something other than the index \
+         that exists to refuse it, so this test is passing for the wrong \
+         reason: {e}"
+    );
+}
+
+/// The shipped application over a database somebody else migrated.
+///
+/// `crate::build_router` with `auth::require` layered on it, which is what
+/// makes the assertions above about the product rather than about a handler
+/// called directly — the route is a hole in the gate, and a handler reached
+/// without the layer would answer the same on a build where the gate had
+/// never heard of it.
+async fn app_over(
+    db: crate::db::Db,
+    provisioning: crate::provisioning::Provisioning,
+) -> axum::Router {
+    let accounts = crate::accounts::Accounts::new(db.pool().clone());
+    let org = crate::org::of_installation(db.pool())
+        .await
+        .expect("the installation's organisation");
+    let vault = std::sync::Arc::new(crate::vault::Vault::new(
+        db.pool().clone(),
+        crate::vault::crypto::RootKey::generate(),
+    ));
+    let policy = crate::auth::Policy::signing_in();
+    let sign_in = crate::auth::SignIn::opened(policy.clone(), db.pool().clone())
+        .await
+        .expect("the policy row the migration seeds");
+    let state = crate::AppState {
+        names: crate::preview::Names::from_vault(&vault, &org),
+        invitations: crate::invitations::Invitations::new(db.pool().clone()),
+        access: crate::access::Access::new(db.pool().clone()),
+        skills: crate::skills::Skills::new(db.pool().clone()),
+        roles: crate::roles::Roles::new(db.pool().clone()),
+        agent_teams: crate::agent_teams::AgentTeams::new(db.pool().clone()),
+        projects: crate::projects::Projects::new(db.pool().clone()),
+        limits: crate::limits::Limits::new(db.pool().clone()),
+        updates: crate::updates::Updates::new(db.pool().clone()),
+        connections: crate::providers::Connections::opened(db.pool().clone())
+            .await
+            .expect("the git hosts"),
+        policy: policy.clone(),
+        sign_in,
+        provisioning,
+        accounts: accounts.clone(),
+        fleet: crate::fleet::Fleet::new(db.clone()),
+        db,
+        vault,
+        key_source: "test".into(),
+        home: std::env::temp_dir(),
+        pending: Default::default(),
+        renewals: Default::default(),
+        forwards: Default::default(),
+        previews: Default::default(),
+        mail: Default::default(),
+        public_url: "http://localhost:3000".into(),
+        api_url: "http://localhost:4400".into(),
+    };
+    crate::build_router(state, true, policy, accounts)
 }

@@ -2200,13 +2200,15 @@ impl Skills {
                {writable} AS may_write, \
                ({shareable} AND NOT k.path <@ 'd.firetower'::ltree) AS may_share \
              {FROM} WHERE {visible} ORDER BY k.name",
-            visible = filed_where("k", 1, at_least),
-            writable = filed_where("k", 1, Level::Writer),
-            shareable = shareable("k", 1),
+            visible = filed_where("k", 1, 2, at_least),
+            writable = filed_where("k", 1, 2, Level::Writer),
+            shareable = shareable("k", 1, 2),
         );
+        let scoped = self.scoped().await?;
         let rows = sqlx::query(&sql)
             .bind(person)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading the skills somebody can see")?;
         rows.into_iter().map(read_skill).collect()
@@ -2222,14 +2224,16 @@ impl Skills {
                {writable} AS may_write, \
                ({shareable} AND NOT k.path <@ 'd.firetower'::ltree) AS may_share \
              {FROM} WHERE k.id = $2 AND {visible}",
-            visible = filed_where("k", 1, at_least),
-            writable = filed_where("k", 1, Level::Writer),
-            shareable = shareable("k", 1),
+            visible = filed_where("k", 1, 3, at_least),
+            writable = filed_where("k", 1, 3, Level::Writer),
+            shareable = shareable("k", 1, 3),
         );
+        let scoped = self.scoped().await?;
         let row = sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await
             .context("reading a skill")?;
         row.map(read_skill).transpose()
@@ -2240,12 +2244,14 @@ impl Skills {
         let sql = format!(
             "SELECT v.id AS version_id, v.body, v.frontmatter \
              {FROM} WHERE k.id = $2 AND {visible}",
-            visible = filed_where("k", 1, Level::Viewer),
+            visible = filed_where("k", 1, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let Some(row) = sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await?
         else {
             return Ok(None);
@@ -2470,12 +2476,14 @@ impl Skills {
             "SELECT v.id AS version_id, v.body, v.frontmatter \
                FROM skills k JOIN skill_versions v ON v.id = k.held_version_id \
               WHERE k.id = $2 AND {visible}",
-            visible = filed_where("k", 1, Level::Viewer),
+            visible = filed_where("k", 1, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let Some(row) = sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await
             .context("reading a held skill")?
         else {
@@ -2578,7 +2586,7 @@ impl Skills {
                JOIN skills k ON k.id = v.skill_id \
                LEFT JOIN principals u ON u.id = v.created_by \
               WHERE k.id = $2 AND {visible} ORDER BY v.version DESC",
-            visible = filed_where("k", 1, Level::Viewer),
+            visible = filed_where("k", 1, 3, Level::Viewer),
         );
         // `pinned_by` counts the sessions reading this version, and it is a
         // number somebody is shown. Without the organisation it would be a
@@ -2731,6 +2739,23 @@ impl Skills {
     /// Failure here is logged and not fatal. A control plane that refuses to
     /// start because a built-in could not be seeded would trade a missing
     /// skill for a missing product.
+    ///
+    /// ## Each organisation is seeded through a handle keyed to it
+    ///
+    /// **It was not, and slice E is what made that reachable.** This sweep
+    /// looks every organisation up and then wrote through `self.pool`, which
+    /// resolves the *installation's* — so the `WITH CHECK` on `directories`
+    /// and `skills` refused every insert for any organisation but the first.
+    /// `docs/org-scoping.md` names the shape: *binding the id into the
+    /// `WHERE` and reaching for `self.pool` is the shape that fails*. What it
+    /// looked like was a new organisation whose shelf was empty, with the
+    /// error on the first one swallowed by a `warn` at boot and the rest of
+    /// the sweep abandoned.
+    ///
+    /// `marketplace::ensure_default` is the same sweep done correctly and has
+    /// been since it was written — it keys per organisation with
+    /// `acting(pool, &org)`. This now does the same. On an installation with
+    /// one organisation it is the handle this already had.
     pub async fn seed_builtins(&self) -> Result<usize> {
         let orgs: Vec<String> = sqlx::query_scalar("SELECT id FROM organizations")
             .fetch_all(&self.pool)
@@ -2739,11 +2764,39 @@ impl Skills {
 
         let mut touched = 0;
         for org in orgs {
-            let directory = self.ensure_builtin_directory(&org).await?;
-            for one in builtin::ALL {
-                if self.ensure_builtin(&org, &directory, one).await? {
-                    touched += 1;
-                }
+            // Resolved from the row that was just read, which is
+            // `marketplace::ensure_default`'s argument for the same line:
+            // this is a sweep over every organisation on the deployment, so
+            // there is no request to take one from and the organisations
+            // *are* the answer.
+            touched += self
+                .seed_builtins_for(&crate::org::Org::resolved(org))
+                .await?;
+        }
+        Ok(touched)
+    }
+
+    /// The same, for one organisation, and the half that is keyed.
+    ///
+    /// Split out of the sweep above when organisations gained a creation
+    /// path, exactly as `marketplace::ensure_default_for` was: a new
+    /// organisation gets its shelf at the moment it is made, and running the
+    /// whole sweep to fill in one would be every other organisation's work
+    /// repeated on every creation.
+    ///
+    /// Both callers go through this, so the sweep cannot drift from what
+    /// creation does.
+    pub async fn seed_builtins_for(&self, org: &crate::org::Org) -> Result<usize> {
+        // **Keyed, which is the correction.** `directories` and `skills`
+        // carry the `org_isolation` policy and the policy is set from the
+        // pool key, so writing a second organisation's rows through a handle
+        // that resolved the installation's is refused by the `WITH CHECK`.
+        let keyed = self.as_org(org);
+        let mut touched = 0;
+        let directory = keyed.ensure_builtin_directory(org.as_str()).await?;
+        for one in builtin::ALL {
+            if keyed.ensure_builtin(org.as_str(), &directory, one).await? {
+                touched += 1;
             }
         }
         Ok(touched)
@@ -2790,7 +2843,14 @@ impl Skills {
             )
             .bind(one.slug)
             .bind(org.as_str())
-            .execute(&self.pool)
+            // **Keyed to the organisation this is about**, not to whatever
+            // the handle resolved. `memberships` and `skills` both carry the
+            // `org_isolation` policy and the policy is set from the pool key,
+            // so a caller holding an installation-keyed handle would insert
+            // nothing at all for a second organisation and report success —
+            // which is what `seed_builtins` one method up has just been
+            // corrected for.
+            .execute(self.acting_in(org).pool())
             .await
             .context("offering a built-in to everybody")?;
             accounts.set_org_setting(org, &key, "done").await?;
@@ -2801,6 +2861,56 @@ impl Skills {
             );
         }
         Ok(())
+    }
+
+    /// The same, for **every** organisation on the deployment.
+    ///
+    /// **The caller was the half still keyed to one organisation**, and it is
+    /// the defect `offer_builtins_once` above describes having already fixed
+    /// one layer in. That method's marker moved from the deployment's
+    /// settings to the organisation's, so the *flag* is per organisation —
+    /// but the only thing calling it at boot asked `accounts.org()`, the
+    /// installation's. With one organisation that was every organisation
+    /// there is. With two, a built-in shipping in a later release is turned
+    /// on for the first organisation's people and silently not for anybody
+    /// else's: the skill exists in their library, because `seed_builtins`
+    /// *does* sweep, and nothing has it switched on.
+    ///
+    /// Start-up is the right place for this and that is worth saying,
+    /// because `lib::seed_builtin_skills` argues the opposite for a
+    /// different question. A new organisation is furnished when it is made —
+    /// start-up should not go discovering organisations that appeared while
+    /// it was running. A new **built-in** is the other way round: the
+    /// organisations already exist, the release is what is new, and boot is
+    /// the only moment that sees both.
+    ///
+    /// Answers how many organisations had something turned on, for the log
+    /// line. One organisation's failure does not stop the others: a shelf
+    /// missing a default is worth a warning and not a refusal to start.
+    pub async fn offer_builtins_everywhere(
+        &self,
+        accounts: &crate::accounts::Accounts,
+    ) -> Result<usize> {
+        let orgs: Vec<String> = sqlx::query_scalar("SELECT id FROM organizations")
+            .fetch_all(&self.pool)
+            .await
+            .context("listing organisations to offer built-ins to")?;
+        let mut touched = 0;
+        for org in orgs {
+            // Resolved from the row that was just read, which is
+            // `seed_builtins`' and `marketplace::ensure_default`'s argument:
+            // this is a sweep over the deployment, so the organisations
+            // *are* the answer.
+            let org = crate::org::Org::resolved(org);
+            match self.offer_builtins_once(accounts, &org).await {
+                Ok(()) => touched += 1,
+                Err(e) => tracing::warn!(
+                    organization = %org,
+                    "offering the built-in skills to this organisation: {e:#}"
+                ),
+            }
+        }
+        Ok(touched)
     }
 
     /// The same offer, for somebody who has just been created.
@@ -3190,18 +3300,20 @@ impl Skills {
                     (k.path <@ ('u.' || me.slug)::ltree) AS mine, \
                     {writable} AS may_write \
                FROM skills k \
-               JOIN principals me ON me.id = $1 \
+               JOIN principals me ON me.user_id = $1 AND me.org_id = $3 \
                LEFT JOIN skill_versions v ON v.id = k.current_version_id \
               WHERE k.name = $2 AND {visible} \
               ORDER BY (k.path <@ ('u.' || me.slug)::ltree) DESC, k.created_at \
               LIMIT 1",
-            visible = filed_where("k", 1, Level::Viewer),
-            writable = filed_where("k", 1, Level::Writer),
+            visible = filed_where("k", 1, 3, Level::Viewer),
+            writable = filed_where("k", 1, 3, Level::Writer),
         );
+        let scoped = self.scoped().await?;
         let Some(row) = sqlx::query(&sql)
             .bind(person)
             .bind(&asking.name)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await
             .context("looking for a skill of that name")?
         else {
@@ -3749,12 +3861,14 @@ impl Skills {
     async fn deliverable(&self, person: &str, skills: &[String]) -> Result<Vec<String>> {
         let sql = format!(
             "SELECT k.id, k.name {FROM} WHERE k.id = ANY($1) AND {visible}",
-            visible = filed_where("k", 2, Level::Viewer),
+            visible = filed_where("k", 2, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let named: Vec<(String, String)> = sqlx::query(&sql)
             .bind(skills)
             .bind(person)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading the names of the skills a session was handed")?
             .into_iter()
@@ -3844,7 +3958,7 @@ impl Skills {
                JOIN sessions s ON s.id = $1 AND s.org_id = $4 \
               WHERE v.id = $2 AND {visible} \
              ON CONFLICT (session_id, skill_id) DO NOTHING",
-            visible = filed_where("k", 3, Level::Viewer),
+            visible = filed_where("k", 3, 4, Level::Viewer),
         );
         let scoped = self.scoped().await?;
         let mut tx = scoped.pool().begin().await?;
@@ -3885,12 +3999,14 @@ impl Skills {
             "SELECT v.id FROM skill_versions v \
                JOIN skills k ON k.id = v.skill_id \
               WHERE v.id = ANY($1) AND {visible}",
-            visible = filed_where("k", 2, Level::Viewer),
+            visible = filed_where("k", 2, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let can: std::collections::HashSet<String> = sqlx::query_scalar(&sql)
             .bind(versions)
             .bind(person)
-            .fetch_all(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_all(scoped.pool())
             .await
             .context("reading which approved skill versions can still be delivered")?
             .into_iter()
@@ -3949,7 +4065,7 @@ impl Skills {
                JOIN sessions s ON s.id = $1 AND s.org_id = $4 \
               WHERE k.id = $2 AND k.current_version_id IS NOT NULL AND {visible} \
              ON CONFLICT (session_id, skill_id) DO NOTHING",
-            visible = filed_where("k", 3, Level::Viewer),
+            visible = filed_where("k", 3, 4, Level::Viewer),
         );
         for skill in skills {
             sqlx::query(&insert)
@@ -4143,18 +4259,21 @@ async fn write_version(
 /// M3b drops the one on `users`. Binding an id would be a second copy of a
 /// fact the connection already carries, and the five call sites' bind indices
 /// to keep in step with it.
-fn shareable(alias: &str, person: usize) -> String {
+fn shareable(alias: &str, person: usize, org: usize) -> String {
     let admin = Level::Admin.rank();
     format!(
         "(EXISTS (SELECT 1 FROM principals me \
-                   WHERE me.id = ${person} AND {alias}.path <@ ('u.' || me.slug)::ltree) \
+                   WHERE me.user_id = ${person} AND me.org_id = ${org} \
+                     AND {alias}.path <@ ('u.' || me.slug)::ltree) \
           OR EXISTS (SELECT 1 FROM directories dd \
                        JOIN directory_access da ON da.directory_id = dd.id \
                       WHERE da.user_id = ${person} AND da.rank >= {admin} \
+                        AND dd.org_id = ${org} \
                         AND {alias}.path <@ ('d.' || dd.slug)::ltree) \
           OR (subpath({alias}.path, 0, 1) = 'd'::ltree \
               AND EXISTS (SELECT 1 FROM memberships mm \
-                           WHERE mm.user_id = ${person} AND mm.role = 'admin')))"
+                           WHERE mm.user_id = ${person} AND mm.org_id = ${org} \
+                             AND mm.role = 'admin')))"
     )
 }
 
@@ -8348,12 +8467,14 @@ impl Skills {
     pub async fn inside(&self, person: &str, id: &str) -> Result<Option<Inside>> {
         let sql = format!(
             "SELECT v.id AS version_id {FROM} WHERE k.id = $2 AND {visible}",
-            visible = filed_where("k", 1, Level::Viewer),
+            visible = filed_where("k", 1, 3, Level::Viewer),
         );
+        let scoped = self.scoped().await?;
         let Some(row) = sqlx::query(&sql)
             .bind(person)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .bind(scoped.org_id())
+            .fetch_optional(scoped.pool())
             .await?
         else {
             return Ok(None);

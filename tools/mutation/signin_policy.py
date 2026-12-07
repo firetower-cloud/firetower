@@ -136,9 +136,13 @@ INVARIANTS: list[tuple[str, str, int, str]] = [
     ),
     (
         "crates/ft-server/src/auth/policy.rs",
-        "unwrap_or(if narrowed { true } else { *w == Way::Password })",
+        # `on_by_default` is what the `unwrap_or` reads now — see its own
+        # documentation for why `code+password` joined `password` there.
+        # The anchor is the function rather than the call site, because the
+        # call site is a `filter` closure a formatter reflows.
+        "    matches!(way, Way::Password | Way::CodeThenPassword)",
         1,
-        "silence means a password",
+        "silence means a password, and the way no account with one can walk",
     ),
     (
         "crates/ft-server/src/auth/policy.rs",

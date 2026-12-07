@@ -435,6 +435,9 @@ async fn frames_fixture() -> (
         .await
         .unwrap();
     let state = AppState {
+        // Off, which is every deployment that has not set the variable.
+        provisioning: Default::default(),
+        invitations: crate::invitations::Invitations::new(db.pool().clone()),
         updates: crate::updates::Updates::new(db.pool().clone()),
         policy: crate::auth::Policy::open(),
         // Not read: these fixtures stand up components rather than a
@@ -568,6 +571,9 @@ async fn watched_fixture() -> (
         .await
         .unwrap();
     let state = AppState {
+        // Off, which is every deployment that has not set the variable.
+        provisioning: Default::default(),
+        invitations: crate::invitations::Invitations::new(db.pool().clone()),
         updates: crate::updates::Updates::new(db.pool().clone()),
         policy: crate::auth::Policy::open(),
         // Not read: these fixtures stand up components rather than a
@@ -15608,11 +15614,28 @@ fn bearing(token: &str) -> axum::http::HeaderMap {
 /// Somebody in this organisation with a membership of a second one, and a
 /// session open.
 ///
-/// The second organisation and the membership are written straight at the
-/// tables, because nothing creates either through a supported path —
-/// `create_first_admin` refuses once any user exists, and invitations are
-/// M4. It stands in for the path that does not exist yet, the way
-/// `isolation::World::next_door` does.
+/// **The organisation comes through the supported path; the second
+/// membership does not, and cannot.**
+///
+/// This used to write both straight at the tables, because nothing created
+/// either. Slice E gave organisations a creation path, so the organisation is
+/// `Accounts::create_organization` — the same method
+/// `POST /api/v1/organizations` calls, with the rows a real organisation has.
+///
+/// The membership is still a raw insert, but **it is no longer a state the
+/// product cannot produce.** What every test below needs is one person in two
+/// organisations; that used to be unreachable, because a person held exactly
+/// one `principals` row and both supported paths refused to make a second.
+/// `invitations::invite` does not refuse any more, so this is now a shortcut
+/// past an invitation and a proven address rather than a stand-in for a path
+/// that does not exist.
+///
+/// **And the identity goes in beside it**, in `invitations::seat`'s order and
+/// with its two statements. Without it the membership resolves to no
+/// `principals` row in that organisation, `user_row_by_id` answers nothing,
+/// and `auth::admit` refuses the request — so a test acting next door would
+/// be refused rather than shown an empty organisation. Three other fixtures
+/// made the same assumption and went red together.
 async fn in_two_organisations(
     state: &AppState,
 ) -> (crate::auth::Principal, String, crate::org::Org, String) {
@@ -15631,16 +15654,29 @@ async fn in_two_organisations(
         .await
         .expect("a named organisation");
 
-    let plain = state.db.pool().unguarded();
-    sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, 'Next Door')")
-        .bind(crate::isolation::NEXT_DOOR)
-        .execute(&plain)
+    // Through the supported path, so the organisation beside this one has
+    // the shape production gives it — an everyone team, a shared directory,
+    // an administrator of its own.
+    let made = state
+        .accounts
+        .create_organization("Next Door", "admin.next-door", "admin@next-door.test")
         .await
         .expect("a second organisation");
+    let next_door = made.organization.id.as_str().to_string();
+
+    let plain = state.db.pool().unguarded();
+    crate::access::Access::provision_principal_on(
+        &mut plain.acquire().await.expect("a connection"),
+        &ft_core::OrgId::from_stored(next_door.clone()),
+        crate::access::Whose::PersonAlsoIn(&user.id),
+        &user.username,
+    )
+    .await
+    .expect("their identity in the second organisation");
     let done =
         sqlx::query("INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'member')")
             .bind(user.id.as_str())
-            .bind(crate::isolation::NEXT_DOOR)
+            .bind(&next_door)
             .execute(&plain)
             .await
             .expect("a second membership");
@@ -15656,7 +15692,7 @@ async fn in_two_organisations(
         .await
         .expect("a session");
 
-    (person, token, here, crate::isolation::NEXT_DOOR.to_string())
+    (person, token, here, next_door)
 }
 
 /// **`/auth/me` says which organisations you are in and which one you are

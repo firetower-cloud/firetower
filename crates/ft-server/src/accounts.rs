@@ -131,6 +131,29 @@ pub struct Organization {
     pub name: String,
 }
 
+/// An organisation that has just been created, and how to get into it.
+///
+/// Returned by [`Accounts::create_organization`] and answered whole by
+/// `POST /api/v1/organizations`. The password is in it because there is
+/// nowhere else it can go: nothing emails a credential, for
+/// `invitations`' reason, and this is the only moment it exists.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NewOrganization {
+    pub organization: Organization,
+    /// The only account in it, and an administrator of it.
+    pub administrator: User,
+    /// Their password, **said once**.
+    ///
+    /// Not stored anywhere readable and not repeated by any later request.
+    /// Pass it on the way the one from `POST /api/v1/users` is passed on; the
+    /// account has to replace it before it can do anything else, so whoever
+    /// created the organisation is not left holding a working credential for
+    /// it. `POST /api/v1/users/{id}/password` is how an account that has lost
+    /// it gets another.
+    pub password: String,
+}
+
 /// An organisation somebody belongs to, and what they are in it.
 ///
 /// An [`Organization`] with the one fact that is about the *pair* rather than
@@ -252,6 +275,31 @@ impl Accounts {
         Ok(row.get::<bool, _>("present"))
     }
 
+    /// Whether this person is already in this organisation.
+    ///
+    /// Asked before an invitation is written, so that re-inviting somebody
+    /// who is already here is a sentence rather than a second row that can
+    /// never complete.
+    ///
+    /// On the guarded, scoped path, which is the ordinary one: `memberships`
+    /// carries `org_id` and its policy, the handle is keyed to the
+    /// organisation the request resolved, and the `WHERE` says the same
+    /// thing. No opt-out, because this is not a question about a person
+    /// across organisations — it is a question about *this* organisation,
+    /// asked by somebody acting in it.
+    pub async fn is_member(&self, org: &crate::org::Org, who: &UserId) -> Result<bool> {
+        let row = sqlx::query(
+            "SELECT EXISTS (SELECT 1 FROM memberships m \
+               WHERE m.user_id = $1 AND m.org_id = $2) AS present",
+        )
+        .bind(who.as_str())
+        .bind(org.as_str())
+        .fetch_one(self.acting_in(org).pool())
+        .await
+        .context("looking for a membership")?;
+        Ok(row.get::<bool, _>("present"))
+    }
+
     /// Whether anybody at all has claimed this deployment.
     ///
     /// **Deliberately not per organisation**, and [`Self::create_first_admin`]
@@ -299,6 +347,34 @@ impl Accounts {
         .await
         .context("reading the organisation")?;
 
+        Ok(row.map(|r| Organization {
+            id: OrgId::from_stored(r.get::<String, _>("id")),
+            name: r.get("name"),
+        }))
+    }
+
+    /// One organisation, by the [`Org`](crate::org::Org) a request resolved.
+    ///
+    /// **The request's, where [`Self::organization`] is the
+    /// installation's**, and the two were the same answer until an
+    /// organisation could be created. `/setup` is what needed telling apart:
+    /// its `organization` is the name the client puts in *"<name> is set
+    /// up"*, and answering with the installation's would show a second
+    /// organisation's first administrator the name of the first one's — a
+    /// wrong label, and a tenant's name where it has no business being.
+    ///
+    /// On the guarded, keyed path and with the id in the `WHERE`.
+    /// `organizations` carries no `org_id` and therefore no policy — it is
+    /// keyed by `id`, which `isolation::inventory` records — so what holds
+    /// this to one organisation is the `Org`, which has no public
+    /// constructor. There is nothing to filter and nothing a caller could
+    /// name.
+    pub async fn organization_of(&self, org: &crate::org::Org) -> Result<Option<Organization>> {
+        let row = sqlx::query("SELECT id, name FROM organizations WHERE id = $1")
+            .bind(org.as_str())
+            .fetch_optional(self.acting_in(org).pool())
+            .await
+            .context("reading an organisation")?;
         Ok(row.map(|r| Organization {
             id: OrgId::from_stored(r.get::<String, _>("id")),
             name: r.get("name"),
@@ -421,8 +497,7 @@ impl Accounts {
         let slug = crate::access::Access::provision_principal(
             tx.tx(),
             &org_id,
-            id.as_str(),
-            crate::access::SubjectKind::Person,
+            crate::access::Whose::Person(&id),
             username,
         )
         .await?;
@@ -493,6 +568,223 @@ impl Accounts {
         })
     }
 
+    /// A **second** organisation, with its first administrator.
+    ///
+    /// [`Self::create_first_admin`] without the two things that are the
+    /// *installation's* rather than an organisation's, and with one thing
+    /// added. That is the whole of it, and reading the two side by side is
+    /// the fastest way to see what an organisation is made of:
+    ///
+    /// | | `create_first_admin` | here |
+    /// |---|---|---|
+    /// | the gate | refuses once any user exists anywhere | refuses until one does |
+    /// | `installation` | writes the row | **never touches it** |
+    /// | the name | `"Firetower"`, replaced in the wizard | given, because there is no wizard to name it in |
+    /// | an address | none, at first boot there is nobody to ask | **required** |
+    ///
+    /// **Who may call this is not decided here.** It is decided in
+    /// [`crate::provisioning`], which holds the credential and the argument;
+    /// this is the write, in the same place `create_first_admin` is, because
+    /// `organizations` is this component's table. The split is
+    /// `create_first_admin`'s own: that method checks nothing about its
+    /// caller either, and `lib::ensure_admin` is what decides to call it.
+    ///
+    /// ## The gate is the mirror image of the one above, and that is not
+    /// symmetry for its own sake
+    ///
+    /// `create_first_admin` refuses once anybody exists; this refuses until
+    /// the `installation` row does. Leaving it out looks harmless and is the
+    /// sharpest failure in this ticket: on a deployment whose first
+    /// administrator has not been created yet, this would write an
+    /// organisation and an account — and `deployment_claimed` would then
+    /// answer `true` for ever, so `ensure_admin` would never create the first
+    /// administrator and **`installation` would never be written at all**.
+    /// `org::of_installation` fails without that row, which is every
+    /// component's `org::Home`, so the product would come up and be unable to
+    /// resolve an organisation for anything. One missing check, no error at
+    /// the time, and a deployment that cannot be repaired through the
+    /// product.
+    ///
+    /// It is unreachable through the server — `ensure_admin` claims the
+    /// deployment before the listener binds — so it is a refusal with a
+    /// sentence rather than an `expect`, for `delete_user_in`'s reason.
+    ///
+    /// ## One transaction, and what is deliberately outside it
+    ///
+    /// The organisation, the principal, the account, the membership, the
+    /// everyone team and the shared directory are **one transaction**,
+    /// because an organisation missing any of them is a shape production
+    /// never has: `create_first_admin` writes all six together and
+    /// `Access::provision_organization` says what the last two are for.
+    ///
+    /// The built-in skills and the default marketplace are *not* in it, and
+    /// are the caller's — `api::organizations::create_organization` does them
+    /// after the commit, best effort, exactly as `api::users::create_user`
+    /// offers the built-ins after making somebody. They are reachable from
+    /// GitHub and from a seeding sweep that runs at every boot, so a failure
+    /// is a shelf that fills in a minute rather than an organisation that has
+    /// to be created again.
+    ///
+    /// ## `unguarded`, and here it is load-bearing rather than argued
+    ///
+    /// Every statement below writes rows in an organisation that does not
+    /// exist when the transaction opens. On the default path the handle
+    /// resolves the *installation's* organisation, the `org_isolation`
+    /// policies are set to it, and the `WITH CHECK` on `principals`,
+    /// `memberships`, `teams`, `directories` and `grants` refuses every
+    /// insert — not a narrower answer, a transaction that cannot commit. That
+    /// is a stronger claim than `create_first_admin`'s, which runs when the
+    /// pool can resolve nothing at all;
+    /// `isolation::rls::creating_an_organisation_needs_the_guard_off` runs
+    /// this through a guarded handle and holds it to failing, so the opt-out
+    /// is pinned by something that breaks rather than only by the list.
+    pub async fn create_organization(
+        &self,
+        name: &str,
+        username: &str,
+        email: &str,
+    ) -> Result<NewOrganization> {
+        use crate::provisioning::copy;
+
+        let name = name.trim();
+        anyhow::ensure!(!name.is_empty(), copy::NEEDS_A_NAME);
+        anyhow::ensure!(name.chars().count() <= 80, copy::NAME_IS_TOO_LONG);
+
+        let username = username.trim();
+        anyhow::ensure!(!username.is_empty(), copy::NEEDS_A_USERNAME);
+        anyhow::ensure!(username.chars().count() <= 64, "that username is too long");
+        anyhow::ensure!(
+            username
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@')),
+            "a username is letters, digits, and . _ - @"
+        );
+
+        // **Required**, unlike `create_first_admin`'s, and
+        // `copy::NEEDS_AN_ADDRESS` carries the reason: an addressless account
+        // cannot complete `password+code`, and `SignIn::would_not_prove`'s
+        // documentation rests on `create_first_admin` being the only path
+        // that can make one.
+        anyhow::ensure!(!email.trim().is_empty(), copy::NEEDS_AN_ADDRESS);
+        let email = check_address(email)?;
+
+        let password = temporary_password();
+        let id = UserId::new();
+        let org_id = OrgId::new();
+
+        // `unguarded` — see the doc comment, where it is the one thing about
+        // this method that could not be anything else.
+        let pool = self.pool.unguarded();
+        let mut tx = pool.begin().await?;
+
+        // Inside the transaction, so this cannot race the first boot that is
+        // writing the row.
+        let claimed: bool = sqlx::query("SELECT EXISTS (SELECT 1 FROM installation) AS present")
+            .fetch_one(&mut *tx)
+            .await?
+            .get("present");
+        if !claimed {
+            bail!("{}", copy::NOT_SET_UP_YET);
+        }
+
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
+            .bind(org_id.as_str())
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+
+        // The identity first, for `create_first_admin`'s reason: `users.id`
+        // references `principals`, and the slug every path of theirs begins
+        // with lives there.
+        let slug = crate::access::Access::provision_principal(
+            tx.tx(),
+            &org_id,
+            crate::access::Whose::Person(&id),
+            username,
+        )
+        .await?;
+
+        let done = sqlx::query(
+            // `ON CONFLICT (username)` for `create_user`'s reason: a username
+            // names a person on this installation, so the arbiter is the
+            // global index and not a pair that no longer exists.
+            "INSERT INTO users (id, username, email, password_hash, must_change_password)
+             VALUES ($1, $2, $3, $4, TRUE)
+             ON CONFLICT (username) DO NOTHING",
+        )
+        .bind(id.as_str())
+        .bind(username)
+        .bind(email)
+        .bind(hash_password(&password)?)
+        .execute(&mut *tx)
+        .await;
+
+        // **The address is the one that needs its own sentence** rather than
+        // a translated database error. `users_by_email` is unique across the
+        // installation, and this endpoint *mints* an administrator: it
+        // creates an account and returns a temporary password said once, so
+        // an address that is already somebody's has no account to make and no
+        // password to say.
+        //
+        // **That is the reason, and it is not the one this used to give.**
+        // Until step 2 of `docs/a-principal-per-membership.md` it said a
+        // person holds exactly one `principals` row, so the first
+        // administrator of a new organisation had to be a new person. A
+        // person now holds one per organisation, and `api::invitations::invite`
+        // took its matching refusal out — so the two paths no longer refuse
+        // one limitation, and this one is about what the endpoint does.
+        let done = match done {
+            Err(e) if is_duplicate_email(&e) => bail!("{}", copy::ADDRESS_IS_TAKEN),
+            other => other?,
+        };
+        if done.rows_affected() == 0 {
+            bail!("there is already a user called {username}");
+        }
+
+        // `admin`, not a default and not a parameter. The only account in a
+        // new organisation has to be able to administer it, or it is an
+        // organisation nobody can add anybody to.
+        sqlx::query("INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'admin')")
+            .bind(id.as_str())
+            .bind(org_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+
+        // **Nothing writes `installation`.** That row is which organisation
+        // *this Firetower* is, which `/bootstrap` answers as `serverId` and
+        // which every component's `org::Home` resolves. A second organisation
+        // moving it would repoint the whole deployment at a tenant that has
+        // just been created.
+        crate::access::Access::provision_organization(tx.tx(), &org_id).await?;
+
+        tx.commit().await?;
+
+        Ok(NewOrganization {
+            organization: Organization {
+                id: org_id.clone(),
+                name: name.to_string(),
+            },
+            administrator: User {
+                id,
+                viewed_in: org_id,
+                username: username.to_string(),
+                slug,
+                email: Some(email.to_string()),
+                role: "admin".into(),
+                // Said once, below, and replaced before this account can do
+                // anything else — `create_user`'s terms. Whoever created the
+                // organisation is not left holding a working credential for
+                // it.
+                must_change_password: true,
+                disabled: false,
+                // Somebody typed this address. Nobody at it has shown they
+                // can read it.
+                email_proven: false,
+            },
+            password,
+        })
+    }
+
     // ── the organisation, and who is in it ─────────────────────────────
 
     /// Rename the organisation. Setting up is not involved: that was `finish_setup`, once.
@@ -529,7 +821,7 @@ impl Accounts {
         // it would fail to plan.
         let rows = sqlx::query(&format!(
             "SELECT u.*, p.slug, {role} AS role \
-               FROM users u JOIN principals p ON p.id = u.id WHERE {member} \
+               FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $1 WHERE {member} \
               ORDER BY ({role} = 'admin') DESC, lower(u.username)",
             role = role_in(1),
             member = member_of(1),
@@ -591,19 +883,7 @@ impl Accounts {
             "a role is admin or member"
         );
 
-        // Shaped, not validated. Anything stricter rejects addresses that work
-        // — plus signs, dots, new top-level domains — and the only test that
-        // settles it is sending a message, which this installation may not yet
-        // be able to do.
-        let email = email.trim();
-        anyhow::ensure!(!email.is_empty(), "a person needs an email address");
-        anyhow::ensure!(email.chars().count() <= 254, "that address is too long");
-        anyhow::ensure!(
-            email.split_once('@').is_some_and(|(before, after)| {
-                !before.is_empty() && after.contains('.') && !after.starts_with('.')
-            }),
-            "that does not look like an email address"
-        );
+        let email = check_address(email)?;
         let password = temporary_password();
         let id = UserId::new();
 
@@ -617,8 +897,7 @@ impl Accounts {
         let slug = crate::access::Access::provision_principal(
             tx.tx(),
             &in_org,
-            id.as_str(),
-            crate::access::SubjectKind::Person,
+            crate::access::Whose::Person(&id),
             username,
         )
         .await?;
@@ -708,15 +987,7 @@ impl Accounts {
     /// Guarded by organisation like every other write here keyed by id — see
     /// [`Self::set_role`] for why an unguessable id is not on its own enough.
     pub async fn set_email(&self, org: &crate::org::Org, id: &UserId, email: &str) -> Result<User> {
-        let email = email.trim();
-        anyhow::ensure!(!email.is_empty(), "a person needs an email address");
-        anyhow::ensure!(email.chars().count() <= 254, "that address is too long");
-        anyhow::ensure!(
-            email.split_once('@').is_some_and(|(before, after)| {
-                !before.is_empty() && after.contains('.') && !after.starts_with('.')
-            }),
-            "that does not look like an email address"
-        );
+        let email = check_address(email)?;
 
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         // **`email_proven_at = NULL` in the same statement, and this is the
@@ -784,17 +1055,347 @@ impl Accounts {
     /// caller sent. The sign-in path has no organisation yet in any case: it
     /// names a person, and `authenticate_person` is argued at length for the
     /// same reason.
-    pub async fn prove_email(&self, id: &UserId, address: &str) -> Result<bool> {
+    pub async fn prove_email(&self, id: &UserId, address: &str) -> Result<Proven> {
+        // **Unguarded, and M4 is what made it so.** The statement below never
+        // needed the guard — `users` left the perimeter in M3b and this is a
+        // write keyed by a ULID — and what does need it off is
+        // `invitations::complete_for` in the same transaction: an invitation
+        // waiting next door is in an organisation this connection is not set
+        // to, so the `org_isolation` policy on `invitations` would hide it
+        // and the one on `memberships` would refuse the row that answers it.
+        // That is the fourth shape in `docs/org-scoping.md` — a question
+        // about a person, filtered here by an address a code has just
+        // reached — and `complete_for`'s own documentation argues it in full.
+        //
+        // **One transaction, because the two halves cannot be allowed to
+        // disagree.** An address proven with the invitations left outstanding
+        // is somebody who has done everything asked of them and joined
+        // nothing, and nothing would retry it: the proof is recorded, so the
+        // moment that triggers completion has gone. The reverse — a
+        // membership written against an address that did not prove — is the
+        // safety property this whole module exists for.
+        let plain = self.pool.unguarded();
+        let mut tx = plain.begin().await?;
+        let proven = prove_email_in(&mut tx, id, address).await?;
+        tx.commit().await?;
+        Ok(proven)
+    }
+
+    /// The first password an account has ever had, chosen by the person it
+    /// belongs to — and the proof of their address in the same transaction.
+    ///
+    /// **The last step of [`crate::auth::policy::Way::CodeThenPassword`],
+    /// and the only statement in the crate that writes a password without
+    /// one being presented first.** What stands in its place is a code that
+    /// reached the mailbox on the account and came back, which
+    /// `api::auth::answer_first_code` has already consumed by the time this
+    /// is called.
+    ///
+    /// ## What the `WHERE` clause is for, one term at a time
+    ///
+    /// ```text
+    /// NOT has_had_a_password   the door. Never *has no password now*
+    /// disabled IS NOT TRUE     offboarding that landed mid-walk
+    /// lower(email) = lower($)  the address the code was sent to
+    /// ```
+    ///
+    /// **The first term is the security property of the whole feature, and
+    /// it is here as well as in the database because of *when* it is
+    /// asked.** The trigger and the check constraint in
+    /// `20261217120000_a_password_once_set_is_never_unset.sql` make it
+    /// impossible for a row to hold a password with the door open; this
+    /// makes it impossible for two things walking at once to both get
+    /// through. An administrator resetting a password while somebody is
+    /// reading their code, or the same code answered twice from two
+    /// browsers, resolves here, in one statement, under the row lock —
+    /// rather than in a read followed by a write with a gap in between.
+    ///
+    /// **The third term is `prove_email`'s argument, applied one step
+    /// earlier.** The authority for writing this password is control of a
+    /// mailbox at a particular address. If that is no longer the address on
+    /// the account — an administrator changed it in the ten minutes since —
+    /// then the proof is of somebody else's mailbox and nothing should
+    /// happen. Answering [`FirstPassword::NotTheirs`] is the right answer to
+    /// a question that has stopped making sense.
+    ///
+    /// ## One transaction, for `prove_email`'s reason
+    ///
+    /// The password, the proof and the memberships any invitation was
+    /// waiting to give them are one act. Half of it is somebody who has done
+    /// everything asked and joined nothing, with nothing left to retry it.
+    ///
+    /// **No session is opened here.** `api::auth::choose_first_password`
+    /// does that after the commit, through `open_session` like every other
+    /// way in, so that signing somebody in is one thing in one place. If the
+    /// process dies in between, they have a password and they sign in with
+    /// it.
+    ///
+    /// Unguarded, exactly as [`Self::prove_email`] is and for its reason:
+    /// `complete_for` runs in this transaction and has to see invitations
+    /// from organisations this connection is not set to.
+    pub async fn set_first_password(
+        &self,
+        id: &UserId,
+        address: &str,
+        password: &str,
+    ) -> Result<FirstPassword> {
+        check_password(password)?;
+        let hash = hash_password(password)?;
+
+        let plain = self.pool.unguarded();
+        let mut tx = plain.begin().await?;
         let done = sqlx::query(
-            "UPDATE users SET email_proven_at = now() \
-              WHERE id = $1 AND lower(email) = lower($2)",
+            "UPDATE users
+                SET password_hash = $1, must_change_password = FALSE
+              WHERE id = $2
+                AND NOT has_had_a_password
+                AND disabled IS NOT TRUE
+                AND lower(email) = lower($3)",
         )
+        .bind(&hash)
         .bind(id.as_str())
         .bind(address.trim())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
-        .context("recording a proven address")?;
-        Ok(done.rows_affected() == 1)
+        .context("writing a first password")?;
+
+        if done.rows_affected() != 1 {
+            // Nothing was written, so there is nothing to roll back; the
+            // rollback is said out loud rather than left to the drop.
+            tx.rollback().await?;
+            return Ok(FirstPassword::NotTheirs);
+        }
+
+        // The same proof the code step of `password+code` records, in the
+        // same transaction as the password rather than before it: an address
+        // proven for an account that then failed to take a password is a
+        // membership written for somebody who still cannot get in.
+        let proven = prove_email_in(&mut tx, id, address).await?;
+        tx.commit().await?;
+
+        // `prove_email_in` matched the same address the `UPDATE` above
+        // already matched, inside one transaction, so this cannot be false.
+        // It is checked rather than assumed because the alternative is a
+        // session that opens on an unproven address with nothing saying so.
+        anyhow::ensure!(
+            proven.proven,
+            "a first password was written and the address it was proved \
+             against did not match. Nothing is proven and nothing has joined."
+        );
+
+        Ok(FirstPassword::Chosen {
+            joined: proven.joined,
+        })
+    }
+
+    /// The account at this address, if there is one.
+    ///
+    /// **Not filtered by organisation, and there is none to filter by.**
+    /// `users` carries no `org_id` after M3b and `users_by_email` is unique
+    /// across the installation, so an address names at most one account on
+    /// this deployment — the same claim `authenticate_person` rests on, asked
+    /// of the other globally unique column.
+    ///
+    /// On the guarded path regardless: `users` has no policy for this to be
+    /// outside of, and the organisation the handle resolved is not used.
+    pub async fn account_at(&self, email: &str) -> Result<Option<crate::invitations::Account>> {
+        let row = sqlx::query(
+            "SELECT id, username, email_proven_at FROM users WHERE lower(email) = lower($1)",
+        )
+        .bind(email.trim())
+        .fetch_optional(&self.pool)
+        .await
+        .context("looking for an account at that address")?;
+        Ok(row.map(|r| crate::invitations::Account {
+            id: r.get::<String, _>("id"),
+            username: r.get("username"),
+            email_proven: r
+                .get::<Option<chrono::DateTime<chrono::Utc>>, _>("email_proven_at")
+                .is_some(),
+            made_now: false,
+        }))
+    }
+
+    /// The account at this address that has **never had a password**, if
+    /// there is one.
+    ///
+    /// **The one read that decides who may walk
+    /// [`crate::auth::policy::Way::CodeThenPassword`].** Three terms, and
+    /// each closes a different thing:
+    ///
+    /// ```text
+    /// lower(email) = lower($1)   an address, matched the way every other
+    ///                            statement here matches one
+    /// NOT has_had_a_password     the door. `users_by_email` is unique
+    ///                            across the installation, so this is one
+    ///                            account or none
+    /// disabled IS NOT TRUE       somebody switched off between being
+    ///                            invited and finding the message
+    /// ```
+    ///
+    /// **`NOT has_had_a_password` rather than `password_hash IS NULL`**, and
+    /// the difference is the whole ticket. The second is *has no password
+    /// right now*, which an administrator can put an account back into; the
+    /// first is *has never had one*, which is a one-way fact with a trigger
+    /// behind it. `20261217120000_a_password_once_set_is_never_unset.sql`
+    /// argues it in full.
+    ///
+    /// **`None` is not a refusal the caller may describe.** An address with
+    /// no account, an address on an account with a password, and an account
+    /// that has been switched off are one answer here deliberately, and
+    /// `api::auth::first_signin` answers all three the same way it answers
+    /// an address it *did* find — otherwise this endpoint tells anybody who
+    /// can reach the port which addresses have been invited.
+    ///
+    /// Not filtered by organisation, for [`Self::account_at`]'s reason:
+    /// `users` carries none, the address is unique across the installation,
+    /// and the sign-in path has no organisation resolved yet.
+    pub async fn account_without_a_password_at(
+        &self,
+        email: &str,
+    ) -> Result<Option<(UserId, String)>> {
+        let row = sqlx::query(
+            "SELECT id, email FROM users
+              WHERE lower(email) = lower($1)
+                AND NOT has_had_a_password
+                AND disabled IS NOT TRUE",
+        )
+        .bind(email.trim())
+        .fetch_optional(&self.pool)
+        .await
+        .context("looking for an account that has never had a password")?;
+        Ok(row.map(|r| {
+            (
+                UserId::from_stored(r.get::<String, _>("id")),
+                r.get::<String, _>("email"),
+            )
+        }))
+    }
+
+    /// An account for somebody who has been invited, with **no membership**.
+    ///
+    /// [`Self::create_user`] with one statement left out, and that statement
+    /// is the whole point: an invitation may not grant membership until the
+    /// address is proven, so the account exists and belongs to nothing until
+    /// `invitations::complete_for` says otherwise. They can sign in; every
+    /// request is then refused at `api::access::acting_in` for want of an
+    /// organisation, which is the same state `api::auth::login` already logs
+    /// and the right one to be in while an offer is outstanding.
+    ///
+    /// **The principal is provisioned in the inviting organisation**, because
+    /// every path and access-control key in the product is built from
+    /// `principals.slug` and a person with no principal can be filed nowhere.
+    /// `20261208120000_memberships.sql` named this as the seam M4 has to
+    /// close, and **step 2 closed it**:
+    /// `20261215120000_a_principal_is_a_membership.sql` gave `principals` a
+    /// `user_id` and a partial unique index on `(user_id, org_id)`, so a
+    /// person holds one principal per organisation rather than one in total.
+    /// `invitations::seat` mints the second, and `api::invitations::invite`'s
+    /// refusal is gone.
+    ///
+    /// `Self::create_organization` still refuses an address that already has
+    /// an account, and that is no longer the mirror image of anything: it
+    /// refuses because it *mints* an administrator and says a password once,
+    /// which is a fact about that endpoint rather than about what a person
+    /// may be.
+    ///
+    /// **And no password at all, which is the change this release makes.**
+    /// It used to mint a temporary one and hand it to the administrator who
+    /// invited them, to be passed on by hand — a credential relayed through
+    /// a chat message, and a password somebody else knew before its owner
+    /// had changed it. The account is now created with a null
+    /// `password_hash` and `has_had_a_password` false, which is the one
+    /// state `Way::CodeThenPassword` will open for: they type their address,
+    /// read a code out of their own mailbox and choose their own password.
+    ///
+    /// **Minting one anyway and merely not returning it would be worse than
+    /// doing nothing**, and it is the mistake to watch for in review. The
+    /// trigger on `users` sets `has_had_a_password` on any write of a hash,
+    /// so a password nobody is ever told shuts the only door this account
+    /// has — the feature would be inert, and inert in a way that looks like
+    /// it works.
+    /// `api::invitations::tests::an_invited_person_gets_in_with_no_credential_through_anybody_else`
+    /// is the end-to-end claim that would fail.
+    ///
+    /// `must_change_password` is `FALSE` rather than `TRUE`: it is the lock
+    /// on a credential *somebody else chose*, and nobody has chosen one.
+    /// The first password this account has is its own.
+    ///
+    /// **An administrator still has a way to hand one over**, deliberately
+    /// left alone: `POST /api/v1/users/{id}/password` resets it, which
+    /// writes a hash, which sets `has_had_a_password`, which shuts the
+    /// code-first door for that account for good. That is the right trade —
+    /// it is the remedy for a relay that is not delivering, and taking it is
+    /// a decision an administrator makes once and cannot make by accident.
+    pub async fn create_invited_user(
+        &self,
+        org: &crate::org::Org,
+        email: &str,
+        role: &str,
+    ) -> Result<crate::invitations::Account> {
+        let email = check_address(email)?;
+        anyhow::ensure!(
+            matches!(role, "admin" | "member"),
+            "a role is admin or member"
+        );
+        let id = UserId::new();
+        let in_org = OrgId::from_stored(org.as_str().to_string());
+
+        // One transaction per attempt, so a username collision rolls the
+        // principal back with it rather than leaving an identity filed under
+        // a slug no account uses. `provision_principal` numbers a colliding
+        // *slug* and cannot help with a colliding *username*, which is a
+        // different index on a different table.
+        for attempt in 0..20u32 {
+            let username = username_for(email, attempt);
+            let acting = self.acting_in(org);
+            let mut tx = acting.pool().begin().await?;
+            crate::access::Access::provision_principal(
+                tx.tx(),
+                &in_org,
+                crate::access::Whose::Person(&id),
+                &username,
+            )
+            .await?;
+            // **No `password_hash`, and `has_had_a_password` said out loud
+            // rather than left to the column default.** The default is
+            // `true` — the direction that shuts the door — precisely so that
+            // a row nobody thought about cannot be walked into. This is the
+            // one statement in the product that means the other thing, so it
+            // is the one statement that names the column.
+            let done = sqlx::query(
+                "INSERT INTO users (id, username, email, must_change_password,
+                                    has_had_a_password)
+                 VALUES ($1, $2, $3, FALSE, FALSE)
+                 ON CONFLICT (username) DO NOTHING",
+            )
+            .bind(id.as_str())
+            .bind(&username)
+            .bind(email)
+            .execute(&mut *tx)
+            .await;
+            let done = match done {
+                Err(e) if is_duplicate_email(&e) => bail!("{email} is already somebody's"),
+                other => other?,
+            };
+            if done.rows_affected() == 0 {
+                // Somebody else holds this username. Roll the principal back
+                // and try the next number.
+                tx.rollback().await?;
+                continue;
+            }
+            tx.commit().await?;
+            return Ok(crate::invitations::Account {
+                id: id.as_str().to_string(),
+                username,
+                // An administrator typed this address and nobody at it has
+                // done anything to show they can read it. `email_proven_at`
+                // has no default, so the row agrees.
+                email_proven: false,
+                made_now: true,
+            });
+        }
+        bail!("could not find a free username for {email}")
     }
 
     /// How many accounts here have no email address.
@@ -849,7 +1450,7 @@ impl Accounts {
         let mut tx = acting.pool().begin().await?;
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let user = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $2 \
              WHERE u.id = $1 AND {member} FOR UPDATE OF u",
             member = member_of(2),
             role = role_in(2),
@@ -915,7 +1516,7 @@ impl Accounts {
         let mut tx = acting.pool().begin().await?;
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let user = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $2 \
              WHERE u.id = $1 AND {member} FOR UPDATE OF u",
             member = member_of(2),
             role = role_in(2),
@@ -1029,7 +1630,7 @@ impl Accounts {
         // organisation stops at this line, before anything has been deleted.
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let user = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $2 \
              WHERE u.id = $1 AND {member} FOR UPDATE OF u",
             member = member_of(2),
             role = role_in(2),
@@ -1043,6 +1644,55 @@ impl Accounts {
         if user.role == "admin" && !user.disabled && Self::active_admins(tx, org).await? <= 1 {
             bail!("{} is the only administrator", user.username);
         }
+
+        // **Refused while they are in more than one organisation, because
+        // the delete below cannot be narrowed to this one.** `users` is the
+        // row sixteen tables hang off by `on delete cascade` —
+        // `memberships`, `sessions`, `agent_accounts`, `artifacts`,
+        // `schedules`, `team_members`, `repos` and the rest, read off
+        // `pg_constraint` rather than counted by eye — and a foreign key has
+        // no `WHERE`. So an administrator of one organisation removing
+        // somebody who is also in another destroys that person's work in the
+        // other one, silently, from a screen that says nothing about it.
+        //
+        // The `member_of` check above is doing its job and cannot help here:
+        // it stops a stranger's id being enough, and the delete is still of
+        // the row the other organisation's rows hang off.
+        //
+        // **M4 is what made this reachable** — before invitations nobody
+        // could hold two memberships — so this fires on no installation that
+        // exists. It is fail-closed and not a fix: removing somebody from
+        // *one* organisation is deleting a `memberships` row, and that is a
+        // decision about what the *Remove* button has always meant rather
+        // than a branch here. `docs/offboarding.md` has the shape of it.
+        //
+        // **Unguarded, and it has to be.** This is the fourth shape in
+        // `docs/org-scoping.md` — a question about a *person* across
+        // organisations, filtered by an id the line above has just shown is
+        // a member here. On the guarded path the `org_isolation` policy on
+        // `memberships` would hold it to the acting organisation and the
+        // answer would be 1 for everybody for ever: a check that cannot
+        // fail, which is exactly what this programme keeps finding.
+        //
+        // Outside the caller's transaction for the same reason, so it is a
+        // read taken a moment earlier rather than one inside the lock. The
+        // race it leaves needs an invitation completing in that instant and
+        // costs no more than the behaviour this release already had.
+        let belongs_to: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM memberships WHERE user_id = $1")
+                .bind(id.as_str())
+                .fetch_one(&self.pool.unguarded())
+                .await
+                .context("counting which organisations somebody is in")?;
+        if belongs_to > 1 {
+            bail!(
+                "{} is in more than one organisation, and removing the account would take \
+                 them out of all of them. Nothing here removes somebody from one \
+                 organisation yet.",
+                user.username
+            );
+        }
+
         // Their grants go with them. `grants.subject_id` references
         // `principals(id)` rather than `users(id)`, and a principal is never
         // deleted — so nothing cascades here and a grant naming somebody who
@@ -1309,7 +1959,7 @@ impl Accounts {
     ) -> Result<Option<User>> {
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let row = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $1 \
              WHERE {member} AND u.username = $2",
             member = member_of(1),
             role = role_in(1),
@@ -1366,7 +2016,7 @@ impl Accounts {
     pub async fn user_of(&self, org: &crate::org::Org, id: &UserId) -> Result<Option<User>> {
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let row = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $2 \
              WHERE u.id = $1 AND {member}",
             member = member_of(2),
             role = role_in(2),
@@ -1391,19 +2041,19 @@ impl Accounts {
     /// reads the row has to know which one — see [`role_in`]. The two
     /// statements and their order are otherwise what they were.
     pub async fn user_by_id(&self, id: &UserId) -> Result<Option<User>> {
+        // An `Org` rather than an `OrgId`, because `user_row_by_id` keys its
+        // handle to it as well as binding it — see that function, where slice
+        // E found a row the database was removing through a join nobody had
+        // read as a filter. Both arms here already resolve one.
         let viewed_in = match self.home_org(id).await? {
-            Some(org) => OrgId::from_stored(org.as_str().to_string()),
-            None => OrgId::from_stored(
-                crate::org::of_installation(&self.pool)
-                    .await?
-                    .as_str()
-                    .to_string(),
-            ),
+            Some(org) => org,
+            None => crate::org::of_installation(&self.pool).await?,
         };
         let Some(row) = self.user_row_by_id(id, &viewed_in).await? else {
             return Ok(None);
         };
-        Ok(Some(user_from_row(row, &viewed_in)))
+        let stamp = OrgId::from_stored(viewed_in.as_str().to_string());
+        Ok(Some(user_from_row(row, &stamp)))
     }
 
     /// The row behind [`Self::user_by_id`], read **in** an organisation.
@@ -1412,27 +2062,91 @@ impl Accounts {
     /// and would otherwise pay for a second lookup on every authenticated
     /// request.
     ///
-    /// **`viewed_in` decides the role and nothing else.** The row is still
-    /// found by id alone and is still not filtered by organisation — a
-    /// `users.id` is a ULID, so there is nothing to filter away, and
-    /// [`Self::user_by_id`] carries the argument for every caller of it. What
-    /// the organisation is for is [`role_in`]: somebody can administer one
+    /// **`viewed_in` decides which organisation this row is read in**, and
+    /// both halves follow it: the `WHERE` the role is projected with, and the
+    /// pool the statement runs through.
+    ///
+    /// The `users` row is found by id alone and is not filtered by
+    /// organisation — a `users.id` is a ULID, so there is nothing to filter
+    /// away, and [`Self::user_by_id`] carries that argument for every caller.
+    /// `viewed_in` is for [`role_in`]: somebody can administer one
     /// organisation and be an ordinary member of another, so "their role" is
     /// only a question once you say where. A person with no membership of
     /// `viewed_in` still comes back — they exist — with [`NO_ROLE`].
+    ///
+    /// ## `unguarded`, and slice E is what made it have to be
+    ///
+    /// **This ran through `self.pool` and the sentence above it read *the row
+    /// is still not filtered by organisation*.** That was true of the query
+    /// and false of the statement, and it is `docs/org-scoping.md`'s own
+    /// warning about `Key::Installation` turning up in the place nobody had
+    /// looked: **the row was filtered by the database, through the join.**
+    /// `users` left the perimeter in M3b, `principals` did not, and M3b is
+    /// also what added the `principals` join here for the slug.
+    /// So the handle's organisation decided whether a person's identity row
+    /// was visible at all, and each of the three callers had a symptom:
+    ///
+    /// | | what it looked like |
+    /// |---|---|
+    /// | [`Self::authenticate_person`] | the right password refused, in the words a stranger gets |
+    /// | [`Self::session_holder`] | every request refused, on a session that had just opened |
+    /// | [`Self::user_by_id`] | the account not existing |
+    ///
+    /// None of it was reachable while an installation held one organisation,
+    /// because then the handle's organisation and the person's were the same
+    /// one. All three became reachable the day an organisation could be
+    /// created, and the first one is a new organisation's administrator
+    /// unable to sign in to it.
+    ///
+    /// **Keying the handle to `viewed_in` was the first fix and it is the
+    /// wrong one**, which is worth recording because it looks right: it makes
+    /// the administrator of a new organisation work and breaks the person
+    /// acting in an organisation their *identity* is not filed in. That
+    /// person exists — `auth` argues at length that a session which resolves
+    /// an organisation it should not still has to reach `/auth/me` and
+    /// `/auth/logout` — and `isolation::resolution` is built on exactly that
+    /// shape, because it is what a revoked membership leaves behind. A fix
+    /// that turns "admitted and can read nothing" into "not admitted" is a
+    /// sign-out dressed as a 401.
+    ///
+    /// **So it is the fourth shape**, and it fits it exactly:
+    /// `docs/org-scoping.md` says a question about a *person* is filtered by
+    /// something **that request proved**, and the id bound here came off a
+    /// session token or out of a password check. Nothing crosses: the only
+    /// row that leaves is the person's own, found by a ULID; the slug beside
+    /// it is their own; and the one thing that *is* organisation-shaped —
+    /// the role — has `viewed_in` bound into [`role_in`]'s subquery, where
+    /// `viewed_in` is an [`Org`](crate::org::Org) and has no public
+    /// constructor. The filter is in the query, on a value the caller was
+    /// entitled to.
+    ///
+    /// It also fixes the role, and that half is the quietest of the four:
+    /// bound to B through a handle keyed to A, `role_in`'s subquery against
+    /// `memberships` intersected to nothing, and a row with no membership in
+    /// the organisation it is read in reads as [`NO_ROLE`] — which is
+    /// `member`. So an administrator came back as an ordinary member, with no
+    /// error anywhere, and the dozen `me.role == "admin"` checks in `api/`
+    /// all said no.
+    ///
+    /// `isolation::resolution::\
+    /// an_administrator_of_a_created_organisation_can_sign_in_and_administer_it`
+    /// is the assertion. It fails against `self.pool`, and
+    /// `a_session_with_no_organisation_is_admitted_and_can_read_nothing`
+    /// fails against the keyed handle — the two together are why this is
+    /// neither of those.
     async fn user_row_by_id(
         &self,
         id: &UserId,
-        viewed_in: &OrgId,
+        viewed_in: &crate::org::Org,
     ) -> Result<Option<sqlx::postgres::PgRow>> {
         Ok(sqlx::query(&format!(
             "SELECT u.*, p.slug, {role} AS role \
-               FROM users u JOIN principals p ON p.id = u.id WHERE u.id = $1",
+               FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $2 WHERE u.id = $1",
             role = role_in(2),
         ))
         .bind(id.as_str())
         .bind(viewed_in.as_str())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.pool.unguarded())
         .await?)
     }
 
@@ -1453,7 +2167,7 @@ impl Accounts {
     ) -> Result<Option<User>> {
         let viewed_in = OrgId::from_stored(org.as_str().to_string());
         let row = sqlx::query(&format!(
-            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.id = u.id \
+            "SELECT u.*, p.slug, {role} AS role FROM users u JOIN principals p ON p.user_id = u.id AND p.org_id = $1 \
              WHERE {member} AND u.username = $2",
             member = member_of(1),
             role = role_in(1),
@@ -1531,8 +2245,11 @@ impl Accounts {
         };
         let who = UserId::from_stored(who);
         let home = self.home_org(&who).await?;
-        let stamp = match &home {
-            Some(org) => OrgId::from_stored(org.as_str().to_string()),
+        // An `Org`, for `user_row_by_id`'s reason: it keys its handle to this
+        // answer, and somebody whose identity is filed in a second
+        // organisation is refused by the `principals` policy without it.
+        let acting = match &home {
+            Some(org) => org.clone(),
             // Nobody's organisation. The trigger in
             // `20261208120100_memberships_mirrored.sql` makes this
             // unreachable through the product, and the installation's own
@@ -1540,13 +2257,9 @@ impl Accounts {
             // so it is the least misleading thing to stamp a row with when
             // there is genuinely nothing else. The session still opens
             // looking at nothing, and every handler refuses.
-            None => OrgId::from_stored(
-                crate::org::of_installation(&self.pool)
-                    .await?
-                    .as_str()
-                    .to_string(),
-            ),
+            None => crate::org::of_installation(&self.pool).await?,
         };
+        let stamp = OrgId::from_stored(acting.as_str().to_string());
 
         // **The row, read in the organisation that was just resolved.** The
         // password hash is on it, so this is the row the check below runs
@@ -1554,7 +2267,7 @@ impl Accounts {
         // is the account having gone between the two statements, and it falls
         // into `password_opens`'s equal-time arm like a username that never
         // existed.
-        let row = self.user_row_by_id(&who, &stamp).await?;
+        let row = self.user_row_by_id(&who, &acting).await?;
 
         Ok(password_opens(row, password, &stamp)?.map(|user| (user, home)))
     }
@@ -1958,18 +2671,19 @@ impl Accounts {
         // so a `User` always carries a well-formed id — see
         // [`User::viewed_in`], and `home_org` for why a person with no
         // membership at all is unreachable through the product.
-        let stamp = match &looking_at {
-            Some(org) => OrgId::from_stored(org.as_str().to_string()),
+        // An `Org` rather than an `OrgId`, for `user_row_by_id`'s reason:
+        // that statement joins `principals`, which carries a policy, so the
+        // handle has to be keyed to the same answer the `WHERE` is bound to
+        // or a person filed next door has no row and every request on a
+        // perfectly good session is refused. All three arms resolve one.
+        let acting = match &looking_at {
+            Some(org) => org.clone(),
             None => match self.home_org(&who).await? {
-                Some(org) => OrgId::from_stored(org.as_str().to_string()),
-                None => OrgId::from_stored(
-                    crate::org::of_installation(&self.pool)
-                        .await?
-                        .as_str()
-                        .to_string(),
-                ),
+                Some(org) => org,
+                None => crate::org::of_installation(&self.pool).await?,
             },
         };
+        let stamp = OrgId::from_stored(acting.as_str().to_string());
 
         // **Not held to the organisation**, and that is deliberate: a token
         // proves identity, identity is not org-shaped, and somebody whose
@@ -1985,7 +2699,7 @@ impl Accounts {
         // are an ordinary member of must not be handed the `admin` they have
         // next door, which every `me.role == "admin"` in `api/` would read.
         Ok(self
-            .user_row_by_id(&who, &stamp)
+            .user_row_by_id(&who, &acting)
             .await?
             .map(|row| user_from_row(row, &stamp))
             .filter(|u| !u.disabled)
@@ -2141,7 +2855,22 @@ fn password_opens(
         return Ok(None);
     };
 
-    let stored: String = row.get("password_hash");
+    // **`Option`, and a null is not a password that happens to be empty.**
+    // `users.password_hash` lost its `not null` in
+    // `20261217120000_a_password_once_set_is_never_unset.sql`, because an
+    // invited account now has no password until it chooses one. A `get` of
+    // `String` would have panicked on the first such row to reach here,
+    // which is a 500 on a sign-in attempt rather than a refusal.
+    //
+    // It falls into the same equal-time arm a username that does not exist
+    // lands in, for that arm's reason: *this account has no password yet* is
+    // worth knowing to somebody enumerating who has been invited, and the
+    // way in that such an account does have is `Way::CodeThenPassword`,
+    // which is asked for by address and answers everybody the same.
+    let Some(stored) = row.get::<Option<String>, _>("password_hash") else {
+        let _ = hash_password("a password that is not anybody's");
+        return Ok(None);
+    };
     if !verify_password(password, &stored)? {
         return Ok(None);
     }
@@ -2264,6 +2993,147 @@ fn role_in(n: usize) -> String {
 /// would be a third value appearing on an API that has only ever sent two.
 const NO_ROLE: &str = "member";
 
+/// What proving an address did: whether it took, and what it completed.
+///
+/// Two answers rather than one because they are two facts, and the caller
+/// says something different about each. `proven` is false when the address on
+/// the account is no longer the one the code went to, which costs nobody
+/// their session; `joined` is the organisations an outstanding invitation
+/// has just made them a member of, which is the only moment in the product
+/// where a membership appears without an administrator pressing anything.
+#[derive(Debug, Default)]
+pub struct Proven {
+    pub proven: bool,
+    pub joined: Vec<crate::invitations::Joined>,
+}
+
+/// What [`Accounts::set_first_password`] did.
+///
+/// **Two outcomes and not a `bool`**, because the second is not a failure of
+/// the write — it is the door having shut between the code and the password,
+/// and the person in front of it needs a different sentence from the one a
+/// too-short password gets.
+#[derive(Debug)]
+pub enum FirstPassword {
+    /// Written. The address is proven and anything waiting on it joined.
+    Chosen {
+        joined: Vec<crate::invitations::Joined>,
+    },
+    /// This account is not one a first password can be set on any more: it
+    /// has had one since the code went out, it has been switched off, its
+    /// address has changed, or it has gone.
+    NotTheirs,
+}
+
+/// Stamp the proof, and complete whatever was waiting on it.
+///
+/// **Two callers, one transaction each, and they must not drift.**
+/// [`Accounts::prove_email`] reaches it when a `password+code` challenge
+/// comes back, and [`Accounts::set_first_password`] reaches it when the
+/// first sign-in of a brand-new account completes. Both have to leave the
+/// same rows in the same state, and a second copy of these two statements
+/// would be a second chance for one of them to forget `complete_for`.
+///
+/// `conn` rather than a pool, so the caller decides what else is in the
+/// transaction. Both of them put something else in it.
+async fn prove_email_in(
+    conn: &mut sqlx::PgConnection,
+    id: &UserId,
+    address: &str,
+) -> Result<Proven> {
+    let done = sqlx::query(
+        "UPDATE users SET email_proven_at = now() \
+          WHERE id = $1 AND lower(email) = lower($2)",
+    )
+    .bind(id.as_str())
+    .bind(address.trim())
+    .execute(&mut *conn)
+    .await
+    .context("recording a proven address")?;
+
+    // **Only when the address was actually proven.** `rows_affected` is
+    // zero when the address on the row is no longer the one the code went
+    // to, and an invitation must never complete on the strength of a
+    // proof that did not happen.
+    let joined = if done.rows_affected() == 1 {
+        crate::invitations::complete_for(&mut *conn, id, address).await?
+    } else {
+        Vec::new()
+    };
+
+    Ok(Proven {
+        proven: done.rows_affected() == 1,
+        joined,
+    })
+}
+
+/// A username for somebody who was invited by address, on the `attempt`th
+/// try.
+///
+/// **The address itself, where it fits.** `users.username` allows `@` and
+/// `.` — `20260929120000_people_teams_and_paths.sql` says in as many words
+/// that usernames "may yet become email addresses" — and `users_by_username`
+/// and `users_by_email` are both unique across the installation, so using
+/// the address makes the two constraints coincide and there is normally no
+/// collision to number at all.
+///
+/// Numbering is still here, because the two indexes can disagree: somebody
+/// may have taken `kevin@example.com` as a username with a different address
+/// on their account.
+///
+/// Truncated to 64 characters, which is what `create_user` allows, with room
+/// left for the suffix so that numbering a long address cannot push it over.
+pub(crate) fn username_for(address: &str, attempt: u32) -> String {
+    let cleaned: String = address
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'))
+        .collect();
+    // Every address that reaches here has passed `check_address`, so it has
+    // a local part. `member` is for the one that filtered down to nothing —
+    // an address made entirely of characters a username may not hold.
+    let base = if cleaned.is_empty() {
+        "member".to_string()
+    } else {
+        cleaned
+    };
+    let suffix = if attempt == 0 {
+        String::new()
+    } else {
+        format!("_{}", attempt + 1)
+    };
+    let room = 64 - suffix.chars().count();
+    let base: String = base.chars().take(room).collect();
+    format!("{base}{suffix}")
+}
+
+/// An address, trimmed, or the sentence saying what is wrong with it.
+///
+/// **One copy of three sentences.** `create_user`, `set_email` and
+/// `invitations::Invitations::invite` all ask the same question of the same
+/// value, and three copies of a refusal is three places for the product's
+/// voice to drift. Customer-facing strings belong in one place per feature;
+/// these are the account path's, and they are here because this is where the
+/// column lives.
+///
+/// **Shaped, not validated.** Anything stricter rejects addresses that work
+/// — plus signs, dots, new top-level domains — and the only test that settles
+/// it is sending a message, which this installation may not yet be able to
+/// do.
+pub(crate) fn check_address(email: &str) -> Result<&str> {
+    let email = email.trim();
+    anyhow::ensure!(!email.is_empty(), "a person needs an email address");
+    anyhow::ensure!(email.chars().count() <= 254, "that address is too long");
+    anyhow::ensure!(
+        email.split_once('@').is_some_and(|(before, after)| {
+            !before.is_empty() && after.contains('.') && !after.starts_with('.')
+        }),
+        "that does not look like an email address"
+    );
+    Ok(email)
+}
+
 /// Whether a database error is the email index refusing a second copy.
 fn is_duplicate_email(e: &sqlx::Error) -> bool {
     e.as_database_error()
@@ -2376,6 +3246,483 @@ mod tests {
     /// it would be acting in, resolved the way `auth::admit` resolves it.
     async fn home(accounts: &Accounts) -> crate::org::Org {
         accounts.org().await.unwrap()
+    }
+
+    /// An installation that has been claimed, with its organisation.
+    ///
+    /// `open_for_test_owned` rather than `open_for_test`: the first
+    /// administrator is what writes the `installation` row, and without it
+    /// there is no organisation for these to act in.
+    async fn claimed() -> (Accounts, crate::org::Org) {
+        let (db, _admin) = Db::open_for_test_owned().await.unwrap();
+        let accounts = Accounts::new(db.pool().clone());
+        let org = crate::org::Org::resolved(db.org().await.unwrap());
+        (accounts, org)
+    }
+
+    /* ── The door the first sign-in opens, and what keeps it shut ───── */
+
+    /// **The single assertion the whole code-first first sign-in rests on.**
+    ///
+    /// The way in is open to an account whose `has_had_a_password` is false.
+    /// If an administrator can put an account back into that state, then
+    /// mailbox access is account takeover for anybody they can reach — which
+    /// is strictly worse than the credential hand-over the feature replaces.
+    ///
+    /// So the transition is one-way, and this drives all four ways somebody
+    /// could try to reverse it. Three of them are the paths a product has:
+    /// setting a password, resetting one, and a password being replaced by
+    /// its owner. The fourth is the one no handler guards — raw SQL, which is
+    /// what an administrator in `psql` and a migration written later both
+    /// are — and the database refuses it.
+    #[tokio::test]
+    async fn a_password_once_had_can_never_be_unhad() {
+        let (accounts, org) = claimed().await;
+        let (sam, _) = accounts
+            .create_user(&org, "sam", "sam@westlabs.com", "member")
+            .await
+            .expect("somebody with a password");
+
+        let open = |accounts: Accounts| async move {
+            accounts
+                .account_without_a_password_at("sam@westlabs.com")
+                .await
+                .expect("asking whether the door is open")
+                .is_some()
+        };
+
+        assert!(
+            !open(accounts.clone()).await,
+            "the door is shut for an account that was made with a password"
+        );
+
+        // An administrator resetting it. This is the documented way to
+        // rescue somebody whose relay is not delivering, so it is the
+        // reversal most likely to be attempted.
+        accounts
+            .reset_password(&org, &sam.id)
+            .await
+            .expect("an administrator resets it");
+        assert!(
+            !open(accounts.clone()).await,
+            "a reset leaves them with a password they did not choose, which \
+             is the state this way in must never be opened for"
+        );
+
+        // The password being replaced by its owner.
+        accounts
+            .set_password(&org, &sam.id, "a-password-of-his-own")
+            .await
+            .expect("he chooses his own");
+        assert!(!open(accounts.clone()).await);
+
+        // **The hash taken away entirely**, which is the difference between
+        // *has no password now* and *has never had one*. No handler does
+        // this today; the point is that the column does not follow the hash.
+        sqlx::query("UPDATE users SET password_hash = NULL WHERE id = $1")
+            .bind(sam.id.as_str())
+            .execute(&accounts.pool.unguarded())
+            .await
+            .expect("the database allows a password to be taken away");
+        assert!(
+            !open(accounts.clone()).await,
+            "clearing the password must not reopen the door. This is the \
+             whole difference between `has no password` and `has never had one`"
+        );
+
+        // And the column itself, which is the only thing left to try.
+        let refused = sqlx::query("UPDATE users SET has_had_a_password = FALSE WHERE id = $1")
+            .bind(sam.id.as_str())
+            .execute(&accounts.pool.unguarded())
+            .await
+            .expect_err("the database refuses to unset it");
+        assert!(
+            format!("{refused}").contains("cannot be unset"),
+            "the refusal should say what it is protecting: {refused}"
+        );
+        assert!(!open(accounts).await);
+    }
+
+    /// **The check constraint, which is what the trigger is checked by.**
+    ///
+    /// The trigger sets `has_had_a_password` on any write of a hash, and the
+    /// constraint says a row cannot hold one with the door open. The second
+    /// is not a restatement of the first: it is what turns *the trigger was
+    /// dropped, or was never reached* from a silent wrong answer into a
+    /// refused write.
+    ///
+    /// Driven by writing the one row the trigger cannot prevent — an
+    /// `INSERT` that names both columns and contradicts itself. With the
+    /// trigger in place the hash wins and the row is corrected; this asserts
+    /// the correction, and then drops the trigger and asserts the refusal,
+    /// which is the state the constraint is actually for.
+    #[tokio::test]
+    async fn a_row_cannot_hold_a_password_with_the_door_open() {
+        let (accounts, org) = claimed().await;
+        let pool = accounts.pool.unguarded();
+
+        // Two accounts to write over, and they are **invited** ones. An
+        // account that already has a password cannot be written this way at
+        // all — the trigger's other branch refuses `true` back to `false`
+        // before the constraint is reached, which
+        // `a_password_once_had_can_never_be_unhad` is about. What is left to
+        // guard is the row that starts with the door open and is given a
+        // hash while something insists the door stays open.
+        //
+        // `users.id` references `principals`, so these are real people
+        // rather than ids invented here.
+        let corrected = accounts
+            .create_invited_user(&org, "corrected@westlabs.com", "member")
+            .await
+            .expect("somebody invited");
+        let refused_on = accounts
+            .create_invited_user(&org, "refused@westlabs.com", "member")
+            .await
+            .expect("somebody else invited");
+
+        // With the trigger: the contradiction is corrected rather than
+        // stored, because a hash is the thing that decides. The `UPDATE`
+        // names both columns and disagrees with itself.
+        sqlx::query(
+            "UPDATE users SET password_hash = 'x', has_had_a_password = FALSE WHERE id = $1",
+        )
+        .bind(&corrected.id)
+        .execute(&pool)
+        .await
+        .expect("the trigger corrects it rather than refusing");
+        let open: bool =
+            sqlx::query_scalar("SELECT NOT has_had_a_password FROM users WHERE id = $1")
+                .bind(&corrected.id)
+                .fetch_one(&pool)
+                .await
+                .expect("the row");
+        assert!(
+            !open,
+            "a row written with a hash must come out with the door shut, \
+             whatever the writer said about the column"
+        );
+
+        // Without it: refused, which is what stops the trigger going away
+        // quietly. The drop is local to this test's own schema.
+        sqlx::query("DROP TRIGGER users_a_password_is_remembered ON users")
+            .execute(&pool)
+            .await
+            .expect("dropping it here");
+        let refused = sqlx::query(
+            "UPDATE users SET password_hash = 'x', has_had_a_password = FALSE WHERE id = $1",
+        )
+        .bind(&refused_on.id)
+        .execute(&pool)
+        .await
+        .expect_err("the constraint refuses what the trigger would have fixed");
+        assert!(
+            format!("{refused}").contains("users_with_a_password_have_had_one"),
+            "and names the constraint, so whoever hits it can find it: {refused}"
+        );
+    }
+
+    /// **The other half: the door is genuinely open for the account the
+    /// feature is for.**
+    ///
+    /// Without this, every assertion above would pass on a build where
+    /// `account_without_a_password_at` answered `None` to everything — which
+    /// is a feature that does not work rather than a door that is shut.
+    ///
+    /// Three more things are pinned here because each is a way the account
+    /// could be made wrong: it has **no hash at all** (so no password was
+    /// minted and quietly withheld), it is **not** asked to change a password
+    /// it never had, and **it cannot sign in with one**.
+    #[tokio::test]
+    async fn an_invited_account_has_no_password_and_the_door_is_open_for_it() {
+        let (accounts, org) = claimed().await;
+        let made = accounts
+            .create_invited_user(&org, "sam@westlabs.com", "member")
+            .await
+            .expect("an account for somebody invited");
+
+        let found = accounts
+            .account_without_a_password_at("sam@westlabs.com")
+            .await
+            .expect("asking")
+            .expect("the door is open for an invited account");
+        assert_eq!(found.0.as_str(), made.id);
+        assert_eq!(found.1, "sam@westlabs.com");
+
+        let (hash, must_change, had): (Option<String>, bool, bool) = sqlx::query_as(
+            "SELECT password_hash, must_change_password, has_had_a_password \
+               FROM users WHERE id = $1",
+        )
+        .bind(&made.id)
+        .fetch_one(&accounts.pool.unguarded())
+        .await
+        .expect("the row");
+        assert_eq!(
+            hash, None,
+            "no password was minted. One that is generated and never returned \
+             still shuts this door, and the feature would be inert in a way \
+             that looks like it works"
+        );
+        assert!(
+            !had,
+            "and the column says so, which is what the way in reads"
+        );
+        assert!(
+            !must_change,
+            "there is no password somebody else chose, so there is nothing to \
+             make them replace"
+        );
+
+        // And no password opens it, including the empty one.
+        for tried in ["", "password", "sam@westlabs.com"] {
+            assert!(
+                accounts
+                    .authenticate_person(&made.username, tried)
+                    .await
+                    .expect("asking")
+                    .is_none(),
+                "an account with no hash must not be signed into with {tried:?}"
+            );
+        }
+    }
+
+    /// **Choosing a first password does three things in one transaction**,
+    /// and the third is the one a test of the write alone would miss.
+    #[tokio::test]
+    async fn a_first_password_proves_the_address_it_was_sent_to() {
+        let (accounts, org) = claimed().await;
+        let made = accounts
+            .create_invited_user(&org, "sam@westlabs.com", "member")
+            .await
+            .expect("an invited account");
+        let sam = UserId::from_stored(made.id.clone());
+
+        let out = accounts
+            .set_first_password(&sam, "sam@westlabs.com", "his-own-password")
+            .await
+            .expect("the first password this account has had");
+        assert!(matches!(out, FirstPassword::Chosen { .. }));
+
+        let user = accounts
+            .user_by_id(&sam)
+            .await
+            .unwrap()
+            .expect("he is still here");
+        assert!(
+            user.email_proven,
+            "proving the address is the point of the way, and it is what \
+             `require_proven_email` reads"
+        );
+        assert!(!user.must_change_password);
+
+        // The password is his, and it works.
+        assert!(accounts
+            .authenticate_person(&made.username, "his-own-password")
+            .await
+            .expect("asking")
+            .is_some());
+
+        // And the door has shut behind him.
+        assert!(accounts
+            .account_without_a_password_at("sam@westlabs.com")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    /// **The race, resolved in the database rather than in a handler.**
+    ///
+    /// An administrator resetting a password while somebody is reading their
+    /// code, or one code answered twice from two browsers, both arrive here:
+    /// a second `set_first_password` on an account that now has one. It is
+    /// refused by the `WHERE NOT has_had_a_password` in the statement itself,
+    /// so there is no read-then-write window for either to slip through.
+    #[tokio::test]
+    async fn a_first_password_is_refused_once_the_account_has_one() {
+        let (accounts, org) = claimed().await;
+        let made = accounts
+            .create_invited_user(&org, "sam@westlabs.com", "member")
+            .await
+            .expect("an invited account");
+        let sam = UserId::from_stored(made.id.clone());
+
+        accounts
+            .set_first_password(&sam, "sam@westlabs.com", "his-own-password")
+            .await
+            .expect("the first one");
+
+        let again = accounts
+            .set_first_password(&sam, "sam@westlabs.com", "somebody-elses-idea")
+            .await
+            .expect("asking is not an error");
+        assert!(
+            matches!(again, FirstPassword::NotTheirs),
+            "a second first password is not a thing"
+        );
+
+        // And nothing moved: the password he chose is still the one that works.
+        assert!(accounts
+            .authenticate_person(&made.username, "his-own-password")
+            .await
+            .expect("asking")
+            .is_some());
+        assert!(accounts
+            .authenticate_person(&made.username, "somebody-elses-idea")
+            .await
+            .expect("asking")
+            .is_none());
+    }
+
+    /// **A code proves the address it was sent to and no other**, which is
+    /// `prove_email`'s rule applied one step earlier.
+    ///
+    /// If the address changes between the code going out and the password
+    /// coming back, the proof is of somebody else's mailbox — so nothing
+    /// happens, and that includes the password, because the authority for
+    /// writing it *is* that proof.
+    ///
+    /// ## The state is written directly, and that is the finding
+    ///
+    /// `set_email` filters by membership, and **an invited account has
+    /// none** until the address is proven. So there is no path through the
+    /// product today by which an administrator can move the address of an
+    /// account that is part-way through its first sign-in, and this test
+    /// could not reach its own premise through a handler.
+    ///
+    /// Written with `UPDATE` rather than deleted as unreachable, because
+    /// what it guards is one scoping change away: the day `set_email` stops
+    /// needing a membership — which is what a per-organisation principal
+    /// would do — this becomes reachable, and the check that refuses it is
+    /// already here and already driven.
+    #[tokio::test]
+    async fn a_first_password_is_refused_if_the_address_moved_under_it() {
+        let (accounts, org) = claimed().await;
+        let made = accounts
+            .create_invited_user(&org, "sam@westlabs.com", "member")
+            .await
+            .expect("an invited account");
+        let sam = UserId::from_stored(made.id.clone());
+
+        // The premise, through a handler, is refused — see above.
+        assert!(accounts
+            .set_email(&org, &sam, "someone-else@westlabs.com")
+            .await
+            .is_err());
+        sqlx::query("UPDATE users SET email = $2 WHERE id = $1")
+            .bind(sam.as_str())
+            .bind("someone-else@westlabs.com")
+            .execute(&accounts.pool.unguarded())
+            .await
+            .expect("the address moves under them");
+
+        let out = accounts
+            .set_first_password(&sam, "sam@westlabs.com", "his-own-password")
+            .await
+            .expect("asking is not an error");
+        assert!(
+            matches!(out, FirstPassword::NotTheirs),
+            "the code reached a mailbox that is not this account's any more"
+        );
+
+        // Nothing was written, so the door is still open for whoever can
+        // read the address the account actually holds.
+        assert!(accounts
+            .account_without_a_password_at("someone-else@westlabs.com")
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    /// An account switched off between the code and the password.
+    ///
+    /// `answer_challenge` makes the same check at the other end of the same
+    /// gap, and for the same reason: offboarding that completes while a code
+    /// is in flight must not be undone by the code.
+    ///
+    /// **Written directly, for the reason the address test above gives in
+    /// full**: `set_disabled` filters by membership and an invited account
+    /// has none, so the product cannot reach this state today either. The
+    /// check is what makes that stay safe when it can.
+    #[tokio::test]
+    async fn a_first_password_is_refused_for_an_account_switched_off() {
+        let (accounts, org) = claimed().await;
+        let made = accounts
+            .create_invited_user(&org, "sam@westlabs.com", "member")
+            .await
+            .expect("an invited account");
+        let sam = UserId::from_stored(made.id.clone());
+
+        assert!(accounts.set_disabled(&org, &sam, true).await.is_err());
+        sqlx::query("UPDATE users SET disabled = TRUE WHERE id = $1")
+            .bind(sam.as_str())
+            .execute(&accounts.pool.unguarded())
+            .await
+            .expect("they are switched off");
+
+        assert!(
+            matches!(
+                accounts
+                    .set_first_password(&sam, "sam@westlabs.com", "his-own-password")
+                    .await
+                    .expect("asking is not an error"),
+                FirstPassword::NotTheirs
+            ),
+            "somebody switched off has no way in, and this is not an exception"
+        );
+        assert!(
+            accounts
+                .account_without_a_password_at("sam@westlabs.com")
+                .await
+                .unwrap()
+                .is_none(),
+            "nor are they offered a code in the first place"
+        );
+    }
+
+    /// **`POST /api/v1/users` is deliberately unchanged, and this says so.**
+    ///
+    /// Adding somebody directly mints a password and hands it over: that is
+    /// what it is for, and it is the answer on a deployment that cannot send
+    /// email at all. The consequence is that the code-first door is shut for
+    /// anybody added that way, for ever — which is correct, and is here as a
+    /// decision rather than as something nobody noticed.
+    ///
+    /// The two acts now differ in a way an administrator can see, and this
+    /// is that difference driven.
+    #[tokio::test]
+    async fn adding_somebody_directly_hands_over_a_password_and_shuts_the_door() {
+        let (accounts, org) = claimed().await;
+
+        let (added, password) = accounts
+            .create_user(&org, "sam", "sam@westlabs.com", "member")
+            .await
+            .expect("somebody added in People");
+        assert!(
+            !password.is_empty(),
+            "the password is the whole point of this path, and is handed over"
+        );
+        assert!(added.must_change_password, "because somebody else chose it");
+        assert!(
+            accounts
+                .account_without_a_password_at("sam@westlabs.com")
+                .await
+                .unwrap()
+                .is_none(),
+            "so the first sign-in is not available to them, now or ever"
+        );
+
+        // The control, so this is a statement about the *path* rather than
+        // about the fixture: the other way of making an account leaves the
+        // door open.
+        let invited = accounts
+            .create_invited_user(&org, "ana@westlabs.com", "member")
+            .await
+            .expect("somebody invited");
+        assert!(invited.made_now);
+        assert!(accounts
+            .account_without_a_password_at("ana@westlabs.com")
+            .await
+            .unwrap()
+            .is_some());
     }
 
     /// The invariant `principals` exists for.
@@ -2775,6 +4122,61 @@ mod tests {
                 .is_err(),
             "a second one would be a way in nobody asked for"
         );
+    }
+
+    /// **The mirror image of that gate, and the one it is easiest to leave
+    /// out.**
+    ///
+    /// `create_first_admin` refuses once anybody exists;
+    /// [`Accounts::create_organization`] refuses until the `installation` row
+    /// does. Without that second gate, creating an organisation on an
+    /// unclaimed deployment would write a user — and `deployment_claimed`
+    /// would answer `true` for ever, so `ensure_admin` would never create the
+    /// first administrator and `installation` would never be written at all.
+    /// `org::of_installation` fails without that row, which is every
+    /// component's `org::Home`, so the product would come up unable to
+    /// resolve an organisation for anything, with no error at the moment the
+    /// damage was done.
+    ///
+    /// The control is that the same call *works* once the deployment has been
+    /// claimed, so this is the gate rather than `create_organization` being
+    /// broken.
+    #[tokio::test]
+    async fn an_organisation_cannot_be_created_before_this_firetower_has_one() {
+        let accounts = accounts().await;
+        assert!(!accounts.deployment_claimed().await.unwrap());
+
+        let refused = accounts
+            .create_organization("Acme", "acme-admin", "admin@acme.test")
+            .await
+            .expect_err("a second organisation before there is a first");
+        assert!(
+            format!("{refused:#}").contains("no organisation of its own"),
+            "the refusal has to say what is missing: {refused:#}"
+        );
+
+        // Nothing was left behind — not a row in `organizations`, and not an
+        // account that would make `deployment_claimed` answer `true`.
+        assert!(!accounts.deployment_claimed().await.unwrap());
+        let organisations: i64 = sqlx::query_scalar("SELECT count(*) FROM organizations")
+            .fetch_one(&accounts.pool.unguarded())
+            .await
+            .unwrap();
+        assert_eq!(
+            organisations, 0,
+            "a refused creation left an organisation behind, which is the \
+             state that cannot be repaired through the product"
+        );
+
+        // The control.
+        accounts
+            .create_first_admin("kevin", "a long enough password")
+            .await
+            .expect("the first administrator, as `ensure_admin` creates one");
+        accounts
+            .create_organization("Acme", "acme-admin", "admin@acme.test")
+            .await
+            .expect("and now a second organisation is allowed");
     }
 
     /// A short one from the environment is allowed, because it is temporary by
@@ -3490,10 +4892,32 @@ mod tests {
     /// longer permit and which was never what being in two organisations
     /// meant.
     ///
-    /// Written straight at the table because nothing creates a membership
-    /// yet — M4 is invitations — so this stands in for the path that does
-    /// not exist, the way `World::next_door` does for a second
-    /// organisation.
+    /// Written straight at the table rather than through
+    /// `invitations::seat`, which does create one now: that path wants an
+    /// invitation, an address proven and a transaction, and every test below
+    /// is about what a *request* does once the membership is there.
+    /// `invitations::tests::an_organisation_you_can_use` is the one that
+    /// walks the supported path end to end.
+    ///
+    /// **Both statements `seat` runs, in its order**, and the identity is not
+    /// optional. Before step 2 this fixture planted the membership alone and
+    /// every test here passed, because `user_row_by_id` joined
+    /// `principals ON p.id = u.id` and found the one principal a person had
+    /// whichever organisation was asked about. It now joins on
+    /// `(user_id, org_id)`, so a membership with no identity beside it
+    /// resolves to no row — `session_holder` answers `None` and the person is
+    /// refused everywhere, not merely in that organisation.
+    ///
+    /// **That state is unreachable on a real installation and the fixture
+    /// should not be the only thing asserting it.**
+    /// `20261208120000_memberships.sql` backfilled one membership per person
+    /// from `users.org_id`, and `20261215120000_a_principal_is_a_membership.sql`
+    /// backfilled `user_id = id` on every principal that existed — so after
+    /// the upgrade every membership has its principal. Afterwards
+    /// `invitations::seat`, `create_organization` and `create_user` are the
+    /// only three paths that write a membership and all three write the
+    /// identity first. Nothing in the product deletes a membership; leaving
+    /// an organisation is `delete_user_in`, which takes the account with it.
     /// **`Accounts` here is guarded**, unlike `accounts_across_organisations`,
     /// and that is load-bearing rather than tidy. `memberships` carries the
     /// `org_isolation` policy, so the only thing that lets
@@ -3526,6 +4950,16 @@ mod tests {
             .execute(&planting)
             .await
             .unwrap();
+        // The identity first, then the membership — `invitations::seat`'s
+        // order, and for its reason.
+        crate::access::Access::provision_principal_on(
+            &mut planting.acquire().await.unwrap(),
+            &ft_core::OrgId::from_stored("org_second".to_string()),
+            crate::access::Whose::PersonAlsoIn(&user.id),
+            "kevin",
+        )
+        .await
+        .expect("their identity in the second organisation");
         let done = sqlx::query(
             "INSERT INTO memberships (user_id, org_id, role) VALUES ($1, 'org_second', 'member')",
         )
@@ -3537,6 +4971,27 @@ mod tests {
             done.rows_affected(),
             1,
             "the second membership is the premise of every test below"
+        );
+        // **The premise asserted, because the fixture is now two statements
+        // and either could silently stop working.** Two principals, with
+        // different ids: the second organisation's is minted rather than
+        // reused, which is the whole of what step 1 made possible.
+        let identities: Vec<(String, String)> =
+            sqlx::query_as("SELECT org_id, id FROM principals WHERE user_id = $1 ORDER BY org_id")
+                .bind(user.id.as_str())
+                .fetch_all(&planting)
+                .await
+                .unwrap();
+        assert_eq!(
+            identities.len(),
+            2,
+            "one principal per membership is the premise of every test \
+             below: {identities:?}"
+        );
+        assert_ne!(
+            identities[0].1, identities[1].1,
+            "the two principals have to be different rows, or this is one \
+             identity being read twice: {identities:?}"
         );
         // The control on the control: the row really is invisible to a
         // guarded read that does not opt out, so `memberships_of` seeing it
