@@ -223,6 +223,12 @@ export function HandOver({ handed, onClose }: { handed: Handed; onClose: () => v
       label={`A password for ${handed.username}`}
       title={handed.fresh ? `${handed.username} is in` : `A new password for ${handed.username}`}
       says="This password is shown once. The server keeps no readable copy."
+      /* **Named, and still reached from exactly two places.** `AddPerson`
+         above and *Reset password* on a row. An invitation never opens this:
+         `Invited.password` is always absent now, and `People` opens the panel
+         on a password being *present* rather than on an outcome being named —
+         which is why the title can go on saying *is in*. */
+      testId="handover"
       onClose={onClose}
     >
       <div className="dbody scroll-slim">
@@ -230,7 +236,7 @@ export function HandOver({ handed, onClose }: { handed: Handed; onClose: () => v
           <div className="fld">
             <span>Temporary password</span>
             <div className="flex items-stretch gap-2">
-              <span className="box mono min-w-0 flex-1">
+              <span className="box mono min-w-0 flex-1" data-testid="handover-password">
                 {/* **`select-all` on the password and `select-none` on the
                     mask.** The two used to share one span, so a drag across a
                     masked field quietly yielded sixteen bullets — the shape of
@@ -258,6 +264,7 @@ export function HandOver({ handed, onClose }: { handed: Handed; onClose: () => v
                 <IconButton
                   of={took === "password" ? Check : Clipboard}
                   label={took === "password" ? "Copied" : "Copy the password"}
+                  testId="handover-copy"
                   className={took === "password" ? "text-sage" : ""}
                   onClick={() => put("password", handed.password, "Password copied.")}
                 />
@@ -270,7 +277,10 @@ export function HandOver({ handed, onClose }: { handed: Handed; onClose: () => v
 
           <div className="fld">
             <span>Send them this</span>
-            <pre className="scroll-slim max-h-44 overflow-y-auto rounded-xl border border-line bg-ground px-3 py-2.5 text-meta leading-relaxed whitespace-pre-wrap text-text">
+            <pre
+              data-testid="handover-note"
+              className="scroll-slim max-h-44 overflow-y-auto rounded-xl border border-line bg-ground px-3 py-2.5 text-meta leading-relaxed whitespace-pre-wrap text-text"
+            >
               {note(hidden)}
             </pre>
             <span className="hint">The password is hidden here and copied in full.</span>
@@ -285,7 +295,7 @@ export function HandOver({ handed, onClose }: { handed: Handed; onClose: () => v
         >
           {took === "note" ? "Copied" : "Copy instructions with password"}
         </button>
-        <button onClick={onClose} className="btn primary ml-auto">
+        <button data-testid="handover-done" onClick={onClose} className="btn primary ml-auto">
           Done
         </button>
       </div>
@@ -299,17 +309,26 @@ export function HandOver({ handed, onClose }: { handed: Handed; onClose: () => v
  * The shape `config/AgentTeams.tsx`'s *New team* already is, written once here
  * because this file needs two of them. Not `.dlg` — that is `Confirm`'s, and it
  * is a question with a yes; these have fields in them and a body that scrolls.
+ *
+ * **Exported because a third sheet needs it.** `config/Invite.tsx` is the same
+ * head, body and foot, and a second drawing of it would be the shape
+ * `reuse.test.ts` was written about. Lifting it to `bits.tsx` was the
+ * alternative and buys nothing: it is still one file's worth of sheet, and it
+ * is still reached from here.
  */
-function Sheet({
+export function Sheet({
   label,
   title,
   says,
+  testId,
   onClose,
   children,
 }: {
   label: string;
   title: string;
   says: string;
+  /** The name a contract knows this sheet by. See `Blank`. */
+  testId?: string;
   onClose: () => void;
   children: React.ReactNode;
 }) {
@@ -323,6 +342,7 @@ function Sheet({
         role="dialog"
         aria-modal
         aria-label={label}
+        data-testid={testId}
         className="flex max-h-[80vh] w-[29rem] flex-col overflow-hidden rounded-xl border border-line lift shadow-(--shadow-float)"
       >
         <div className="flex items-start gap-2 border-b border-line px-4 py-3">

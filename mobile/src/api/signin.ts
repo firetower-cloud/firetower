@@ -195,6 +195,47 @@ export function canSetUpAnAccount(boot: Pick<Bootstrap, "authModes">): boolean {
 }
 
 /**
+ * Whether anybody who already has an account here could prove their address.
+ *
+ * A third named function beside [`asksForACode`] and [`canSetUpAnAccount`],
+ * because it is a third question. The desk's People pane asks it to decide
+ * whether to draw *Invite somebody* at all: an invitation becomes a
+ * membership at the moment the address is proven, so a deployment where
+ * nobody could ever prove one would strand every invitation written on it.
+ *
+ * **Nothing on the phone calls it**, and it is here anyway because this file
+ * and `mobile/src/api/signin.ts` are one file: `signin-copy-port.test.ts`
+ * compares them whole, bar the header and the import, so a reading of
+ * `authModes` that lived on one client only would be a fork of the
+ * sequencer rather than an export. `docs/which-surface.md` is why there is
+ * no caller there — *"Mobile reads and starts work. It writes no access of
+ * any kind."*
+ *
+ * **It answers the same token as [`asksForACode`] today, and is not that
+ * function.** That one asks whether the password form has a second step; this
+ * one asks whether finishing a way demonstrates control of a mailbox. They
+ * coincide because `password+code` is the only standing way that proves an
+ * address — Google is the other and is not implemented — and they would come
+ * apart the day it is.
+ *
+ * **A transcription of a server rule, which is the defect in it.**
+ * `SignIn::can_prove_an_address` asks `Way::proves_email() &&
+ * completable(there) && !only_without_a_password()` over the ways this
+ * deployment offers. `/bootstrap` already filters to what can be finished, so
+ * the completable half is free here; the rest is this one token. The honest
+ * fix is a first-class field beside `authModes`, as `MailSettings.available`
+ * is for mail — written down and ticketed, not made here.
+ *
+ * **It says nothing about the person at the address**, and cannot. Which of
+ * the two questions applies depends on whether that address has an account,
+ * which only the server knows — so the pane draws the control when either
+ * this or [`canSetUpAnAccount`] is true and takes the refusal at submit.
+ */
+export function canProveAnAddress(boot: Pick<Bootstrap, "authModes">): boolean {
+  return boot.authModes.includes("password+code");
+}
+
+/**
  * Whether the door has moved past the password field.
  *
  * Three of the five states replace the form rather than annotating it. Asked
