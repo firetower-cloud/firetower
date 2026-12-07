@@ -1186,6 +1186,35 @@ their `extra_perms` key, so an unpinned clause has something to wrongly match.
 With the bait, removing the pin from either `filed_where` or `reachable` makes
 the test red and names which path broke.
 
+## Knowing is not enforcing
+
+**Read this first. Every principle in this section is an instance of it, and
+none of them would need writing down if it were obvious.**
+
+A thing can be known in a place where it does not act. When that happens the
+knowledge is not merely useless — it is *worse* than absent, because its
+presence is what stops anybody looking again. Three substrates, all three hit
+in a single day:
+
+| where the knowledge sat | what it knew | what it stopped |
+|---|---|---|
+| **in the code** | `org-copy.ts`'s header: that a parity check proves agreement rather than correctness | nothing |
+| **in the instrument** | `every_org_bearing_table_is_under_a_policy`: the set of tables needing a policy | nothing — it asked the same question the migration answered |
+| **in the person** | that `VACUUM FULL` is what reclaims disk, measured by hand an hour earlier: 1.7 GB → 2 MB | nothing — the sweep that was then written only dropped schemas, and four runs died on disk |
+
+The third is the one worth dwelling on, because it is the one nobody writes a
+principle about. The knowledge was correct, recent, measured, and belonged to
+the same person who then built the instrument that needed it. Proximity is not
+the mechanism. **Placement is.**
+
+> **Put the knowledge where it acts, not where it reads.** A test instead of a
+> comment. A probe instead of a document. A `VACUUM FULL` in the sweep instead
+> of in your shell history.
+
+Everything below is that move applied to a specific shape of mistake. If a new
+one belongs here, the question to ask of it is: *what did somebody already
+know, and where was it sitting instead of acting?*
+
 ## Your instrument inherits your assumptions
 
 **The three principles above and below are one meta-failure in three
@@ -1360,6 +1389,54 @@ empty*, and a build that computes nothing agrees.
 So: when the budget for mutation testing is finite, spend it on the
 assertions that would be cited in a security review. They are the ones whose
 failure mode is silence.
+
+### A retry needs a hypothesis, not hope
+
+The rule that separates the two things people call "run it again":
+
+> **A retry is legitimate when you can say what changed and why it would
+> change the outcome.**
+
+*"The disk was full and now it is not"* is not that. *"`DROP SCHEMA` frees
+pages to the free space map without shrinking the file, so every bucket
+re-extended `pg_attribute` and the sweep could never reclaim — the sweep now
+vacuums"* is. The first is hope. The second is a hypothesis with a test
+attached, and running it is how you find out whether you were right.
+
+The practical consequence is that the **third** run deserves different
+treatment from the second. If a change you can name and measure does not
+produce the outcome you predicted, the mechanism is not what you think it is,
+and the next step is a fresh theory rather than a third attempt.
+
+### Make the machine quiet before you call a failure a finding
+
+The practical half of the entry below, and it cuts the other way.
+
+A loaded machine produces failures that are about the machine. This
+repository has two measured examples, and they look identical in a log:
+
+- **`ft_worker::agents::version_of`** wraps its subprocess in a three-second
+  timeout and maps the timeout to `None`, which the caller reads as *not on
+  the path*. Two tests fail under load and pass quiet. Reproduced
+  deliberately: 36 spinners on 12 CPUs, both red with the same messages;
+- **the test database with 2,041 leftover schemas on it.** Every test here
+  works in a schema of its own and a run leaves one behind, so `pg_attribute`
+  and `pg_constraint` bloat until `DROP SCHEMA` takes minutes and autovacuum
+  never finishes. A suite that ran in 1,645 s took 2,211 s on the same tree.
+  `just db-clean` is the sweep.
+
+> **So: quiet the machine, then re-run the failure. If it survives a quiet
+> run it is a finding; if it does not, the finding is about the environment —
+> and may still be a real one.**
+
+That last clause is the part worth keeping. The `version_of` timeout *is* a
+product defect: on a busy worker host — which is to say a host doing agent
+work — an installed agent reads as missing, because a timeout and "not
+installed" return the same value. The environment explained the failure
+without excusing it.
+
+**The two directions together are the whole rule.** Do not mistake load for a
+finding, and do not mistake "it was load" for "there is nothing here".
 
 ### Discard a superseded run's greens, keep its reds
 

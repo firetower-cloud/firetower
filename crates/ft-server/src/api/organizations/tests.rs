@@ -1127,6 +1127,52 @@ async fn adopting_writes_no_row_of_users() {
         }
     };
 
+    // **Every row of every table, as a set.** The `users` comparison below is
+    // the named guarantee; this is the one an independent review asked for
+    // and it is strictly stronger in the direction that matters. The claim is
+    // not "one row did not move" but **"nothing that already existed moved"**
+    // — so a statement promoting somebody in another organisation, which is
+    // an `UPDATE` to an existing `memberships` row rather than a write to
+    // `users`, is caught here and was caught by nothing before.
+    //
+    // Additions are expected and not asserted against: creating an
+    // organisation is what this call is for, and `furnish` seeds a shelf
+    // afterwards. What a creation must never do is **change or remove**
+    // something that was already there, which is exactly `before ⊆ after`.
+    let everything = || {
+        let pool = on.db.pool().unguarded();
+        async move {
+            let tables: Vec<String> = sqlx::query_scalar(
+                "SELECT c.relname::text FROM pg_class c
+                   JOIN pg_namespace n ON n.oid = c.relnamespace
+                  WHERE n.nspname = current_schema() AND c.relkind = 'r'
+                  ORDER BY c.relname",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("the tables in this schema");
+            assert!(
+                tables.len() > 30,
+                "{} tables were found, which is not this schema — the diff \
+                 below would then be over nothing",
+                tables.len()
+            );
+            let mut rows: std::collections::BTreeSet<(String, String)> = Default::default();
+            for table in tables {
+                let found: Vec<Value> =
+                    sqlx::query_scalar(&format!("SELECT row_to_json(t) FROM {table} t"))
+                        .fetch_all(&pool)
+                        .await
+                        .unwrap_or_else(|e| panic!("reading {table}: {e}"));
+                for row in found {
+                    rows.insert((table.clone(), row.to_string()));
+                }
+            }
+            rows
+        }
+    };
+
+    let before_everything = everything().await;
     let before = row_of().await;
     // **The bait, asserted.** These are the two columns the plausible
     // changes move, and if the fixture ever stops planting them this test
@@ -1157,6 +1203,41 @@ async fn adopting_writes_no_row_of_users() {
          principal, so anything it writes to `users` is the operator's \
          credential reaching into a person's account — see \
          `accounts::AdoptedOrganization`"
+    );
+
+    // **And nothing else that already existed moved either.**
+    //
+    // These two assertions are not one written twice, and the mutations that
+    // distinguish them are worth naming: an `INSERT INTO users` reddens the
+    // comparison above and **not** this one, because `before ⊆ after` is
+    // satisfied by an addition; an `UPDATE memberships SET role` reddens this
+    // one and **not** the comparison above, because it touches no `users`
+    // row. Each earns its place by reddening alone —
+    // `docs/org-scoping.md` has that as the rule.
+    let after_everything = everything().await;
+    let moved: Vec<&(String, String)> = before_everything
+        .iter()
+        .filter(|row| !after_everything.contains(row))
+        .collect();
+    assert!(
+        moved.is_empty(),
+        "{} row(s) that existed before the call are not there afterwards, so \
+         adoption changed or removed them. Creating an organisation may add \
+         rows and may never alter one that was already there — the \
+         provisioning credential reaches this endpoint with no session and \
+         no principal.\n\nWhat moved:\n  {}",
+        moved.len(),
+        moved
+            .iter()
+            .map(|(table, row)| format!("{table}: {row}"))
+            .collect::<Vec<_>>()
+            .join("\n  ")
+    );
+    // The control on the control: the call really did add rows, so the
+    // subset assertion is not about a transaction that wrote nothing.
+    assert!(
+        after_everything.len() > before_everything.len(),
+        "the call added no rows at all, so `before ⊆ after` holds trivially"
     );
 
     // The control: the call did something. Without it this passes against a
@@ -1758,16 +1839,50 @@ async fn the_setup_screen_a_new_organisations_administrator_sees_is_their_own() 
 /// out of `auth.rs`** and only the methods are written down here. A hole
 /// added to that matcher with no entry below is a failing test.
 ///
-/// Asked of the **serialised** document rather than of utoipa's own types,
-/// because that is what both clients are generated from and what a reviewer
-/// reads. The control is that each path is there at all — without it this
-/// would pass for a build where a route was never registered, which is
-/// exactly how the first version of this test failed: it asked
-/// `ApiDoc::openapi()`, whose `paths` are **empty**. The paths come from the
-/// router — `bin/gen-openapi.rs` merges `router().split_for_parts().1` into
-/// the derived document, and this takes the same half from the same place.
-#[test]
-fn every_path_outside_the_gate_carries_only_the_operations_it_declares() {
+/// **And it asks the router, not the contract**, which is the second thing an
+/// independent review corrected. The version before this read the serialised
+/// OpenAPI document — reasonable, because that is what both clients are
+/// generated from — and it was **one un-annotated `.route(...)` away from
+/// measuring nothing.** A route added without `#[utoipa::path]` never appears
+/// in the document, so the check would have looked straight past the very
+/// thing it exists to find, and reported zero stray operations with
+/// confidence.
+///
+/// That is the tautological guard twice in one file, two layers apart: the
+/// first version read a **hand-written** list of paths, the second read a
+/// **generated** list of operations that can omit what you are looking for.
+/// The fix each time is the same move — read the artefact that *decides*.
+/// For paths that is `auth.rs`'s matcher; for methods it is the `axum::Router`
+/// the process serves.
+///
+/// **How you read a `Router`, which exposes no route list: you ask it.** A
+/// registered path answers `405 Method Not Allowed` for a method it does not
+/// serve, and `404` for a path it does not know, so the discriminator is the
+/// status rather than any introspection. Nothing in the document is consulted
+/// and an un-annotated route is as visible as an annotated one.
+///
+/// **Two methods are not counted as operations, and both are the framework
+/// rather than this crate.**
+///
+/// `HEAD`, because axum derives it from `GET`: a path serving `GET`
+/// necessarily serves `HEAD`, so listing it would describe the framework.
+///
+/// `OPTIONS`, because `lib::cors` layers `CorsLayer::new().allow_methods(Any)`
+/// over the whole router and answers every preflight **before routing
+/// happens**. The first version of this probe did not exclude it and failed
+/// on `/api/v1/auth/login` reporting `["options", "post"]` — which was the
+/// probe reading a *middleware* response as a route. That is the same class
+/// of error as the two it replaced: measuring something adjacent to the
+/// thing you meant.
+///
+/// **And the limit that leaves, said rather than glossed:** if a path ever
+/// registered its own `OPTIONS` handler, this probe could not tell it from
+/// the CORS layer's answer, so it would not be caught. That is a narrow gap —
+/// `axum::routing::options` appears nowhere in this crate, and an `OPTIONS`
+/// handler is a strange thing to add — but it is a gap, and the honest place
+/// for it is here rather than in a reviewer's head.
+#[tokio::test]
+async fn every_path_outside_the_gate_carries_only_the_operations_it_declares() {
     /// What each hole in the gate is allowed to answer.
     ///
     /// The judgement; the *set* of paths is not — it comes from `auth.rs`
@@ -1831,33 +1946,90 @@ fn every_path_outside_the_gate_carries_only_the_operations_it_declares() {
          no principal. Add it with the operations it is meant to carry."
     );
 
-    let (_, api) = crate::api::router().split_for_parts();
-    let doc = serde_json::to_value(api).expect("the contract");
+    // **The router the process serves**, built the way `lib::serve` builds it.
+    let on = provisioning_on().await;
 
-    // Everything on a path item that is not an operation. From the
-    // specification rather than from what happens to be there, so a key
-    // utoipa starts emitting does not read as a method.
-    const NOT_A_METHOD: &[&str] = &["summary", "description", "servers", "parameters", "$ref"];
+    // `HEAD` and `OPTIONS` are absent deliberately and the doc comment says
+    // why: one is derived by axum from `GET`, the other is answered by the
+    // CORS layer before routing. `CONNECT` and `TRACE` are absent because
+    // `axum::routing` has no constructor for them, so this crate cannot
+    // register one.
+    const EVERY_METHOD: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
+
+    // **The exclusion is checked, not asserted.** If `axum::routing::options`
+    // ever appears in this crate the reasoning above stops holding, because
+    // an `OPTIONS` route would be invisible to this probe rather than merely
+    // uninteresting.
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api.rs"),
+    )
+    .expect("the router's own source");
+    assert!(
+        !src.contains("routing::options") && !src.contains("options("),
+        "`api.rs` registers an `OPTIONS` handler. This probe excludes \
+         `OPTIONS` because `lib::cors` answers every preflight before \
+         routing, so it cannot tell a real handler from the layer — which \
+         means that handler's path would go unchecked. Either take the \
+         exclusion out and teach the probe to tell them apart, or say here \
+         why the new handler is safe"
+    );
+
     for (path, allowed) in DECLARED {
-        let item = doc["paths"][path].as_object().unwrap_or_else(|| {
-            panic!("{path} is not in the contract, so nothing here is about anything")
-        });
-        let mut methods: Vec<&str> = item
-            .keys()
-            .map(String::as_str)
-            .filter(|k| !NOT_A_METHOD.contains(k))
-            .collect();
-        methods.sort_unstable();
+        let mut served = Vec::new();
+        for method in EVERY_METHOD {
+            let mut request = Request::builder()
+                .method(*method)
+                .uri(*path)
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .expect("a request");
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                    [203, 0, 113, 9],
+                    44000,
+                ))));
+            let status = on
+                .app
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("the application answered")
+                .status();
+            // 405 is the router saying *this path, not this method*. 404 is
+            // *not this path*, which for a hole in the gate is a different
+            // failure and is caught below. Anything else — including a 400
+            // from a rejected body or a 403 from the credential — means the
+            // method reached a handler.
+            match status {
+                StatusCode::METHOD_NOT_ALLOWED => {}
+                StatusCode::NOT_FOUND => {
+                    panic!(
+                        "`{path}` is let past `auth::require` and the router \
+                         does not serve it at all ({method} answered 404). \
+                         Either the hole is stale or a route was removed and \
+                         the matcher was not"
+                    )
+                }
+                _ => served.push(method.to_ascii_lowercase()),
+            }
+        }
+        served.sort();
+        let mut allowed: Vec<String> = allowed.iter().map(|m| m.to_string()).collect();
+        allowed.sort();
         assert_eq!(
-            &methods, allowed,
-            "`{path}` carries {methods:?} and declares {allowed:?}. \
+            served, allowed,
+            "`{path}` serves {served:?} and declares {allowed:?}. \
              `auth::require` lets *every* method on this path past the gate, \
              because its holes are paths — so a second operation here \
              answers with no session and no principal. A `GET` listing \
              organisations would be an unauthenticated read of every tenant \
              on the deployment. If one belongs, it needs its own path or the \
              gate needs to learn about methods; either way it is a decision \
-             rather than a line in a router"
+             rather than a line in a router.\n\nThis asks the **router** \
+             rather than the contract, so a route with no `#[utoipa::path]` \
+             on it is as visible here as an annotated one — which is the \
+             whole reason this test was rewritten."
         );
     }
 }

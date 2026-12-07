@@ -33,6 +33,17 @@ is attributed to one by **the files it touches**, not by its scope. See
 `release-please-config.json`, and the Commit messages section of
 CONTRIBUTING.md for the rest.
 
+## Knowing is not enforcing
+
+A thing can be known in a place where it does not act, and then its presence
+is what stops anybody looking again. It happens in code (a comment that
+records a hazard and prevents nothing), in instruments (a check that asks the
+same question as the thing it checks), and in people (knowing a fact and then
+building the tool that needed it without it). **Put the knowledge where it
+acts, not where it reads** — a test instead of a comment, a probe instead of
+a document. `docs/org-scoping.md` opens its principles with this, because
+every one of them is an instance of it.
+
 ## A guard must not share a premise with the thing it guards
 
 Before you write a check, a ratchet or a test whose job is to stop a class of
@@ -67,6 +78,12 @@ More corollaries of the same question, each paid for:
   audit that treated the relationship as symmetric reported **zero findings**
   on a tree holding the defect it was written for. Confident, reassuring, and
   worthless;
+- **a retry needs a hypothesis, not hope.** Legitimate when you can say what
+  changed and why it would change the outcome — "the disk was full and now it
+  is not" is hope; "`DROP SCHEMA` frees pages without shrinking the file, so
+  the sweep now vacuums" is a hypothesis with a test attached. If a named,
+  measured change does not produce the predicted outcome, the mechanism is
+  not what you think it is: get a fresh theory rather than a third run;
 - **discard a superseded run's greens, keep its reds.** A pass on a tree you
   rebased past is worthless — it inherits every assumption in that run. A
   failure usually still holds: it is a claim about a specific thing that

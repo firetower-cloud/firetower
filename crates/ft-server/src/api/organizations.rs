@@ -97,6 +97,26 @@ pub struct AdoptedOrganizationRequest {
     pub email: String,
 }
 
+/// **An attacker-chosen string, quoted so it cannot forge a log line.**
+///
+/// Both endpoints log the organisation's name, which is up to eighty
+/// characters the caller chose with no charset restriction behind it —
+/// `Accounts::create_organization` checks that it is non-empty and short and
+/// nothing else, because a display name should not have a charset. So a
+/// newline in it ends the log line and whatever follows reads as a record of
+/// its own, which is how a log becomes unparseable or says something it was
+/// not told.
+///
+/// `%` (`Display`) interpolates the string raw. `?` (`Debug`) on a `&str`
+/// goes through `str`'s own escaping, so a newline arrives as `\n` inside
+/// quotes and the record stays one line. That is the whole fix, and it is a
+/// one-character change at each of the two call sites rather than a
+/// validator on the name — the name is fine, it is the *rendering* that was
+/// wrong.
+///
+/// Only the name is treated this way. The organisation id is a ULID this
+/// process minted and the username went through
+/// `create_user`'s charset check, so neither is attacker-shaped.
 /// **The credential, checked before anything else.**
 ///
 /// One implementation for both handlers, which is the point: a second
@@ -218,7 +238,8 @@ pub(super) async fn create_organization(
 
     tracing::info!(
         organization = %made.organization.id,
-        name = %made.organization.name,
+        // `?` rather than `%`: see the note above `permitted`.
+        name = ?made.organization.name,
         administrator = %made.administrator.username,
         "an organisation was created"
     );
@@ -294,7 +315,8 @@ pub(super) async fn adopt_organization(
     // adopted rather than that somebody was.
     tracing::info!(
         organization = %made.organization.id,
-        name = %made.organization.name,
+        // `?` rather than `%`: see the note above `permitted`.
+        name = ?made.organization.name,
         administrator = %made.administrator.username,
         email_already_proven = made.email_already_proven,
         "an organisation was created for an account that already existed"

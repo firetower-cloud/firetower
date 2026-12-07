@@ -182,9 +182,29 @@ pub struct NewOrganization {
 /// `must_change_password`, not `email`, not `disabled`. That is the security
 /// property the shape is arranged around, and it is stronger than "role is
 /// per-membership": the provisioning credential can create an organisation
-/// and name its administrator, and it **cannot reach into an account that
-/// already exists**. The transaction touches `organizations`, `principals`
-/// and `memberships` and nothing else.
+/// and name its administrator, and it cannot alter the account's own row.
+/// The transaction touches `organizations`, `principals` and `memberships`
+/// and nothing else, which
+/// `api::organizations::tests::adopting_writes_no_row_of_users` holds as
+/// `before ⊆ after` over every row of every table.
+///
+/// **The precise claim is about the row, not about the person, and an
+/// independent review was right to make the distinction.** An earlier
+/// version of this sentence said the credential *cannot reach into an account
+/// that already exists*, which is true of the row and false of the account's
+/// standing elsewhere: adoption leaves them in two organisations, and
+/// [`Accounts::delete_user_in`] then refuses to remove them from **either**,
+/// because it will not delete an account belonging to more than one. So an
+/// adopted administrator cannot be offboarded until there is a way to leave
+/// one organisation.
+///
+/// That lock is **not this endpoint's to own** — the same review established
+/// it is already reachable on `main` by any organisation administrator
+/// through `POST /api/v1/invitations` against any proven address, which is a
+/// cheaper attacker than one holding the provisioning credential. This widens
+/// an existing limitation rather than creating one, and the fix is the
+/// *remove somebody from one organisation* ticket `docs/offboarding.md`
+/// already names.
 ///
 /// So every field of `administrator` below describes the account as it
 /// already was, except `role` and `viewedIn`, which are about the new
@@ -947,20 +967,41 @@ impl Accounts {
             bail!("{}", copy::NOT_SET_UP_YET);
         }
 
-        // **The account, inside the transaction and read for every fact this
-        // call needs.** Outside it, an account could be deleted or switched
-        // off between the check and the membership, which would leave an
-        // organisation whose only administrator is gone.
+        // **The account, inside the transaction and under a row lock.**
+        //
+        // Inside the transaction was not enough and an independent review
+        // proved it: `READ COMMITTED` lets a concurrent
+        // `UPDATE users SET disabled = true` commit between this `SELECT`
+        // and this transaction's own commit, so the review raced it and got
+        // an organisation whose only administrator was switched off — the
+        // dead tenant this check exists to prevent, created *by* the check
+        // passing. A statement being in the transaction says when it runs,
+        // not that what it read is still true.
+        //
+        // **`FOR SHARE`, not `FOR UPDATE`.** The lock has to block a writer
+        // and nothing else: this call reads one `users` row and writes none,
+        // which is the guarantee [`AdoptedOrganization`] documents, so
+        // claiming an exclusive lock would assert an intent to write that
+        // does not exist and would needlessly serialise two adoptions of
+        // different people. A share lock is a read — it takes no row
+        // version, so the whole-database diff that pins the no-write
+        // guarantee is unaffected.
+        //
+        // The precedent is `Self::set_role` and `Self::delete_user_in`,
+        // which take the row lock in the same transaction as the decision
+        // that rests on it. Their mode is `FOR UPDATE OF u` because both go
+        // on to write the row; this is the read-only half of the same idea.
         //
         // `lower(email)` matches `Self::account_at` and
         // `users_by_email`, so the address that identifies somebody here is
         // the same address that is unique there.
-        let found =
-            sqlx::query("SELECT id, username, disabled FROM users WHERE lower(email) = lower($1)")
-                .bind(email)
-                .fetch_optional(&mut *tx)
-                .await
-                .context("looking for the account at that address")?;
+        let found = sqlx::query(
+            "SELECT id, username, disabled FROM users WHERE lower(email) = lower($1) FOR SHARE",
+        )
+        .bind(email)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("looking for the account at that address")?;
         let Some(found) = found else {
             bail!("{}", copy::NO_ACCOUNT_AT_THAT_ADDRESS);
         };
