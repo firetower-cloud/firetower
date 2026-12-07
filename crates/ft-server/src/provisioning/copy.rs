@@ -77,23 +77,63 @@ pub const NEEDS_AN_ADDRESS: &str = "The first administrator needs an email addre
 /// endpoint *creates* an administrator: it mints an account and returns a
 /// temporary password said once. An address that already has an account has
 /// no account to mint and no password to say, so the refusal is about what
-/// this endpoint does rather than about what a person may be. Lifting it
-/// means teaching it to adopt an existing person and answer with no
-/// password, which is a change to `NewOrganization` and a decision of its
-/// own.
+/// this endpoint does rather than about what a person may be.
 ///
-/// So the copy names the supported path instead, and that path is new: invite
-/// them from inside the organisation once it exists.
-/// `api::invitations::invite` took its refusal out in the same release.
+/// **The decision that was its own is now made**, and the copy changed with
+/// it. The previous version of this sentence said lifting the refusal would
+/// mean *teaching it to adopt an existing person and answer with no
+/// password, which is a change to `NewOrganization` and a decision of its
+/// own*. That decision was taken: a **second endpoint**, not an optional
+/// field. `POST /api/v1/organizations/for-existing-account` adopts an
+/// account that already exists, and its response type carries no `password`
+/// field at all rather than a sometimes-null one — see
+/// [`crate::accounts::AdoptedOrganization`]. So this refusal now names a
+/// direct path rather than the two-step one through an invitation.
 ///
 /// **It discloses nothing new.** `users_by_email` is unique across the
 /// installation and `accounts::create_user` already answers "that address is
 /// already somebody's" to the same question.
 pub const ADDRESS_IS_TAKEN: &str =
-    "That address already has an account on this Firetower. Creating an organisation makes a \
-     new administrator, so it needs an address nobody here has. To put an existing person in a \
-     new organisation, create it with another administrator and invite them from inside it. \
-     Nothing was changed.";
+    "That address already has an account on this Firetower, and this endpoint creates a new \
+     administrator. To make an organisation for somebody who already has an account, use \
+     POST /api/v1/organizations/for-existing-account. Nothing was changed.";
+
+/// No account at the address `for-existing-account` was given.
+///
+/// **It names the other endpoint**, because the two must not overlap
+/// ambiguously: one creates an administrator and one adopts one, and an
+/// operator who has reached the wrong door should be able to read which door
+/// they wanted without consulting the contract. `ADDRESS_IS_TAKEN` names
+/// this one from the other side, so the pair is symmetric.
+///
+/// **It discloses that no account holds the address**, which the other
+/// endpoint already discloses from the other direction — `ADDRESS_IS_TAKEN`
+/// says an address *is* taken. Both are behind the provisioning credential,
+/// which is checked before the body is looked at, so neither is reachable by
+/// somebody probing for addresses.
+pub const NO_ACCOUNT_AT_THAT_ADDRESS: &str =
+    "No account on this Firetower uses that address. This endpoint makes an organisation for \
+     somebody who already has one. To create the administrator as well, use \
+     POST /api/v1/organizations. Nothing was changed.";
+
+/// An account that exists and is switched off.
+///
+/// **Refused rather than adopted, because the alternative is an organisation
+/// nobody can open.** `users.disabled` is per account rather than per
+/// membership — it is the one thing about a person that is still global, and
+/// deliberately so: a switched-off account cannot sign in anywhere. Adopting
+/// one as the sole administrator of a new organisation would produce an
+/// organisation with exactly one member who cannot reach it and no second
+/// administrator to let anybody else in.
+///
+/// **And this endpoint must not switch it back on.** Doing so would be the
+/// provisioning credential reaching into an existing account's state, which
+/// is the thing the whole shape of this endpoint is arranged to prevent —
+/// `AdoptedOrganization`'s documentation has the argument. So the remedy is
+/// the operator's, in the organisation that switched the account off.
+pub const ACCOUNT_IS_DISABLED: &str =
+    "That account is switched off, so it cannot administer a new organisation. Switch it back \
+     on first, in the organisation it belongs to. Nothing was changed.";
 
 /// An organisation asked for before this Firetower has an administrator of
 /// its own.

@@ -16,6 +16,8 @@ export * from './act';
 export * from './addFromUrl';
 export * from './addMarket';
 export * from './administered';
+export * from './adoptedOrganization';
+export * from './adoptedOrganizationRequest';
 export * from './agent';
 export * from './agentMode';
 export * from './agentOnHost';

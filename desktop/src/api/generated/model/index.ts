@@ -16,6 +16,8 @@ export * from './act.ts';
 export * from './addFromUrl.ts';
 export * from './addMarket.ts';
 export * from './administered.ts';
+export * from './adoptedOrganization.ts';
+export * from './adoptedOrganizationRequest.ts';
 export * from './agent.ts';
 export * from './agentMode.ts';
 export * from './agentOnHost.ts';

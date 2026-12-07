@@ -14,9 +14,17 @@ export interface NewOrganizationRequest {
      * Their email address. **Required**, unlike the first administrator of
      * the installation itself — see [`copy::NEEDS_AN_ADDRESS`].
      *
-     * Unique across the installation. An address that already has an
-     * account is refused rather than joined, because a person holds exactly
-     * one identity and can be in one organisation.
+     * Unique across the installation, so an address that already has an
+     * account is refused here — **not** because a person may only be in one
+     * organisation, which has not been true since
+     * `20261215120000_a_principal_is_a_membership.sql`, but because this
+     * endpoint *creates* the administrator and there is nothing to create
+     * for an address that already has an account.
+     *
+     * [`AdoptedOrganizationRequest`] is the other door:
+     * `POST /api/v1/organizations/for-existing-account` takes an address
+     * that does have an account and makes that person the administrator.
+     * [`copy::ADDRESS_IS_TAKEN`] names it.
      */
   email: string;
   /**
