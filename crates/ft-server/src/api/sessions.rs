@@ -5,7 +5,7 @@
 //! is asking the worker that holds the workspace.
 
 use super::access::acting_in;
-use super::agents::{agent_credential, agent_env, agent_home};
+use super::agents::{agent_credential, agent_env, agent_home, settle_model};
 use super::{credential_for, Acting, ApiError, ApiResult, ErrorCode};
 use crate::auth::Principal;
 use crate::oauth;
@@ -1601,6 +1601,7 @@ pub(crate) async fn create_session_as(
 
     // The same credential, for the agents that read one out of a file rather
     // than out of the environment.
+    settle_model(&state.db, req.agent, &id, &owner, &mut env).await;
     let agent_home = agent_home(&state, &org, req.agent, &id, &owner).await?;
     // The identity the agent's *own* commits carry.
     //
@@ -2165,6 +2166,7 @@ pub(crate) async fn relaunch(
         env.retain(|(existing, _)| *existing != name);
         env.push((name, value));
     }
+    settle_model(&state.db, session.agent, &session.id, owner, &mut env).await;
     let agent_home = agent_home(state, org, session.agent, &session.id, owner).await?;
     // What it was already reading. A restart is the same conversation, so it
     // comes back with the versions it pinned rather than with whatever is
@@ -2500,6 +2502,7 @@ async fn start_another_agent(
         env.retain(|(existing, _)| *existing != name);
         env.push((name, value));
     }
+    settle_model(&state.db, req.agent, &id, &owner, &mut env).await;
     let agent_home = agent_home(&state, &org, req.agent, &id, &owner).await?;
 
     // What this second agent reads — see `SkillsSource`. A profile resolves

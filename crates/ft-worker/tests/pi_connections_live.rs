@@ -696,6 +696,55 @@ async fn a_model_pi_cannot_resolve_is_refused_out_loud() {
     session.finish().await;
 }
 
+/// **What a session starts on is a model pi can actually resolve.**
+///
+/// The default exists so a session nobody chose for does not land on pi's own
+/// pick — which is how one ran `moonshotai/kimi-k2.7-code` with nobody asking.
+/// Its one hard requirement is that `set_model` takes it: a default that pi
+/// refuses would reinstate the original bug and add a refusal notice to it.
+///
+/// Read off `PROVIDERS` rather than written out here, so adding a provider
+/// without checking its default fails this rather than a person's first
+/// session. Only the providers there is a key for can be reached; OpenRouter
+/// is the one Kevin runs on.
+///
+/// Starts a session and never prompts, so it spends nothing.
+#[tokio::test]
+#[ignore = "needs a provider key, spends nothing"]
+async fn what_a_session_starts_on_is_a_model_pi_can_resolve() {
+    let Some(secret) = key() else {
+        panic!("set OPENROUTER_API_KEY — pi lists no models without one");
+    };
+    let connection = openrouter();
+    let start_on = connection
+        .start_on()
+        .expect("a provider Firetower ships with names one");
+    println!("\n── {} starts on {start_on}", connection.provider);
+
+    let workspace = tempfile::tempdir().unwrap();
+    let session = Connected::start(&connection, Some(secret), workspace.path(), &start_on).await;
+    let mut reader = session.reader();
+
+    let refused = reader.take_refusals();
+    assert!(
+        refused.is_empty(),
+        "pi would not start on the default: {refused:?}"
+    );
+    assert_eq!(
+        reader.model_choice().as_deref(),
+        Some(start_on.as_str()),
+        "the session is not on the model it was started on"
+    );
+    // And it is one of the choices, so the picker can show what is running
+    // rather than drawing a value that matches nothing.
+    assert!(
+        reader.models().iter().any(|c| c.value == start_on),
+        "the default is not in the list pi offers"
+    );
+    println!("── pi resolved it, and offers it among {} models", reader.models().len());
+    session.finish().await;
+}
+
 /// **Pick a model, run a turn, and the agent reports the model you picked.**
 ///
 /// The verification bar, end to end: the picker's value goes down pi's own

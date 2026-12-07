@@ -215,6 +215,70 @@ pub(super) async fn agent_config(
     Ok(vec![("models.json".to_string(), models)])
 }
 
+/// Start this session on the connection's default, if nothing else said.
+///
+/// **Last, and only into a gap.** `carry_preferences` has already written
+/// what this person chose on the New page and what they last used, in that
+/// order; this fills `model` only when both were silent. A remembered choice
+/// outranking a default is the existing rule and the one somebody would be
+/// annoyed to lose.
+///
+/// Through `Preferred` rather than pi's own `settings.json` `defaultModel`,
+/// which would also work and is worse in one way that matters: a value pi
+/// will not take is refused silently there, and through `Preferred` it goes
+/// out as `set_model` — which is the path that now says so. A default that
+/// rots should be visible the day it rots, not the day somebody wonders why
+/// a session is on the wrong model.
+pub(super) async fn settle_model(
+    db: &crate::db::Db,
+    kind: Agent,
+    session: &SessionId,
+    owner: &str,
+    env: &mut Vec<(String, String)>,
+) {
+    if kind != Agent::Pi {
+        return;
+    }
+    if settled(env).model.is_some() {
+        return;
+    }
+    // Not fatal, and not worth a failed start: a session with no default
+    // named is the session every pi session was until now.
+    let Ok(Some(connection)) = agent_connection(db, session, owner).await else {
+        return;
+    };
+    let Some(start_on) = connection.start_on() else {
+        return;
+    };
+    if let Some(json) = starting_on(env, &start_on) {
+        env.retain(|(name, _)| name != ft_core::PREFERRED_ENV);
+        env.push((ft_core::PREFERRED_ENV.to_string(), json));
+    }
+}
+
+/// What this environment already says a session should run on.
+fn settled(env: &[(String, String)]) -> ft_core::controls::Preferred {
+    env.iter()
+        .find(|(name, _)| name == ft_core::PREFERRED_ENV)
+        .and_then(|(_, value)| serde_json::from_str(value).ok())
+        .unwrap_or_default()
+}
+
+/// The same preferences with a model filled in, or `None` if one was already
+/// settled.
+///
+/// **Merged, not replaced.** Effort and the rest were written by
+/// `carry_preferences` from what this person last used, and a default model
+/// arriving must not take them with it.
+fn starting_on(env: &[(String, String)], start_on: &str) -> Option<String> {
+    let mut preferred = settled(env);
+    if preferred.model.is_some() {
+        return None;
+    }
+    preferred.model = Some(start_on.to_string());
+    serde_json::to_string(&preferred).ok()
+}
+
 /// The credential an agent reads out of a file, for the agents that do.
 ///
 /// Only for a subscription. An API key is a string and belongs in a variable;
@@ -1193,4 +1257,56 @@ pub(super) async fn check_agents(
         }
     }
     list_agents(Acting(state), Extension(principal)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::starting_on;
+
+    fn preferred(json: &str) -> Vec<(String, String)> {
+        vec![(ft_core::PREFERRED_ENV.to_string(), json.to_string())]
+    }
+
+    /// **A remembered model outranks the default, and nothing else is lost.**
+    ///
+    /// The default exists for one case — nothing chosen and nothing
+    /// remembered — and the two ways it could go wrong are both silent: it
+    /// overwrites a choice somebody made, or it arrives carrying only itself
+    /// and drops the effort that was already settled.
+    #[test]
+    fn a_default_fills_a_gap_and_overwrites_nothing() {
+        // Nothing settled at all: the default is what the session starts on.
+        let filled = starting_on(&[], "openrouter/~anthropic/claude-sonnet-latest")
+            .expect("nothing was remembered, so the default applies");
+        let filled: serde_json::Value = serde_json::from_str(&filled).unwrap();
+        assert_eq!(
+            filled["model"],
+            "openrouter/~anthropic/claude-sonnet-latest"
+        );
+
+        // A model already settled — chosen on the New page, or what this
+        // person last used. The default does not get a vote.
+        assert_eq!(
+            starting_on(
+                &preferred(r#"{"model":"openrouter/z-ai/glm-5.3"}"#),
+                "openrouter/~anthropic/claude-sonnet-latest"
+            ),
+            None
+        );
+
+        // Settled, but not about the model. The default fills that one field
+        // and leaves the rest exactly as `carry_preferences` wrote them.
+        let filled = starting_on(
+            &preferred(r#"{"effort":"high","mode":"never"}"#),
+            "openrouter/~anthropic/claude-sonnet-latest",
+        )
+        .expect("no model was remembered");
+        let filled: serde_json::Value = serde_json::from_str(&filled).unwrap();
+        assert_eq!(
+            filled["model"],
+            "openrouter/~anthropic/claude-sonnet-latest"
+        );
+        assert_eq!(filled["effort"], "high", "{filled}");
+        assert_eq!(filled["mode"], "never", "{filled}");
+    }
 }
