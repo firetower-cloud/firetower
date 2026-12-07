@@ -237,8 +237,10 @@ function StackedMark({ name, dark }: { name: string; dark?: boolean }) {
  * place you can go.
  *
  * The head is **not a button and is not in the tab order**: there is nothing
- * to do to the organisation you are already in. The list under it is reachable
- * in document order, and the filter takes focus first where it is drawn.
+ * to do to the organisation you are already in. Nothing in it is focusable,
+ * so tabbing into the card reaches the filter where one is drawn and the
+ * first row where one is not — both in document order, and neither needing
+ * focus to be moved for them.
  *
  * **It stays open until the switch lands.** A refusal belongs beside the row
  * that caused it; closing on the press and reopening to report a failure is
@@ -248,12 +250,13 @@ function StackedMark({ name, dark }: { name: string; dark?: boolean }) {
  * There is no confirmation and no sentence about what survives being read
  * twice. Switching destroys nothing and switching back is one gesture; what
  * people are actually afraid of is answered once, under the list.
+ *
+ * **It takes no `onClose`.** That existed for one case: pressing the row you
+ * were already on, which closed the card because there was nothing to switch
+ * to. That row is the head now and is not pressable, so dismissal is `Pop`'s
+ * alone — and a switch deliberately keeps the card open until the server
+ * answers.
  */
-/* **No `onClose`.** It existed for one case: pressing the row you were
-   already on, which closed the card because there was nothing to switch to.
-   That row is the head now and is not pressable, so the card closes the way
-   every other `Pop` does — `Pop` owns dismissal — and a switch keeps it open
-   until the server answers. */
 export function OrgMenu({ here, orgs }: { here: Org; orgs: Org[] }) {
   const { pending, trouble, stale, switchTo } = useOrgs();
   const [filter, setFilter] = useState("");
