@@ -92,6 +92,21 @@ export interface Account {
      */
   provider?: string | null;
   revision: number;
+  /**
+     * What a session on this connection starts on when nobody has said.
+     *
+     * Sent so the start picker can **show** it, which is the whole point:
+     * the server applies the same value whether or not a client draws it,
+     * and a default nobody can see before pressing Start is how somebody
+     * ends up on a model they did not choose and only hears about it from
+     * the agent. One of [`ft_core::connections::PROVIDERS`]'s, in the
+     * picker's own `<provider>/<id>` shape.
+     *
+     * `None` for everything that is not a pi connection to a provider
+     * Firetower ships with.
+     * @nullable
+     */
+  startOn?: string | null;
   state: string;
   /**
      * Whether a switch may land here: blocked right now, or on an engine

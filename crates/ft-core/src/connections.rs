@@ -110,10 +110,10 @@ pub struct Provider {
 pub fn providers() -> Vec<Provider> {
     PROVIDERS
         .iter()
-        .map(|(id, name, base_url)| Provider {
-            id: (*id).to_string(),
-            name: (*name).to_string(),
-            base_url: (*base_url).to_string(),
+        .map(|known| Provider {
+            id: known.id.to_string(),
+            name: known.name.to_string(),
+            base_url: known.base_url.to_string(),
         })
         .collect()
 }
@@ -122,10 +122,12 @@ pub fn providers() -> Vec<Provider> {
 ///
 /// `None` for anything else, which is what makes it a custom endpoint.
 pub fn provider_endpoint(id: &str) -> Option<&'static str> {
-    PROVIDERS
-        .iter()
-        .find(|(known, _, _)| *known == id)
-        .map(|(_, _, base_url)| *base_url)
+    known_by(id).map(|known| known.base_url)
+}
+
+/// One of [`PROVIDERS`] by its id.
+fn known_by(id: &str) -> Option<&'static Known> {
+    PROVIDERS.iter().find(|known| known.id == id)
 }
 
 /// One model a connection offers.
@@ -213,6 +215,25 @@ impl Connection {
             .collect()
     }
 
+    /// What a session on this connection starts on, when nobody said.
+    ///
+    /// **Only when nothing else answered.** A model chosen on the New page
+    /// wins, and so does the one this person last used — `carry_preferences`
+    /// fills both before this is asked. The default exists for the case that
+    /// produced the bug: nothing remembered, nothing chosen, and a session
+    /// landing on whatever pi happened to pick.
+    ///
+    /// `None` for a custom endpoint, which is the honest answer — Firetower
+    /// has never seen it and naming a model it may not serve would trade one
+    /// surprise for a worse one. Those sessions start where they started
+    /// before.
+    ///
+    /// In the picker's shape, `<provider>/<id>`, so what the picker shows and
+    /// what the session runs are the same string.
+    pub fn start_on(&self) -> Option<String> {
+        known_by(&self.provider).map(|known| format!("{}/{}", known.id, known.start_on))
+    }
+
     /// pi's `models.json`, naming this connection and nothing else.
     ///
     /// Three shapes, from one rule in pi's own reference: *a built-in provider
@@ -266,11 +287,7 @@ pub fn known_provider(id: &str) -> bool {
 
 /// How a provider reads when one is named.
 pub fn provider_label(id: &str) -> &str {
-    PROVIDERS
-        .iter()
-        .find(|(known, _, _)| *known == id)
-        .map(|(_, label, _)| *label)
-        .unwrap_or(id)
+    known_by(id).map_or(id, |known| known.name)
 }
 
 /// The providers a connection can be made to without naming a URL.
@@ -296,14 +313,74 @@ pub fn provider_label(id: &str) -> &str {
 /// does not churn, and its *model list* does. This is the table of addresses,
 /// and it exists precisely so the list that does churn is never written down
 /// — it is fetched from the address.
-pub const PROVIDERS: &[(&str, &str, &str)] = &[
-    ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
-    ("openai", "OpenAI", "https://api.openai.com/v1"),
-    ("deepseek", "DeepSeek", "https://api.deepseek.com"),
-    ("groq", "Groq", "https://api.groq.com/openai/v1"),
-    ("xai", "xAI", "https://api.x.ai/v1"),
-    ("mistral", "Mistral", "https://api.mistral.ai/v1"),
+///
+/// `start_on` is the one exception, and it is a deliberate one: **one model,
+/// not a list.** A single name rots slowly and costs one line to change; a
+/// curated set of "popular models" is `claude_models()` again, the file this
+/// documentation already calls the list that goes stale by itself. What it
+/// buys is that a session nobody has chosen for starts somewhere a person
+/// would have chosen, rather than on whatever pi picks — which is how a
+/// session ran `moonshotai/kimi-k2.7-code` without anybody asking for it.
+pub const PROVIDERS: &[Known] = &[
+    Known {
+        id: "openrouter",
+        name: "OpenRouter",
+        base_url: "https://openrouter.ai/api/v1",
+        // The alias, not a pinned build: it follows the family the way
+        // `opus[1m]` does for Claude Code, so this line does not need
+        // changing the week a point release lands.
+        start_on: "~anthropic/claude-sonnet-latest",
+    },
+    Known {
+        id: "openai",
+        name: "OpenAI",
+        base_url: "https://api.openai.com/v1",
+        start_on: "gpt-5.3-codex",
+    },
+    Known {
+        id: "deepseek",
+        name: "DeepSeek",
+        base_url: "https://api.deepseek.com",
+        start_on: "deepseek-v4-pro",
+    },
+    Known {
+        id: "groq",
+        name: "Groq",
+        base_url: "https://api.groq.com/openai/v1",
+        start_on: "openai/gpt-oss-120b",
+    },
+    Known {
+        id: "xai",
+        name: "xAI",
+        base_url: "https://api.x.ai/v1",
+        start_on: "grok-4.7",
+    },
+    Known {
+        id: "mistral",
+        name: "Mistral",
+        base_url: "https://api.mistral.ai/v1",
+        start_on: "mistral-large-latest",
+    },
 ];
+
+/// A provider Firetower ships with.
+///
+/// **`start_on` is checked against pi's own catalogue, not the provider's.**
+/// A model the provider serves but pi has never heard of cannot be switched
+/// to — that is the whole of the bug this feature was reopened for — so each
+/// of these was read out of `get_available_models` for that provider against
+/// the pinned v1.8.0 binary. Coding-tuned where the provider has one, and the
+/// capable rather than the cheap one, because this is what runs when nobody
+/// said otherwise.
+pub struct Known {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub base_url: &'static str,
+    /// What a session on this provider starts on when nothing is remembered
+    /// and nothing was chosen. Named as the provider names it, without the
+    /// provider half — [`Connection::start_on`] adds that.
+    pub start_on: &'static str,
+}
 
 /// What a connection row says about itself.
 ///
@@ -601,5 +678,68 @@ mod tests {
         assert_eq!(Kind::ApiKey.label(), "API key");
         assert_eq!(Kind::Gateway.label(), "gateway");
         assert_eq!(Kind::CustomEndpoint.label(), "custom endpoint");
+    }
+
+    /// Every provider names a model, in the shape the picker uses.
+    ///
+    /// **The shape is the half a test can check.** That each one is in pi's
+    /// own catalogue was checked against the v1.8.0 binary — the list a
+    /// `set_model` resolves against — and nothing here can re-check it
+    /// without running pi. What this does catch is the other way it breaks:
+    /// a provider added to the table with no default, or one written with
+    /// the provider half already on the front, which would reach pi as
+    /// `openrouter/openrouter/…`.
+    #[test]
+    fn every_provider_starts_a_session_somewhere() {
+        for known in PROVIDERS {
+            assert!(
+                !known.start_on.is_empty(),
+                "{} names no model to start on",
+                known.id
+            );
+            assert!(
+                !known.start_on.starts_with(&format!("{}/", known.id)),
+                "{}'s default already carries its provider: {}",
+                known.id,
+                known.start_on
+            );
+            let connection = Connection {
+                provider: known.id.to_string(),
+                name: "A key".into(),
+                base_url: None,
+                models: Vec::new(),
+            };
+            assert_eq!(
+                connection.start_on().as_deref(),
+                Some(format!("{}/{}", known.id, known.start_on).as_str())
+            );
+        }
+    }
+
+    /// A gateway keeps its provider's default; an endpoint nobody shipped has
+    /// none.
+    ///
+    /// Naming a model for an endpoint Firetower has never seen would be
+    /// guessing at somebody else's catalogue — and a start that fails because
+    /// of our guess is worse than the one it replaced.
+    #[test]
+    fn only_a_provider_firetower_ships_with_names_a_default() {
+        let gateway = Connection {
+            provider: "openrouter".into(),
+            name: "Through a gateway".into(),
+            base_url: Some("https://eu.openrouter.ai/api/v1".into()),
+            models: Vec::new(),
+        };
+        assert_eq!(gateway.kind(), Kind::Gateway);
+        assert!(gateway.start_on().is_some());
+
+        let custom = Connection {
+            provider: "venice".into(),
+            name: "Venice".into(),
+            base_url: Some("https://api.venice.ai/api/v1".into()),
+            models: Vec::new(),
+        };
+        assert_eq!(custom.kind(), Kind::CustomEndpoint);
+        assert_eq!(custom.start_on(), None);
     }
 }

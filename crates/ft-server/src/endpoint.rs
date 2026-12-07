@@ -246,13 +246,58 @@ pub fn read(answer: &serde_json::Value) -> Vec<Model> {
         .map(|(model, _)| model.clone())
         .collect();
 
-    match usable.is_empty() {
+    let offered = match usable.is_empty() {
         // Every model it listed says it cannot call a tool, which is more
         // likely a provider describing itself in a shape we misread than a
         // provider with nothing to offer. Offer what it said.
         true => named.into_iter().map(|(model, _)| model).collect(),
         false => usable,
-    }
+    };
+    one_row_per_model(offered)
+}
+
+/// One row per model, where the provider lists the same one several times.
+///
+/// OpenRouter sells a model under its id and again under `<id>:<tag>` —
+/// `:batch`, `:free`, `:tee` on one key — so `DeepSeek V4.1 Flash 1017`,
+/// `(batch)` and `(TEE)` are three rows for one model. Measured on a real
+/// key: 369 offered, 296 distinct, **73 rows that are a second listing of
+/// something already there**.
+///
+/// **There is no table of suffixes here, and that is the point.** A row is a
+/// duplicate when the id before its first colon is itself on the list. That
+/// needs no opinion about what `batch` means, folds in whatever tag the
+/// provider invents next, and — the part that matters — **cannot drop a
+/// model**, because it only ever removes a row whose base is still present.
+///
+/// The five that would have gone under a naive collapse are exactly why it
+/// is written this way: `baidu/ernie-5.5-flash-preview:free` and four others
+/// exist *only* as a suffixed variant, with no plain form to fold into, and
+/// they are kept.
+///
+/// **What this does cost**, said plainly: the tiers go. `:batch` is about
+/// half price and answers on its own schedule, `:tee` runs in an enclave and
+/// costs more, `:free` is nothing and is rate-limited. A person who wanted a
+/// specific tier of a model now gets the model. Keeping one of them would
+/// mean deciding which tier is a real choice and which is noise — the price
+/// is different in all three cases, so the data does not decide it, and a
+/// judgement about what `batch` means is the editorial curation this is the
+/// alternative to. If tiers are worth offering they are a second control on a
+/// row, not extra rows in a list of models.
+fn one_row_per_model(models: Vec<Model>) -> Vec<Model> {
+    let ids: std::collections::HashSet<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    let duplicate: Vec<bool> = models
+        .iter()
+        .map(|m| {
+            m.id.split_once(':')
+                .is_some_and(|(base, _)| ids.contains(base))
+        })
+        .collect();
+    models
+        .into_iter()
+        .zip(duplicate)
+        .filter_map(|(model, duplicate)| (!duplicate).then_some(model))
+        .collect()
 }
 
 /// Whether a base URL is one somebody could have meant, said before anything
@@ -616,5 +661,79 @@ mod tests {
     async fn only_http_and_https() {
         let url = reqwest::Url::parse("file:///etc/passwd").unwrap();
         assert!(matches!(checked(&url).await.unwrap_err(), Refused::Url(_)));
+    }
+
+    /// A model listed twice is listed once, and **no model is ever lost**.
+    ///
+    /// The second half is the one worth asserting. A collapse that drops a
+    /// row whose base is not on the list deletes a model somebody could have
+    /// run — on a real OpenRouter key that is five of them, all `:free` with
+    /// no paid form, and they are the whole reason the rule asks whether the
+    /// base exists rather than whether the id has a colon in it.
+    #[test]
+    fn a_variant_folds_into_its_base_and_an_orphan_does_not() {
+        let listed = |ids: &[&str]| {
+            serde_json::json!({
+                "data": ids.iter().map(|id| serde_json::json!({"id": id})).collect::<Vec<_>>()
+            })
+        };
+        let ids = |models: &[Model]| models.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+
+        let offered = read(&listed(&[
+            "deepseek/v4.1-flash",
+            "deepseek/v4.1-flash:batch",
+            "deepseek/v4.1-flash:tee",
+            "google/gemma-4:free",
+            "google/gemma-4",
+            // No plain form anywhere on the list. Kept, or it is gone.
+            "baidu/ernie-5.5-flash-preview:free",
+            "~recursive/flint-latest:free",
+        ]));
+        assert_eq!(
+            ids(&offered),
+            [
+                "deepseek/v4.1-flash",
+                "google/gemma-4",
+                "baidu/ernie-5.5-flash-preview:free",
+                "~recursive/flint-latest:free",
+            ]
+        );
+
+        // Nothing invented, and every model that was listed is still reachable
+        // — either as itself or as the base it folded into.
+        let every = [
+            "a/one",
+            "a/one:batch",
+            "a/two:free",
+            "b/three",
+            "b/three:tee",
+            "c/four:batch",
+        ];
+        let offered = ids(&read(&listed(&every)));
+        for id in every {
+            let base = id.split_once(':').map_or(id, |(base, _)| base);
+            assert!(
+                offered.contains(&id.to_string()) || offered.contains(&base.to_string()),
+                "{id} is reachable as neither itself nor {base}: {offered:?}"
+            );
+        }
+        assert_eq!(offered, ["a/one", "a/two:free", "b/three", "c/four:batch"]);
+    }
+
+    /// The order a provider listed them in is the order they are offered.
+    ///
+    /// Not a ranking: this list is the provider's and Firetower does not sort
+    /// a list it did not write. Folding duplicates out must not quietly
+    /// become a reordering either.
+    #[test]
+    fn collapsing_does_not_reorder_what_is_left() {
+        let listed = serde_json::json!({"data": [
+            {"id": "z/last"}, {"id": "z/last:batch"}, {"id": "a/first"},
+        ]});
+        let offered = read(&listed);
+        assert_eq!(
+            offered.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["z/last", "a/first"]
+        );
     }
 }

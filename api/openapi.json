@@ -11736,6 +11736,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "startOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What a session on this connection starts on when nobody has said.\n\nSent so the start picker can **show** it, which is the whole point:\nthe server applies the same value whether or not a client draws it,\nand a default nobody can see before pressing Start is how somebody\nends up on a model they did not choose and only hears about it from\nthe agent. One of [`ft_core::connections::PROVIDERS`]'s, in the\npicker's own `<provider>/<id>` shape.\n\n`None` for everything that is not a pi connection to a provider\nFiretower ships with."
+          },
           "state": {
             "type": "string"
           },

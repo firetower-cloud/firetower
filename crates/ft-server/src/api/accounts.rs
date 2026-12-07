@@ -123,6 +123,19 @@ pub struct Account {
     /// connection nobody has asked yet.
     #[sqlx(skip)]
     pub model_choices: Vec<ft_core::controls::Choice>,
+    /// What a session on this connection starts on when nobody has said.
+    ///
+    /// Sent so the start picker can **show** it, which is the whole point:
+    /// the server applies the same value whether or not a client draws it,
+    /// and a default nobody can see before pressing Start is how somebody
+    /// ends up on a model they did not choose and only hears about it from
+    /// the agent. One of [`ft_core::connections::PROVIDERS`]'s, in the
+    /// picker's own `<provider>/<id>` shape.
+    ///
+    /// `None` for everything that is not a pi connection to a provider
+    /// Firetower ships with.
+    #[sqlx(skip)]
+    pub start_on: Option<String>,
 }
 
 impl Account {
@@ -156,10 +169,12 @@ impl Account {
     /// account that reached a client without this is an account whose picker
     /// is empty — which is the whole of what #658 was reopened for.
     pub(crate) fn offer_models(&mut self) {
-        self.model_choices = self
-            .connection()
+        let connection = self.connection();
+        self.model_choices = connection
+            .as_ref()
             .map(|c| c.model_choices())
             .unwrap_or_default();
+        self.start_on = connection.as_ref().and_then(|c| c.start_on());
     }
 
     /// Fill in the two computed fields, once the limits are loaded.

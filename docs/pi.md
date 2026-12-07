@@ -499,6 +499,50 @@ Closing the gap properly means intersecting the two lists, which needs pi's
 catalogue on the control plane: it is a property of the pi *build*, and nothing
 reports it there yet.
 
+### One row per model
+
+A provider can sell the same model several times. OpenRouter lists
+`deepseek/v4.1-flash` and again as `:batch` (about half price, answers on its
+own schedule), `:tee` (an enclave, dearer) and `:free` (nothing, rate-limited).
+On one key that is **73 of 369 rows that are a second listing of something
+already there**.
+
+A row is folded away when the id before its first colon is itself on the list.
+There is no table of suffixes: that rule needs no opinion about what `batch`
+means, folds in whatever the provider invents next, and cannot drop a model,
+because it only removes a row whose base is still there. Five models on that
+key exist *only* as a `:free` variant, with no plain form to fold into, and
+they are kept — a collapse that silently deletes a model is worse than the
+duplication it fixes.
+
+The tiers do go, and that is the deliberate part. Keeping one would mean
+deciding which tier is a real choice and which is noise; the price differs in
+all three cases, so the data does not decide it, and the judgement is the
+curation this is the alternative to. A tier is a second control on a row, not
+extra rows in a list of models.
+
+### What a session starts on
+
+A pi session with nothing chosen and nothing remembered used to land on
+whatever pi picks, which is how one ran `moonshotai/kimi-k2.7-code` without
+anybody asking for it. Each provider in `PROVIDERS` now names one model to
+start on, in `start_on`.
+
+**One name, not a list.** A single default rots slowly and costs a line to
+change; a curated set of popular models is `claude_models()` again. Each was
+read out of `get_available_models` for that provider against the pinned
+binary, so it is a model `set_model` will resolve rather than one the provider
+happens to serve.
+
+It fills a gap and nothing else: `carry_preferences` writes what was chosen on
+the New page and then what this person last used, and `settle_model` runs after
+both. A custom endpoint gets none, because naming a model for an endpoint
+Firetower has never seen is guessing at somebody else's catalogue.
+
+It travels as `Preferred` rather than pi's own `settings.json` `defaultModel`,
+which would also work. A value pi will not take is refused silently there; as
+`Preferred` it goes out as `set_model`, which is the path that now says so.
+
 pi has **no permission modes**. There is no mode picker and the session reports
 an empty one — so there is no setting that waves anything through, and every
 tool call stops at the gate until somebody answers or a standing *allow always*

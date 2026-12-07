@@ -83,5 +83,14 @@ export const ONLY_HARNESS_WITH_A_BASE_URL = "the only harness that takes a base 
  * sentence like *only models that can run commands are offered* would be
  * wrong for every custom endpoint.
  */
-export const WHY_FEWER_MODELS = "Models the provider says cannot read files or run commands are left out.";
+/**
+ * Why the count on a row is smaller than the provider's own total.
+ *
+ * Two reductions now, and it used to name one. On a real OpenRouter key: 424
+ * served, 55 that report no tool-calling, and 73 more rows that are the same
+ * model listed again under a variant suffix. Somebody who knows the provider
+ * has 424 and reads 296 can account for both from this line.
+ */
+export const WHY_FEWER_MODELS =
+  "Models the provider says cannot read files or run commands are left out. A model it offers in several variants is listed once.";
 export const TEST = "Test";
