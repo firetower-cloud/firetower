@@ -450,7 +450,11 @@ function Invited({ invitation, onChanged }: { invitation: Invitation; onChanged:
 
   return (
     <div className="r" data-testid={`invitation-row-${invitation.id}`}>
-      <span className="g">
+      {/* **24px, which is `Avatar`'s**, so the glyph column of this group
+          lines up with the faces in the group above it. `.g` sizes to its
+          child otherwise, and a 16px icon under a 24px face shifts every name
+          on these rows eight pixels left of every name on those. */}
+      <span className="g h-6 w-6">
         <Icon of={MailPlus} size={16} />
       </span>
       <span className="tx">
