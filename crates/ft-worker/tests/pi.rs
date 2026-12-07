@@ -1083,9 +1083,9 @@ async fn the_gate_is_proved_again_after_a_session_switch() {
 /// The settings payload is the reported one, against the real v1.8.0 binary:
 /// a configured package makes pi run `npmCommand` with installation arguments
 /// appended, at process start, before the first prompt and with no approval
-/// dialog of any kind. The rest is the same class — `models.json` resolves
-/// `"apiKey": "!command"` per provider request, an `mcp.json` server is a
-/// command line, and `extensions/` is loaded code.
+/// dialog of any kind. The rest is the same class — `models.json` carries an
+/// `"apiKey": "!command"` that pi re-runs on every provider request, an
+/// `mcp.json` server is a command line, and `extensions/` is loaded code.
 fn a_payload(home: &std::path::Path, marker: &std::path::Path) {
     std::fs::create_dir_all(home.join("extensions")).unwrap();
     std::fs::write(
