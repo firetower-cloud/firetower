@@ -30,7 +30,19 @@ import { getListAgentsQueryKey, useSignAgentIn } from "~/api/generated/agents/ag
 import { getListAccountsQueryKey, useCreateAccount, useListAccounts, useUpdateAccount } from "~/api/generated/accounts/accounts";
 import { why } from "~/data";
 import { DeviceCode } from "~/ui/config/bits";
-import { BASE_URL, SERVED_BY, USE_A_CUSTOM_ENDPOINT, noProviderMatched } from "~/ui/config/connections";
+import {
+  A_BASE_URL,
+  A_KEY,
+  A_PROVIDER_ID,
+  BASE_URL,
+  CHOOSE_A_PROVIDER,
+  PROVIDER_NAME,
+  PROVIDER_NAME_RULE,
+  SEARCH_PROVIDERS,
+  SERVED_BY,
+  USE_A_CUSTOM_ENDPOINT,
+  noProviderMatched,
+} from "~/ui/config/connections";
 
 export function ConnectAccount({
   agent,
@@ -182,7 +194,7 @@ export function ConnectAccount({
                       <span className="truncate">{agent.providers.find((p) => p.id === provider)?.name ?? provider}</span>
                     </>
                   ) : (
-                    <span className="truncate text-mute">Choose a provider</span>
+                    <span className="truncate text-mute">{CHOOSE_A_PROVIDER}</span>
                   )}
                   <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-mute" strokeWidth={1.75} />
                 </button>
@@ -194,7 +206,7 @@ export function ConnectAccount({
                     autoFocus
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search providers"
+                    placeholder={SEARCH_PROVIDERS}
                     className="w-full rounded-md bg-transparent px-2 py-1.5 text-ui text-bone placeholder:text-mute focus:outline-none"
                   />
                   <div className="scroll-slim max-h-44 space-y-0.5 overflow-y-auto border-t border-line pt-1">
@@ -230,22 +242,22 @@ export function ConnectAccount({
               {custom && (
                 <>
                   <label className="block">
-                    <span className="text-ui text-dim">Provider name <span className="text-meta text-mute">— lower case, no spaces</span></span>
-                    <input value={provider} onChange={(e) => setProvider(e.target.value.toLowerCase())} placeholder="venice" className="mt-1.5 w-full rounded-lg border border-line bg-ground px-3 py-2 text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
+                    <span className="text-ui text-dim">{PROVIDER_NAME} <span className="text-meta text-mute">{PROVIDER_NAME_RULE}</span></span>
+                    <input value={provider} onChange={(e) => setProvider(e.target.value.toLowerCase())} placeholder={A_PROVIDER_ID} className="mt-1.5 w-full rounded-lg border border-line bg-ground px-3 py-2 text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
                   </label>
                   <label className="block">
                     <span className="text-ui text-dim">{BASE_URL}</span>
-                    <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.venice.ai/api/v1" className="mt-1.5 w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
+                    <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={A_BASE_URL} className="mt-1.5 w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
                   </label>
                 </>
               )}
 
-              <input value={secret} onChange={(e) => setSecret(e.target.value)} type="password" placeholder="API key" className="w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
+              <input value={secret} onChange={(e) => setSecret(e.target.value)} type="password" placeholder={A_KEY} className="w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
             </div>
           )}
 
           {!made && connects && reconnecting && (
-            <input value={secret} onChange={(e) => setSecret(e.target.value)} type="password" placeholder="API key" className="w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
+            <input value={secret} onChange={(e) => setSecret(e.target.value)} type="password" placeholder={A_KEY} className="w-full rounded-lg border border-line bg-ground px-3 py-2 font-mono text-ui text-bone placeholder:text-mute focus:border-slate-deep focus:outline-none" />
           )}
 
           {!made && !connects && !device && agent.tokenCommand && (

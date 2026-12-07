@@ -247,9 +247,23 @@ pub(super) async fn settle_model(
     let Ok(Some(connection)) = agent_connection(db, session, owner).await else {
         return;
     };
-    let Some(start_on) = connection.start_on() else {
+    let settles_on = connection.starts_on();
+    let Some(start_on) = settles_on.model() else {
         return;
     };
+    // The one place per session start that knows the written-down default was
+    // not the one used. `PROVIDERS` pins a model name per provider and a
+    // provider can retire one at any time; the person sees the fallback in the
+    // start picker, and this is how we find out the line wants changing. See
+    // `ft_core::connections::StartOn`.
+    if let Some(gone) = settles_on.rotted() {
+        tracing::warn!(
+            session = %session,
+            provider = %connection.provider,
+            "{gone} is no longer in what this connection serves — starting on {start_on}. \
+             Update its `start_on` in ft_core::connections::PROVIDERS."
+        );
+    }
     if let Some(json) = starting_on(env, &start_on) {
         env.retain(|(name, _)| name != ft_core::PREFERRED_ENV);
         env.push((ft_core::PREFERRED_ENV.to_string(), json));
@@ -397,6 +411,16 @@ pub struct AgentView {
     pub providers: Vec<ft_core::connections::Provider>,
     /// Whether a connection for this agent can name where to reach a provider.
     pub takes_a_base_url: bool,
+    /// Whether this agent answers a setting change, rather than taking it on
+    /// the next turn.
+    ///
+    /// What a picker does while a choice is in flight: an agent that confirms
+    /// shows what it has confirmed and nothing sooner, and one that does not
+    /// shows the pick immediately because there is no answer coming. Sent
+    /// rather than left to each client — see
+    /// [`ft_core::Agent::confirms_a_change`] for what a client keeping its own
+    /// list of three agent names cost.
+    pub confirms_a_change: bool,
     pub hosts: Vec<AgentOnHost>,
 }
 
@@ -602,7 +626,19 @@ pub(super) async fn list_agents(
                 | Agent::CursorAgent
                 | Agent::Shell => Vec::new(),
             },
-            takes_a_base_url: kind == Agent::Pi,
+            // Exhaustive rather than `kind == Agent::Pi`, for the same reason
+            // `providers` above is: a harness added without an answer here
+            // would be offered a form field it cannot use, or refused one it
+            // needs, and an equality test compiles either way.
+            takes_a_base_url: match kind {
+                Agent::Pi => true,
+                Agent::ClaudeCode
+                | Agent::Codex
+                | Agent::KimiCode
+                | Agent::CursorAgent
+                | Agent::Shell => false,
+            },
+            confirms_a_change: kind.confirms_a_change(),
             hosts: hosts
                 .iter()
                 .map(|h| {

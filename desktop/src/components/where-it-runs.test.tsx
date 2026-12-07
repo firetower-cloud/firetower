@@ -33,6 +33,7 @@ const claude: AgentView = {
   providers: [],
   takesABaseUrl: false,
   signsInWithACode: false,
+  confirmsAChange: false,
 };
 
 const where = (over: Partial<Where> = {}): Where => ({

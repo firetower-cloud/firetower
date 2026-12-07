@@ -1,18 +1,30 @@
 # Agent accounts and quota recovery
 
-Connect multiple named accounts from **Agents → Connect account**. Four engines
-are supported: Claude Code, Codex, Kimi Code and Cursor Agent. Claude Code uses
-its existing setup-token flow, Codex and Cursor Agent use browser sign-in, and
-Kimi Code takes a pasted credential. A connection's name is a Firetower label.
+Connect multiple named accounts from **Agents → Connect account**. The engines
+are Claude Code, Codex, Kimi Code, Cursor Agent and pi. Claude Code uses its
+existing setup-token flow, Codex and Cursor Agent use browser sign-in, Kimi
+Code takes a pasted credential, and pi takes a provider key and optionally a
+base URL — see [`pi.md`](pi.md). A connection's name is a Firetower label.
 Account identity is shown only when the authentication response supplies one.
 
-**Only Claude Code and Codex can report a usage limit.** Kimi Code and Cursor
-Agent are read through a protocol that emits no limit event, and Kimi's polled
-readings are hard-coded to `allowed` — so neither can ever report being
-refused, whatever percentage it shows. Each account carries
-`canReportLimits` saying so, permanently, as distinct from having no reading
-yet. A plan on one of those two is never chosen as an automatic switch target;
-it can still be selected, started on and switched to by hand.
+*No count here, deliberately.* This line said "Four engines are supported" for
+as long as there were five, because a count and the list beside it rot
+separately and only the count rots invisibly. The list is
+`ft_core::Agent::all()`.
+
+**An engine that cannot report a usage limit says so on every account it
+holds.** `canReportLimits` is that answer, and it is permanent rather than "no
+reading yet". Claude Code and Codex can report. Kimi Code and Cursor Agent are
+read through a protocol that emits no limit event, and Kimi's polled readings
+are hard-coded to `allowed`, so neither can ever report being refused whatever
+percentage it shows. A pi connection is a key rather than a plan: it has no
+window to run out of, and a provider refusing it is not a window. A plan that
+cannot report is never chosen as an automatic switch target. It can still be
+selected, started on and switched to by hand.
+
+The engines that can are `ft_core::switching::can_report_limits`, which is
+exhaustive over the engine, so a harness cannot be added without answering it.
+Read that for the list and this for the reasons.
 
 Choose a default for new tasks, or select an account when creating a workspace.
 Existing runs stay pinned to their account. Rename, reconnect, change the default,

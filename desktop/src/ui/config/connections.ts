@@ -70,27 +70,48 @@ export const SERVED_BY = "Served by";
 export const ONLY_HARNESS_WITH_A_BASE_URL = "the only harness that takes a base URL";
 
 /**
- * Why a connection's count is smaller than the provider's own total.
- *
- * 55 of OpenRouter's 424 models report no tool calling, and a model that
- * cannot call a tool cannot read a file or run a command. Somebody who knows
- * the provider has 424 and sees 369 can find out why from this rather than
- * from the source.
- *
- * **"the provider says" is what makes it true.** An endpoint that reports
- * nothing about parameters has everything it listed offered — we respect a
- * classification the provider wrote and never invent one — so a flatter
- * sentence like *only models that can run commands are offered* would be
- * wrong for every custom endpoint.
- */
-/**
  * Why the count on a row is smaller than the provider's own total.
  *
- * Two reductions now, and it used to name one. On a real OpenRouter key: 424
+ * Two reductions, and this used to name one. On a real OpenRouter key: 424
  * served, 55 that report no tool-calling, and 73 more rows that are the same
  * model listed again under a variant suffix. Somebody who knows the provider
  * has 424 and reads 296 can account for both from this line.
+ *
+ * **"the provider says" is what makes it true.** An endpoint that reports
+ * nothing about parameters has everything it listed offered: we respect a
+ * classification the provider wrote and never invent one. A flatter sentence
+ * like *only models that can run commands are offered* would be wrong for
+ * every custom endpoint.
  */
 export const WHY_FEWER_MODELS =
   "Models the provider says cannot read files or run commands are left out. A model it offers in several variants is listed once.";
 export const TEST = "Test";
+
+/* ── the connect form ──────────────────────────────────────────────────
+ *
+ * Everything the **Add a connection** dialog says, which was written inline in
+ * `ConnectAccount.tsx` and therefore reviewable only by reading the component.
+ * A manifest that does not contain what the screen renders is worse than none,
+ * because it reads as the set when it is a subset. */
+
+/** The `Served by` dropdown before anything is selected. */
+export const CHOOSE_A_PROVIDER = "Choose a provider";
+
+/** The search box inside it, which appears when the list is open. */
+export const SEARCH_PROVIDERS = "Search providers";
+
+/** The name a custom endpoint's provider is given, as pi will record it. */
+export const PROVIDER_NAME = "Provider name";
+
+/**
+ * What a provider id may be, beside the label.
+ *
+ * The rule rather than a refusal: the field lower-cases as you type, so this
+ * says what is about to happen instead of correcting you afterwards.
+ */
+export const PROVIDER_NAME_RULE = "— lower case, no spaces";
+
+/** Placeholders. Venice is the worked example throughout this feature. */
+export const A_PROVIDER_ID = "venice";
+export const A_BASE_URL = "https://api.venice.ai/api/v1";
+export const A_KEY = "API key";

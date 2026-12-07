@@ -62,10 +62,16 @@ the menu then promises a plan the sweep will not take.
 
 ## Engines that cannot report
 
-Kimi Code and Cursor Agent raise no limit signal. Their plans are tickable,
-usable and runnable — they simply can never be an automatic switch target, and
-the interface says so rather than failing quietly. Kimi keeps its percentage,
-because its poll is real; what that figure cannot do is become a refusal.
+Kimi Code, Cursor Agent and pi raise no limit signal. Their plans are tickable,
+usable and runnable. They can never be an automatic switch target, and the
+interface says so rather than failing quietly. Kimi keeps its percentage,
+because its poll is real; what that figure cannot do is become a refusal. A pi
+connection has no percentage to keep — it is a key rather than a plan, and a
+provider refusing it is not a window running out.
+
+`ft_core::switching::can_report_limits` is the list, exhaustive over the
+engine. A harness added without an answer there does not compile, which is why
+this section names the engines for the reader rather than as the record.
 
 ## When a switch fails
 

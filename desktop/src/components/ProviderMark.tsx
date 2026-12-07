@@ -7,14 +7,20 @@
  * for a logo — and because hotlinking a third party's asset from the product
  * is not ours to do.
  *
- * **Two of these are the providers' own marks; the rest are monograms, and
- * that is deliberate rather than unfinished.** Authentic path data for a
- * brand is either copied from the owner's published file or it is invented,
- * and an invented one is a wrong mark for somebody else's company. Where the
- * published geometry was not to hand the mark is the provider's initial, set
- * in the product's own type — honest about being a placeholder, and legible
- * at 14px, which is all the row needs. Replacing one is dropping its real
- * `path` in beside the others.
+ * **A provider's own mark where {@link DRAWN} holds its published path data,
+ * and a monogram everywhere else. Deliberate rather than unfinished.**
+ * Authentic path data for a brand is either copied from the owner's published
+ * file or it is invented, and an invented one is a wrong mark for somebody
+ * else's company. Where the published geometry was not to hand the mark is the
+ * provider's initial, set in the product's own type: honest about being a
+ * placeholder, and legible at 14px, which is all the row needs. Replacing one
+ * is dropping its real `path` into `DRAWN` beside the others.
+ *
+ * *No count here.* This paragraph opened "Two of these are the providers' own
+ * marks" over a table that has only ever held one, so the sentence was wrong
+ * from the commit that wrote it rather than the table having lost an entry. A
+ * number beside a list it is not derived from is a second thing to maintain,
+ * and the one that rots silently — read `DRAWN` for how many there are.
  */
 
 /**

@@ -18,6 +18,18 @@ import type { Provider } from './provider.ts';
  */
 export interface AgentView {
   /**
+     * Whether this agent answers a setting change, rather than taking it on
+     * the next turn.
+     *
+     * What a picker does while a choice is in flight: an agent that confirms
+     * shows what it has confirmed and nothing sooner, and one that does not
+     * shows the pick immediately because there is no answer coming. Sent
+     * rather than left to each client — see
+     * [`ft_core::Agent::confirms_a_change`] for what a client keeping its own
+     * list of three agent names cost.
+     */
+  confirmsAChange: boolean;
+  /**
      * Whether the default account holds a credential that travels: a
      * subscription token or an API key. False when nothing is connected yet.
      */

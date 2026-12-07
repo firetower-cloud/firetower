@@ -9,6 +9,7 @@ import * as zod from 'zod';
 
 
 export const ListAgentsResponseItem = zod.object({
+  "confirmsAChange": zod.boolean().describe('Whether this agent answers a setting change, rather than taking it on\nthe next turn.\n\nWhat a picker does while a choice is in flight: an agent that confirms\nshows what it has confirmed and nothing sooner, and one that does not\nshows the pick immediately because there is no answer coming. Sent\nrather than left to each client — see\n[`ft_core::Agent::confirms_a_change`] for what a client keeping its own\nlist of three agent names cost.'),
   "credentialSet": zod.boolean().describe('Whether the default account holds a credential that travels: a\nsubscription token or an API key. False when nothing is connected yet.'),
   "enabled": zod.boolean(),
   "hosts": zod.array(zod.object({
@@ -46,6 +47,7 @@ export const ListAgentsResponse = zod.array(ListAgentsResponseItem)
  * @summary Re-ask every reachable host what it has.
  */
 export const CheckAgentsResponseItem = zod.object({
+  "confirmsAChange": zod.boolean().describe('Whether this agent answers a setting change, rather than taking it on\nthe next turn.\n\nWhat a picker does while a choice is in flight: an agent that confirms\nshows what it has confirmed and nothing sooner, and one that does not\nshows the pick immediately because there is no answer coming. Sent\nrather than left to each client — see\n[`ft_core::Agent::confirms_a_change`] for what a client keeping its own\nlist of three agent names cost.'),
   "credentialSet": zod.boolean().describe('Whether the default account holds a credential that travels: a\nsubscription token or an API key. False when nothing is connected yet.'),
   "enabled": zod.boolean(),
   "hosts": zod.array(zod.object({
@@ -147,6 +149,7 @@ export const InstallAgentBody = zod.object({
 }).describe('What a host is being asked to fetch.')
 
 export const InstallAgentResponseItem = zod.object({
+  "confirmsAChange": zod.boolean().describe('Whether this agent answers a setting change, rather than taking it on\nthe next turn.\n\nWhat a picker does while a choice is in flight: an agent that confirms\nshows what it has confirmed and nothing sooner, and one that does not\nshows the pick immediately because there is no answer coming. Sent\nrather than left to each client — see\n[`ft_core::Agent::confirms_a_change`] for what a client keeping its own\nlist of three agent names cost.'),
   "credentialSet": zod.boolean().describe('Whether the default account holds a credential that travels: a\nsubscription token or an API key. False when nothing is connected yet.'),
   "enabled": zod.boolean(),
   "hosts": zod.array(zod.object({

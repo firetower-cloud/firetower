@@ -1859,6 +1859,38 @@ impl Agent {
         }
     }
 
+    /// Whether this one answers a setting change, rather than taking it on the
+    /// next turn.
+    ///
+    /// Named by what it does with a pick and not by its protocol: these are
+    /// told over an RPC, answer with what is now in force or with a reason,
+    /// and the request fails when they refuse — so the picker must wait for
+    /// the answer and show what the harness confirmed. The others are told as
+    /// part of the next turn, there is nothing to wait for, and a picker that
+    /// waited would sit on the old value until somebody sent a message.
+    ///
+    /// **Read by the clients through `AgentView`, never restated there.** This
+    /// was three names in an `if` inside the desktop composer. pi was missing
+    /// from it, so a pi session took the optimistic path: a model pi had
+    /// *rejected* sat in the picker over a session running something else, and
+    /// nothing failed — not the compiler, not a test, not a grep for three
+    /// names. A client that keeps its own list of which harnesses do what is
+    /// the third class of silent omission, after the wildcard and the
+    /// plausible default, and the worst of the three because the server
+    /// already knows the answer. See `docs/adding-an-agent.md`.
+    ///
+    /// Exhaustive, because the wrong answer here is a picker claiming a value
+    /// the harness refused.
+    pub fn confirms_a_change(&self) -> bool {
+        match self {
+            Agent::KimiCode | Agent::CursorAgent | Agent::Pi => true,
+            // Claude Code is told on its command line, once, and Codex carries
+            // its settings on the turn — neither has an answer to wait for.
+            // Shell has no settings at all.
+            Agent::ClaudeCode | Agent::Codex | Agent::Shell => false,
+        }
+    }
+
     /// Whether this one needs a directory of its own even when there is no
     /// credential to put in it.
     ///
@@ -2424,6 +2456,33 @@ mod launch_tests {
             assert!(
                 !agent.answers_usage_command(),
                 "{agent:?} would be asked `/usage` without documenting one"
+            );
+        }
+    }
+
+    /// Which harnesses answer a setting change, stated once so the clients do
+    /// not each keep a list.
+    ///
+    /// The compiler is what stops a sixth harness being omitted —
+    /// [`Agent::confirms_a_change`] is exhaustive, so a new variant does not
+    /// build without an answer. This is here for the other half of that
+    /// failure: somebody clearing the build error by dropping the new variant
+    /// into whichever arm is nearest. If you are reading this because it
+    /// failed, the question is not which arm is convenient — it is whether
+    /// the harness **reports back what is now in force**. If it does, the
+    /// picker must show that and nothing sooner.
+    #[test]
+    fn a_picker_waits_only_for_a_harness_that_answers() {
+        for agent in [Agent::KimiCode, Agent::CursorAgent, Agent::Pi] {
+            assert!(
+                agent.confirms_a_change(),
+                "{agent:?} answers a setting change, so a picker must not show a pick it may refuse"
+            );
+        }
+        for agent in [Agent::ClaudeCode, Agent::Codex, Agent::Shell] {
+            assert!(
+                !agent.confirms_a_change(),
+                "{agent:?} has no answer coming, so a picker that waited would sit on the old value"
             );
         }
     }

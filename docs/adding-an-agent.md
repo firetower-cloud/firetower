@@ -444,6 +444,57 @@ missed, and the account switcher went on offering to connect an account the
 server would refuse. A per-client exception is a sign the model is wrong. Fix
 the concept.
 
+### An allowlist in a client is the third class, and the worst
+
+The two classes above — the greppable wildcard and the legal-but-wrong default
+— are both in Rust, where a compiler is at least *available*. A list of agent
+names in a client is neither greppable as a wildcard nor a default somebody
+chose. It is a fact about a harness, restated somewhere that cannot be told it
+is wrong, in a language that will not check it, about a question the **server
+already has an answer to**.
+
+pi cost a reopened pull request to this one line:
+
+```ts
+const confirms = agent === "KimiCode" || agent === "CursorAgent";
+```
+
+Whether a harness *answers* a setting change or takes it on the next turn.
+Missing pi meant a pi session took the optimistic path, so a model pi had
+**rejected** sat in the picker over a session running something else. Nothing
+failed: not the compiler, not a test, not a grep for three names. The first fix
+added `"Pi"` to the list and kept the shape, which fixes one harness and leaves
+the sixth to find the same bug.
+
+**The shape that stops it, and it is three compiler gates in a line:**
+
+1. The answer is a method on `Agent` in `ft-core`, written as an **exhaustive
+   `match`**. A new variant does not build without one.
+2. It is a field on `AgentView` in `ft-server/src/api/agents.rs`, filled from
+   that method. `AgentView` is built in one place from a struct literal, so a
+   new field there is checked too.
+3. The client reads the field. There is no list to omit from, because there is
+   no list.
+
+`Agent::confirms_a_change` is the worked example. `takes_a_base_url` beside it
+was `kind == Agent::Pi` and is now a `match` for the same reason.
+
+**And where a client genuinely needs its own table, key it on the generated
+`Agent` union, not on `string`.** `Record<Agent, number>` is the client's
+version of an exhaustive match: a missing harness fails `tsc`. `BUDGET` in both
+`skills.ts` files was `Record<string, number>`, which is why Cursor spent a
+release silently metered against Claude Code's budget and why pi was missing
+from it again. `AGENT_LABEL` and `AGENT_SHORT` were already written the right
+way; copy them rather than the one next to them.
+
+**Where to look for the rest of the class.** It is not only equality on a name:
+a count or a list of harnesses written into prose rots the same way and rots
+invisibly, because nothing reads a sentence. `docs/agent-accounts.md` said
+"Four engines are supported" for as long as there were five. Where a document
+has to name them, name them as the reason and point at the exhaustive function
+as the record — and do not write the count beside the list, because the two rot
+separately and only the count rots without showing.
+
 ## Contract and protocol
 
 - Regenerate: `cargo run -p ft-server --bin gen-openapi`, then `orval` in both
