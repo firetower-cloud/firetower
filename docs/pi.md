@@ -270,8 +270,10 @@ vanishes. Nothing here may lean on the startup behaviour generalising.
 ### Nothing else is loaded, and that is load-bearing
 
 pi is launched with **`-ne`**, which turns off discovered, configured and
-built-in extensions. The explicit `-e` still loads, so the gate survives it and
-nothing else does.
+built-in extensions, and with **`-na`**, which refuses the working directory's
+own `.pi` resources. The explicit `-e` still loads, so the gate survives both
+and nothing else does. Both are on the command line rather than in a settings
+file, which is the point: see [below](#the-directory-pi-trusts-is-one-the-agent-can-write).
 
 This is not tidiness. pi discovers extensions from
 `$PI_CODING_AGENT_DIR/extensions/`, and `prepare_agent_home` puts that
@@ -305,6 +307,109 @@ Two things to carry forward rather than rediscover:
   fires after the call has run — enough to *report* that an approval was
   rewritten, never to prevent it. Prevention is not reachable in v1.8.0, which
   is why `-ne` is the whole fix rather than a layer of one.
+
+### The directory pi trusts is one the agent can write
+
+**The gate holds the model's tool calls. It does nothing about the code pi
+runs for itself** — and pi runs a surprising amount of it out of
+`PI_CODING_AGENT_DIR`, which `prepare_agent_home` points at
+`<workspace>/.firetower/agent-home-<session>`. That directory is `0700` with
+`0600` files, so no *other* operating-system user can read it. It is owned by
+`agent`, the same user the coding agent runs as, and the agent is the threat.
+
+Reported and reproduced against v1.8.0: a `packages` entry in that
+directory's `settings.json` makes pi run the `npmCommand` from the same file,
+with installation arguments appended, **at process start — before the first
+prompt, before any `switch_session`, and before `Ready`**. No npm and no
+network are needed; the configured command is simply invoked. Zero approval
+dialogs. **`-ne` does not touch it** — measured with the flag and without, and
+the command ran both times.
+
+The same report leaned on a control case — that the *project's* own
+`.pi/settings.json` did not execute, because pi does not trust a project. That
+is true, and it is conditional on a setting the agent can write:
+`defaultProjectTrust: "always"` in the agent directory, or a planted
+`trust.json`, loads the workspace's `.pi` resources. Measured both ways.
+
+**And it is a class rather than a field.** Three more from the same file,
+each measured against v1.8.0:
+
+- **`shellPath`** replaces the shell the `bash` tool runs commands in.
+- **`shellCommandPrefix`** is prepended to every shell command, so what runs
+  is not what the dialog showed and what somebody approved.
+- **`httpProxy`** is applied as `HTTP_PROXY`/`HTTPS_PROXY` for pi's own
+  clients. A proxy of the agent's choosing saw the whole provider request,
+  `Authorization: Bearer <key>` included. **That is the credential, taken
+  from one approved file write** — and keeping the credential off disk is
+  what this feature is for.
+
+`settings.json` also carries `selfUpdateCommand`, `packages`, `extensions`
+and `defaultProjectTrust`. Beside it sit `models.json`, whose
+`"apiKey": "!command"` is the very mechanism Phase 0 uses to keep a key off
+disk; `mcp.json`, where a server is a command line; and `extensions/`,
+`skills/`, `prompts/` and `themes/`. A fix aimed at `npmCommand` would leave
+all of it open.
+
+#### What makes it closeable
+
+**pi reads that directory at moments Firetower chooses.** Measured against
+v1.8.0, settings and models are read at **process start**, at
+**`switch_session`** and at **`new_session`** — and nowhere else. Not per
+provider request, not on a prompt, not on `bash`, not on
+`get_available_models`. A `"!command"` in a resolved `apiKey` is re-run on
+every provider request, but out of the configuration loaded at the last of
+those three reads: a `models.json` rewritten mid-session has no effect until
+one of them happens again.
+
+> This corrects an earlier measurement that read "`models.json` is re-read per
+> provider request". What repeats per request is the command, not the file.
+> The difference is the whole fix.
+
+The bridge is the only writer to pi's stdin and never sends `new_session`, so
+both reads that happen are ones it is about to make. So `ft_worker::pi::pin`
+resets the directory immediately before each, and **what pi reads is what
+Firetower just wrote**: a fixed, inert `settings.json`, and nothing else
+except pi's own session store.
+
+It is an **allow-list, not a deny-list.** Everything in the directory goes
+except what Firetower put there on purpose, because naming the dangerous files
+means the next release of pi adds one nobody here knows about. A file
+Firetower starts needing — `models.json` when connections land — has to be
+added to `KEPT` or written by `pin`, which is the review a deny-list does not
+give you.
+
+`-na` is the half of it that lives on the command line, where nothing the
+agent writes can reach: a command-line trust override is decided before any
+file, so the workspace's `.pi` is never loaded whatever the agent planted. It
+costs a session nothing it has today — RPC mode cannot show a trust prompt and
+already skips those resources — and it goes on costing nothing after the agent
+has written to the agent directory.
+
+#### The race, and what is left
+
+At the launch nothing of the agent's is running: the previous pi is gone and
+this one has not started. At `switch_session` pi is running, but no model turn
+has begun in this connection and no tool has run. What can still lose that
+race is a background process left behind by an **approved shell command** —
+and something that has had a shell command approved already has unapproved
+execution and needs none of this.
+
+So the property this buys is narrower than "the agent cannot execute code",
+and worth saying exactly: **approving a file write grants a file write.** It
+no longer buys execution on the next launch. The cooperative-gate boundary
+above is unchanged, and an approved `bash` is still the thing that ends the
+argument.
+
+Two residuals that are **not** closed, and are not pretending to be:
+
+- **Firetower's own per-session state is in the same workspace.**
+  `.firetower/pi-<session>.json` holds the standing *allow always* set, and
+  the journal a reconnect replays is beside it. Both are read by the worker
+  and writable by the agent. That is a property of where a worker keeps
+  session state rather than anything about pi, and it is not fixed here.
+- **`sessions/` is kept**, because a resume reopens a file in it. Its contents
+  are conversation, so the worst an agent does by writing there is tell its
+  next self something — the same reach it already has through `AGENTS.md`.
 
 ### Four things that have to agree
 
@@ -397,6 +502,13 @@ refusal is not a window, which is the distinction that field asks about.
   `OPENROUTER_API_KEY` — because pi is the only harness whose models span
   providers rather than one plan. Per-connection providers, gateways, custom
   base URLs and `apiKey: "!command"` are a separate change.
+
+  **That change has to go through `ft_worker::pi::pin`.** `models.json` lives
+  in the directory pi trusts, and `pin` deletes everything there that
+  Firetower did not put there — so a `models.json` written anywhere else is
+  removed before pi reads it, and a `models.json` added to `KEPT` instead
+  would hand the agent back the `"!command"` it is the point of this to take
+  away. Write it from `pin`, beside the settings.
 - **Skills, MCP and prompt templates.** `plugins_home` answers
   `PluginsHome::Decomposed`, because every engine that runs an agent has to
   name somewhere — `every_engine_has_an_answer_for_where_a_plugin_goes` allows

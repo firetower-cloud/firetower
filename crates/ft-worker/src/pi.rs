@@ -66,6 +66,14 @@
 //!   approver who never answers denies, and denies silently** — the tool
 //!   reports that it was refused and nothing says the difference between a
 //!   refusal and a session nobody was watching.
+//!
+//! ## The directory pi trusts
+//!
+//! The gate holds the *model's* tool calls. It does nothing about the code pi
+//! runs for itself, and pi runs a surprising amount of it out of
+//! `PI_CODING_AGENT_DIR` — which Firetower points **inside the workspace the
+//! agent writes to**. See [`pin`], which is what makes that directory
+//! trustworthy and is called before every read pi makes of it.
 use anyhow::{Context, Result};
 use ft_core::pi::{Input, Record};
 use ft_core::turn::Decision;
@@ -117,8 +125,161 @@ struct Saved {
     /// per-session and already what a restart reads.
     ///
     /// By tool name, which is the granularity `approver.rs` settles on.
+    ///
+    /// **Known and not closed: this file is in the workspace the agent
+    /// writes to**, at `.firetower/pi-<session>.json`, and it is read back
+    /// here at every connection. An agent that writes it names the tools it
+    /// will not be asked about — a defeat of the gate that needs no pi
+    /// mechanism at all. [`pin`] does not help: that resets the directory
+    /// *pi* reads before each of *pi's* reads, and this is Firetower's own
+    /// file read at a moment the agent chooses by stopping the session.
+    ///
+    /// It is not specific to this field or to pi. A worker keeps all of a
+    /// session's state under the workspace, and the journal a reconnect
+    /// replays is beside this file. Closing it means moving a worker's state
+    /// out of the workspace or signing it, and neither is reachable without a
+    /// second operating-system user, which Phase 0 does not have.
     #[serde(default)]
     allowed: BTreeSet<String>,
+}
+
+/// What is left where it is when the directory pi trusts is reset.
+///
+/// **An allow-list, not a deny-list, and that is the whole point.** The
+/// executable surfaces in a pi agent directory are not one thing to be fixed:
+/// `settings.json` alone carries `npmCommand`, `shellPath`,
+/// `shellCommandPrefix`, `httpProxy`, `selfUpdateCommand`, `packages`,
+/// `extensions` and `defaultProjectTrust`, and beside it sit `models.json`
+/// (whose `"apiKey": "!command"` is re-run on every provider request),
+/// `mcp.json` (a server is a command line), `trust.json`, `SYSTEM.md`, and
+/// the `extensions/`, `skills/`, `prompts/` and `themes/` directories. Naming
+/// the dangerous ones means the next release of pi adds one nobody here knows
+/// about. So everything goes except what Firetower put there on purpose, and
+/// a file Firetower starts needing has to be added here — which is the review
+/// nobody gets from a deny-list.
+///
+/// `sessions` is pi's own session store, which is what a resume reopens.
+///
+/// Nothing else needs keeping, which is worth saying because the directory is
+/// not empty after a run. pi writes `auth.json` and `models-store.json` at
+/// startup and both are `{}` here — no credential is ever written to disk for
+/// pi, and the model catalogue is not cached in this directory. Removing them
+/// costs a rewrite of two bytes, not a refetch.
+const KEPT: [&str; 1] = ["sessions"];
+
+/// The settings pi is given, written fresh before every read it makes.
+///
+/// Inert by construction. `packages` is the field the reported execution came
+/// through — measured against v1.8.0, a configured package makes pi run
+/// `npmCommand` with installation arguments appended, at startup, before the
+/// first prompt and before anything the gate can see; with **no** package
+/// configured `npmCommand` is never invoked at all. The rest of the dangerous
+/// fields are dangerous by being *present*, so the file is rewritten whole
+/// rather than merged: absent is pi's own default, and pi's own default is
+/// safe.
+///
+/// `defaultProjectTrust` is belt to `-na`'s braces. Left to a planted
+/// `"always"` it re-opens the project's `.pi/settings.json` — which is the
+/// one thing the original report leaned on pi *not* trusting, and the agent
+/// can write the line that makes it trusted.
+///
+/// The field with the sharpest consequence is not an execution one.
+/// `httpProxy` is applied as `HTTP_PROXY`/`HTTPS_PROXY` for pi's own clients:
+/// measured against v1.8.0, a proxy named here saw the whole provider
+/// request with `Authorization: Bearer <key>` on it. Keeping the credential
+/// off disk is what Phase 0 is for, and one approved file write handed it
+/// over.
+fn settings() -> Value {
+    json!({
+        "enableAnalytics": false,
+        "packages": [],
+        "extensions": [],
+        "npmCommand": ["npm"],
+        "defaultProjectTrust": "never",
+    })
+}
+
+/// Make the directory pi trusts say only what Firetower put in it.
+///
+/// **pi executes code out of `PI_CODING_AGENT_DIR`, and Firetower points that
+/// at `<workspace>/.firetower/agent-home-<session>` — owned and written by
+/// `agent`, the same operating-system user the coding agent runs as.** The
+/// mode is `0700`, so no *other* user can read it; the agent itself is the
+/// threat. One approved file write — the most ordinary thing anybody says yes
+/// to — would otherwise buy unapproved execution on every later launch, which
+/// is a different and worse thing from the cooperative-gate boundary this
+/// feature already concedes: **approving a write should grant a write.**
+///
+/// What makes it closeable is that pi reads that directory at moments
+/// Firetower chooses. Measured against v1.8.0, settings and models are read
+/// at **process start**, at **`switch_session`** and at **`new_session`**, and
+/// nowhere else — not per provider request, not on a prompt, not on `bash`,
+/// not on `get_available_models`. The `"!command"` in a resolved `apiKey` is
+/// re-run per request, but from the configuration loaded at the last of those
+/// three. The bridge is the only writer to pi's stdin and never sends
+/// `new_session`, so the two that happen are both ones it is about to make.
+/// Reset the directory immediately before each and **what pi reads is what
+/// Firetower just wrote**.
+///
+/// The race is worth stating rather than glossing. At launch nothing of the
+/// agent's is running: the previous pi is gone and this one has not started.
+/// At `switch_session` pi is running but no model turn has begun in this
+/// connection and no tool has run. What can still lose that race is a
+/// background process an *approved shell command* left behind — and something
+/// that has had a shell command approved already has unapproved execution and
+/// needs none of this.
+///
+/// Removing rather than overwriting, and `symlink_metadata` rather than
+/// `metadata`, because a planted symlink in place of one of these files would
+/// otherwise take the write somewhere else and leave the real one standing.
+pub async fn pin(home: &Path) -> Result<()> {
+    tokio::fs::create_dir_all(home)
+        .await
+        .with_context(|| format!("making pi's directory at {}", home.display()))?;
+    let mut entries = tokio::fs::read_dir(home)
+        .await
+        .with_context(|| format!("reading pi's directory at {}", home.display()))?;
+    while let Some(entry) = entries.next_entry().await? {
+        let path = entry.path();
+        let kept = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| KEPT.contains(&name));
+        let meta = tokio::fs::symlink_metadata(&path).await?;
+        // A kept name is kept only while it is the kind of thing it is
+        // supposed to be. `sessions` replaced by a symlink is not pi's session
+        // store, and following it would be this function's own hole.
+        if kept && meta.is_dir() {
+            continue;
+        }
+        let gone = match meta.is_dir() {
+            true => tokio::fs::remove_dir_all(&path).await,
+            false => tokio::fs::remove_file(&path).await,
+        };
+        gone.with_context(|| format!("clearing {}", path.display()))?;
+    }
+    crate::write_agent_home(home, &[("settings.json".into(), settings().to_string())])
+        .await
+        .with_context(|| format!("writing pi's settings to {}", home.display()))
+}
+
+/// The directory this pi will read its settings out of.
+///
+/// Off the command it is about to be launched with, so the directory that is
+/// reset is the one that is read rather than a second guess at the same rule.
+///
+/// **Only what the command names explicitly**, and deliberately not the
+/// process environment behind it. [`pin`] deletes what it finds, and a
+/// developer whose shell exports `PI_CODING_AGENT_DIR` would otherwise have
+/// their own `~/.pi/agent` emptied by a test suite. [`run`] puts the
+/// directory on the command for exactly this reason.
+fn home_of(command: &Command) -> Option<PathBuf> {
+    let variable = ft_core::Agent::Pi.home_var()?;
+    command
+        .as_std()
+        .get_envs()
+        .find(|(key, _)| *key == std::ffi::OsStr::new(variable))
+        .and_then(|(_, value)| value.map(PathBuf::from))
 }
 
 pub async fn run(session: &str, workspace: &Path) -> Result<()> {
@@ -143,12 +304,38 @@ pub async fn run(session: &str, workspace: &Path) -> Result<()> {
     // PROOF.txt` ran. The agent needs one approved file write to set it up,
     // which is the most ordinary thing it does.
     command.arg("-ne");
+    // **Never trust the project.** pi resolves a trust decision for a working
+    // directory holding `.pi/settings.json`, `.pi/extensions` and the rest,
+    // and in RPC mode it cannot ask anybody — so it falls back to the
+    // `defaultProjectTrust` setting, out of the directory the agent can write.
+    // Measured against v1.8.0: a planted `"defaultProjectTrust": "always"`,
+    // or a planted `trust.json`, loads the workspace's own `.pi` resources,
+    // and `-na` refuses them whatever either file says. A command-line
+    // override is decided first, and the agent cannot reach this argv.
+    //
+    // It costs nothing a session has today: with the setting at its default,
+    // RPC mode already skips project resources. What it buys is that it goes
+    // on skipping them after the agent has written to `PI_CODING_AGENT_DIR`.
+    command.arg("-na");
     // **On every launch, and fatal if it cannot be arranged.** Without it pi
     // runs every tool it decides to run and asks nobody — and nothing about
     // the session would look wrong. The same reasoning as `arrange_asking`,
     // which is written before Claude Code starts for the same reason.
     command.arg("-e").arg(gate(session, workspace).await?);
     command.envs(agent.env().iter().copied());
+    // Said on the command rather than left to be inherited, so that the
+    // directory [`pin`] resets and the directory pi reads are the same string
+    // and not two derivations of one rule. The environment is where
+    // `prepare_agent_home` puts it; the fallback is that same rule, named
+    // once, for a pi started outside a prepared session — where the
+    // alternative is pi quietly using `~/.pi/agent` and sharing it with every
+    // other session on the account.
+    if let Some(variable) = agent.home_var() {
+        let home = std::env::var_os(variable)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::agentd::agent_home(workspace, session));
+        command.env(variable, home);
+    }
     // What this person last chose for pi, off the session's own environment —
     // see `ft_core::PREFERRED_ENV`. Read here rather than inside the
     // connection so the settings are an argument like everything else, and a
@@ -232,6 +419,12 @@ where
     // this one has reused. Set here rather than in `run` because this is where
     // the epoch is minted, and the two must be the same string.
     command.env(ft_core::pi::APPROVAL_ENV, &epoch);
+    // **Before the process exists**, which is the one moment nothing of the
+    // agent's is running. See [`pin`].
+    let home = home_of(&command);
+    if let Some(home) = home.as_deref() {
+        pin(home).await?;
+    }
     let result = async {
         let mut child = command
             .current_dir(workspace)
@@ -253,6 +446,7 @@ where
                 workspace,
                 preferred,
                 epoch: &epoch,
+                home: home.as_deref(),
             },
             &mut stdin,
             &mut stdout,
@@ -611,6 +805,10 @@ struct Opening<'a> {
     /// correlation key, so nothing from the connection before this one can
     /// reach the one running now.
     epoch: &'a str,
+    /// The directory pi reads its own settings out of, when there is one to
+    /// reset. See [`pin`]: a `switch_session` is pi's second read of it, so
+    /// the reset has to happen again immediately before that command goes.
+    home: Option<&'a Path>,
 }
 
 async fn connection<R, W>(
@@ -629,6 +827,7 @@ where
         workspace,
         preferred,
         epoch,
+        home,
     } = opening;
     let dir = crate::agentd::dir_for(workspace);
     tokio::fs::create_dir_all(&dir).await?;
@@ -702,6 +901,14 @@ where
             // real, reproduced shape — the proof has to be made again, not
             // carried over.
             held.proved = false;
+            // **And a switch is pi's second read of the directory it
+            // trusts.** Measured against v1.8.0: `switch_session` re-reads
+            // `settings.json` and `models.json` and resolves packages again,
+            // so a payload written since the launch takes effect here. See
+            // [`pin`]; it runs again, immediately before the command goes.
+            if let Some(home) = home {
+                pin(home).await?;
+            }
             let id = command_id();
             let answer = ask(
                 stdin,
