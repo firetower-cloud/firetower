@@ -1282,6 +1282,22 @@ const WITHOUT_AN_ORGANISATION: &[(&str, &str, &str)] = &[
          wrote",
     ),
     (
+        "api/organizations.rs",
+        "adopt_organization",
+        "**It creates the organisation too**, so the entry above applies \
+         whole: there is none to act in and no principal to resolve one \
+         from. The difference is only who administers it — an account that \
+         already exists rather than one this call mints — and that makes no \
+         difference to the extractor. \
+         **What is worth stating is what it still cannot reach.** Its request \
+         body carries no organisation identifier of any kind, so the only \
+         organisation any of its statements name is the one `OrgId::new()` \
+         produced inside `Accounts::adopt_organization`. It reads one `users` \
+         row by address and writes none, so an account that already exists \
+         cannot be altered through it — which is the requirement this \
+         endpoint was built to, and it is arranged rather than checked",
+    ),
+    (
         "api/connectors.rs",
         "connector_callback",
         "**Not for the others' reason.** This one does organisation-scoped \

@@ -27,6 +27,15 @@
  *   needs a title and carries the row to the fleet, which the desk's popover
  *   does not — in a window the title bar already asks which Firetower, and in
  *   a browser there is nothing to ask.
+ *
+ * ## And a third, which this file cannot see
+ *
+ * `YOU_ARE_HERE` is declared by both and **drawn only by the phone**. The
+ * desk's popover puts the organisation you are in above the list rather than
+ * in it, so there is no row left to append it to. The two above are about
+ * which module declares a name and are checked below; this one is about which
+ * client draws one, and nothing checks it. It is written here and in
+ * `org-copy.ts` beside the export, which is the whole of the enforcement.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";

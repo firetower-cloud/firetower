@@ -4030,6 +4030,72 @@
         ]
       }
     },
+    "/api/v1/organizations/for-existing-account": {
+      "post": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Create an organisation for somebody who already has an account here.",
+        "description": "Needs this deployment's provisioning credential in\n`X-Firetower-Provisioning`, exactly as `POST /api/v1/organizations` does\n— the same [`permitted`], so neither endpoint can be opened without the\nother.\n\n**There is no password in the response and no field for one.** The\naccount existed before the call and keeps the credential it had;\n[`AdoptedOrganization`] has the argument for why that is a second type\nrather than a nullable field.\n\n**The body carries no organisation identifier**, which is the security\nproperty rather than a convenience: the organisation is always created by\nthe call, so this cannot be used to gain or grant administration of one\nthat already exists. [`AdoptedOrganizationRequest`] states it on the type\nand `tests::the_adoption_request_names_no_organisation` holds it against\nthe generated contract.",
+        "operationId": "adopt_organization",
+        "parameters": [
+          {
+            "name": "X-Firetower-Provisioning",
+            "in": "header",
+            "description": "This deployment's provisioning credential, from FIRETOWER_PROVISIONING_TOKEN",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdoptedOrganizationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdoptedOrganization"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a name, not an address, no account at that address, or an account that is switched off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This Firetower does not create organisations, or that is not its provisioning credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/api/v1/projects": {
       "get": {
         "tags": [
@@ -11982,6 +12048,46 @@
           }
         }
       },
+      "AdoptedOrganization": {
+        "type": "object",
+        "description": "An organisation created for an account that **already existed**, and who\nadministers it.\n\nReturned by [`Accounts::adopt_organization`] and answered whole by\n`POST /api/v1/organizations/for-existing-account`.\n\n## Why this is a second type rather than an optional `password`\n\n**Because the absence has to be in the type.** There is no password here\nand there never can be: the account existed before the call and holds a\ncredential this deployment cannot read. A nullable field would say *there\nmay or may not be one*, which is false in both directions — it is never\npresent on this path and always present on the other.\n\nIt is also what `.github/scripts/additive-only.mjs` requires. Dropping\n`password` from `NewOrganization`'s `required` list narrows a guarantee a\nclient is already reading, and that check exists because independent\nrelease channels let a desktop copy and a control plane drift arbitrarily\nfar apart: there is no version window in which a client is known to have\ncaught up. So the promise is that nothing a client may already read is\ntaken away, and a new path with a new type keeps it.\n\n## What this type's absence of a password implies about the transaction\n\n**Nothing is written to `users`.** Not the password, not\n`must_change_password`, not `email`, not `disabled`. That is the security\nproperty the shape is arranged around, and it is stronger than \"role is\nper-membership\": the provisioning credential can create an organisation\nand name its administrator, and it cannot alter the account's own row.\nThe transaction touches `organizations`, `principals` and `memberships`\nand nothing else, which\n`api::organizations::tests::adopting_writes_no_row_of_users` holds as\n`before ⊆ after` over every row of every table.\n\n**The precise claim is about the row, not about the person, and an\nindependent review was right to make the distinction.** An earlier\nversion of this sentence said the credential *cannot reach into an account\nthat already exists*, which is true of the row and false of the account's\nstanding elsewhere: adoption leaves them in two organisations, and\n[`Accounts::delete_user_in`] then refuses to remove them from **either**,\nbecause it will not delete an account belonging to more than one. So an\nadopted administrator cannot be offboarded until there is a way to leave\none organisation.\n\nThat lock is **not this endpoint's to own** — the same review established\nit is already reachable on `main` by any organisation administrator\nthrough `POST /api/v1/invitations` against any proven address, which is a\ncheaper attacker than one holding the provisioning credential. This widens\nan existing limitation rather than creating one, and the fix is the\n*remove somebody from one organisation* ticket `docs/offboarding.md`\nalready names.\n\nSo every field of `administrator` below describes the account as it\nalready was, except `role` and `viewedIn`, which are about the new\nmembership. It is read back through [`Accounts::user_of`] rather than\nconstructed, so the response cannot claim a role that `memberships` does\nnot say.",
+        "required": [
+          "organization",
+          "administrator",
+          "emailAlreadyProven"
+        ],
+        "properties": {
+          "administrator": {
+            "$ref": "#/components/schemas/User",
+            "description": "The account that now administers it, as it stands after the call.\n\n`role` is `admin` **in this organisation**, which is what\n`memberships` says and nothing more. Whatever they are in any other\norganisation is untouched — see\n`api::organizations::tests::adopting_somebody_changes_no_other_organisation`,\nwhich is the assertion that would catch a future change making role\nglobal again."
+          },
+          "emailAlreadyProven": {
+            "type": "boolean",
+            "description": "Whether they had already proven they can read that address.\n\n**Repeated from `administrator.email_proven` on purpose**, because it\nis the one fact an operator automating this needs at the top level: an\nunproven address on a deployment configured for `password+code` is an\nadministrator who cannot sign in yet. The other endpoint's answer is\nalways `false` — it has just invented the address — so there was\nnothing to surface there."
+          },
+          "organization": {
+            "$ref": "#/components/schemas/Organization"
+          }
+        }
+      },
+      "AdoptedOrganizationRequest": {
+        "type": "object",
+        "description": "An organisation to create for somebody who already has an account here.\n\n**Two fields, and the absence of a third is the security property.**\nThere is no organisation identifier of any kind — no id, no slug, no name\nthat resolves to an existing one. The organisation is always created by\nthe call, so there is nothing a caller can put in this body that names an\norganisation that already exists.\n\nThat is deliberate and it is load-bearing. An endpoint that accepted an\norganisation id would be a privilege-escalation primitive one careless\ncommit away: whoever holds the provisioning credential could name any\norganisation on the deployment and be made its administrator. One that\ncannot name an existing organisation is safe by construction rather than\nby a check somebody could remove.\n\n`api::organizations::tests::the_adoption_request_names_no_organisation`\nholds this against the generated contract, so adding a field here is a\nfailing test rather than a review somebody has to catch.",
+        "required": [
+          "name",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The address of the account that will administer it.\n\nIt must already have an account on this installation;\n[`copy::NO_ACCOUNT_AT_THAT_ADDRESS`] is the refusal if it does not,\nand it names the other endpoint. An address rather than a username\nbecause that is what the operator automating this has, and because\none identifier means there is no pair that can disagree."
+          },
+          "name": {
+            "type": "string",
+            "description": "What the organisation is called. The same rules as\n[`NewOrganizationRequest::name`]: shown wherever an organisation is\nnamed, changeable afterwards, and not unique — two organisations may\nshare a name, which is part of why a name cannot be used to reach an\nexisting one."
+          }
+        }
+      },
       "Agent": {
         "type": "string",
         "description": "Which agent runs inside a workspace.\n\nSerialised as the variant name — see the wire conventions in the brief: a\nfield takes the consumer's casing, an enum value stays the symbol it is.",
@@ -17178,7 +17284,7 @@
         "properties": {
           "email": {
             "type": "string",
-            "description": "Their email address. **Required**, unlike the first administrator of\nthe installation itself — see [`copy::NEEDS_AN_ADDRESS`].\n\nUnique across the installation. An address that already has an\naccount is refused rather than joined, because a person holds exactly\none identity and can be in one organisation."
+            "description": "Their email address. **Required**, unlike the first administrator of\nthe installation itself — see [`copy::NEEDS_AN_ADDRESS`].\n\nUnique across the installation, so an address that already has an\naccount is refused here — **not** because a person may only be in one\norganisation, which has not been true since\n`20261215120000_a_principal_is_a_membership.sql`, but because this\nendpoint *creates* the administrator and there is nothing to create\nfor an address that already has an account.\n\n[`AdoptedOrganizationRequest`] is the other door:\n`POST /api/v1/organizations/for-existing-account` takes an address\nthat does have an account and makes that person the administrator.\n[`copy::ADDRESS_IS_TAKEN`] names it."
           },
           "name": {
             "type": "string",

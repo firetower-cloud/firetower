@@ -1186,6 +1186,35 @@ their `extra_perms` key, so an unpinned clause has something to wrongly match.
 With the bait, removing the pin from either `filed_where` or `reachable` makes
 the test red and names which path broke.
 
+## Knowing is not enforcing
+
+**Read this first. Every principle in this section is an instance of it, and
+none of them would need writing down if it were obvious.**
+
+A thing can be known in a place where it does not act. When that happens the
+knowledge is not merely useless — it is *worse* than absent, because its
+presence is what stops anybody looking again. Three substrates, all three hit
+in a single day:
+
+| where the knowledge sat | what it knew | what it stopped |
+|---|---|---|
+| **in the code** | `org-copy.ts`'s header: that a parity check proves agreement rather than correctness | nothing |
+| **in the instrument** | `every_org_bearing_table_is_under_a_policy`: the set of tables needing a policy | nothing — it asked the same question the migration answered |
+| **in the person** | that `VACUUM FULL` is what reclaims disk, measured by hand an hour earlier: 1.7 GB → 2 MB | nothing — the sweep that was then written only dropped schemas, and four runs died on disk |
+
+The third is the one worth dwelling on, because it is the one nobody writes a
+principle about. The knowledge was correct, recent, measured, and belonged to
+the same person who then built the instrument that needed it. Proximity is not
+the mechanism. **Placement is.**
+
+> **Put the knowledge where it acts, not where it reads.** A test instead of a
+> comment. A probe instead of a document. A `VACUUM FULL` in the sweep instead
+> of in your shell history.
+
+Everything below is that move applied to a specific shape of mistake. If a new
+one belongs here, the question to ask of it is: *what did somebody already
+know, and where was it sitting instead of acting?*
+
 ## Your instrument inherits your assumptions
 
 **The three principles above and below are one meta-failure in three
@@ -1254,6 +1283,29 @@ finding nothing wrong with it is the only reason either was caught.
 > **A check whose rule has a direction must be run against a case you already
 > know the answer to, in both directions.**
 
+#### Asymmetries in the schema are where latent defects live
+
+Not about checks at all, and it is the generalisation the two above are
+instances of. **A reader checks one direction and generalises.** Twice now
+this programme has found a defect sitting behind an asymmetry nobody had
+written down:
+
+| the asymmetry | what it hid |
+|---|---|
+| `users.id` references `principals(id)`, **not conversely** — every user id is a principal id and not every principal id is a user id | `invitations::outstanding`'s `LEFT JOIN users u ON u.id = i.invited_by`, an invitation from nobody, and a join audit that called it legitimate |
+| `users_by_email` is `UNIQUE (lower(email))`; `users_by_username` is `UNIQUE (username)` — the address is case-folded and the username is **not** | `vault::WHERE_A_NEW_SECRET_LANDS` filing a credential under somebody else's personal root. `Ana` and `ana` are two accounts and `ft_core::slug` lowercases, so they share a slug |
+
+The second changed a severity after it was reported. The precondition had
+been described as needing a slug collision, with the implication that one is
+exotic; it is **two people whose names differ only in case**, which is an
+ordinary thing in a real organisation. `docs/global-uniques.md` records the
+pair, measured off `pg_indexes` rather than read off the migration, because
+in the migration the difference is one `lower(` and easy to pass over.
+
+So when a relationship looks symmetric, say which direction you checked.
+Writing down "A implies B" where the converse is false is a fact; writing
+down "A and B correspond" is the defect waiting to be found.
+
 Both now carry one: `joins::the_rule_still_finds_the_defect_it_was_written_for`
 and `binds::the_rule_still_finds_a_short_bind`. The second holds **both**
 statement shapes, because a rule that handles one and not the other is the
@@ -1282,6 +1334,198 @@ So the two kinds of check are not redundant and neither replaces the other.
 Keep both, and when somebody proposes deleting `isolation::joins` or
 `isolation::binds` as covered by the tests, this is the paragraph to read
 them.
+
+### A no-change assertion needs state that a change would alter
+
+The bait principle's harder case, and it earned its own entry by defeating a
+test that had already been praised by name.
+
+**Bait indistinguishable from the attack.** "A negative assertion needs bait"
+says a test that something *cannot be seen* must plant something that would be
+seen if the code were wrong. This is the other shape: a test that something
+*does not change* must plant state whose change would be **visible**. A row
+already sitting at the default value cannot show you an update to that
+default. The comparison is satisfied by the very build it exists to refuse.
+
+The worked example is `adopting_writes_no_row_of_users`, which holds the
+claim that creating an organisation for an existing person writes no row of
+`users` — so the provisioning credential cannot reach into an account that
+already exists. It compared `row_to_json(u)` before and after, which is the
+right instrument: a column added next year is covered with nobody
+remembering. **And comparing the whole row made it look more thorough rather
+than less.** The fixture built its person with `create_user`, which leaves
+`must_change_password` at `true` and `email_proven_at` null — so the obvious
+bad change, `UPDATE users SET must_change_password = TRUE` with a plausible
+"make them set a password for their new organisation" justification, changed
+nothing and **left the test green**.
+
+The fix is an *established* account: her own password chosen through
+`set_password`, her address proven through `prove_email`.
+
+> **And both asserted before the call**, which is the clause most people
+> would leave out. Without it the bait can stop being planted — a fixture
+> refactor, a changed default — and the test silently returns to passing for
+> the wrong reason with nothing to say so.
+
+### Mutate the security assertions first
+
+Not "mutate your tests". The actionable half, and it comes from where these
+keep concentrating: **three times in two days a test asserting a security
+property was vacuous until it was mutated.**
+
+| the assertion | why it could not fail |
+|---|---|
+| a clause pinned to the acting organisation | run guarded, so the `org_isolation` policy answered before the clause could |
+| a stranger reaches nothing | nothing planted that they would have reached |
+| adopting changes no row of `users` | the row already held the values an attacking write would set |
+
+The pattern is not a coincidence. **A security property is almost always an
+assertion about absence** — nothing leaked, nothing escalated, nothing
+changed — and absence is exactly where a test passes for the wrong reason.
+A functional assertion says *this value is 7*, and a build that computes
+nothing says `None` and fails. A security assertion says *this list is
+empty*, and a build that computes nothing agrees.
+
+So: when the budget for mutation testing is finite, spend it on the
+assertions that would be cited in a security review. They are the ones whose
+failure mode is silence.
+
+### A retry needs a hypothesis, not hope
+
+The rule that separates the two things people call "run it again":
+
+> **A retry is legitimate when you can say what changed and why it would
+> change the outcome.**
+
+*"The disk was full and now it is not"* is not that. *"`DROP SCHEMA` frees
+pages to the free space map without shrinking the file, so every bucket
+re-extended `pg_attribute` and the sweep could never reclaim — the sweep now
+vacuums"* is. The first is hope. The second is a hypothesis with a test
+attached, and running it is how you find out whether you were right.
+
+The practical consequence is that the **third** run deserves different
+treatment from the second. If a change you can name and measure does not
+produce the outcome you predicted, the mechanism is not what you think it is,
+and the next step is a fresh theory rather than a third attempt.
+
+### Make the machine quiet before you call a failure a finding
+
+The practical half of the entry below, and it cuts the other way.
+
+A loaded machine produces failures that are about the machine. This
+repository has two measured examples, and they look identical in a log:
+
+- **`ft_worker::agents::version_of`** wraps its subprocess in a three-second
+  timeout and maps the timeout to `None`, which the caller reads as *not on
+  the path*. Two tests fail under load and pass quiet. Reproduced
+  deliberately: 36 spinners on 12 CPUs, both red with the same messages;
+- **the test database with 2,041 leftover schemas on it.** Every test here
+  works in a schema of its own and a run leaves one behind, so `pg_attribute`
+  and `pg_constraint` bloat until `DROP SCHEMA` takes minutes and autovacuum
+  never finishes. A suite that ran in 1,645 s took 2,211 s on the same tree.
+  `just db-clean` is the sweep.
+
+> **So: quiet the machine, then re-run the failure. If it survives a quiet
+> run it is a finding; if it does not, the finding is about the environment —
+> and may still be a real one.**
+
+That last clause is the part worth keeping. The `version_of` timeout *is* a
+product defect: on a busy worker host — which is to say a host doing agent
+work — an installed agent reads as missing, because a timeout and "not
+installed" return the same value. The environment explained the failure
+without excusing it.
+
+**The two directions together are the whole rule.** Do not mistake load for a
+finding, and do not mistake "it was load" for "there is nothing here".
+
+### Discard a superseded run's greens, keep its reds
+
+The tenth, and the one most people get wrong by default — including by
+instinct, which is why it is written down rather than assumed.
+
+A test run against a tree you have since rebased past looks superseded, and
+the reflex is to discard it whole: the tree moved, so the result does not
+apply. **That reflex is right about the passes and wrong about the
+failures**, and the asymmetry is the principle:
+
+| | what a superseded run tells you |
+|---|---|
+| a **pass** | nothing. It is a claim about *absence* and it inherits every assumption in that run, including that the tree was the tree |
+| a **failure** | usually still true. It is a claim about a **specific thing that happened**, and the commits you rebased past rarely unmake it |
+
+**The worked example cost nothing only by luck.** A full-suite run was started,
+`origin/main` moved, the branch was rebased, and everything was re-verified
+green on the new tree — and then the *old* run's result arrived carrying one
+failure: `isolation::rls::the_guard_is_only_turned_off_where_it_is_meant_to_be`
+at 13 where its list said 12, because the change had added a
+`Pool::unguarded()` call. Nothing about the rebase had any bearing on it. Had
+the stale run been dismissed as superseded, the branch would have been pushed
+with that ratchet red, after its author had reported everything passing.
+
+> **A failure is evidence about a thing. A pass is a claim about everything
+> else.** So read a superseded run's failures and ignore its successes.
+
+### An assertion earns its place only by reddening alone
+
+The parity principle from the other side, and it corrects the opposite
+instinct to most of this document's. Everything above is about assertions
+that cannot fail; this is about assertions that are *duplicates wearing
+different words*.
+
+**Two assertions no single mutation can distinguish are not two assertions.**
+They are one, written twice, with twice the maintenance and none of the
+coverage — and the second one makes a reviewer more confident rather than
+less, which is the cost that is easy to miss.
+
+The worked example is `creating_an_organisation_needs_the_guard_off`, which
+holds two methods that each need the row-level-security guard off. It asserts
+the *refused* half **once**: both would be refused by the same `WITH CHECK`
+on the same table, so no mutation could redden a second copy without
+reddening the first. What it asserts per method is the **control** — each
+really writes the rows the guarded handle refused — because those two *are*
+distinguishable: removing either method's `unguarded()` reddens one and not
+the other.
+
+> **The test for whether an assertion earns its place is whether some
+> mutation reddens it and not its neighbour.** If none does, delete it and
+> keep the neighbour.
+
+This is the same reason `api::organizations::furnish` carries no
+`state.skills.as_org(&resolved)`: a mutation run removing it changed nothing,
+because the callees were already keyed. "Add another assert to be safe" is
+the instinct both of these correct.
+
+### Cite the thing, not its position
+
+The ninth, and the cheapest to act on. **A line number is an instrument that
+inherits your assumption about a file somebody else may be changing**, which
+makes it the same failure as every other entry here in one more costume.
+
+It happened four times in one session — `access.rs:121`, `copy.rs:69`,
+`policy.rs:575`, `org-scoping.md:1611` — and the last one is the worked
+example. A section was cited by coordinate for rewriting. Between the citation
+being written and the file being opened, an unrelated change had inserted
+**eighty-four lines** above it, so the coordinate pointed at a different
+section entirely.
+
+**It was caught by luck, and the luck was that the drift was large.** Eighty
+lines announces itself: the heading at the coordinate was obviously not the
+one described, so the reference was questioned. A **two-line** drift does not
+announce anything. The wrong paragraph gets rewritten with complete
+confidence and no signal, which is this document's whole subject.
+
+> **Cite anchor text — a heading, a constant name, a function signature — and
+> give the line number only as a hint beside it.**
+
+`the section titled "One person, one organisation"` cannot drift. `line 1611`
+can, and did. The anchor is a claim about content that a reader can verify
+against what they are looking at; a coordinate is a claim about a file's
+length that nothing verifies.
+
+And the corollary for whoever receives one: **if the thing at a cited
+coordinate is not what the citation described, assume the coordinate is stale
+rather than that you are in the wrong place** — then say so, because the
+person who wrote it is reading a version you are not.
 
 ### A detector needs a standing known-positive, not a one-off validation
 
@@ -1329,6 +1573,90 @@ The third is the resolution of the other two. An assertion about typed
 scoping belongs where the policies are off; an assertion about the policies
 belongs in `isolation::rls`; and one written in the wrong place is green
 either way.
+
+### Two implementations agreeing is not either of them being right
+
+**A parity check answers a different question than the green tick suggests**,
+and the gap between the two is invisible until somebody changes both copies
+at once.
+
+`desktop/src/ui/signin-copy.ts` and `mobile/src/ui/signin-copy.ts` are held
+character for character by `signin-copy-port.test.ts`. That check is real and
+it earns its place: there is no shared package between the two clients, and a
+person moves between the two surfaces, so a sentence that drifts on one of
+them is a product defect nothing else would catch.
+
+What it cannot do is notice that both are wrong. `codeMaybeSent` read *If
+**that address** has an account waiting, a code is on its way* on both
+clients, and the demonstrative had no referent — the field it points at is a
+screen behind by the time anybody reads the sentence. The two modules agreed
+perfectly about a sentence that could not do its job, and a reword in both
+would have shipped green.
+
+> **A test that compares two implementations proves they agree. Something has
+> to assert against the world.**
+
+`org-copy.ts`'s header had already said so, in as many words, and said it
+about itself: *"nothing anchors either to what was designed: a word changed in
+both stays green while both have moved."* The codebase knew. The knowledge was
+in a comment rather than in a check, so it stopped nothing — which is the
+argument for this file existing at all, and the argument against this file
+being the last word on anything it can instead make executable.
+
+Which is the honest limit here. The anchor that file wanted — the approved
+prototype — is a session artefact and not in the repository, so a test reading
+it would pass on one machine and fail everywhere else. Where there is no
+anchor, the parity check plus a sentence saying what it does **not** cover is
+the whole of what is available, and writing that sentence is not a
+consolation prize: it is what stops the next reader taking the tick for more
+than it is.
+
+Where there *is* an anchor, use it. The three kinds in this repository:
+
+| anchor | example |
+|---|---|
+| the other side of the wire | `invite-copy-port.test.ts` reads `invitations/copy.rs`, so a client sentence that drifts from the server's is red |
+| the real thing, driven | `first-signin.test.tsx` runs the real sequencer against a scripted control plane and mounts the real card at the door it returned |
+| a value with a reason | `binds::the_rule_still_finds_a_short_bind` — a case whose answer was decided before the rule existed |
+
+The middle one is what the parity check could not be. The address on the
+screen is the one the request carried, so the two mutations that matter both
+go red: hard-coding an address in the card instead of reading `door.email`,
+and the screen saying something extra for an address the server knows. Neither
+is reachable by comparing two copies of a string to each other.
+
+### A check that cannot pass is the same mistake as a check that cannot fail
+
+Everything above is about checks that cannot go red. This is the mirror
+image, and it belongs here because the root is identical.
+
+The first version of the check that holds both clients' *First time here? Set
+up your account* to the same weight sliced a few hundred characters either
+side of the line and asserted the word `underline` was not among them. It went
+red on the commit that **fixed** the drift — because the comment explaining
+the fix names the two things it removed.
+
+> **A check a correct implementation cannot satisfy is the same error as one
+> a broken implementation cannot fail: the check measured the wrong thing.**
+
+Here it measured prose near the code rather than the code. It reads the class
+attribute on the element now, which is the thing the claim is actually about,
+and the three mutations that should break it do — slate, underlined, and the
+colour dropped — while the comment is free to say whatever it needs to.
+
+**The two failure modes are not equally dangerous, and not in the direction
+you would guess.** A check that cannot fail hides until somebody asks *what
+would make this red?*, which is a habit this programme now has. A check that
+cannot pass announces itself on the first run, so it cannot hide at all — but
+the pressure in that moment is to weaken the assertion until the suite goes
+green, and a weakened assertion is how you arrive at a check that cannot fail.
+**One failure mode converts into the other under time pressure, and the
+conversion looks like progress.**
+
+So the rule when a check goes red on work you believe is correct is the same
+rule as when it goes green on work you have not verified: ask what the check
+is measuring. If the answer is not the claim, the fix is to measure the claim
+— never to measure less of the wrong thing.
 
 ## The inventory, and why it is derived rather than written
 
@@ -1524,18 +1852,69 @@ administrator, and `installation` would never be written at all — a control
 plane that comes up unable to resolve an organisation for anything, with no
 error at the moment the damage was done.
 
-### One person, one organisation
+### One person, many organisations — and why one refusal survived it
 
-**The first administrator of a new organisation is a new person**, and that
-is a constraint rather than a choice. A person holds exactly one `principals`
-row; giving them one per organisation is a primary-key change on a table
-sixteen others reference, and it is its own ticket.
+**This section asserted the opposite until the principal-per-membership slice
+landed, and it is the acute case of the thing this document is otherwise
+about.** It read *"One person, one organisation"*, and a reader scanning
+headings would have taken the wrong conclusion without reading a word of the
+body. Everything below the rule is what it used to say and what replaced it,
+kept rather than deleted for the reason the converted tests are: a claim with
+its own history attached is worth more than a claim.
 
-So an address that already has an account anywhere on the installation is
-**refused** — `provisioning::copy::ADDRESS_IS_TAKEN` — which is the same
-limitation `invitations::copy::FILED_SOMEWHERE_ELSE` refuses from the other
-direction. The two agree by construction: both rest on `users_by_email` being
-unique across the installation, which `docs/global-uniques.md` records.
+> **It said:** the first administrator of a new organisation is a new person,
+> and that is a constraint rather than a choice. A person holds exactly one
+> `principals` row; giving them one per organisation is a primary-key change
+> on a table sixteen others reference, **and it is its own ticket**. So an
+> address that already has an account anywhere on the installation is refused
+> — `provisioning::copy::ADDRESS_IS_TAKEN` — which is the same limitation
+> `invitations::copy::FILED_SOMEWHERE_ELSE` refuses from the other direction.
+> The two agree by construction.
+
+**That ticket shipped.** `20261215120000_a_principal_is_a_membership.sql` gave
+`principals` a `user_id` and a partial unique index on `(user_id, org_id)`, so
+a person holds **one principal per organisation**; the release after it moved
+every read onto the pair. The primary-key change the paragraph above was
+deferring never happened — the id stayed, a second column was added beside it,
+and every existing row kept `user_id = id`. `docs/a-principal-per-membership.md`
+is the design.
+
+So, point by point:
+
+| the old claim | what is true now |
+|---|---|
+| a person holds exactly one `principals` row | one per `(person, organisation)` |
+| invitations refuse an address filed elsewhere | **the refusal is gone.** `api::invitations::invite` lifted it, and `invitations::copy::FILED_SOMEWHERE_ELSE` was **deleted** with the branch that said it |
+| the two refusals agree by construction | there is one refusal left, and it rests on something else entirely |
+
+**The surviving refusal is `provisioning::copy::ADDRESS_IS_TAKEN`, and its
+reason is not the one above.** It is not about what a person may be. It is
+about what `POST /api/v1/organizations` *does*: that endpoint **mints** an
+administrator — it creates an account and returns a temporary password said
+once — so an address that already has an account has no account to mint and
+no password to say. The refusal would survive the removal of every constraint
+named in this section, because it is a fact about the endpoint.
+
+**Which is exactly why there is a second endpoint.**
+`POST /api/v1/organizations/for-existing-account` adopts an account that
+already exists and answers with no password — a separate response type rather
+than a nullable field, for `.github/scripts/additive-only.mjs`'s reason.
+`ADDRESS_IS_TAKEN` names it, so the pair is exhaustive: one address with no
+account goes to the first door, one with an account goes to the second, and
+each refusal points at the other.
+
+**What has not changed** is `users_by_email` being unique across the
+installation, which `docs/global-uniques.md` records and which this section
+used to lean on for a different conclusion. It is still true and still
+case-folded. It is now what makes an *address* a usable way to identify the
+person being adopted, rather than what makes adoption impossible.
+
+**An address is required**, where `create_first_admin`'s is not. The reason is
+in `auth::policy::SignIn::would_not_prove`, which rests on
+`create_first_admin` being *the only path in the product that can produce an
+addressless account*. An organisation whose administrator had no address
+would make that written claim false and would be an organisation nobody can
+sign in to on a deployment configured for `password+code`.
 
 **An address is required**, where `create_first_admin`'s is not. The reason is
 in `auth::policy::SignIn::would_not_prove`, which rests on
@@ -1600,12 +1979,21 @@ store has moved from the second table to the first.
   and settings;
 - the built-in skills and the Firetower marketplace, on the shelf from the
   moment it is created;
-- inviting somebody — *subject to* one person holding one `principals` row,
-  so only an address nobody on the installation has;
+- inviting somebody, **any** address — the *subject to* clause that used to
+  qualify this bullet ("only an address nobody on the installation has") went
+  when `api::invitations::invite`'s refusal did. A person holds a principal
+  per organisation, and `invitations::seat` mints one beside the membership;
 - **the credential store.** A git token, an agent credential, a tracker key,
   a connector authorization and an SSH identity can all be stored and read
   back, because `Vault` opens each statement from the organisation on the
   `Key`. See below;
+- **the organisation switcher**, as of the principal-per-membership slice: a
+  person can be a member of several organisations, each with its own identity,
+  root, people list and role, and a session moves between them.
+  `invitations::tests::an_organisation_you_can_use` walks all four supported
+  steps — invited, proven, switched, acting;
+- **being made the administrator of a new organisation without a new
+  account**, through `POST /api/v1/organizations/for-existing-account`;
 - isolation from every other organisation, in both layers.
 
 **What does not**
@@ -1614,7 +2002,7 @@ store has moved from the second table to the first.
 |---|---|
 | background work on its sessions | `delegate`, `schedules::launch` and `schedules::settle` resolve `installation_org()` from the process's state. Recorded already under *what a request's organisation does not reach yet* |
 | preview hostnames | `preview::Names` derives one key at start-up, for the installation's organisation. `AppState::acting_in` has carried that note since M3 and slice E deliberately did not move it: changing the derivation invalidates every hostname in flight |
-| the organisation switcher | draws nothing, because one person is in one organisation. `desktop/src/ui/orgs.tsx` hides it below two. That is the principal-per-organisation ticket, not this one |
+| ~~the organisation switcher~~ | **this moved to "what works".** It drew nothing while one person was in one organisation; `desktop/src/ui/orgs.tsx` hides it below two, and a person can now be in several. Left in the table struck through rather than deleted, because a reader who remembers this limitation should find out it is gone rather than find the row missing |
 
 **It fails closed**, and that is the difference between *wait for the next
 ticket* and *do not turn this on*: every one of those is a refused write or
