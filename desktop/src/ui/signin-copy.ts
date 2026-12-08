@@ -252,11 +252,33 @@ export const SEND_A_CODE = "Send a code";
  * client that wrote *a code is on its way* would be stating something the
  * response does not say.
  *
+ * **It names the address, and that is the only feedback this path can
+ * give.** It used to say *that address* — a demonstrative with no referent,
+ * because the field it points at is a screen behind by the time this is
+ * read. So somebody who typed `ana@acme.con` met a sentence that could not
+ * tell them, waited ten minutes for a code that was never sent, and asked
+ * for another.
+ *
+ * The server cannot help, and not only for the reason above.
+ * `api::auth::first_signin` builds one answer *before any lookup* —
+ * `same_either_way` — and returns it for five different outcomes: no account
+ * at that address, over the allowance, mail not configured, the message
+ * could not be built, and the send failed. The handler says so itself at the
+ * last of them: *"this is the one failure on this path that nobody is told
+ * about. The person is looking at 'a code is on its way'; the only place the
+ * truth appears is here."* Four of those five are invisible to everybody but
+ * an operator reading logs. A typo is the fifth, and it is the only one the
+ * person in front of the screen can fix.
+ *
+ * **Echoing it discloses nothing.** The oracle guards what the *server*
+ * knows about which addresses exist; this is the caller's own input handed
+ * back, and they typed it. Same guarantee, one word shorter.
+ *
  * The expiry is read from the response rather than written down, so a server
  * that changes how long a code lives changes this sentence with it.
  */
-export const codeMaybeSent = (minutes: number) =>
-  `If that address has an account waiting, a code is on its way. It expires in ${minutes} minutes.`;
+export const codeMaybeSent = (email: string, minutes: number) =>
+  `If ${email} has an account waiting, a code is on its way. It expires in ${minutes} minutes.`;
 
 /**
  * What answering the code does.

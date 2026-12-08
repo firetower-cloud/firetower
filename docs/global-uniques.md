@@ -185,11 +185,67 @@ and these two indexes are what it has to satisfy rather than what it
 threatens: a new organisation's first administrator is refused a username or
 an address somebody already has, anywhere on the installation. That refusal
 is the product of this table rather than a check somebody remembered —
-`copy::ADDRESS_IS_TAKEN` says so to whoever asked, and it is the same
-limitation `invitations::copy::FILED_SOMEWHERE_ELSE` states from the other
-direction. The claim above is about the moment the migration ran, which is
-unaffected: nothing could create a second organisation before this release,
-and this release adds no migration.
+`copy::ADDRESS_IS_TAKEN` says so to whoever asked. The claim above is about
+the moment the migration ran, which is unaffected: nothing could create a
+second organisation before this release, and this release adds no migration.
+
+**That refusal used to have a mirror and no longer does.** This paragraph
+said it was *the same limitation `invitations::copy::FILED_SOMEWHERE_ELSE`
+states from the other direction*, which was true until the
+principal-per-membership slice: `api::invitations::invite` refused an address
+whose account was filed in another organisation, because a person held one
+`principals` row. That refusal is gone and the constant is deleted. What
+survives here is narrower and is about the *endpoint* rather than about what a
+person may be — `POST /api/v1/organizations` mints an administrator, so it
+has nothing to mint at an address that already has an account, and
+`POST /api/v1/organizations/for-existing-account` is the door for one that
+does. `docs/org-scoping.md`'s "One person, many organisations" has the whole
+of it.
+
+### The two indexes are not case-symmetric, and something depends on that
+
+Read off `pg_indexes` on 17.11 rather than from the migration, because the
+difference is easy to miss in the file and it has already cost a test:
+
+```
+users_by_email    UNIQUE (lower(email))
+users_by_username UNIQUE (username)
+```
+
+**The address is case-folded and the username is not.** So `Ana` and `ana`
+are two accounts that this installation will happily hold — and
+`ft_core::slug` lowercases, so **they share a slug**. Two people with one
+`u/ana` in two organisations is therefore reachable through
+`accounts::create_user` and `create_organization`, with nothing planted by
+hand.
+
+That is not hypothetical: it is the fixture
+`vault::tests::a_newcomers_secret_does_not_land_under_somebody_elses_root`
+needs, and the first version of that test tried to make the collision with
+two accounts both called `ana` and was refused by the index above. The
+asymmetry is what made the case constructible through supported paths rather
+than requiring the direct write `isolation::surfaces::refile` does.
+
+**And the precondition is ordinary, not exotic.** This was first described as
+needing "a slug collision", which sounds like something somebody would have
+to arrange. It is two people whose names differ only in case — `Ana` and
+`ana`, `Jo` and `jo` — signing up normally, which is a thing that happens in
+a real organisation. A severity was reported on the exotic reading and
+corrected on this one.
+
+**Asymmetries are where latent defects live**, because a reader checks one
+direction and generalises. This is the second one this programme has found
+behind a defect: the first was `users.id` referencing `principals(id)` and not
+conversely, which hid an invitation from nobody. `docs/org-scoping.md` has it
+as a principle beside the ones about instruments. When a relationship looks
+symmetric, say which direction was checked.
+
+Whether usernames *should* be case-folded is a separate question and is **not
+proposed here**: folding them is a migration with a real possibility of
+existing `Ana`/`ana` pairs on somebody's installation, so it needs its own
+upgrade story rather than a line in a security change. It is its own ticket.
+What is recorded is that they are not folded, and that a slug collision
+across organisations follows from it.
 `migrations/server/20261210120100_identity_is_already_a_persons.sql` checks
 that on every installation before anything is built, and refuses with the
 accounts named rather than letting the index build fail two files later.

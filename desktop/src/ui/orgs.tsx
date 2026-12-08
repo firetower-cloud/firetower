@@ -69,10 +69,20 @@ export type Org = Membership;
  * corner of the rail.
  */
 export type OrgChrome =
-  /** One organisation, or no account. No mark, no rule, nothing new. */
+  /** No account, or nothing answering yet. No mark, no rule, nothing new. */
   | { at: "nothing" }
   /** `/auth/me` has not answered. A settling block where the mark goes. */
   | { at: "settling" }
+  /**
+   * Exactly one membership. The mark, and nothing to choose.
+   *
+   * **It used to be `nothing`**, and in a browser that meant the name of the
+   * organisation appeared nowhere on screen at all: `Titlebar.tsx` draws
+   * nothing in a browser either, so the rail was the only surface left and it
+   * was drawing null. Identity is not a choice — with one organisation the
+   * mark says where you are, and with several it also lets you leave.
+   */
+  | { at: "only"; here: Org }
   /** Two or more, and we know which one you are in. */
   | { at: "here"; here: Org; orgs: Org[] }
   /** The membership behind `current` has gone while this page was open. */
@@ -114,7 +124,7 @@ export function orgChrome(read: OrgRead): OrgChrome {
        builds `organizations`, so it is always one of them. If that ever
        stops being true, the role on the row would be a guess. */
     if (!here) return { at: "nothing" };
-    return orgs.length > 1 ? { at: "here", here, orgs } : { at: "nothing" };
+    return orgs.length > 1 ? { at: "here", here, orgs } : { at: "only", here };
   }
 
   /* No current organisation. Only a transition this page watched can mean a

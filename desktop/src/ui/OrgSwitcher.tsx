@@ -17,12 +17,33 @@
  * no Firetower row — in a browser there is nothing to offer, and in a window
  * the title bar already offers it.
  *
- * ## With one organisation it draws nothing
+ * ## With one organisation it draws the mark, and it cannot be pressed
  *
- * No mark, no hairline, nothing. Which is every installation today and most
- * self-hosters for ever: a person with one organisation cannot start an agent
- * on the wrong company's repository, so the *name* stays where it is on every
- * surface and the *choosing* appears only when there is a choice.
+ * Which is every installation today and most self-hosters for ever. **This
+ * reverses what shipped**, and the reversal is the point: `chrome.at ===
+ * "nothing"` returned null for one membership, and `Titlebar.tsx` draws
+ * nothing at all in a browser — so on the surface this bundle is actually
+ * for, the name of the organisation you were standing in appeared nowhere on
+ * screen. *Deliberate, not empty* cannot be built out of null.
+ *
+ * Identity is not a choice. The mark says **where you are**; with several
+ * organisations it also lets you leave. Same object, same place, same size,
+ * one of its two jobs withheld where it has no object — which `at: "gone"`
+ * already does, so a non-pressable mark in this rail has precedent in this
+ * component rather than being a new kind of thing.
+ *
+ * **A card with one organisation in it was drawn and rejected.** A press that
+ * produces no choice teaches people the control is not worth pressing,
+ * including on the installations where it later is.
+ *
+ * ## Where you are is a head, not a row in the list of places you are not
+ *
+ * With four organisations, *— you are here* was a grey suffix on one of four
+ * identical rows: every open cost a scan to find yourself, and the
+ * organisation you are in occupied a slot that should have been a
+ * destination. It is a head above the list now, and the list below it is only
+ * places you can go. `YOU_ARE_HERE` is still exported and the phone still
+ * draws it — see the note in `org-copy.ts`.
  *
  * ## Shape
  *
@@ -32,6 +53,12 @@
  * the fleet switcher has drawn organisation marks with all along, and it is
  * never a colour: a colour-coded organisation would put a second loud thing
  * next to ember and be unreadable to a dichromat.
+ *
+ * **The one thing this redesign draws that was not here before is a shape.**
+ * `STYLE.md`: *"anything new is identified by shape, weight, or position —
+ * never by a new hue."* Several organisations give the mark a stacked edge, a
+ * sliver of a second square behind the first in `--color-line`. It is 2px of
+ * an existing colour, and it is the whole of the new drawing.
  */
 import { useState } from "react";
 import { markOf } from "~/fleet";
@@ -97,11 +124,37 @@ export function OrgControl() {
     );
   }
 
+  /* One membership. The mark and the rule, and nothing to open — so no
+     button, no `aria-haspopup`, and the name said outright rather than
+     through *switch organisation*, which is not on offer here. The existing
+     `gone` state above withholds the press the same way and does **not** say
+     the name; that is a gap in it rather than the precedent to follow. */
+  if (chrome.at === "only") {
+    return (
+      <>
+        <span
+          data-testid="org-control"
+          data-state="only"
+          aria-label={copy.WHICH_ORGANISATION}
+          title={chrome.here.name}
+          className="grid h-[34px] w-[34px] shrink-0 place-items-center"
+        >
+          <Mark name={chrome.here.name} dark={stale} />
+          <span data-testid="org-control-name" className="sr-only">
+            {chrome.here.name}
+          </span>
+        </span>
+        <Rule />
+      </>
+    );
+  }
+
   const label = copy.switchOrganisationFrom(chrome.here.name);
   return (
     <>
       <button
         data-testid="org-control"
+        data-state="here"
         onClick={(e) => setAnchor((held) => (held ? null : e.currentTarget))}
         aria-haspopup="menu"
         aria-expanded={!!anchor}
@@ -109,7 +162,7 @@ export function OrgControl() {
         aria-label={label}
         className="rbtn"
       >
-        <Mark name={chrome.here.name} dark={stale} />
+        <StackedMark name={chrome.here.name} dark={stale} />
         {/* The name, for a screen reader and for a test that has to read what
             the page says rather than what it was told. */}
         <span data-testid="org-control-name" className="sr-only">
@@ -119,7 +172,7 @@ export function OrgControl() {
       <Rule />
       {anchor && (
         <Pop anchor={anchor} onClose={() => setAnchor(null)} width={296} beside="top">
-          <OrgMenu here={chrome.here} orgs={chrome.orgs} onClose={() => setAnchor(null)} />
+          <OrgMenu here={chrome.here} orgs={chrome.orgs} />
         </Pop>
       )}
     </>
@@ -143,7 +196,51 @@ function Mark({ name, dark }: { name: string; dark?: boolean }) {
 }
 
 /**
- * The organisations you belong to.
+ * The same mark, with a sliver of a second one behind it.
+ *
+ * **The only new drawn thing in the whole switcher, and it is a shape.** It
+ * says *there is more than one of these* at the moment that becomes true,
+ * which is also the moment the control becomes pressable — so the affordance
+ * and the fact arrive together. A hue would have been the obvious answer and
+ * is forbidden: `STYLE.md` keeps ember as the one loud thing on screen, and a
+ * colour-coded organisation is unreadable to a dichromat anyway.
+ *
+ * Behind the mark rather than beside it, so the control keeps its 26px and
+ * the rail keeps its column.
+ */
+function StackedMark({ name, dark }: { name: string; dark?: boolean }) {
+  return (
+    <span className="relative grid h-[26px] w-[26px] shrink-0 place-items-center">
+      <span
+        aria-hidden
+        className="absolute inset-0 rounded-sm border border-line bg-ground"
+        style={{ transform: "translate(2.5px,-2.5px)" }}
+      />
+      <span
+        className="server-mark relative grid h-[26px] w-[26px] shrink-0 place-items-center text-micro"
+        data-reach={dark ? "unreachable" : "live"}
+        aria-hidden
+      >
+        {markOf(name)}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * Where you are, and the organisations you could go to.
+ *
+ * **The one you are in is a head, not a row.** It used to be a row like any
+ * other with *— you are here* appended, which cost a scan on every open and
+ * spent a destination's slot on somewhere you already were. Above the line it
+ * is read once and never looked for again, and everything below the line is a
+ * place you can go.
+ *
+ * The head is **not a button and is not in the tab order**: there is nothing
+ * to do to the organisation you are already in. Nothing in it is focusable,
+ * so tabbing into the card reaches the filter where one is drawn and the
+ * first row where one is not — both in document order, and neither needing
+ * focus to be moved for them.
  *
  * **It stays open until the switch lands.** A refusal belongs beside the row
  * that caused it; closing on the press and reopening to report a failure is
@@ -153,17 +250,27 @@ function Mark({ name, dark }: { name: string; dark?: boolean }) {
  * There is no confirmation and no sentence about what survives being read
  * twice. Switching destroys nothing and switching back is one gesture; what
  * people are actually afraid of is answered once, under the list.
+ *
+ * **It takes no `onClose`.** That existed for one case: pressing the row you
+ * were already on, which closed the card because there was nothing to switch
+ * to. That row is the head now and is not pressable, so dismissal is `Pop`'s
+ * alone — and a switch deliberately keeps the card open until the server
+ * answers.
  */
-export function OrgMenu({ here, orgs, onClose }: { here: Org; orgs: Org[]; onClose: () => void }) {
+export function OrgMenu({ here, orgs }: { here: Org; orgs: Org[] }) {
   const { pending, trouble, stale, switchTo } = useOrgs();
   const [filter, setFilter] = useState("");
 
   /* A membership the server has just refused leaves the list. The row going
      is the showing; the line under it is the saying. */
   const offered = orgs.filter((o) => !(trouble?.kind === "gone" && trouble.org === o.name));
-  const many = offered.length > MANY;
+  /* **The threshold counts the others, not the memberships.** The head is not
+     in the list, so a person in nine organisations is choosing between eight
+     and does not need a field to do it. */
+  const others = offered.filter((o) => o.id !== here.id);
+  const many = others.length > MANY;
   const q = filter.trim().toLowerCase();
-  const shown = many && q ? offered.filter((o) => o.name.toLowerCase().includes(q)) : offered;
+  const shown = many && q ? others.filter((o) => o.name.toLowerCase().includes(q)) : others;
 
   return (
     /* `contents`, so the card's own flex column is unchanged and the
@@ -171,6 +278,18 @@ export function OrgMenu({ here, orgs, onClose }: { here: Org; orgs: Org[]; onClo
        that layout. The element is here for its name: QA checks these by
        name, and `Pop`'s card is shared by every menu in the app. */
     <div data-testid="org-menu" className="contents">
+      <div
+        data-testid="org-menu-here"
+        className="mb-1 flex items-center gap-[11px] px-2.5 pt-1.5 pb-2.5"
+      >
+        <Mark name={here.name} dark={stale} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-ui text-bone">{here.name}</span>
+          <span className="block truncate text-meta text-dim">{roleWord(here.role)}</span>
+        </span>
+      </div>
+      <span className="mx-2.5 block h-px bg-line-soft" />
+
       {many && (
         <div className="mx-0.5 mt-0.5 mb-1.5 flex h-[30px] items-center gap-2 rounded-lg border border-line-soft bg-ground px-2.5">
           <input
@@ -178,13 +297,18 @@ export function OrgMenu({ here, orgs, onClose }: { here: Org; orgs: Org[]; onClo
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             placeholder={copy.FIND_AN_ORGANISATION}
+            aria-label={copy.FIND_AN_ORGANISATION}
             autoComplete="off"
             className="min-w-0 flex-1 border-0 bg-transparent text-meta text-bone outline-none placeholder:text-mute"
           />
         </div>
       )}
 
-      <div className={many ? "max-h-[268px] overflow-y-auto" : undefined}>
+      <p data-testid="org-menu-others" className="px-2.5 pt-2 pb-1 text-meta text-mute">
+        {copy.YOUR_OTHER_ORGANISATIONS}
+      </p>
+
+      <div className={many ? "max-h-[232px] overflow-y-auto" : undefined}>
         {shown.length === 0 ? (
           <p data-testid="org-menu-nomatch" className="px-2.5 py-1.5 text-meta text-mute">
             {copy.NOTHING_MATCHES}
@@ -194,19 +318,12 @@ export function OrgMenu({ here, orgs, onClose }: { here: Org; orgs: Org[]; onClo
             <OrgRow
               key={o.id}
               org={o}
-              here={o.id === here.id}
               busy={pending === o.id}
               /* Every other row dims while one is in flight, and nothing in
                  the list can be pressed while the server is unreachable:
                  these rows are last known. */
               dim={(!!pending && pending !== o.id) || stale}
-              onPick={() => {
-                if (o.id === here.id) {
-                  onClose();
-                  return;
-                }
-                switchTo(o);
-              }}
+              onPick={() => switchTo(o)}
             />
           ))
         )}
@@ -218,22 +335,33 @@ export function OrgMenu({ here, orgs, onClose }: { here: Org; orgs: Org[]; onClo
 }
 
 /**
- * One organisation.
+ * One organisation you could go to.
  *
- * The same row the Firetower switcher draws, down to *— you are here*, so the
- * two read the same. The role is on every row because you can run one
- * organisation and be an ordinary member of another, and it changes what you
- * will find when you arrive.
+ * **One line rather than two.** The role was the whole second line of every
+ * row, which with four organisations read *Member / Administrator / Member /
+ * Member* — the role matters, and as a sub-line on every row it carries
+ * almost no discriminating information. It moves to the right of the name,
+ * where it is read when it is wanted and scanned past when it is not.
+ *
+ * It is on every row because you can run one organisation and be an ordinary
+ * member of another, and it changes what you will find when you arrive. At
+ * `text-dim` rather than `text-mute` now, which is 4.58:1 rather than 2.93:1
+ * — it is read, so it passes.
+ *
+ * **No *— you are here*.** The organisation you are in is the head above this
+ * list and is not in it.
+ *
+ * The sub-line it gave up is where a per-organisation activity count would
+ * drop in, at which point `RUNNING_CARRIES_ON` under the list goes. That read
+ * has no endpoint — see `org-copy.ts`.
  */
 function OrgRow({
   org,
-  here,
   busy,
   dim,
   onPick,
 }: {
   org: Org;
-  here: boolean;
   busy: boolean;
   dim: boolean;
   onPick: () => void;
@@ -243,23 +371,18 @@ function OrgRow({
       data-testid={`org-menu-row-${org.id}`}
       onClick={onPick}
       disabled={dim}
-      className={`mrow items-start py-2 ${dim ? "stale" : ""}`}
+      className={`mrow ${dim ? "stale" : ""}`}
     >
       <span
-        className="server-mark mt-px grid h-[26px] w-[26px] shrink-0 place-items-center text-micro"
+        className="server-mark grid h-[26px] w-[26px] shrink-0 place-items-center text-micro"
         data-reach={dim ? "unreachable" : "live"}
         aria-hidden
       >
         {markOf(org.name)}
       </span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-bone">
-          {org.name}
-          {here && <span className="text-mute">{copy.YOU_ARE_HERE}</span>}
-        </span>
-        <span className="block truncate text-meta text-mute">
-          {busy ? copy.SWITCHING : roleWord(org.role)}
-        </span>
+      <span className="min-w-0 flex-1 truncate text-bone">{org.name}</span>
+      <span className="shrink-0 text-meta text-dim">
+        {busy ? copy.SWITCHING : roleWord(org.role)}
       </span>
     </button>
   );
@@ -332,7 +455,6 @@ export function OrgRevoked({ lost, others, onSignOut }: { lost: Org; others: Org
           <OrgRow
             key={o.id}
             org={o}
-            here={false}
             busy={pending === o.id}
             dim={!!pending && pending !== o.id}
             onPick={() => switchTo(o)}

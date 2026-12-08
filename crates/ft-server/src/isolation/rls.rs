@@ -799,7 +799,7 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
     ),
     (
         "accounts.rs",
-        12,
+        13,
         "deployment_claimed, which has to agree with create_first_admin about \
          whether anybody exists anywhere; create_first_admin itself, which \
          writes the organisation a policy would hold it to; \
@@ -813,7 +813,18 @@ const DELIBERATELY_UNGUARDED: &[(&str, usize, &str)] = &[
          transaction that cannot commit. \
          `creating_an_organisation_needs_the_guard_off` runs it through a \
          guarded handle and holds it to failing, so this entry is pinned by \
-         something that breaks rather than only by this list; organization(), the \
+         something that breaks rather than only by this list; \
+         adopt_organization, which is the same act for somebody who already \
+         has an account — `POST /api/v1/organizations/for-existing-account` — \
+         and needs the guard off for exactly create_organization's reason and \
+         no other: the organisation it writes `principals`, `memberships`, \
+         `teams`, `directories` and `grants` into is minted inside its own \
+         transaction, so the default path would set the policies to the \
+         installation's and refuse every insert. It is the *narrower* of the \
+         two in what it touches — it reads one `users` row by address and \
+         writes none, which is the security property its response type \
+         documents — so the guard buys even less here than there. Pinned by \
+         the same test, which now holds both controls; organization(), the \
          \"has setting up finished\" question; deployment_setting with its \
          setter, which are the operator's and are read before an installation \
          has claimed itself; memberships_of, which is M2's fourth shape — \
@@ -1190,6 +1201,17 @@ fn the_guard_is_only_turned_off_where_it_is_meant_to_be() {
 /// The control beside it is the same call through the shipped handle
 /// succeeding. Without that, this would pass for a build where
 /// `create_organization` refused everything.
+///
+/// **Both creation paths, one refusal.** `Accounts::adopt_organization`
+/// joined `DELIBERATELY_UNGUARDED` with the endpoint that makes an
+/// organisation for somebody who already has an account, and it needs the
+/// guard off for the identical reason — the organisation it writes into does
+/// not exist when its transaction opens. The refused half is asserted once
+/// rather than twice, because it is the same `WITH CHECK` on the same table
+/// and a second copy would be redundancy no mutation could tell apart. What
+/// is asserted per method is the **control**: each of them, through the
+/// shipped handle, really writes the rows the guarded handle refused. So
+/// deleting either `unguarded()` fails here and not only on a count.
 #[tokio::test]
 async fn creating_an_organisation_needs_the_guard_off() {
     let (db, _admin) = Db::open_for_test_owned().await.expect("a test database");
@@ -1254,6 +1276,33 @@ async fn creating_an_organisation_needs_the_guard_off() {
              created, so the refusal above is not about a write that happens"
         );
     }
+
+    // **The second control: adoption, which needs the guard off for the same
+    // reason.** `made.administrator` already has an account, so this is the
+    // path that takes an existing person rather than minting one — and the
+    // organisation it writes into is still one that does not exist when the
+    // transaction opens, which is what the guard would refuse.
+    let adopted = guarded
+        .adopt_organization("Theirs Too", "admin@next-door.test")
+        .await
+        .expect("the supported path creates an organisation for an existing account");
+    for table in ["principals", "memberships", "teams", "directories"] {
+        let held: i64 =
+            sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE org_id = $1"))
+                .bind(adopted.organization.id.as_str())
+                .fetch_one(&plain)
+                .await
+                .unwrap_or_else(|e| panic!("counting {table} in the adopted organisation: {e}"));
+        assert!(
+            held > 0,
+            "adoption wrote no {table} row for the organisation it created. \
+             Its `unguarded()` is load-bearing for `create_organization`'s \
+             reason and this is what notices if it goes"
+        );
+    }
+    // And it is a different organisation, so the counts above are not the
+    // first call's rows read twice.
+    assert_ne!(adopted.organization.id, made.organization.id);
 }
 
 // ── the seam slice E has to move ──────────────────────────────────────
