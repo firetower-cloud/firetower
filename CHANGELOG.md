@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.78.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.77.0...firetower-v0.78.0) (2026-12-07)
+
+
+### Features
+
+* **desktop:** invite somebody, and People picks its door from the deployment ([01e9c04](https://github.com/firetower-cloud/firetower/commit/01e9c04caecca4ac4b7efdf925439dbb3df33e7b))
+* **desktop:** the invitation UI, and the organisation switcher redrawn ([bf81a97](https://github.com/firetower-cloud/firetower/commit/bf81a97b674ed444cd5275aaa4ad9167fcdcbe75))
+* **server:** a principal can be a person in an organisation ([a546b4e](https://github.com/firetower-cloud/firetower/commit/a546b4e0943c769565df12e8fa10080a9fcc261d))
+* **server:** a principal can be a person in an organisation ([44e7f72](https://github.com/firetower-cloud/firetower/commit/44e7f7264db6bb3a037e4556ee724bbc95f5a4d8))
+* **server:** a read resolves a person in the organisation it is asked in ([77473a3](https://github.com/firetower-cloud/firetower/commit/77473a3957fd8548c84c63277b50d435734fcaec))
+* **server:** a read resolves a person in the organisation it is asked in ([1ab586d](https://github.com/firetower-cloud/firetower/commit/1ab586d69e51f87fb8b4650173e433c354b6605a))
+* **server:** a role is a membership, and users carries no organisation ([e892c24](https://github.com/firetower-cloud/firetower/commit/e892c24c0fcdfeb706f876f6748234d01c940832))
+* **server:** a role is a membership, and users carries no organisation ([18c5f14](https://github.com/firetower-cloud/firetower/commit/18c5f1483537aab0ca3cf61692c2c3012748817e))
+* **server:** an organisation for somebody who already has an account ([0129a8c](https://github.com/firetower-cloud/firetower/commit/0129a8c78d29b9b61ac537d874ff9323493d0bb5))
+* **server:** an organisation for somebody who already has an account ([0508530](https://github.com/firetower-cloud/firetower/commit/05085300cc315d1785bf2fa3dd70dc5da92e92bd))
+* **server:** create an organisation, with its first administrator ([24e27cd](https://github.com/firetower-cloud/firetower/commit/24e27cd21b6d0f0971b3194c589a1f82e3a2246f))
+* **server:** create an organisation, with its first administrator ([7e4ac99](https://github.com/firetower-cloud/firetower/commit/7e4ac997b67d3fe86c4789b907c7f93ea410e205))
+* **server:** invite somebody to an organisation by their email address ([3068b14](https://github.com/firetower-cloud/firetower/commit/3068b148ebc60b549822df99ae7334b69dea4c5e))
+* **server:** invite somebody to an organisation by their email address ([e574f87](https://github.com/firetower-cloud/firetower/commit/e574f87ee8111c7b2aa634943ea75e43c28aef22))
+* **server:** sign in for the first time with an emailed code ([4020989](https://github.com/firetower-cloud/firetower/commit/4020989f94c1dd50884866585bf692149e434de4))
+* **server:** sign in for the first time with an emailed code ([4557396](https://github.com/firetower-cloud/firetower/commit/4557396ecccc4e144d6517187003df015c9b76e5))
+* the sign-in code is eight boxes, and a pasted code is the code ([bb6a102](https://github.com/firetower-cloud/firetower/commit/bb6a102c2d3de9ec7ea3c5a3bbf23043dc824d89))
+
+
+### Bug Fixes
+
+* **server:** a second organisation can hold a credential ([a05b538](https://github.com/firetower-cloud/firetower/commit/a05b538f4bb945d670be02838e57fca84e9638ad))
+* **server:** a second organisation can hold a credential ([ebe818e](https://github.com/firetower-cloud/firetower/commit/ebe818e12e5d704f8d8d1464bcafeb52f153b021))
+* **server:** a second organisation is isolated but not usable, said out loud ([87c8c68](https://github.com/firetower-cloud/firetower/commit/87c8c68d11a787844ea69e2ee0e8539d68f995fe))
+* **server:** a sign-in code is the string the message handed you ([811fb9c](https://github.com/firetower-cloud/firetower/commit/811fb9cacc960f4730ac31c9012f4f9d01817ccd))
+* **server:** a sign-in policy may not leave only the first sign-in standing ([e33ffc1](https://github.com/firetower-cloud/firetower/commit/e33ffc11afc9460147c8aa371d246d5bfa07ecfa))
+* **server:** a team's membership is only its own organisation's to change ([1d82694](https://github.com/firetower-cloud/firetower/commit/1d82694ab71c55377b0eab84bdac1a80770f01d3))
+* **server:** a team's membership is only its own organisation's to change ([633d052](https://github.com/firetower-cloud/firetower/commit/633d052d616538fc92bb01a1020784fb1db7dd51))
+* **server:** an invitation names the principal who wrote it ([424e631](https://github.com/firetower-cloud/firetower/commit/424e63141d03339146294f0e3f272857f3b0311d))
+* **server:** an invitation names the principal who wrote it ([a251034](https://github.com/firetower-cloud/firetower/commit/a251034272c13a6bdda9984434e06cf16fbace4c))
+* **server:** the unpublished markers move with the release that passed them ([5d1419f](https://github.com/firetower-cloud/firetower/commit/5d1419f7807526946bc1b59e5bbd56227d97bc24))
+* **server:** what an independent security review found ([17cfd98](https://github.com/firetower-cloud/firetower/commit/17cfd98dac6929621324f98c3732e24e44debcf7))
+
 ## [0.77.0](https://github.com/firetower-cloud/firetower/compare/firetower-v0.76.0...firetower-v0.77.0) (2026-12-05)
 
 
