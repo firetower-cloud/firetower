@@ -2519,6 +2519,48 @@ fn a_published_migration_is_never_edited() {
             "db02f19d8967539a77ddb047b213e05b6a533bfdaacbfd2ba6478a3b718f756f\
              564aa3fc224963753781d5c9785fab2f",
         ),
+        (
+            20261213120000,
+            "firetower-v0.78.0",
+            "1d652e675a9cd240c4850969bc1ac47835f263f2f1e5c8b65c59cfdc6bf9ded9\
+             0b9625b73d2bc7bfc444dfb30852eadc",
+        ),
+        (
+            20261213120100,
+            "firetower-v0.78.0",
+            "0833a0918cfea553380d6ecb29b617f81681f2e06e5bb72a9ca81c32eb070944\
+             b2dde2fab22c26fce93c4473efd99884",
+        ),
+        (
+            20261213120200,
+            "firetower-v0.78.0",
+            "1226fd314fa860ecd6e4b155a804c30f89ae797efa4960b6cb354193c436f985\
+             22b310955e8b5488972b41148030731f",
+        ),
+        (
+            20261214120000,
+            "firetower-v0.78.0",
+            "bedf09e4581f127d15d18e03b8e9c0eebdded4f4db6e8d5e6f85ae12b454328a\
+             3392f6b422166e32549a60fc2cc4024d",
+        ),
+        (
+            20261215120000,
+            "firetower-v0.78.0",
+            "e2fc20007e37eb8b741ab43396b9478126fa42db795ae1a7ad1ca9b21a090dae\
+             216ff493e2dc4c2d4c34c43b3cfe3797",
+        ),
+        (
+            20261216120000,
+            "firetower-v0.78.0",
+            "5ed74a137a1dbff15f45c018e47fb3baff7e32164af91ed4f20b64691c7fc36f\
+             32f39ca2ef658f2437fdc22960ab7517",
+        ),
+        (
+            20261217120000,
+            "firetower-v0.78.0",
+            "5f28f990a201b3cf73f297a2c09a048343efda47c3adfa279426182394ec5164\
+             a23d77c8065b9139d5f5297fd74ea1c2",
+        ),
     ];
 
     /// The programme's migrations that have **not** shipped, and so are still
@@ -2568,14 +2610,7 @@ fn a_published_migration_is_never_edited() {
     /// than done here, because a check that runs in one job on one platform
     /// is its own trap and deserves its own ticket.
     const UNPUBLISHED: &[(i64, &str)] = &[
-        (20261213120000, "0.77.0"), // the_mirror_comes_down
-        (20261213120100, "0.77.0"), // everyone_is_the_memberships
-        (20261213120200, "0.77.0"), // users_carry_no_organisation
-        (20261214120000, "0.77.0"), // invitations
-        (20261215120000, "0.77.0"), // a_principal_is_a_membership
-        (20261216120000, "0.77.0"), // a_grant_names_a_principal
-        (20261217120000, "0.77.0"), // a_password_once_set_is_never_unset
-        (20261218120000, "0.77.0"), // host_lease
+        (20261218120000, "0.78.0"), // host_lease
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
