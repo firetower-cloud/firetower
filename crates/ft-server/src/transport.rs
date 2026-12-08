@@ -134,6 +134,18 @@ pub trait Transport: Send + Sync {
     /// Human-readable, for logs and the Compute view.
     fn describe(&self) -> String;
     async fn connect(&self) -> Result<Connection>;
+
+    /// Forget what this address answered with last time.
+    ///
+    /// **Only ever correct for a machine with a lease**, and the caller is
+    /// responsible for that — see `fleet::connect` and `machines::provision`,
+    /// which are the two places that call it and both check. For a machine
+    /// somebody owns, a changed host key is the warning it is meant to be.
+    ///
+    /// A no-op by default, because most transports have nothing remembered.
+    async fn forget_host_key(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// What a host is asked to run.
@@ -243,6 +255,18 @@ impl SshTransport {
         Ok(path)
     }
 
+    /// Where ssh writes this address's entry: the bare host, without the
+    /// account.
+    ///
+    /// `known_hosts` is keyed by **address**, which is the whole of this
+    /// bug: it has no idea that two machines answered there.
+    fn remembered_as(&self) -> &str {
+        self.destination
+            .rsplit_once('@')
+            .map(|(_, host)| host)
+            .unwrap_or(&self.destination)
+    }
+
     /// The file to hand `ssh -i`, if any.
     ///
     /// `None` means ssh decides for itself, which is what an unset key has
@@ -267,6 +291,46 @@ impl SshTransport {
                 Ok(Some(path))
             }
         }
+    }
+
+    /// Remove this address's line from `known_hosts`.
+    ///
+    /// `ssh-keygen -R`, rather than filtering the file here, because entries
+    /// may be hashed — `HashKnownHosts` is on by default on several
+    /// distributions — and a hashed line cannot be matched without redoing
+    /// the HMAC. `ssh-keygen` ships in the same package as `ssh`, which this
+    /// already cannot work without.
+    ///
+    /// Not an error when there is nothing to remove: the ordinary case is a
+    /// brand-new machine at an address nothing has ever answered on, and
+    /// `ssh-keygen -R` is happy either way.
+    async fn forget(&self) -> Result<()> {
+        let path = self.known_hosts()?;
+        let host = self.remembered_as().to_string();
+        // ssh keys a non-default port as `[host]:port`, and `-R` wants the
+        // same spelling back.
+        let key = match self.port {
+            Some(port) if port != 22 => format!("[{host}]:{port}"),
+            _ => host,
+        };
+
+        let out = Command::new("ssh-keygen")
+            .arg("-f")
+            .arg(&path)
+            .arg("-R")
+            .arg(&key)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .context("running ssh-keygen to forget a host key")?;
+
+        anyhow::ensure!(
+            out.status.success(),
+            "ssh-keygen could not forget {key}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        tracing::info!(host = %key, "forgot the host key remembered for this address");
+        Ok(())
     }
 
     /// `ssh`, with every option a connection uses, up to and including the
@@ -454,6 +518,10 @@ impl SshTransport {
 
 #[async_trait]
 impl Transport for SshTransport {
+    async fn forget_host_key(&self) -> Result<()> {
+        self.forget().await
+    }
+
     fn describe(&self) -> String {
         let mut described = String::from("ssh");
         if let Some(port) = self.port {
@@ -814,6 +882,69 @@ mod tests {
 
         // Asked for twice, because every connection asks.
         assert_eq!(transport.known_hosts().unwrap(), path);
+    }
+
+    /// **A machine we just made has no past at this address.**
+    ///
+    /// Providers recycle addresses constantly and the snapshot regenerates
+    /// its host keys on first boot, so a new machine at a destroyed one's
+    /// address answers with a different key — and `known_hosts` is keyed by
+    /// address, so ssh calls that a substitution and refuses. This is the
+    /// line being dropped so the next attempt learns the key fresh.
+    #[tokio::test]
+    async fn a_recycled_address_forgets_what_the_last_machine_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let transport = SshTransport {
+            home: dir.path().to_path_buf(),
+            ..ssh("firetower@157.180.94.191")
+        };
+
+        let path = transport.known_hosts().unwrap();
+        std::fs::write(
+            &path,
+            "157.180.94.191 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITheMachineThatIsGone
+             198.51.100.4 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISomebodyElsesMachine
+",
+        )
+        .unwrap();
+
+        transport.forget().await.expect("the line is dropped");
+
+        let left = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !left.contains("157.180.94.191"),
+            "the destroyed machine's key is still remembered, so the new one is refused"
+        );
+        // **And nothing else is touched.** This drops one address, not the
+        // file: every other machine in the fleet keeps the memory that is
+        // the whole reason the file exists.
+        assert!(
+            left.contains("198.51.100.4"),
+            "forgetting one address emptied the memory of another machine"
+        );
+    }
+
+    /// An address nothing has answered on is the ordinary case — a brand-new
+    /// machine — and must not be an error.
+    #[tokio::test]
+    async fn forgetting_an_address_with_nothing_remembered_is_fine() {
+        let dir = tempfile::tempdir().unwrap();
+        let transport = SshTransport {
+            home: dir.path().to_path_buf(),
+            ..ssh("firetower@203.0.113.9")
+        };
+        transport
+            .forget()
+            .await
+            .expect("nothing to forget is not a failure");
+    }
+
+    /// The entry is keyed by the address, without the account on the front —
+    /// which is how ssh writes it, and `-R` has to be given the same string.
+    #[test]
+    fn the_remembered_key_is_the_address_and_not_the_account() {
+        assert_eq!(ssh("deploy@fire-01").remembered_as(), "fire-01");
+        assert_eq!(ssh("fire-01").remembered_as(), "fire-01");
     }
 
     #[test]

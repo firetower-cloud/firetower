@@ -26,7 +26,7 @@
 //! reclaimable is carried separately, for an interface to offer as the
 //! deliberate choice it is.
 
-use ft_core::Capacity;
+use ft_core::{Capacity, Measured};
 use tokio::process::Command;
 
 /// How long the daemon gets to answer before this gives up on it.
@@ -38,10 +38,23 @@ use tokio::process::Command;
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Everything about this machine worth reporting.
+///
+/// **Each probe says whether it answered, and the figures it did not produce
+/// are still zero.** Both halves matter. The flags are what let a reader
+/// tell "the daemon has nothing to reclaim" from "the daemon did not
+/// answer", which were the same document before [`Measured`] existed. The
+/// zeroes are what keep a control plane too old to read the flags behaving
+/// exactly as it does today — it finds the seven numbers it is looking for,
+/// in the places it looks, meaning what they have always meant.
 pub async fn read() -> Capacity {
-    let (memory_mb, memory_used_mb) = memory();
-    let (disk_total_mb, disk_used_mb) = disk().await;
-    let (disk_firetower_mb, disk_reclaimable_mb, disk_cached_images_mb) = docker_disk().await;
+    let memory = memory();
+    let disk = disk().await;
+    let docker = docker_disk().await;
+
+    let (memory_mb, memory_used_mb) = memory.unwrap_or((0, 0));
+    let (disk_total_mb, disk_used_mb) = disk.unwrap_or((0, 0));
+    let (disk_firetower_mb, disk_reclaimable_mb, disk_cached_images_mb) =
+        docker.unwrap_or((0, 0, 0));
 
     Capacity {
         memory_mb,
@@ -51,6 +64,11 @@ pub async fn read() -> Capacity {
         disk_firetower_mb,
         disk_reclaimable_mb,
         disk_cached_images_mb,
+        measured: Measured {
+            disk: disk.is_some(),
+            docker_disk: docker.is_some(),
+            memory: memory.is_some(),
+        },
     }
 }
 
@@ -64,7 +82,7 @@ pub async fn read() -> Capacity {
 /// `/proc/meminfo` is the fallback and is not namespaced, so in a container
 /// with no ceiling it correctly reports the machine the container is on.
 #[cfg(not(target_os = "macos"))]
-fn memory() -> (u64, u64) {
+fn memory() -> Option<(u64, u64)> {
     let limit = std::fs::read_to_string("/sys/fs/cgroup/memory.max")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
@@ -87,7 +105,11 @@ fn memory() -> (u64, u64) {
             .map(|kb| kb / 1024)
     };
 
-    let total = limit.or_else(|| field("MemTotal:")).unwrap_or(0);
+    // **`None` rather than zero when nothing could be read.** A cgroup with
+    // no limit and an unreadable `/proc/meminfo` is a machine this worker
+    // cannot measure, and saying so is different from saying it has no
+    // memory. The caller puts the zero back for an old control plane.
+    let total = limit.or_else(|| field("MemTotal:"))?;
     // Total less available, rather than `MemFree`: the kernel counts page cache
     // as used, and a machine that has read a large repository once would report
     // itself nearly full for no reason anybody would recognise.
@@ -95,14 +117,14 @@ fn memory() -> (u64, u64) {
         .or_else(|| Some(total.saturating_sub(field("MemAvailable:")?)))
         .unwrap_or(0);
 
-    (total, used.min(total))
+    Some((total, used.min(total)))
 }
 
 /// Native workers have no Linux procfs or cgroups. Use the kernel's memory
 /// counters instead; free and inactive pages are reclaimable, compressed pages
 /// remain used. No subprocess is needed on the periodic reporting path.
 #[cfg(target_os = "macos")]
-fn memory() -> (u64, u64) {
+fn memory() -> Option<(u64, u64)> {
     // mach2 exposes task ports and deallocation, but not this host-port entry.
     unsafe extern "C" {
         fn mach_host_self() -> libc::mach_port_t;
@@ -115,8 +137,11 @@ fn memory() -> (u64, u64) {
     value
 }
 
+/// **`None` is a kernel that did not answer**, which is not the same fact as
+/// a machine with no memory — and before [`Measured`] the two were the same
+/// `(0, 0)`.
 #[cfg(target_os = "macos")]
-fn memory_for_host(host: libc::mach_port_t) -> (u64, u64) {
+fn memory_for_host(host: libc::mach_port_t) -> Option<(u64, u64)> {
     let mut bytes = 0_u64;
     let mut length = std::mem::size_of_val(&bytes);
     // SAFETY: hw.memsize writes a u64 into the initialized, correctly sized
@@ -131,7 +156,7 @@ fn memory_for_host(host: libc::mach_port_t) -> (u64, u64) {
         )
     };
     if result != 0 || length != std::mem::size_of_val(&bytes) {
-        return (0, 0);
+        return None;
     }
     let total = bytes / 1024 / 1024;
     // SAFETY: the zeroed structure is valid for integer kernel counters, and
@@ -147,46 +172,55 @@ fn memory_for_host(host: libc::mach_port_t) -> (u64, u64) {
         )
     };
     if result != libc::KERN_SUCCESS {
-        return (0, 0);
+        return None;
     }
     // SAFETY: sysconf has no memory arguments; a failed lookup is nonpositive.
     let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     if page_size <= 0 {
-        return (0, 0);
+        return None;
     }
     let reclaimable = u64::from(stats.free_count)
         + u64::from(stats.inactive_count)
         + u64::from(stats.speculative_count);
     let available = reclaimable.saturating_mul(page_size as u64) / 1024 / 1024;
-    (total, total.saturating_sub(available))
+    Some((total, total.saturating_sub(available)))
 }
 
 /// The disk the daemon keeps its images on, which on a worker is also the disk
 /// the worker itself is on.
-async fn disk() -> (u64, u64) {
+///
+/// **`None` when `df` did not answer**, which is what `api::sessions` reads
+/// as "unknown" and refuses nothing on. It used to be `(0, 0)` — a report of
+/// a disk with nothing left, arriving in a guard that refuses a launch on a
+/// machine that is low on disk, which read every unmeasurable machine as
+/// full.
+async fn disk() -> Option<(u64, u64)> {
     // `-P` for the one-line-per-filesystem format, `-m` for megabytes. Parsed
     // rather than asked of `statvfs` because a worker shells out for everything
     // else it wants to know, and this adds no dependency to do it.
-    let Some(out) = run(Command::new("df").args(["-Pm", "/var/lib/docker"])).await else {
-        return (0, 0);
-    };
+    let out = run(Command::new("df").args(["-Pm", "/var/lib/docker"])).await?;
 
     let text = String::from_utf8_lossy(&out.stdout);
-    let Some(line) = text.lines().nth(1) else {
-        return (0, 0);
-    };
+    let line = text.lines().nth(1)?;
     let mut fields = line.split_whitespace().skip(1);
-    let total = fields.next().and_then(|f| f.parse().ok()).unwrap_or(0);
-    let used = fields.next().and_then(|f| f.parse().ok()).unwrap_or(0);
-    (total, used)
+    // A header with no row under it, or a row this cannot parse, is a probe
+    // that did not answer rather than a disk of nothing.
+    let total = fields.next()?.parse().ok()?;
+    let used = fields.next()?.parse().ok()?;
+    Some((total, used))
 }
 
 /// What Firetower is using of that disk: (ours, safe to clear, cached images).
-async fn docker_disk() -> (u64, u64, u64) {
-    let Some(out) = run(Command::new("docker").args(["system", "df", "--format", "json"])).await
-    else {
-        return (0, 0, 0);
-    };
+///
+/// **`None` when the daemon did not answer.** Zero is a *true* answer here —
+/// a machine with no Docker on it genuinely uses none — so unlike the disk
+/// total there is no sentinel available, and this is the figure
+/// [`Measured::docker_disk`] exists for. `disk_reclaimable_mb` is the one it
+/// matters most for: it is what an interface would offer as space somebody
+/// can get back, and "nothing to reclaim" and "nobody could ask" must not be
+/// the same answer.
+async fn docker_disk() -> Option<(u64, u64, u64)> {
+    let out = run(Command::new("docker").args(["system", "df", "--format", "json"])).await?;
 
     let (mut ours, mut safe, mut images) = (0, 0, 0);
     for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -210,7 +244,7 @@ async fn docker_disk() -> (u64, u64, u64) {
             _ => {}
         }
     }
-    (ours, safe, images)
+    Some((ours, safe, images))
 }
 
 /// One of Docker's human sizes — `436MB`, `1.2GB`, `24.58kB` — as megabytes.
@@ -262,8 +296,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn unavailable_kernel_stats_do_not_report_all_memory_free() {
-        // A null host port is rejected by the real kernel statistics call.
-        assert_eq!(memory_for_host(0), (0, 0));
+        // A null host port is rejected by the real kernel statistics call,
+        // and the honest answer to that is "I could not measure" rather than
+        // "this machine has no memory".
+        assert_eq!(memory_for_host(0), None);
     }
 
     /// A daemon that never replies must not leave a process behind each tick.
@@ -326,8 +362,37 @@ mod tests {
     /// drawn from this assume.
     #[test]
     fn a_machine_reports_memory_it_could_actually_have() {
-        let (total, used) = memory();
+        let (total, used) = memory().expect("this machine can be measured");
         assert!(total > 0, "no total memory");
         assert!(used <= total, "using {used} of {total}");
+    }
+
+    /// **A figure that could not be read is still a zero on the wire.**
+    ///
+    /// The flags are the new half; this is the half that keeps a control
+    /// plane too old to read them behaving exactly as it does today. It
+    /// finds seven numbers where it has always found seven numbers, and a
+    /// probe that failed puts the same zero there it has always put.
+    #[tokio::test]
+    async fn a_probe_that_fails_still_leaves_the_zero_an_old_reader_expects() {
+        // `docker system df` is not answering in a test process, and on most
+        // machines `df /var/lib/docker` is not either — so this reads
+        // whatever this machine actually gives and asserts the invariant
+        // rather than a value.
+        let now = read().await;
+
+        if !now.measured.docker_disk {
+            assert_eq!(now.disk_firetower_mb, 0);
+            assert_eq!(now.disk_reclaimable_mb, 0);
+            assert_eq!(now.disk_cached_images_mb, 0);
+        }
+        if !now.measured.disk {
+            assert_eq!(now.disk_total_mb, 0);
+            assert_eq!(now.disk_used_mb, 0);
+        }
+        if !now.measured.memory {
+            assert_eq!(now.memory_mb, 0);
+            assert_eq!(now.memory_used_mb, 0);
+        }
     }
 }

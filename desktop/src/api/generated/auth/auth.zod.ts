@@ -172,6 +172,7 @@ export const LoginResponse = zod.object({
 export const LogoutResponse = zod.void()
 
 export const MeResponse = zod.object({
+  "canRentMachines": zod.boolean().optional().describe('Whether this person can rent a machine on this installation.\n\n**`false` on every self-hosted Firetower**, because there is no\nmachine supplier and never will be — and the interface answers that\nby leaving the verb out entirely. Not greyed out with *available on\nFiretower Cloud* beneath it, and no second line on the empty Compute\nscreen hinting machines can be bought: the AGPL build does not\nadvertise, and an interface that drew a control it could not honour\nwould be advertising at the one audience that cannot buy.\n\n**One field for two conditions, because the interface has one\nquestion.** It is `true` when this installation has a supplier *and*\nthis person may spend the organisation\'s money on one. A member of a\nCloud tenant gets exactly what a self-hoster gets — no verb — which\nis right: a control that is drawn and then refused teaches people\nnot to trust the controls.\n\nIt is a capability and **not a security boundary**, which\n`docs/which-surface.md` is explicit about. `machines::permission` is\nthe thing that actually refuses, on every one of the four routes,\nand it would refuse just as hard if this field said `true`.'),
   "current": zod.union([zod.null(),zod.object({
   "id": zod.string().describe('Identifies an organisation.'),
   "name": zod.string()

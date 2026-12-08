@@ -70,6 +70,8 @@ import { ProjectForm } from "~/ui/projects/ProjectForm";
 import { useCreateSession } from "~/api/generated/sessions/sessions";
 import { machineLabel, machines } from "~/api/environments";
 import { canRun, NoMachine, resolve, type Where } from "~/components/WhereItRuns";
+import { useCanRent } from "~/ui/config/can-rent";
+import * as rent from "~/ui/config/machines-copy";
 import { usable } from "~/api/accounts";
 import { useAccounts, useAgentTeams, useAgents, useHosts, useRepos, useSkills } from "~/data";
 import { ConnectAccount } from "~/ui/config/ConnectAccount";
@@ -610,6 +612,9 @@ export function StartComposer({
   }, [repos, seed?.repo, checkouts.length]);
 
   const all = useMemo(() => machines(hosts), [hosts]);
+  /* Whether there is a second verb in the blocked moment. False on every
+     self-hosted installation, where this draws exactly what it always has. */
+  const { canRent } = useCanRent();
   const { host } = useMemo(() => resolve(hosts, where), [hosts, where]);
   const machine =
     all.find((m) => m.key === where.machine) ??
@@ -1014,12 +1019,34 @@ export function StartComposer({
                 <Icon of={ServerOff} size={14} />
               </span>
               <span className="min-w-0 flex-1 text-meta text-bone">No machine to run on yet.</span>
+              {/* **The same two verbs as the blocked moment, and the same
+                  weight.** This strip is the home screen's version of
+                  `NoMachine` — somebody here is stuck in exactly the way
+                  somebody in the new-workspace form is — so it cannot offer
+                  one verb while that offers two.
+
+                  With no supplier it is one verb and one press, unchanged:
+                  `canRent` is false on every self-hosted installation. */}
+              {canRent && (
+                <button
+                  onClick={() => navigate("/configuration/machines/create")}
+                  className="control h-7 bg-bone font-medium text-meta text-ground hover:opacity-90"
+                >
+                  {rent.CREATE_A_CLOUD_MACHINE}
+                </button>
+              )}
               <button
                 onClick={() => navigate("/configuration/machines/add")}
                 className="control h-7 border border-line bg-panel text-meta text-bone hover:bg-raise"
               >
-                <Icon of={Plus} size={12} />
-                Add a machine
+                {canRent ? (
+                  rent.CONNECT_ONE_YOU_OWN
+                ) : (
+                  <>
+                    <Icon of={Plus} size={12} />
+                    Add a machine
+                  </>
+                )}
               </button>
             </div>
           ) : host && kind && mine.length === 0 ? (
@@ -1565,9 +1592,14 @@ export function StartComposer({
                 nothing in it. */}
             {all.length === 0 && (
               <NoMachine
+                canRent={canRent}
                 onAddMachine={() => {
                   close();
                   navigate("/configuration/machines/add");
+                }}
+                onCreate={() => {
+                  close();
+                  navigate("/configuration/machines/create");
                 }}
               />
             )}

@@ -46,6 +46,7 @@ import { RunPicker } from "~/ui/RunPicker";
 import { defaultSkills, ProfileMenu, RepoMenu } from "~/ui/StartComposer";
 import { Head, Menu, Opt, PickOne } from "~/ui/menus";
 import { canRun, NoMachine, resolve, type Where } from "~/components/WhereItRuns";
+import { useCanRent } from "~/ui/config/can-rent";
 import { Readout } from "~/components/HostReadiness";
 import { machineLabel, machines } from "~/api/environments";
 import { usable } from "~/api/accounts";
@@ -174,6 +175,9 @@ export function NewSchedule({
   const [skillIds, setSkillIds] = useState<string[] | null>(like?.choices.skills ?? null);
 
   const all = useMemo(() => machines(hosts), [hosts]);
+  /* Whether there is a second verb in the blocked moment. False on every
+     self-hosted installation, where this draws exactly what it always has. */
+  const { canRent } = useCanRent();
   const { host } = useMemo(() => resolve(hosts, where), [hosts, where]);
   const machine =
     all.find((m) => m.key === where.machine) ??
@@ -851,9 +855,14 @@ export function NewSchedule({
           <Menu>
             {all.length === 0 && (
               <NoMachine
+                canRent={canRent}
                 onAddMachine={() => {
                   close();
                   navigate("/configuration/machines/add");
+                }}
+                onCreate={() => {
+                  close();
+                  navigate("/configuration/machines/create");
                 }}
               />
             )}

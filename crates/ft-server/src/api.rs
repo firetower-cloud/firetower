@@ -26,6 +26,7 @@ pub(crate) mod hosts;
 mod invitations;
 mod library;
 pub(crate) mod limits;
+pub(crate) mod machines;
 mod mail;
 mod marketplaces;
 mod organizations;
@@ -150,6 +151,17 @@ pub enum ErrorCode {
     /// interface reads as a session that has ended — being refused one thing
     /// must not sign somebody out of everything.
     Forbidden,
+    /// Firetower Cloud did not answer, or answered with something this build
+    /// cannot read. **Only reachable on an installation that rents
+    /// machines**, which almost none do.
+    ///
+    /// Its own code because the interface answers it by offering the verb
+    /// again. Nothing is misconfigured here, nothing the caller sent was
+    /// wrong, and nobody was refused — the other end is not talking, and the
+    /// honest next step is to press it once more. A refusal that *was*
+    /// decided over there comes back as `ActionFailed` instead, which the
+    /// interface does not invite a retry on.
+    SupplierUnavailable,
     Internal,
 }
 
@@ -188,6 +200,10 @@ impl ErrorCode {
             | Self::SwitchRaced
             | Self::ActionFailed => StatusCode::CONFLICT,
             Self::ProviderBusy => StatusCode::TOO_MANY_REQUESTS,
+            // A gateway this control plane depends on did not answer, which
+            // is what 502 is for and what `api::machines` documents on all
+            // four routes.
+            Self::SupplierUnavailable => StatusCode::BAD_GATEWAY,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -868,10 +884,15 @@ async fn credential_on(
 )]
 pub struct ApiDoc;
 
-/// Every route, in the order the document should read.
+/// Every route an installation always has.
 ///
 /// Grouped by tag, because that is what the client generator splits on: one
 /// file per group in the web application, matching one module per group here.
+///
+/// **Not what `gen-openapi` reads** — that is [`contract`], which is this
+/// plus the rented-machine routes. The difference between the two is the
+/// whole of the capability gate: what is *published* and what is *served*
+/// are different questions, and `api::machines` carries the argument.
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(bootstrap))
@@ -1135,9 +1156,230 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(conversation::attach_file))
 }
 
+/// **Every route the contract promises**, which is every route plus the
+/// rented ones.
+///
+/// What `gen-openapi` reads, and therefore what `api/openapi.json` and the
+/// three generated clients are.
+///
+/// Publishing routes almost no installation serves is a deliberate choice
+/// and it was taken the other way first. The argument against was that the
+/// desktop would generate calls that 404 everywhere; the argument that won
+/// is that **a generated method nothing calls does not 404** — the verb is
+/// absent with no supplier, so nothing calls these — and that the
+/// alternative is one hand-written client beside three generated ones, with
+/// four new request bodies that the `spec` job never checks. `api::machines`
+/// has the whole of it.
+pub fn contract() -> OpenApiRouter<AppState> {
+    router().merge(machines::router())
+}
+
+/// Every route **this** installation serves.
+///
+/// [`contract`] when there is a machine supplier, [`router`] when there is
+/// not. On a self-hosted Firetower there is not, and this is `router()`
+/// exactly — no configuration, no environment variable, nothing logged, and
+/// nothing that fails.
+///
+/// Takes the supplier rather than the whole [`AppState`], which is the only
+/// thing it reads. That is what lets
+/// [`tests::the_machines_routes_are_absent_without_a_supplier`] ask the
+/// question with no database behind it — and an acceptance criterion that
+/// needs a Postgres to check is one that gets skipped.
+pub fn router_for(
+    supplier: Option<&std::sync::Arc<dyn crate::machines::MachineSupplier>>,
+) -> OpenApiRouter<AppState> {
+    match supplier {
+        Some(_) => contract(),
+        None => router(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A self-hosted Firetower behaves exactly as it does today.**
+    ///
+    /// The acceptance criterion for this whole seam, and the one worth
+    /// asserting rather than reading: with no supplier, the rented-machine
+    /// routes are **not there**. Not present and refusing — absent, so a
+    /// client that asks gets a 404 from the router and nothing in the
+    /// application has an opinion about renting at all.
+    ///
+    /// `None` is the **normal** state. There is no configuration field for a
+    /// supplier, no environment variable, and deliberately nothing logged at
+    /// start-up: an installation whose machines are its operator's own is the
+    /// product, and a warning would be telling somebody they are missing
+    /// something they are not.
+    ///
+    /// The second half matters as much as the first. Without it this test
+    /// would pass against a build where `machines::router()` was empty, or
+    /// where the merge had been deleted — which is the same green for the
+    /// opposite reason.
+    #[test]
+    fn the_machines_routes_are_absent_without_a_supplier() {
+        let (_, without) = router_for(None).split_for_parts();
+        let leaked: Vec<&String> = without
+            .paths
+            .paths
+            .keys()
+            .filter(|path| path.contains("machines"))
+            .collect();
+        assert!(
+            leaked.is_empty(),
+            "an installation with no machine supplier is serving \
+             rented-machine routes: {leaked:?}"
+        );
+
+        // And with one, all four arrive — so the assertion above is about the
+        // mounting and not about the routes failing to exist.
+        let supplier: std::sync::Arc<dyn crate::machines::MachineSupplier> =
+            std::sync::Arc::new(crate::machines::FakeSupplier::new());
+        let (_, with) = router_for(Some(&supplier)).split_for_parts();
+        for expected in [
+            "/api/v1/machines",
+            "/api/v1/machines/shapes",
+            "/api/v1/machines/{reference}",
+            "/api/v1/machines/{reference}/resize",
+        ] {
+            assert!(
+                with.paths.paths.contains_key(expected),
+                "{expected} is missing from an installation that does have a \
+                 supplier"
+            );
+        }
+
+        // Every route an installation always has is still there, unchanged.
+        let (_, always) = router().split_for_parts();
+        for path in always.paths.paths.keys() {
+            assert!(
+                with.paths.paths.contains_key(path),
+                "{path} went missing when the machines routes were added"
+            );
+        }
+    }
+
+    /// **The other direction, and the reason the switch exists.** With
+    /// `FIRETOWER_MACHINES=fake`, the four routes are mounted and the
+    /// catalogue answers.
+    ///
+    /// The test above proves a Firetower told nothing serves nothing. On its
+    /// own that is also true of a build where the supplier could not be
+    /// constructed at all, which is what this one was for a while: `machines`
+    /// was hard-coded `None` and nothing could change it. This asserts the
+    /// capability is reachable from configuration — the switch, the mounting
+    /// and a supplier that answers, in the order a deployment meets them.
+    ///
+    /// `machines::switch::chosen` rather than the environment, deliberately:
+    /// a test that set `FIRETOWER_MACHINES` would set it for every other
+    /// test in this binary, including the two that assert an absence.
+    #[tokio::test]
+    async fn the_machines_routes_are_there_when_the_fake_is_switched_on() {
+        let supplier = crate::machines::switch::chosen(Some("fake"), None)
+            .expect("FIRETOWER_MACHINES=fake did not produce a supplier");
+
+        let (_, with) = router_for(Some(&supplier)).split_for_parts();
+        for expected in [
+            "/api/v1/machines",
+            "/api/v1/machines/shapes",
+            "/api/v1/machines/{reference}",
+            "/api/v1/machines/{reference}/resize",
+        ] {
+            assert!(
+                with.paths.paths.contains_key(expected),
+                "{expected} is not served by an installation that asked for the fake"
+            );
+        }
+
+        // And the supplier behind them has something to sell, because four
+        // mounted routes over an empty catalogue is a screen with nothing on
+        // it — which is what somebody turning this on would see.
+        let shapes = supplier
+            .catalogue()
+            .await
+            .expect("the fake could not answer with a catalogue");
+        assert!(
+            shapes.iter().any(|s| s.code.as_str() == "standard-4x16"),
+            "the shape the shared fixture names is not on offer: {:?}",
+            shapes.iter().map(|s| s.code.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    /// **The published contract does promise them, and that is the point.**
+    ///
+    /// `gen-openapi` reads [`contract`], so the four rented-machine routes
+    /// are in `api/openapi.json` and in all three generated clients. This
+    /// and the test above are a pair, and the pair is the whole design:
+    /// **published, and still not served.** A generated method nothing calls
+    /// does not 404, and the gate that stops it being called is the verb
+    /// being absent in the interface.
+    ///
+    /// It was the other way round first. If this test is ever changed back,
+    /// the thing to change back with it is the hand-written client that
+    /// replaces the generated one.
+    #[test]
+    fn the_published_contract_carries_the_rented_machine_routes() {
+        let (_, api) = contract().split_for_parts();
+        for expected in [
+            "/api/v1/machines",
+            "/api/v1/machines/shapes",
+            "/api/v1/machines/{reference}",
+            "/api/v1/machines/{reference}/resize",
+        ] {
+            assert!(
+                api.paths.paths.contains_key(expected),
+                "{expected} is not in the published contract, so no client \
+                 generates a method for it and somebody will hand-write one"
+            );
+        }
+
+        // And the contract is a superset of what every installation has,
+        // rather than a different document that happens to overlap.
+        let (_, always) = router().split_for_parts();
+        for path in always.paths.paths.keys() {
+            assert!(api.paths.paths.contains_key(path));
+        }
+    }
+
+    /// **Nothing is logged about a missing supplier.** Row 4 of the gate.
+    ///
+    /// Asserted by reading the source rather than by capturing a log,
+    /// because the thing being asserted is an absence across start-up and
+    /// there is no moment to attach a subscriber to that would catch all of
+    /// it. The grep is narrow on purpose: it looks for a line *about the
+    /// supplier* at any level, which is the regression — a well-meaning
+    /// `warn!("no machine supplier configured")` added by somebody who read
+    /// the `None` as a gap.
+    #[test]
+    fn nothing_about_a_missing_supplier_is_logged() {
+        for (file, source) in [
+            ("lib.rs", include_str!("lib.rs")),
+            ("machines/cloud.rs", include_str!("machines/cloud.rs")),
+            // The file that now chooses a supplier, and so the file where a
+            // start-up line about not having one would most naturally be
+            // added. It does log — about a value somebody *set* — and none
+            // of those lines is about an absence.
+            ("machines/switch.rs", include_str!("machines/switch.rs")),
+        ] {
+            for line in source.lines() {
+                let code = line.trim_start();
+                if code.starts_with("//") {
+                    continue;
+                }
+                let logging = ["tracing::warn!", "tracing::info!", "tracing::error!"]
+                    .iter()
+                    .any(|m| code.contains(m));
+                assert!(
+                    !(logging && code.to_lowercase().contains("supplier")),
+                    "{file} logs about the machine supplier: {code}\n\nAn \
+                     unconfigured supplier is the normal case, not a degraded \
+                     one, and a line at start-up tells a self-hoster they are \
+                     missing something they are not."
+                );
+            }
+        }
+    }
 
     #[test]
     fn error_codes_map_to_sensible_statuses() {

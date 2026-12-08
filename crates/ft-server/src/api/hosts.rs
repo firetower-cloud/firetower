@@ -532,6 +532,7 @@ pub(super) async fn retired_hosts(
 pub(super) async fn list_hosts(
     Acting(state): Acting<AppState>,
     Extension(principal): Extension<Principal>,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<Json<Vec<Host>>> {
     // Filtered, and by the same predicate as everything else. A machine is
     // personal until it is shared, so an unfiltered list here would show
@@ -550,7 +551,44 @@ pub(super) async fn list_hosts(
     {
         hosts.push(seen(&state, host).await);
     }
+    note_a_phone_with_nowhere_to_run(&headers, hosts.is_empty());
     Ok(Json(hosts))
+}
+
+/// **A phone that opened onto an empty fleet.**
+///
+/// The one moment in this product that costs a signup and leaves no trace.
+/// Nothing is included with any plan, so a new customer arrives with no
+/// machine; the phone writes no access of any kind, so it cannot offer to
+/// add one and says where it is done instead; and somebody whose only device
+/// is a phone then has an inert product and nothing to raise a ticket about.
+/// *It never came up* and *it quietly cost us signups* are the same silence.
+///
+/// This is the smallest thing that tells them apart. **A log line, not a
+/// metric**, and that is a deliberate limit rather than laziness: the
+/// telemetry digest is `fixtures/digest-v1.json`, committed identically in
+/// `backend` and diffed by its CI, so a field there is a cross-repository
+/// contract change and not one engineer's to make. A line with a stable
+/// marker can be counted by whoever runs the control plane and promises
+/// nothing to anybody who does not.
+///
+/// **Nothing about anybody is recorded** — not who, not which organisation,
+/// not an address. The event is that a phone asked and the answer was
+/// nothing.
+fn note_a_phone_with_nowhere_to_run(headers: &axum::http::HeaderMap, empty: bool) {
+    if !empty {
+        return;
+    }
+    let from_a_phone = headers
+        .get("x-firetower-client")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|client| client.eq_ignore_ascii_case("mobile"));
+    if from_a_phone {
+        tracing::info!(
+            event = "mobile_no_machine",
+            "a phone asked for the fleet and there is nothing in it"
+        );
+    }
 }
 
 /// Fill in what only the live fleet knows.
@@ -890,6 +928,8 @@ pub(super) async fn probe_host(
         // never saved, so there is nothing to file.
         path: ft_core::ResourcePath::from_stored("u.probe.probe"),
         compute: compute.clone(),
+        // Nobody rents a probe.
+        lease: None,
         drained: false,
         cpus: None,
         memory_mb: None,

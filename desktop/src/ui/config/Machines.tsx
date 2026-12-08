@@ -14,7 +14,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Copy, Cpu, HardDrive, History, Key, Loader2, Plus, Server as ServerIcon, Trash2, X } from "lucide-react";
 import { Icon } from "~/components/ui";
-import type { Compute, Diagnosis, Host, RetiredMachine, Session } from "~/api/generated/model";
+import type { Compute, Diagnosis, Host, RetiredMachine, Session, Shape } from "~/api/generated/model";
 import {
   getListHostsQueryKey,
   useConnectHost,
@@ -30,7 +30,17 @@ import {
 } from "~/api/generated/hosts/hosts";
 import { getListAgentsQueryKey, useInstallAgent } from "~/api/generated/agents/agents";
 import type { AgentView } from "~/api/generated/model";
-import { parseDestination, reachedTheMachine, stateLabel, waitForOnline } from "~/api/environments";
+import {
+  hasNoAddressYet,
+  isBeingMade,
+  isRented,
+  parseDestination,
+  reachedTheMachine,
+  stateLabel,
+  stateMark,
+  stillSettling,
+  waitForOnline,
+} from "~/api/environments";
 import { useAgents, useHosts, useRepos, useSessions } from "~/data";
 import { getListRolesQueryKey, useListRoles, useUpdateRole } from "~/api/generated/roles/roles";
 import { STATUS_LABEL } from "~/api/view";
@@ -41,15 +51,38 @@ import { WhoCanAccess } from "~/ui/Sharing";
 import { useMe } from "~/api/generated/auth/auth";
 import { useConfirm } from "~/ui/Confirm";
 import { useOpened } from "~/ui/opened";
+import { AddMachineVerb } from "~/ui/config/AddMachine";
+import { CreateCloudMachine } from "~/ui/config/CreateCloudMachine";
+import { useDestroyMachine } from "~/ui/config/RentedMachine";
+import { useCanRent } from "~/ui/config/can-rent";
+import * as rent from "~/ui/config/machines-copy";
+import { shapeOf } from "~/ui/config/RentedMachine";
+import { disk, gb } from "~/ui/config/CreateCloudMachine";
+import { perMonth } from "~/api/money";
 
 export function Machines({ live, open: asked = null }: { live: boolean; open?: string | null }) {
   const me = useMe();
   const hosts = useHosts();
+  /* **The capability gate, and the only thing that decides whether there is
+     a second verb.** False on every self-hosted installation and for anybody
+     who is not an administrator, and the answer either way is the *absence*
+     of the rent verb rather than a disabled one — see `AddMachine.tsx`. */
+  const { canRent, shapes } = useCanRent();
+  const cache = useQueryClient();
   /* `/configuration/machines/add` opens straight into the dialog. The three
      machine pickers send people here when the fleet is empty, and landing on a
      screen that says "add one" with the form still shut is one press of
      nothing. */
-  const [adding, setAdding] = useState(usePathname().endsWith("/add"));
+  const path = usePathname();
+  const [adding, setAdding] = useState(path.endsWith("/add"));
+  /* And `/configuration/machines/create` opens the create sheet, for the
+     same reason and by the same route: the blocked moment in `NoMachine` is
+     drawn in three forms and none of them should carry its own copy of a
+     sheet that spends money. **Lands on the ordinary screen when this
+     installation does not rent** — the path is reachable by hand, and a
+     sheet that opened anyway would be the one thing the capability gate
+     exists to prevent. */
+  const [creating, setCreating] = useState(path.endsWith("/create"));
   /* And `/configuration/machines/h_1` opens that machine — the rail's rows
      name one, so the address has to be able to. */
   const [open, setOpen] = useOpened(asked);
@@ -76,34 +109,64 @@ export function Machines({ live, open: asked = null }: { live: boolean; open?: s
       settling={hosts.loading}
       trouble={hosts.trouble}
       error={hosts.error}
-      action={live && !blank && <button onClick={() => setAdding(true)} className="btn primary"><Icon of={Plus} size={14} />Add a machine</button>}
+      action={
+        live &&
+        !blank && (
+          <AddMachineVerb
+            canRent={canRent}
+            shapes={shapes}
+            onConnect={() => setAdding(true)}
+            onCreate={() => setCreating(true)}
+          />
+        )
+      }
     >
       <Rows
         feed={hosts}
         icon={ServerIcon}
         empty="No machine yet"
-        note="Agents run on a machine you add over ssh. Firetower does not run them on itself."
-        action={live ? <button onClick={() => setAdding(true)} className="btn primary"><Icon of={Plus} size={14} />Add a machine</button> : undefined}
+        /* **The sentence goes only when there are two verbs.** With two on
+           screen, the question it answered is no longer asked. With one —
+           every self-hosted installation — it is still the thing somebody
+           needs, and dropping it there would be a regression dressed as a
+           tidy-up. */
+        note={canRent ? undefined : rent.AGENTS_RUN_OVER_SSH}
+        action={
+          live ? (
+            <AddMachineVerb
+              canRent={canRent}
+              shapes={shapes}
+              onConnect={() => setAdding(true)}
+              onCreate={() => setCreating(true)}
+            />
+          ) : undefined
+        }
       >
       <Group>
         {hosts.data.map((h) => (
           <div key={h.id}>
             <button onClick={() => setOpen(open === h.id ? null : h.id)} className="r">
-              <span className="st" data-s={h.state === "Online" ? "ok" : h.state === "Draining" || reachedTheMachine(h) ? "warn" : "bad"} />
+              {/* **A machine being made is an outline of a machine.** This
+                  read `h.state` alone, and a machine coming up is
+                  `Unreachable` for most of a minute — so a perfectly healthy
+                  provision wore the brick dot that means *failed* for 55
+                  seconds. `stateMark` is the same four answers plus the two
+                  a lease can be in. */}
+              <span className="st" data-s={stateMark(h)} />
               <span className="g">
                 <Icon of={ServerIcon} size={16} />
               </span>
               <span className="tx">
                 <b>{h.name}</b>
-                <s>
-                  {[
-                    h.cpus != null ? `${h.cpus} vCPU` : null,
-                    h.memoryMb != null ? `${Math.round(h.memoryMb / 1024)} GB` : null,
-                    h.workerVersion ? `worker ${h.workerVersion}` : "worker not installed",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </s>
+                {/* **A machine being made has not reported anything yet**,
+                    and *worker not installed* on one reads as a fault rather
+                    than as a step that has not happened. It says what it is
+                    being made as instead, out of the catalogue — which is
+                    the only thing known about it until the worker arrives.
+
+                    Every machine without a lease keeps the line it has
+                    always had. */}
+                <s>{isBeingMade(h) ? beingMadeAs(h, shapes) : reported(h)}</s>
               </span>
               {/* A machine is personal until it is shared, so whoever added it
                   shares it — the same as a workspace. Taking one back out of a
@@ -113,19 +176,42 @@ export function Machines({ live, open: asked = null }: { live: boolean; open?: s
                   decided here, and `startsWith("u/")` read somebody else's own
                   space as this person's. */}
               <WhoCanAccess look="chip" kind="machine" id={h.id} path={h.path} />
-              {/* Where it is, in the voice an address is written in. */}
-              <span className="path">{describe(h.compute)}</span>
-              <span className="said">{stateLabel(h)}</span>
+              {/* Where it is, in the voice an address is written in. **Empty
+                  until Firetower Cloud has said where** — an absence, drawn,
+                  rather than the TEST-NET-3 placeholder the row carries
+                  until `provision::point_at` writes the real address. A
+                  blank reads as *not yet*; a documentation address reads as
+                  *this is where your machine is*. */}
+              <span className="path">{hasNoAddressYet(h) ? "" : describe(h.compute)}</span>
+              {/* **What it costs, where a category badge would have gone.**
+                  Only on a machine we made; the other rows carry nothing
+                  there, which is an absence rather than a blank. A figure
+                  answers *what does this cost me*, which somebody asks; a
+                  "Rented" chip answers *who supplied it*, which nobody asks
+                  twice. */}
+              {h.lease && priceLine(h, shapes) && (
+                <span className="text-meta text-dim">{priceLine(h, shapes)}</span>
+              )}
+              <span className={saidClass(h)}>{stateLabel(h)}</span>
               <span className="g">
                 <ChevronDown className={`h-3.5 w-3.5 transition-transform ${open === h.id ? "rotate-180" : "-rotate-90"}`} strokeWidth={2} />
               </span>
             </button>
-            {open === h.id && live && <Detail host={h} onGone={() => setOpen(null)} />}
+            {open === h.id && live && <Detail host={h} shapes={shapes} onGone={() => setOpen(null)} />}
           </div>
         ))}
       </Group>
       </Rows>
       {adding && <Add onClose={() => setAdding(false)} onAdded={(id) => { setAdding(false); setOpen(id); }} />}
+      {creating && canRent && (
+        <CreateCloudMachine
+          onClose={() => setCreating(false)}
+          onMade={() => {
+            setCreating(false);
+            void cache.invalidateQueries({ queryKey: getListHostsQueryKey() });
+          }}
+        />
+      )}
 
       {!blank && (
         <WhereTo>
@@ -137,6 +223,92 @@ export function Machines({ live, open: asked = null }: { live: boolean; open?: s
     </>
   );
 }
+
+/**
+ * Whether there is no machine behind this row yet.
+ *
+ * **False on every machine in every self-hosted installation**, because
+ * `lease` is null on all of them — so the address column draws exactly what
+ * it has always drawn.
+ */
+/**
+ * What a rented machine costs a month, in the currency the catalogue sent.
+ *
+ * **`null` until the catalogue has been read**, and then nothing is drawn —
+ * an absent figure is better than a figure in a currency somebody is not
+ * paying in, which is the failure `~/api/money` exists to prevent.
+ *
+ * While the machine is still coming up the price keeps a clause: a figure
+ * beside a machine in front of you reads as a meter already running, and
+ * four words stop it.
+ */
+/**
+ * The classes on the word beside a machine's name.
+ *
+ * **Lit while it is being made, and only then.** The mark alone is seven
+ * pixels changing opacity, which on a row somebody watches for a minute
+ * reads as still — so the word carries the same news, using the sheen the
+ * product already says *work is happening* with. A machine that has come to
+ * rest, in any of its states, does not shimmer at anybody.
+ *
+ * Exported because the row is inline and this is the part worth asserting;
+ * the alternative was a test that re-spelled the condition and agreed with
+ * itself.
+ */
+export function saidClass(h: Host): string {
+  return stateMark(h) === "making" ? "said text-sheen" : "said";
+}
+
+function priceLine(h: Host, shapes: Shape[]): string | null {
+  const shape = shapeOf(h, shapes);
+  if (!shape) return null;
+  const monthly = perMonth(shape.pricePerMonth);
+  return isBeingMade(h) ? rent.onceItIsReady(monthly) : monthly;
+}
+
+function isComingUp(h: Host): boolean {
+  return (
+    h.lease?.state === "requested" ||
+    h.lease?.state === "provisioning" ||
+    h.lease?.state === "awaiting_stock"
+  );
+}
+
+/** What the machine itself has said about its own size. */
+function reported(h: Host): string {
+  return [
+    h.cpus != null ? `${h.cpus} vCPU` : null,
+    h.memoryMb != null ? `${Math.round(h.memoryMb / 1024)} GB` : null,
+    h.workerVersion ? `worker ${h.workerVersion}` : "worker not installed",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/**
+ * What a machine still being made is being made as.
+ *
+ * The catalogue's figures rather than the machine's own, because it has not
+ * said anything yet — and `reported` would otherwise draw *worker not
+ * installed* on its own, which reads as a fault on a machine that is
+ * perfectly on its way.
+ */
+function beingMadeAs(h: Host, shapes: Shape[]): string {
+  const mine = shapeOf(h, shapes);
+  if (!mine) return "";
+  return [gb(mine.memoryMb), `${mine.cpus} vCPU`, `${disk(mine.diskGb)} disk`].join(" · ");
+}
+
+/**
+ * How often to ask a machine what it is missing, while it is still missing
+ * something.
+ *
+ * Two seconds, matching the host list. The window this exists for is the
+ * one between a machine answering ssh and its worker saying hello —
+ * measured at fifteen seconds on a real create — and a readiness panel that
+ * does not move across it is the thing that reads as broken.
+ */
+const WHILE_IT_SETTLES = 2_000;
 
 /** Where it is, which is all a machine's second line ever was. */
 function describe(c: Compute): string {
@@ -410,10 +582,35 @@ function Ran({ sessions }: { sessions: Session[] }) {
 
 /* ── One machine ───────────────────────────────────────────────────────── */
 
-function Detail({ host, onGone }: { host: Host; onGone: () => void }) {
+function Detail({ host, shapes, onGone }: { host: Host; shapes: Shape[]; onGone: () => void }) {
   const confirm = useConfirm();
+  /* Beside `Connect`, where the verbs are — see `useDestroyMachine` for why
+     placement was the defect rather than the styling. */
+  const destroy = useDestroyMachine({ host, shapes, onGone });
   const cache = useQueryClient();
-  const readiness = useHostReadiness(host.id, undefined, { query: { staleTime: 10_000 } });
+  /**
+   * **Asked again while the machine is not yet healthy.**
+   *
+   * This was fetched once on mount and never refetched, so a panel opened
+   * while a machine was still coming up kept that first answer for ever:
+   * `ssh` and `Worker` sat unanswered long after the machine was genuinely
+   * up and the worker had said hello. A panel that says *loading* for ever
+   * is worse than one that says nothing — it reads as broken rather than as
+   * pending.
+   *
+   * The same shape as the host list beside it: poll **only while something
+   * is in flight**, and stop by itself. A machine that is Online and has
+   * every required check is asked nothing further, so a settled fleet makes
+   * no requests at all — which is every machine on every installation that
+   * does not rent, and every rented one a minute after it arrives.
+   */
+  const readiness = useHostReadiness(host.id, undefined, {
+    query: {
+      staleTime: 0,
+      refetchInterval: (query) =>
+        stillSettling(host, query.state.data?.checks ?? []) ? WHILE_IT_SETTLES : false,
+    },
+  });
   const connect = useConnectHost();
   const install = useInstallWorker();
   const drain = useDrainHost();
@@ -453,6 +650,14 @@ function Detail({ host, onGone }: { host: Host; onGone: () => void }) {
 
   const checks = readiness.data?.checks ?? [];
   const missing = checks.filter((c) => c.required && !c.available);
+
+  /* **While it is being made there is nothing to be ready about.** The
+     readiness check needs ssh, and ssh does not answer for the first forty
+     seconds of a real provision — so the panel drew "Checking…" above an
+     empty list for most of the window. The list is the progress. */
+  if (isBeingMade(host)) {
+    return <BeingMade host={host} shapes={shapes} onGone={onGone} />;
+  }
 
   return (
     <div className="space-y-3 border-t border-line-soft bg-ground/40 px-3.5 py-3">
@@ -518,16 +723,125 @@ function Detail({ host, onGone }: { host: Host; onGone: () => void }) {
 
       <div className="flex flex-wrap items-center gap-2">
         <button disabled={connect.isPending} onClick={() => connect.mutate({ id: host.id }, { onSuccess: refresh })} className="btn plain">{connect.isPending ? "Connecting…" : "Connect"}</button>
+        {destroy.button}
         <button disabled={install.isPending || settling} onClick={() => install.mutate({ id: host.id }, { onSuccess: installed })} className="btn plain">{install.isPending ? "Installing…" : settling ? "Reconnecting…" : host.workerVersion ? "Reinstall the worker" : "Install the worker"}</button>
         {install.isError && <span className="text-meta text-brick">{install.error.message}</span>}
         <button disabled={drain.isPending} onClick={() => drain.mutate({ id: host.id, data: { drained: !host.drained } }, { onSuccess: refresh })} className="btn plain">{host.drained ? "Take new work" : "Drain"}</button>
-        <button onClick={() => void confirm({ title: `Remove ${host.name}?`, body: "Nothing on the machine is touched.", action: "Remove", tone: "danger" }).then((ok) => ok && remove.mutate({ id: host.id, params: undefined as never }, { onSuccess: () => { refresh(); onGone(); } }))} className="control ml-auto text-mute hover:text-brick"><Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />Remove</button>
+        {/* **Remove is the attached machine\'s verb and only its verb.** It
+            forgets a row and touches nothing on the machine, which is why it
+            is bone rather than brick: spending the destructive shape here
+            leaves nothing louder for the one that does destroy. A machine we
+            made gets Destroy instead — see `RentedMachine`. */}
+        {!isRented(host) && (
+          <button onClick={() => void confirm({ title: rent.removeTitle(host.name), body: rent.NOTHING_ON_THE_MACHINE_IS_TOUCHED, action: rent.REMOVE, tone: "plain", testId: "remove-machine" }).then((ok) => ok && remove.mutate({ id: host.id, params: undefined as never }, { onSuccess: () => { refresh(); onGone(); } }))} className="control ml-auto text-mute hover:text-brick"><Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />{rent.REMOVE}</button>
+        )}
       </div>
+
+      {destroy.error && <p className="text-meta text-brick">{destroy.error}</p>}
 
       <div className="flex items-center gap-2">
         <input value={name} onChange={(e) => setName(e.target.value)} className="min-w-0 flex-1 rounded-md border border-line bg-ground px-2 py-1 text-ui text-bone focus:outline-none" />
         <button disabled={!name.trim() || name === host.name || rename.isPending} onClick={() => rename.mutate({ id: host.id, data: { name: name.trim() } }, { onSuccess: refresh })} className="btn plain">Rename</button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * A machine Firetower Cloud is still making.
+ *
+ * **Measured: ssh answers at 39 s, the worker says hello at 54, Online at
+ * 55.** So this holds for most of a minute on every create, and it is the
+ * whole of what buying a machine looks like. Before it existed the panel
+ * said "Checking…" over an empty list, because readiness needs an ssh that
+ * is not answering yet.
+ *
+ * **The rows are the progress**, filling in from the top, rather than a bar
+ * — the same check list the panel already draws, with the marks unanswered
+ * rather than absent. `.settling` is what the product already uses for a
+ * value that has not arrived.
+ *
+ * No elapsed figure and no predicted finish. A prediction is a promise this
+ * side cannot keep, and the lease's own state is what moves.
+ */
+function BeingMade({
+  host,
+  shapes,
+  onGone,
+}: {
+  host: Host;
+  shapes: Shape[];
+  onGone: () => void;
+}) {
+  const destroy = useDestroyMachine({ host, shapes, onGone });
+  const lease = host.lease;
+  const waiting = lease?.state === "awaiting_stock";
+  const mine = shapeOf(host, shapes);
+
+  /* Three facts, and which of them is answered yet. The machine exists
+     once Firetower Cloud hands over an address; ssh and the worker are
+     this control plane's own work after that, in that order. */
+  const steps: { name: string; done: boolean }[] = [
+    { name: "Machine", done: !hasNoAddressYet(host) },
+    { name: "ssh", done: reachedTheMachine(host) || host.state === "Online" },
+    { name: "Worker", done: host.state === "Online" },
+  ];
+
+  return (
+    <div className="space-y-3 border-t border-line-soft bg-ground/40 px-3.5 py-3">
+      <div className="flex items-center gap-2">
+        <span className="text-ui text-bone">
+          {waiting ? rent.WAITING_FOR_STOCK : rent.COMING_UP}
+        </span>
+      </div>
+
+      <div className="space-y-1">
+        {steps.map((step) => (
+          <div key={step.name} className="flex items-center gap-2 rounded-md bg-ground px-2.5 py-1.5 text-ui">
+            {step.done ? (
+              <Check className="h-3.5 w-3.5 shrink-0 text-sage" strokeWidth={2} />
+            ) : (
+              /* **Unanswered, not failed.** A mark that has not arrived is
+                 the same shape as one that has, drawn in the recession the
+                 product already uses for a value in flight. An X here would
+                 say three things went wrong. */
+              <span className="settling unanswered h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className={step.done ? "text-text" : "text-dim"}>{step.name}</span>
+          </div>
+        ))}
+      </div>
+
+      <dl className="space-y-1">
+        {mine && (
+          <Fact label={rent.SHAPE}>
+            {[gb(mine.memoryMb), `${mine.cpus} vCPU`, `${disk(mine.diskGb)} disk`].join(" · ")}
+          </Fact>
+        )}
+        {lease && <Fact label={rent.WHERE}>{lease.region}</Fact>}
+        {/* **The clause is the whole point of the line.** A price beside a
+            machine in front of you reads as a meter already running; four
+            words stop it, and they go the moment it is ready. */}
+        {mine && <Fact label={rent.PRICE}>{rent.onceItIsReady(perMonth(mine.pricePerMonth))}</Fact>}
+      </dl>
+
+      {/* **A machine being made has to be removable.** This panel had no
+          verb at all, so somebody who created one and watched it sit —
+          coming up, or waiting for stock behind a queue that may be hours
+          long — had nothing to press. That is the window in which somebody
+          realises they picked the wrong thing, and it was the window with
+          no way out. */}
+      <div className="flex flex-wrap items-center gap-2">{destroy.button}</div>
+      {destroy.error && <p className="text-meta text-brick">{destroy.error}</p>}
+    </div>
+  );
+}
+
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-baseline gap-3">
+      <dt className="w-16 shrink-0 text-meta text-dim">{label}</dt>
+      <dd className="min-w-0 text-ui text-bone">{children}</dd>
     </div>
   );
 }

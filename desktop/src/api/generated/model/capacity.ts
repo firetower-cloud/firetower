@@ -5,6 +5,7 @@
  * The Firetower control plane: API, scheduling, and worker transports.
  * OpenAPI spec version: 0
  */
+import type { Measured } from './measured.ts';
 
 /**
  * What a machine has, and what of it is being used.
@@ -61,6 +62,35 @@ export interface Capacity {
   diskTotalMb: number;
   /** @minimum 0 */
   diskUsedMb: number;
+  /**
+     * **Which of the figures above are readings, and which are a probe that
+     * did not answer.**
+     *
+     * Every figure in this struct is a `u64` with no way to say *I do not
+     * know*, so a probe that failed arrives as a zero and is read as a
+     * measurement of nothing. For `disk_total_mb` that was survivable —
+     * there is no machine whose disk is genuinely zero megabytes, so
+     * `api::sessions` reads a zero total as unknown and fails open. For the
+     * three Docker figures it is not: a machine with no Docker on it
+     * genuinely is using none, so zero is a **true answer there** and the
+     * sentinel cannot tell the two apart. `disk_reclaimable_mb` is the one
+     * that matters — it is the figure an interface would offer as *space
+     * you can get back*, and today it means both "nothing to reclaim" and
+     * "the daemon did not answer".
+     *
+     * **Absent means unknown, and unknown behaves exactly as it does
+     * today.** A worker from before this field omits it, [`Measured`]
+     * defaults to all-false, and every reader falls back to the behaviour
+     * it already had — see `api::sessions`, which keeps the zero sentinel
+     * underneath this for exactly that reason. Nothing about this reaches a
+     * worker already installed in somebody's fleet: `PROTOCOL_VERSION` is
+     * untouched, an old worker is never asked for it, and an old control
+     * plane ignores it.
+     *
+     * The same move [`DockerState`] made, for the same reason, and its note
+     * carries the long version of the argument.
+     */
+  measured?: Measured;
   /**
      * What the machine has, or the ceiling the worker container was given.
      * @minimum 0

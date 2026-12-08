@@ -1,0 +1,88 @@
+/**
+ * A price, written the way the currency it is in is written.
+ *
+ * **The symbol is never ours.** The approved prototype writes `€29 a month`
+ * throughout, and the provider prices this account in **USD** —
+ * `/pricing` reports `currency: USD, vat_rate: 0`, so every euro-signed
+ * figure in the scoping documents was a dollar figure wearing the wrong
+ * sign. A hard-coded symbol is how that mistake gets made a second time, in
+ * front of somebody about to pay.
+ *
+ * So the amount and its currency travel together from the catalogue
+ * (`Money { cents, currency }`) and are rendered together here.
+ * `Intl.NumberFormat` knows where a symbol goes, whether there is a space
+ * after it, and which separator the reader's locale uses — none of which is
+ * worth a table in this repository, and all of which is wrong in at least
+ * one locale if we write it ourselves.
+ */
+import type { Money } from "~/api/generated/model";
+
+/**
+ * `$29`, `€29`, `29,50 €` — whatever that currency looks like here.
+ *
+ * Minor units in, major units out: cents are integers on the wire because a
+ * price is not a float, and `/100` is the only arithmetic this does.
+ *
+ * **No fraction digits on a whole amount.** Every price in the catalogue is
+ * a whole number of units and `$29.00 a month` reads like a form field; a
+ * price that is not whole keeps its two digits, because dropping them would
+ * be rounding somebody's bill on screen.
+ */
+export function money(price: Money): string {
+  const amount = price.cents / 100;
+  /* Both bounds move together. With a minimum of 0 and a maximum of 2,
+     `29.5` renders as `$29.5` — a price missing a digit, which reads as a
+     typo on the one kind of string that has to look exact. It is 0 and 0 on
+     a whole amount, 2 and 2 otherwise. */
+  const digits = Number.isInteger(amount) ? 0 : 2;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency: price.currency,
+      /* **`$29`, not `US$29`.** The default qualifies a symbol whenever the
+         reader's locale uses it for a different currency — so a product
+         selling in one currency prints two letters of disambiguation that
+         disambiguate nothing, on every price, including the one inside the
+         button somebody is about to press. The currency is still in the
+         data and still travels with the amount; it is only the printing
+         that drops the qualifier. */
+      currencyDisplay: "narrowSymbol",
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(amount);
+  } catch {
+    /* A currency code `Intl` does not know — a new one, or a catalogue that
+       sent something unexpected. The code itself is still the honest answer
+       and is better than a bare number, which would be a figure with no
+       currency at all: the exact failure this module exists to prevent. */
+    return `${price.currency} ${amount}`;
+  }
+}
+
+/**
+ * The same, with the unit of time on it. `$29 a month`.
+ *
+ * One function rather than callers concatenating, so that the two halves
+ * cannot drift apart and so there is one place to change if a shape is ever
+ * sold by anything but the month.
+ */
+export function perMonth(price: Money): string {
+  return `${money(price)} a month`;
+}
+
+/**
+ * The cheapest of a set, for the *From …* line under a verb.
+ *
+ * **`undefined` when the set is empty or spans currencies.** Picking the
+ * smallest `cents` across two currencies compares numbers that are not
+ * comparable — 2900 JPY is not more than 2500 USD — and the answer would be
+ * wrong in a way nobody would notice until it was wrong on a screen. A
+ * catalogue that genuinely offers two currencies needs a decision about
+ * which to lead with, and silently guessing is not it.
+ */
+export function cheapest(prices: Money[]): Money | undefined {
+  if (prices.length === 0) return undefined;
+  const currency = prices[0].currency;
+  if (prices.some((p) => p.currency !== currency)) return undefined;
+  return prices.reduce((low, p) => (p.cents < low.cents ? p : low));
+}

@@ -27,6 +27,11 @@ pub mod install;
 pub mod invitations;
 pub mod library;
 pub mod limits;
+/// Renting a machine from Firetower Cloud instead of being given one.
+///
+/// **Almost every installation has no supplier**, which is the ordinary case
+/// and not a degraded one — see [`AppState::machines`].
+pub mod machines;
 /// Sending email: one SMTP transport, three layers of configuration, and the
 /// one address every link is built from.
 pub mod mail;
@@ -226,6 +231,22 @@ pub struct AppState {
     /// Upgrading Firetower from Firetower: the last check of the releases,
     /// the runs, and the updater beside the control plane if there is one.
     pub updates: updates::Updates,
+    /// Where a rented machine comes from, when machines are rented.
+    ///
+    /// **`None` is the ordinary case**, not a degraded one. A self-hosted
+    /// Firetower has no supplier and never will: there is no configuration
+    /// field for one, no environment variable, nothing logged at start-up,
+    /// and nothing that fails. [`api::router_for`] simply does not mount the
+    /// rented-machine routes, and
+    /// `api::tests::the_machines_routes_are_absent_without_a_supplier` is
+    /// that asserted.
+    ///
+    /// An `Option` rather than an always-present driver with a refusing
+    /// implementation, which is how `billing` is drawn on the hosted side —
+    /// and the difference is the point. A Firetower Cloud that cannot take a
+    /// payment is broken and has to say so. A Firetower with nothing to rent
+    /// is the product.
+    pub machines: Option<Arc<dyn machines::MachineSupplier>>,
 }
 
 impl AppState {
@@ -334,6 +355,14 @@ impl AppState {
             // key to set and nothing here to hold to an organisation —
             // `isolation::inventory` records all three with that reason.
             updates: self.updates.clone(),
+
+            // Nothing to key. A supplier is this deployment's account with
+            // Firetower Cloud, not an organisation's — one installation is
+            // one tenant over there, which is what `CreateMachine::tenant_id`
+            // carries. When an installation can hold more than one
+            // organisation's billing, this is one of the sites that has to
+            // learn whose machine it is renting.
+            machines: self.machines.clone(),
 
             // The rest hold no database handle.
             key_source: self.key_source.clone(),
@@ -576,6 +605,19 @@ pub async fn run(config: Config) -> Result<()> {
         public_url: public_url(&config).into(),
         api_url: api_url(&config).into(),
         updates: updates::Updates::new(db_pool),
+        // **`None` unless this deployment was told otherwise**, and almost
+        // none are. A supplier is this deployment's own account with a
+        // machine provider; a Firetower whose machines are its operator's own
+        // has no such account and needs none, so there is no configuration
+        // field, no default to override and nothing said at start-up.
+        //
+        // `FIRETOWER_MACHINES` is what says otherwise, and it exists for two
+        // installations: `fake`, for looking at the rent flow locally with
+        // nothing behind it, and `cloud`, for a tenant that has been told
+        // where its Firetower Cloud is. Unset is every other installation and
+        // is indistinguishable from the build that had no renting in it —
+        // `machines::switch` is where that is written down and asserted.
+        machines: machines::from_env(),
     };
     // In the background: it fetches a few hundred megabytes, and nothing else
     // start-up does should wait on somebody's connection to npm.
@@ -975,7 +1017,11 @@ fn build_router(
     accounts: accounts::Accounts,
 ) -> axum::Router {
     let state_for_preview = state.clone();
-    let (router, _api) = api::router().with_state(state.clone()).split_for_parts();
+    // `router_for`, not `router`: the rented-machine routes are mounted only
+    // when this installation has a supplier, which almost none do.
+    let (router, _api) = api::router_for(state.machines.as_ref())
+        .with_state(state.clone())
+        .split_for_parts();
 
     // Only the API. Whether the machine is up is not a secret, and a health
     // check that needs a credential is a health check that stops working the

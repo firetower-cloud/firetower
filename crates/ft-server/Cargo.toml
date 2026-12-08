@@ -80,7 +80,10 @@ lol_html = "=2.7.0"
 tiktoken-rs = { version = "0.12.1", default-features = false }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# `test-util` for `start_paused`: `machines::provision` backs off for up to
+# three quarters of an hour before giving up on Firetower Cloud, and a test
+# that proves the retry survives a lost answer must not actually wait.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 # `oneshot`, to ask the router a request in a test.
 tower = { version = "0.5", features = ["util"] }
 tempfile.workspace = true

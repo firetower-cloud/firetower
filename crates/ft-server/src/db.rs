@@ -595,6 +595,49 @@ impl Db {
         Ok(row.map(|r| r.get::<bool, _>("drained")).unwrap_or(false))
     }
 
+    /// What a machine is being rented under, or nothing.
+    ///
+    /// **The only writer of `hosts.lease`.** A machine somebody added
+    /// themselves never goes through here, which is why every row in every
+    /// self-hosted installation stays `lease is null` — the column is not
+    /// defaulted, not backfilled, and not written by any other statement.
+    ///
+    /// Written whole, read whole. The lease is five facts about one purchase
+    /// and there is no operation that changes one of them in isolation; the
+    /// shape is `ft_core::lease::Lease` and `host_from_row` fails the row
+    /// rather than discarding a lease it cannot read, because this column
+    /// holds the only copy of the reference that can release the machine.
+    pub async fn set_host_lease(
+        &self,
+        id: &HostId,
+        lease: Option<&ft_core::lease::Lease>,
+    ) -> Result<()> {
+        sqlx::query("UPDATE hosts SET lease = $1 WHERE id = $2")
+            .bind(lease.map(serde_json::to_value).transpose()?)
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await
+            .context("recording what a machine is rented under")?;
+        Ok(())
+    }
+
+    /// Every machine in this organisation that is rented, with its lease.
+    ///
+    /// `lease is not null` rather than a filter in Rust, because on a
+    /// self-hosted installation this is a query that reads no rows at all and
+    /// should cost accordingly.
+    pub async fn leased_hosts(&self) -> Result<Vec<Host>> {
+        let scoped = self.scoped().await?;
+        let rows = sqlx::query(&format!(
+            "SELECT {HOST_COLUMNS} FROM hosts h WHERE h.org_id = $1 AND h.lease IS NOT NULL"
+        ))
+        .bind(scoped.org_id())
+        .fetch_all(scoped.pool())
+        .await
+        .context("reading the rented machines")?;
+        rows.into_iter().map(host_from_row).collect()
+    }
+
     /// Give a host a different name.
     ///
     /// Only the name: what a host *is* was decided when it was added, and
@@ -4976,6 +5019,23 @@ fn host_from_row(r: sqlx::postgres::PgRow) -> Result<Host> {
         state: serde_json::from_str::<HostState>(&format!("\"{raw}\""))
             .context("decoding host state")?,
         compute: serde_json::from_value(r.get("compute")).context("decoding compute")?,
+        // Null on every machine nobody is renting, which is every machine in
+        // a self-hosted installation and every machine that existed before
+        // the column did.
+        //
+        // **Not swallowed like `diagnosis` and `docker` below.** Those are
+        // measurements the next handshake replaces, so an unreadable one
+        // costs a round trip. A lease is a thing somebody is paying for and
+        // this column holds the only copy of its reference: a build that
+        // read a lease it did not understand as "no lease" would leave a
+        // machine running with nothing able to release it. So it fails the
+        // row, `skip_unreadable_host` leaves that host out of the fleet and
+        // says so in the log, and nothing is deleted — which is exactly what
+        // `compute` above already does.
+        lease: r
+            .get::<Option<serde_json::Value>, _>("lease")
+            .map(|v| serde_json::from_value(v).context("decoding lease"))
+            .transpose()?,
         drained: r.get("drained"),
         cpus: r.get::<Option<i32>, _>("cpus").map(|v| v as u32),
         memory_mb: r.get::<Option<i64>, _>("memory_mb").map(|v| v as u64),

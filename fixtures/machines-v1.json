@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "create_machine": {
+    "tenantId": "6f1b0d3a-6e9c-4a3f-9a2b-7c5d8e0f1a23",
+    "shape": "standard-4x16",
+    "sshKeys": [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleControlPlaneKey firetower",
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleCustomerKey customer"
+    ]
+  },
+  "machine_accepted": {
+    "lease": "b2c4e6a8-1357-4bd9-8e0f-2a4c6e8a0b1d",
+    "state": "provisioning",
+    "shape": "standard-4x16",
+    "region": "eu"
+  },
+  "machine_status": {
+    "lease": "b2c4e6a8-1357-4bd9-8e0f-2a4c6e8a0b1d",
+    "state": "installing",
+    "shape": "standard-4x16",
+    "region": "eu",
+    "address": {
+      "host": "203.0.113.17",
+      "port": null,
+      "user": "firetower"
+    }
+  },
+  "machine_installed": {
+    "lease": "b2c4e6a8-1357-4bd9-8e0f-2a4c6e8a0b1d",
+    "state": "ready",
+    "shape": "standard-4x16",
+    "region": "eu",
+    "address": {
+      "host": "203.0.113.17",
+      "port": null,
+      "user": "firetower"
+    }
+  },
+  "resize_machine": {
+    "to": "standard-8x32"
+  },
+  "machine_resized": {
+    "lease": "b2c4e6a8-1357-4bd9-8e0f-2a4c6e8a0b1d",
+    "state": "ready",
+    "shape": "standard-8x32"
+  },
+  "machine_released": {
+    "lease": "b2c4e6a8-1357-4bd9-8e0f-2a4c6e8a0b1d",
+    "state": "released",
+    "outcome": {
+      "type": "released"
+    }
+  },
+  "released_at_end_of_term": {
+    "lease": "b2c4e6a8-1357-4bd9-8e0f-2a4c6e8a0b1d",
+    "state": "releasing",
+    "outcome": {
+      "type": "at_end_of_term",
+      "until": "2027-02-01T00:00:00Z"
+    }
+  },
+  "shape": {
+    "code": "standard-4x16",
+    "region": "eu",
+    "kind": "general",
+    "displayName": "Standard · 4 vCPU · 16 GB",
+    "cpus": 4,
+    "memoryMb": 16384,
+    "diskGb": 160,
+    "pricePerMonth": {
+      "cents": 3200,
+      "currency": "USD"
+    },
+    "term": "prorated",
+    "inStock": true
+  },
+  "machine_catalogue": {
+    "shapes": [
+      {
+        "code": "standard-4x16",
+        "region": "eu",
+        "kind": "general",
+        "displayName": "Standard · 4 vCPU · 16 GB",
+        "cpus": 4,
+        "memoryMb": 16384,
+        "diskGb": 160,
+        "pricePerMonth": {
+          "cents": 3200,
+          "currency": "USD"
+        },
+        "term": "prorated",
+        "inStock": true
+      }
+    ],
+    "entitlements": {
+      "maxAttachedMachines": 5
+    }
+  }
+}

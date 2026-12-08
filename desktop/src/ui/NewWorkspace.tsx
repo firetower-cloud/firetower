@@ -23,6 +23,7 @@ import { HostMark, Icon } from "~/components/ui";
 import { AgentMark, AGENT_LABEL } from "~/components/AgentMark";
 import { useListRoles } from "~/api/generated/roles/roles";
 import { canRun, NoMachine, resolve, type Where } from "~/components/WhereItRuns";
+import { useCanRent } from "~/ui/config/can-rent";
 import { Readout, isReady } from "~/components/HostReadiness";
 import { useHostReadiness } from "~/api/generated/hosts/hosts";
 import { machineLabel, machines } from "~/api/environments";
@@ -90,6 +91,9 @@ export function NewWorkspace({
   }, [repos, seed?.repo, checkouts.length]);
 
   const all = useMemo(() => machines(hosts), [hosts]);
+  /* Whether there is a second verb in the blocked moment. False on every
+     self-hosted installation, where this draws exactly what it always has. */
+  const { canRent } = useCanRent();
   const { host } = useMemo(() => resolve(hosts, where), [hosts, where]);
 
   const runsHere = (kind: Agent) => {
@@ -402,7 +406,11 @@ export function NewWorkspace({
                  agent chips go with it — with no machine there is nothing for
                  an agent to be installed on. */
               <div className="rounded-lg border border-line bg-ground">
-                <NoMachine onAddMachine={() => navigate("/configuration/machines/add")} />
+                <NoMachine
+                  canRent={canRent}
+                  onAddMachine={() => navigate("/configuration/machines/add")}
+                  onCreate={() => navigate("/configuration/machines/create")}
+                />
               </div>
             ) : (
             <div className="space-y-2 rounded-lg border border-line bg-ground p-2.5">

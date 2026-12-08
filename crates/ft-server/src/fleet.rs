@@ -2301,6 +2301,23 @@ impl Fleet {
     /// then goes on to serve the connection and does not return until it ends.
     /// Waiting for the return value to learn whether a host answered would mean
     /// waiting for it to stop answering.
+    /// Whether this machine is one Firetower Cloud made for us.
+    ///
+    /// Read from the row rather than carried on the transport: a transport
+    /// is dialling instructions and a lease is where the machine came from,
+    /// which is the separation `ft_core::lease` exists to keep.
+    ///
+    /// **Fails closed.** A row that cannot be read answers `false`, so a
+    /// database hiccup can never turn into "trust whatever answered".
+    async fn is_rented(&self, host_id: &HostId) -> bool {
+        self.db
+            .host_by_id(host_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|host| crate::machines::may_forget_host_key(host.lease.as_ref()))
+    }
+
     async fn connect(
         &self,
         host_id: HostId,
@@ -2383,6 +2400,34 @@ impl Fleet {
                     "handshake failed: {}",
                     told.summary,
                 );
+
+                // **A rented machine at a recycled address.** Providers reuse
+                // addresses constantly, and the image regenerates its host
+                // keys on first boot — deliberately, because otherwise every
+                // machine we sell would present the same key and any customer
+                // could impersonate any other. So a *new* machine on an
+                // address a *destroyed* one used legitimately answers with a
+                // different key, and `known_hosts`, which is keyed by
+                // address, calls that a substitution.
+                //
+                // There is no "last time" for a machine this control plane
+                // asked for and watched being made: the thing that answered
+                // before was a different machine that happened to share an
+                // address. So the memory is dropped and the next attempt
+                // learns the key fresh, which is the trust-on-first-use
+                // window renting already has — no provider hands the key over
+                // in advance.
+                //
+                // **`lease.is_some()` is the whole of the narrowing, and it
+                // has to stay narrow.** On a machine somebody owns, a changed
+                // host key is exactly the warning it is meant to be and the
+                // reason the file exists. This is not "ignore host key
+                // changes"; it is "a machine we just created has no past".
+                if told.cause == ft_core::Cause::HostKeyChanged && self.is_rented(&host_id).await {
+                    if let Err(e) = transport.forget_host_key().await {
+                        tracing::warn!(host = %host_id, "could not forget the stale host key: {e:#}");
+                    }
+                }
 
                 self.db.record_diagnosis(&host_id, &told).await?;
                 return Err(e).context(told.summary);

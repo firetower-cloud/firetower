@@ -49,7 +49,14 @@ use sqlx::Executor;
 /// leaves a test that seeds nothing and proves nothing.
 const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 
-/// Every migration the programme added, by version.
+/// Every migration at or after [`PROGRAMME_STARTS_AT`], by version.
+///
+/// It began as "the migrations the multi-tenancy programme added" and is now
+/// simply every migration from that version up, because that is what
+/// [`the_programme_is_the_migrations_it_claims`] asserts and the useful
+/// property is the broader one: a file cannot join the set without joining
+/// an audit and the frozen-checksum lists. The last entry is not a
+/// multi-tenancy migration and says so.
 ///
 /// Written out rather than derived, because this is the list the audit in the
 /// pull request covers and a migration that joins the set without joining the
@@ -66,7 +73,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 45] = [
+const THE_PROGRAMME: [i64; 46] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -763,6 +770,29 @@ const THE_PROGRAMME: [i64; 45] = [
     // constraint needs the column, and the trigger and the constraint are
     // two halves of one claim.
     20261217120000, // a_password_once_set_is_never_unset   the one-way stamp
+    // ── not the multi-tenancy programme, and on this list anyway ────────
+    //
+    // `host_lease` has nothing to do with organisations. It is here because
+    // the list is not really "the programme" any more: it is **every
+    // migration at or after `PROGRAMME_STARTS_AT`**, which is what
+    // `the_programme_is_the_migrations_it_claims` actually asserts, and what
+    // makes a new file join an audit rather than slip past one. A migration
+    // that skipped it would skip the audit and the frozen-checksum list with
+    // it.
+    //
+    // **Can it refuse?** No. One `ADD COLUMN lease jsonb` — nullable, no
+    // default, no constraint, no backfill, no existing column read. There is
+    // nothing for it to find and object to.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `hosts`, catalogue-only:
+    // a nullable column with no default is a row in `pg_attribute` and no
+    // table rewrite. `hosts` holds one row per machine in the fleet — tens,
+    // on the largest installation anybody has — so the lock is held for the
+    // length of a catalogue write. `events` and `agent_lines` are untouched.
+    //
+    // **May it share a transaction?** With itself, and it is one statement.
+    // Nothing else is in the file.
+    20261218120000, // host_lease                    a machine somebody rents
 ];
 
 /// A migrator holding some of the set, run exactly the way the control plane
@@ -2545,6 +2575,7 @@ fn a_published_migration_is_never_edited() {
         (20261215120000, "0.77.0"), // a_principal_is_a_membership
         (20261216120000, "0.77.0"), // a_grant_names_a_principal
         (20261217120000, "0.77.0"), // a_password_once_set_is_never_unset
+        (20261218120000, "0.77.0"), // host_lease
     ];
 
     // **The ratchet.** `version.txt` is what `release-please` bumps, and it
@@ -4813,6 +4844,8 @@ async fn app_over(
         mail: Default::default(),
         public_url: "http://localhost:3000".into(),
         api_url: "http://localhost:4400".into(),
+        // Renting is off, as it is on almost every installation.
+        machines: None,
     };
     crate::build_router(state, true, policy, accounts)
 }

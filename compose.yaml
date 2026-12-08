@@ -95,6 +95,16 @@ services:
       # created under FIRETOWER_HOME above — which is a bind mount, so it
       # survives rebuilding the container. Set it to supply your own.
       FIRETOWER_ROOT_KEY: ${FIRETOWER_ROOT_KEY:-}
+      # Whether this stack rents machines, and from where. Empty on every
+      # ordinary Firetower, which is the state with no supplier, no
+      # `/api/v1/machines` routes and nothing said about either. `fake` is
+      # the rent flow with nothing behind it; `cloud` needs the three below.
+      # .env.example says what each one costs.
+      FIRETOWER_MACHINES: ${FIRETOWER_MACHINES:-}
+      FIRETOWER_MACHINES_FAKE_ADDRESS: ${FIRETOWER_MACHINES_FAKE_ADDRESS:-}
+      FIRETOWER_CLOUD_URL: ${FIRETOWER_CLOUD_URL:-}
+      FIRETOWER_CLOUD_TENANT: ${FIRETOWER_CLOUD_TENANT:-}
+      FIRETOWER_CLOUD_TOKEN: ${FIRETOWER_CLOUD_TOKEN:-}
     volumes:
       - .:/workspace
       - cargo:/cargo
