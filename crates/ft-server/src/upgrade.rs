@@ -66,7 +66,7 @@ const PROGRAMME_STARTS_AT: i64 = 20261201121000;
 /// [`a_no_transaction_migration_holds_one_statement`]. The rest are split so
 /// that no transaction ever holds `ACCESS EXCLUSIVE` on one table while
 /// waiting for a lock on another.
-const THE_PROGRAMME: [i64; 45] = [
+const THE_PROGRAMME: [i64; 46] = [
     20261201121000, // skills_path_per_org          published in v0.68.0
     20261201130000, // settings_per_org             published in v0.68.0
     20261202090000, // high_volume_org_release_1    published in v0.68.0
@@ -625,6 +625,53 @@ const THE_PROGRAMME: [i64; 45] = [
     // catalogue at the moment it ran. `20261208120000_memberships.sql` did
     // the same, and the predicate is character-for-character the same one.
     20261214120000, // invitations                  a standing offer of membership
+    // cost_from_provider. The same three questions:
+    //
+    // **Can it refuse?** No, and there is nothing in it that could. One
+    // statement — `add column cost_from_provider boolean`, nullable, no
+    // default, no constraint, no foreign key, no index — and a `comment on`
+    // beside it. There is no gate, no count, and nothing validated against
+    // rows already there, so there is nothing an installation's *data* can
+    // make untrue.
+    //
+    // **What does it lock?** `ACCESS EXCLUSIVE` on `consumption_events`, for
+    // a catalogue write and nothing else. A nullable column with **no**
+    // default is the weaker form of what `tokens_known` did to the same table:
+    // that one was `not null default true` and depended on the default being
+    // constant to avoid a rewrite, and this one has no default to be constant
+    // about. Rows already there are read as null without being touched, so no
+    // statement here reads a row.
+    //
+    // Not measured, and so not claimed: the audit above this one found that
+    // catalogue work still costs two to six times as much at a million rows
+    // as at a thousand, in invalidation rather than in a scan. The window is
+    // small and it is not independent of the table.
+    //
+    // **Which leaves the queue, and that is the part worth stating.** The lock
+    // is immediate to take and to release; what it can wait *for* is a reader,
+    // and every reader arriving behind it waits with it. The readers of this
+    // table are the usage page's aggregates — `SUM … GROUP BY` over a period —
+    // which are the slowest queries anything runs against it. So the exposure
+    // is the usage page queueing behind one of its own aggregates for the
+    // length of that aggregate, once, during an upgrade.
+    //
+    // **It is deliberately not wrapped in `20261208120000`'s
+    // `lock_timeout`-and-retry**, which is the supported shape for exactly
+    // this hazard and the one `20261210120000` adopted. What differs is what
+    // is behind the lock: there it was `user_sessions`, which every
+    // authenticated request reads, so the whole API queued — here it is one
+    // page, and nothing on the path a session takes reads this table at all.
+    // And the loop is not free: it gives the migration a way to **refuse**,
+    // thirty attempts in, which trades a page that is briefly slow for an
+    // upgrade that stops. For a reporting column that is the wrong way round.
+    // A statement that began to scan, or one on a table the request path
+    // reads, would want the loop.
+    //
+    // **May it share a transaction?** With anything, and with itself. It is
+    // one catalogue write on one table: nothing in the set depends on it,
+    // it depends on nothing, and it cannot hold a lock on one table while
+    // waiting for another because it only ever names one.
+    20261214120100, // cost_from_provider            billed or estimated, beside the amount
     // a_principal_is_a_membership. The **expand** half of making a principal
     // a person *in an organisation*: `principals.user_id`, backfilled to
     // `principals.id` for every person, a foreign key behind it and one
@@ -2542,6 +2589,7 @@ fn a_published_migration_is_never_edited() {
         (20261213120100, "0.77.0"), // everyone_is_the_memberships
         (20261213120200, "0.77.0"), // users_carry_no_organisation
         (20261214120000, "0.77.0"), // invitations
+        (20261214120100, "0.77.0"), // cost_from_provider
         (20261215120000, "0.77.0"), // a_principal_is_a_membership
         (20261216120000, "0.77.0"), // a_grant_names_a_principal
         (20261217120000, "0.77.0"), // a_password_once_set_is_never_unset

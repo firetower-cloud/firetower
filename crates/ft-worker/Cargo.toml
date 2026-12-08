@@ -16,6 +16,8 @@ portable-pty.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+# the five agent probes are five independent questions, asked at once
+futures.workspace = true
 # asking Kimi what its plan has left, which ACP does not carry
 reqwest.workspace = true
 serde.workspace = true

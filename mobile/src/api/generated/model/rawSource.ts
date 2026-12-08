@@ -19,4 +19,5 @@ export const RawSource = {
   ClaudeStreamJson: 'ClaudeStreamJson',
   CodexAppServer: 'CodexAppServer',
   Acp: 'Acp',
+  PiRpc: 'PiRpc',
 } as const;

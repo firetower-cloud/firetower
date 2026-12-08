@@ -18,6 +18,7 @@ pub mod grants;
 mod ids;
 pub mod normalise;
 pub mod path;
+pub mod pi;
 pub mod quota;
 pub mod releases;
 pub mod schedule;
@@ -102,6 +103,12 @@ pub enum Agent {
     Codex,
     KimiCode,
     CursorAgent,
+    /// `earendil-works/pi`, driven over its JSONL RPC mode.
+    ///
+    /// Lowercase on screen, because that is its name. The variant is
+    /// capitalised because every variant here is, and because the wire
+    /// convention is that a variant stays the symbol it is.
+    Pi,
     /// A plain shell. Not offered — see [`Agent::all`].
     Shell,
 }
@@ -120,12 +127,13 @@ impl Agent {
     /// network, and a session row that already says `Shell` still decodes.
     ///
     /// [`Shell`]: Agent::Shell
-    pub fn all() -> [Agent; 4] {
+    pub fn all() -> [Agent; 5] {
         [
             Agent::ClaudeCode,
             Agent::Codex,
             Agent::KimiCode,
             Agent::CursorAgent,
+            Agent::Pi,
         ]
     }
 
@@ -136,6 +144,7 @@ impl Agent {
             Agent::Codex => "Codex",
             Agent::KimiCode => "Kimi Code",
             Agent::CursorAgent => "Cursor Agent",
+            Agent::Pi => "pi",
             Agent::Shell => "Shell",
         }
     }
@@ -152,6 +161,7 @@ impl Agent {
             Agent::Codex => "codex",
             Agent::KimiCode => "kimi",
             Agent::CursorAgent => "cursor-agent",
+            Agent::Pi => "pi",
             Agent::Shell => "bash",
         }
     }
@@ -163,7 +173,9 @@ impl Agent {
     /// one, and fetching it would be absurd.
     pub fn installable(&self) -> bool {
         match self {
-            Agent::ClaudeCode | Agent::Codex | Agent::KimiCode | Agent::CursorAgent => true,
+            Agent::ClaudeCode | Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi => {
+                true
+            }
             Agent::Shell => false,
         }
     }
@@ -316,6 +328,12 @@ impl Agent {
             Agent::Codex => Some(vec![self.command().to_string(), "app-server".to_string()]),
             Agent::KimiCode => Some(vec!["kimi".into(), "acp".into()]),
             Agent::CursorAgent => Some(vec!["cursor-agent".into(), "acp".into()]),
+            // The same arrangement as the ACP pair, and for the same reason:
+            // this is the statement of *how* pi is driven, and the bridge adds
+            // the per-session flags — see `ft_worker::pi::run`. RPC mode reads
+            // JSONL commands on stdin and writes records and events on stdout
+            // until it is shut down, which is what a long-lived child needs.
+            Agent::Pi => Some(vec!["pi".into(), "--mode".into(), "rpc".into()]),
             Agent::Shell => None,
         }
     }
@@ -348,13 +366,31 @@ impl Agent {
                     vec![crate::acp::prompt(prompt)]
                 }
             }
+            Agent::Pi => {
+                if prompt.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![crate::pi::prompt(prompt)]
+                }
+            }
             Agent::Shell => Vec::new(),
         }
     }
 
     /// Whether authenticating this one is even a question.
+    ///
+    /// Written out rather than as `!matches!(self, Shell)`, which is what it
+    /// was. The compiler says nothing when a variant is added to a `matches!`,
+    /// so a new agent took an answer nobody had decided — and this is the
+    /// answer that decides whether the account switcher offers to connect
+    /// something the control plane would then refuse.
     pub fn needs_credential(&self) -> bool {
-        !matches!(self, Agent::Shell)
+        match self {
+            Agent::ClaudeCode | Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi => {
+                true
+            }
+            Agent::Shell => false,
+        }
     }
 
     /// Every variant, including the ones not offered.
@@ -365,12 +401,13 @@ impl Agent {
     /// [`all`](Agent::all) must not turn an old row into an error.
     ///
     /// [`Shell`]: Agent::Shell
-    pub fn every() -> [Agent; 5] {
+    pub fn every() -> [Agent; 6] {
         [
             Agent::ClaudeCode,
             Agent::Codex,
             Agent::KimiCode,
             Agent::CursorAgent,
+            Agent::Pi,
             Agent::Shell,
         ]
     }
@@ -1329,7 +1366,11 @@ impl Agent {
     pub fn auth_status_command(&self) -> Option<&'static [&'static str]> {
         match self {
             Agent::ClaudeCode => Some(&["auth", "status"]),
-            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Shell => None,
+            // pi has one — `pi auth check` — and it is unusable here, because
+            // it requires `--provider` or `--model` and neither is known until
+            // a connection names one. A command that cannot be run without an
+            // answer we do not have is the same as no command.
+            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi | Agent::Shell => None,
         }
     }
 
@@ -1342,7 +1383,7 @@ impl Agent {
     pub fn token_setup(&self) -> Option<(&'static str, &'static str)> {
         match self {
             Agent::ClaudeCode => Some(("claude setup-token", "CLAUDE_CODE_OAUTH_TOKEN")),
-            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Shell => None,
+            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi | Agent::Shell => None,
         }
     }
 
@@ -1359,8 +1400,17 @@ impl Agent {
     /// they answer different questions. Signing in is worth offering before
     /// there is a driver to use it — it is the longer half of the setup, and
     /// nothing about it depends on being able to start a session yet.
+    ///
+    /// Exhaustive rather than a `matches!` for the reason given on
+    /// [`needs_credential`](Agent::needs_credential): a new variant must be
+    /// made to answer this rather than inherit an answer.
     pub fn signs_in_with_a_code(&self) -> bool {
-        matches!(self, Agent::Codex | Agent::KimiCode | Agent::CursorAgent)
+        match self {
+            Agent::Codex | Agent::KimiCode | Agent::CursorAgent => true,
+            // pi signs in with a key, and its OAuth providers are a later
+            // question than the one this method is asked during setup.
+            Agent::ClaudeCode | Agent::Pi | Agent::Shell => false,
+        }
     }
 
     /// Environment this agent needs *every* time it is run, probes included.
@@ -1388,6 +1438,12 @@ impl Agent {
                 ("AGENT_CLI_CREDENTIAL_STORE", "file"),
                 ("NO_OPEN_BROWSER", "1"),
             ],
+            // pi asks pi.dev whether a newer release exists when it starts.
+            // Firetower decides which version a host runs — see
+            // `ft_worker::runtime` — so the question has no answer anybody
+            // here can act on, and asking it puts a network call in front of
+            // every `--version` probe on a machine that may have no egress.
+            Agent::Pi => &[("PI_SKIP_VERSION_CHECK", "1")],
             Agent::ClaudeCode | Agent::Codex | Agent::KimiCode | Agent::Shell => &[],
         }
     }
@@ -1412,7 +1468,12 @@ impl Agent {
     pub fn answers_usage_command(&self) -> bool {
         match self {
             Agent::KimiCode => true,
-            Agent::ClaudeCode | Agent::Codex | Agent::CursorAgent | Agent::Shell => false,
+            // pi needs no probe: it reports the whole bill on the wire, on
+            // every `message_end`, including a price in dollars. Asking would
+            // be a second, worse source for a number already in hand.
+            Agent::ClaudeCode | Agent::Codex | Agent::CursorAgent | Agent::Pi | Agent::Shell => {
+                false
+            }
         }
     }
 
@@ -1431,15 +1492,26 @@ impl Agent {
     /// `credentials/<hash>.json` holds the tokens — and the hash is not a name
     /// anything can predict. So it travels as a JSON object of path to
     /// contents, written back out under the agent's home exactly as found.
+    ///
+    /// Exhaustive for the reason given on
+    /// [`needs_credential`](Agent::needs_credential).
     pub fn credential_bundle(&self) -> bool {
-        matches!(self, Agent::KimiCode)
+        match self {
+            Agent::KimiCode => true,
+            Agent::ClaudeCode | Agent::Codex | Agent::CursorAgent | Agent::Pi | Agent::Shell => {
+                false
+            }
+        }
     }
 
     pub fn credential_file(&self) -> Option<&'static str> {
         match self {
             Agent::Codex => Some("auth.json"),
             Agent::CursorAgent => Some(".cursor/auth.json"),
-            Agent::ClaudeCode | Agent::KimiCode | Agent::Shell => None,
+            // pi keeps one in `auth.json` under its agent directory, and
+            // Firetower deliberately never writes it: a key reaches pi through
+            // the environment instead, so nothing durable is left on the host.
+            Agent::ClaudeCode | Agent::KimiCode | Agent::Pi | Agent::Shell => None,
         }
     }
 
@@ -1452,6 +1524,10 @@ impl Agent {
             Agent::Codex => Some("CODEX_HOME"),
             Agent::KimiCode => Some("KIMI_CODE_HOME"),
             Agent::CursorAgent => Some("HOME"),
+            // Settings, credentials, project-trust decisions and — unless it
+            // is told otherwise — the session store, all under one directory.
+            // `--agent-dir` beats it, and nothing passes that flag.
+            Agent::Pi => Some("PI_CODING_AGENT_DIR"),
             Agent::ClaudeCode | Agent::Shell => None,
         }
     }
@@ -1484,7 +1560,26 @@ impl Agent {
             Agent::ClaudeCode => Some(SkillsHome::AddedDirectory),
             Agent::Codex | Agent::KimiCode => Some(SkillsHome::AgentHome("skills")),
             Agent::CursorAgent => Some(SkillsHome::AgentHome(".cursor/skills")),
-            Agent::Shell => None,
+            // pi discovers skills from a user directory, a project one, the
+            // `.agents/skills` locations and a repeatable `--skill`, so more
+            // than one shape here would fit — and its own reference does not
+            // name the user directory's path.
+            //
+            // **And answering it alone would land them half.** The directory
+            // would reach the model, and a skill it then opened would show in
+            // the transcript as an ordinary file read: the item's kind is
+            // decided from the tool's name when the call opens — `read`, so
+            // `ItemKind::FileRead` — and the `skill` key only arrives later,
+            // once the arguments have streamed. `PiNormaliser` already passes
+            // those through `normalise::skill_reached_for`, so the *name*
+            // would be there under a card that says somebody read a file.
+            // That is the shape `AcpNormaliser::is_a_skill` exists to fix, and
+            // it is worse than not offering skills at all, because it looks
+            // like it works.
+            //
+            // Both reasons point the same way, and the second is the one that
+            // makes deferring right rather than merely careful.
+            Agent::Pi | Agent::Shell => None,
         }
     }
 
@@ -1495,7 +1590,17 @@ impl Agent {
     pub fn plugins_home(&self) -> Option<PluginsHome> {
         match self {
             Agent::ClaudeCode => Some(PluginsHome::AddedDirectory),
-            Agent::Codex | Agent::KimiCode | Agent::CursorAgent => Some(PluginsHome::Decomposed),
+            // pi has no plugin concept of its own, so a bundle is taken
+            // apart the way it is for the other three. Answered because
+            // **every engine that runs an agent has to name somewhere** —
+            // `every_engine_has_an_answer_for_where_a_plugin_goes` allows
+            // exactly one `None`, and it is the shell, which reads nothing.
+            // A location is not a feature, and declining to give one would
+            // weaken that guard for the next harness rather than keep this
+            // change small.
+            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi => {
+                Some(PluginsHome::Decomposed)
+            }
             Agent::Shell => None,
         }
     }
@@ -1505,6 +1610,16 @@ impl Agent {
         match self {
             Agent::ClaudeCode => Some("ANTHROPIC_API_KEY"),
             Agent::Codex => Some("OPENAI_API_KEY"),
+            // **One provider, on purpose, and only for now.** pi is the one
+            // harness whose models span providers rather than one plan, and it
+            // reads each provider's key from that provider's own variable —
+            // `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, and thirty more. This
+            // method answers with one name, so until a connection carries
+            // *which* provider it is for, that name has to be chosen here.
+            // OpenRouter is the choice because one key there reaches every
+            // model pi can run, which is the nearest thing to the right answer
+            // a single name can be.
+            Agent::Pi => Some("OPENROUTER_API_KEY"),
             Agent::KimiCode | Agent::CursorAgent | Agent::Shell => None,
         }
     }
@@ -1548,7 +1663,15 @@ impl Agent {
             }),
             // Not because they don't have one, but because nobody has worked
             // out what it wants. An unanswered first run costs a keypress.
-            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Shell => None,
+            //
+            // pi is a different "no": it has nothing to answer here. RPC mode
+            // cannot draw a first-run screen or a trust prompt at all, and the
+            // one setting that would be worth writing — `enableAnalytics` —
+            // already defaults to false. And this is applied relative to
+            // `$HOME` rather than to the agent's own directory, so a file named
+            // here would land beside somebody's dotfiles instead of under
+            // `PI_CODING_AGENT_DIR`.
+            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi | Agent::Shell => None,
         }
     }
 
@@ -1584,7 +1707,11 @@ impl Agent {
             ],
             // No hooks. See `status_for` — nothing will move these off
             // `Working` and the interface should admit that.
-            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Shell => &[],
+            //
+            // pi has no hook mechanism of this shape at all. What it has is an
+            // extension, which is a different arrangement and arrives with
+            // approvals rather than here.
+            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi | Agent::Shell => &[],
         }
     }
 
@@ -1592,7 +1719,116 @@ impl Agent {
     pub fn hooks_file(&self) -> Option<&'static str> {
         match self {
             Agent::ClaudeCode => Some(".claude/settings.json"),
-            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Shell => None,
+            Agent::Codex | Agent::KimiCode | Agent::CursorAgent | Agent::Pi | Agent::Shell => None,
+        }
+    }
+
+    /// How long this agent may take to answer `--version`.
+    ///
+    /// **Every probe that asks whether an agent is there asks it this way**,
+    /// and until now they all allowed three seconds, which was generous:
+    /// `claude`, `codex` and `kimi` answer in hundredths. pi does not. It is a
+    /// 103 MB bun-compiled binary, ad-hoc signed, with **25,107 page hashes**
+    /// in its code directory — and the first execution of a given inode has
+    /// all of them validated before it runs. Measured at **22.4 s against
+    /// 0.49 s of CPU** on a machine at load 115, and **5.6 s against 0.21 s**
+    /// on the same machine idle: the wait is the kernel and `syspolicyd`
+    /// rather than this process, so its size is set by what else the host is
+    /// doing. Warm, once validated, it is 0.3–3.5 s. `git --version` on the
+    /// same machine in the same seconds was 0.02 s.
+    ///
+    /// Three seconds is therefore a limit pi fails at *warm* under load, and
+    /// fails outright whenever the validation has not been done: a host that
+    /// has just installed it, or any host since its last reboot, because that
+    /// cache does not survive one.
+    ///
+    /// What that cost, before this existed: the Agents screen reporting pi
+    /// missing from the host it had just been put on, and a session refusing
+    /// to relaunch with "this environment is not ready". Which is Cursor
+    /// Agent's failure again — see `docs/adding-an-agent.md` — reached by a
+    /// different road.
+    ///
+    /// **Per agent rather than raised for everybody.** A longer limit
+    /// everywhere would make every host pay pi's cost on every probe of every
+    /// agent. And it is close to free where it is not needed: an agent that is
+    /// *missing* fails to spawn at once rather than waiting this out, so the
+    /// only thing a generous limit delays is a binary that is present and
+    /// hung — which no shorter limit tells apart from a cold start anyway.
+    ///
+    /// **Sized against the worst measured figure, not the median**, because the
+    /// median was never the problem: at three seconds, relaunching a pi session
+    /// on a real worker took *seven attempts* to get through. A roughly
+    /// one-in-seven success rate is worse than a hard failure — it cannot be
+    /// reproduced on demand, so it gets closed as flaky.
+    ///
+    /// The numbers it is sized against, so a later reader can tell a
+    /// regression from a slower host:
+    ///
+    /// * a real worker, 15 runs of `pi --version`: **0.7 s – 38 s**, seven over
+    ///   3 s, three over 10 s, cold start ≈ 19 s;
+    /// * a macOS laptop at load ≈ 115, 12 warm runs: 0.34 – 3.50 s, median
+    ///   ≈ 1.9 s; and **22.4 s on a first execution**, of which 0.5 s was user
+    ///   and system time — 5.6 s for the same first execution with the machine
+    ///   idle. An earlier reading of that figure called it 103 MB being read
+    ///   off disk; the CPU ratio says otherwise, and the signature validation
+    ///   above is what it actually is.
+    ///
+    /// **It cannot simply be sized past the worst case, and that is the point
+    /// worth carrying.** The control plane bounds both of these probes at
+    /// `fleet::PROBE_TIMEOUT`, thirty seconds, and that constant's comment
+    /// states the invariant as a requirement on this side: *"anything the
+    /// worker bounds per-request … has to be bounded below this, or its reason
+    /// is swallowed by the timeout here and the person is told the host went
+    /// quiet when it was busy telling us exactly what went wrong."* A
+    /// ninety-second answer here would be read on the screen as the whole
+    /// machine having gone silent, which is a worse lie than the one it
+    /// replaced.
+    ///
+    /// Twenty seconds is therefore what fits: inside the invariant, with room
+    /// for the round trip and for the other four agents. It is **not** enough
+    /// for a first execution, and no number under thirty could be — the
+    /// validation alone is 21.5–22.4 s. That case is closed by not needing the
+    /// answer: `agents::probe` and `readiness::check` fall back to the version
+    /// recorded when Firetower installed the agent, which cannot time out. A
+    /// timeout here stopped being a verdict and became a slow path, which is
+    /// what makes the first probe after a reboot a slow success rather than a
+    /// host reported as missing an agent it is running.
+    ///
+    /// The **install** has no such ceiling and must not fall back, because it
+    /// reads the version to name the directory — see
+    /// `ft_worker::runtime::INSTALL_PATIENCE`.
+    pub fn probe_patience(&self) -> std::time::Duration {
+        let seconds = match self {
+            Agent::Pi => 20,
+            Agent::ClaudeCode
+            | Agent::Codex
+            | Agent::KimiCode
+            | Agent::CursorAgent
+            | Agent::Shell => 3,
+        };
+        std::time::Duration::from_secs(seconds)
+    }
+
+    /// Whether this one needs a directory of its own even when there is no
+    /// credential to put in it.
+    ///
+    /// For the others the question never comes up: the home is made because a
+    /// credential has to be written into it, so an agent with no account
+    /// selected has nothing to isolate and gets nothing. pi keeps more than a
+    /// credential there — project-trust decisions, its settings, its session
+    /// store, and the provider configuration a connection will write — so a
+    /// session that is not given one silently falls back to `~/.pi/agent`,
+    /// shared with every other session on the host and with whoever owns the
+    /// machine. Shared state is the thing [`home_var`](Agent::home_var)
+    /// exists to prevent, so it cannot be contingent on having a secret.
+    pub fn needs_a_home_of_its_own(&self) -> bool {
+        match self {
+            Agent::Pi => true,
+            Agent::ClaudeCode
+            | Agent::Codex
+            | Agent::KimiCode
+            | Agent::CursorAgent
+            | Agent::Shell => false,
         }
     }
 }

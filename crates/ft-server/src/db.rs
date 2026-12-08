@@ -832,14 +832,16 @@ impl Db {
                      agent, account_id, account_name, model,
                      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                      cache_write_1h_tokens, cache_write_5m_tokens,
-                     thinking_tokens, cost_usd, duration_ms, tokens_known)
+                     thinking_tokens, cost_usd, duration_ms, tokens_known,
+                     cost_from_provider)
                  SELECT h.org_id, $2, w.path, w.extra_perms, s.user_id,
                         w.id, w.name, s.id, s.title, $3,
                         w.task_key, w.task_provider, w.repo, w.branch,
                         s.agent, s.agent_account_id, a.name, COALESCE($4, s.agent),
                         $5, $6, $7, $8,
                         $9, $10,
-                        $11, $12::float8::numeric, $13, $14
+                        $11, $12::float8::numeric, $13, $14,
+                        $16
                    FROM sessions s
                    JOIN workspaces w ON w.id = s.workspace_id
                    JOIN hosts h ON h.id = w.host_id
@@ -863,6 +865,10 @@ impl Db {
             .bind(usage.duration_ms.map(|d| d as i64))
             .bind(known)
             .bind(scoped.org_id())
+            // Only ever beside an amount. A row with no `cost_usd` has nothing
+            // for this to be about, and answering it anyway would be a claim
+            // about a number that is not there.
+            .bind(row.cost_usd.and(usage.cost_from_provider))
             .execute(scoped.pool())
             .await
             .context("recording what a turn cost")?;
@@ -6121,6 +6127,113 @@ mod tests {
     /// `tokens_known`. A total is unaffected either way — adding zero changes
     /// no sum — and what is gained is that the page can say how much of the
     /// period it cannot account for.
+    /// A billed figure and an estimated one are not the same number, and the
+    /// row has to be able to say which it is.
+    ///
+    /// Three answers, not two: billed, estimated, and *no amount to qualify*.
+    /// The third is the one that is easy to get wrong — an endpoint nobody has
+    /// priced reports a cost of zero, and a zero in this column reads in every
+    /// total on the page as a turn that was free.
+    ///
+    /// It also pins the bind positions. These are positional parameters, so a
+    /// field added in the wrong place writes somebody's organisation id into a
+    /// boolean, and nothing but a round trip notices.
+    #[tokio::test]
+    async fn a_billed_cost_is_told_apart_from_an_estimated_one_and_from_none() {
+        use ft_core::turn::Usage;
+        let (db, who) = db_with_user().await;
+        let session = SessionId::from_stored(a_session(&db, &who).await);
+
+        // What pi reports off a provider that returned its own figure.
+        let billed = Usage {
+            input_tokens: 1510,
+            output_tokens: 58,
+            cost_usd: Some(0.000194),
+            cost_from_provider: Some(true),
+            ..Default::default()
+        };
+        db.record_consumption(&session, "turn_billed", &billed, Some("pi/glm-flash"))
+            .await
+            .unwrap();
+
+        // What every other harness reports: its own arithmetic.
+        let estimated = Usage {
+            input_tokens: 900,
+            output_tokens: 90,
+            cost_usd: Some(0.0271),
+            cost_from_provider: Some(false),
+            ..Default::default()
+        };
+        db.record_consumption(
+            &session,
+            "turn_estimated",
+            &estimated,
+            Some("claude-opus-5"),
+        )
+        .await
+        .unwrap();
+
+        // An endpoint with no prices. Tokens, and no amount at all — never a
+        // zero, which would claim the turn was free.
+        let unpriced = Usage {
+            input_tokens: 400,
+            output_tokens: 40,
+            cost_usd: None,
+            cost_from_provider: None,
+            ..Default::default()
+        };
+        db.record_consumption(&session, "turn_unpriced", &unpriced, Some("pi/local-1"))
+            .await
+            .unwrap();
+
+        let rows: Vec<(String, Option<f64>, Option<bool>, bool)> = sqlx::query_as(
+            "SELECT turn_id, cost_usd::float8, cost_from_provider, tokens_known
+               FROM consumption_events
+              WHERE turn_id IN ('turn_billed', 'turn_estimated', 'turn_unpriced')
+              ORDER BY turn_id",
+        )
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].0, "turn_billed");
+        assert_eq!(rows[0].2, Some(true), "a provider's own figure");
+        assert!(rows[0].1.is_some_and(|c| c > 0.0));
+        assert_eq!(rows[1].0, "turn_estimated");
+        assert_eq!(rows[1].2, Some(false), "the agent's arithmetic");
+        assert_eq!(rows[2].0, "turn_unpriced");
+        assert_eq!(rows[2].1, None, "no price is not a price of zero");
+        assert_eq!(
+            rows[2].2, None,
+            "and there is no amount for the flag to be about"
+        );
+        // Tokens were reported on all three, which is a separate question.
+        assert!(rows.iter().all(|r| r.3));
+
+        // The period's total is over the rows that carried an amount, and says
+        // how many those were — which is what makes an unpriced connection
+        // visible rather than silently free.
+        let totals = db
+            .consumption_totals(
+                who.as_str(),
+                &Slice {
+                    from: chrono::Utc::now() - chrono::Duration::hours(1),
+                    to: chrono::Utc::now() + chrono::Duration::hours(1),
+                    person: None,
+                    team: None,
+                    find: None,
+                    within: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(totals.rows, 3);
+        assert_eq!(
+            totals.priced_rows, 2,
+            "the unpriced turn is not a priced one"
+        );
+    }
+
     #[tokio::test]
     async fn a_turn_whose_agent_reported_no_tokens_is_recorded_as_unknown() {
         use ft_core::turn::Usage;

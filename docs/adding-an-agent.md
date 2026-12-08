@@ -274,6 +274,66 @@ capability answers belong in `ft-core` and have to reach every place that runs
 it.** Two of the three failures above were a correct value applied in one of
 the five places an agent gets started.
 
+## pi, and the three failures that are silent
+
+Written after adding pi. Its own page is [`pi.md`](pi.md); these are the ones
+that generalise, and each of them is a thing that goes wrong without saying so.
+
+- **Whether an agent gets a bridge process was decided by an `if`, not a
+  `match`.** `entry.rs` chose `acp-run` with `if matches!(kind, KimiCode |
+  CursorAgent)`, so a new variant fell through to `launch_headless` and was
+  spawned raw under agentd — no handshake, nothing journalling what was sent,
+  and no turn boundary. It is a `match` now. The same shape was in
+  `normalise::Reader::for_agent`, where the wildcard handed a new agent Claude
+  Code's stream-json parser, and in `updates::agents`, where it fed a GitHub
+  release *list* to a bare-version parser so that agent silently never went
+  stale. All three are exhaustive now. **Grepping for the three `matches!`
+  capability methods would not have found any of them** — look for wildcards
+  and `if`s keyed on the agent, not only for the methods the section above
+  names. Those three are exhaustive now too.
+- **An undocumented field is the one that gets renamed.** pi reports whether a
+  cost is what the provider billed, at `message.usage.cost.totalFromProvider`,
+  and that field is in no version of its reference. There is no version on its
+  protocol either. So it is read as optional, an absent flag means *estimated*,
+  and the shape is pinned in a fixture test that fails in CI rather than in
+  somebody's session.
+- **A success response is not evidence that the thing happened.** pi's
+  `switch_session` answers `success: true, cancelled: false` for a path it
+  cannot open, and quietly opens a new empty session instead. Asking what state
+  is open afterwards is the only check. Assume nothing an agent reports about
+  its own success until a second question agrees with it.
+
+Two smaller ones worth carrying forward:
+
+- **A price of zero is not a price.** An endpoint nobody has priced reports a
+  cost of `0`, which is the same number a free turn reports, and every total on
+  the usage page sums that column. It is carried as nothing reported, with its
+  tokens intact — the same rule `tokens_known` already states for tokens.
+- **pi's options come from pi**, so nothing in its pickers is coloured, for the
+  reason given above about Kimi. It has no permission modes at all, and cannot
+  report a plan limit: it can be *refused* by a provider, which is not a window.
+
+### A check that never ran looks exactly like a check that passed
+
+The one sentence to take from adding pi, because it cost hours twice and the
+same shape appeared four times in one feature:
+
+- a permission gate proved a *command* rather than the hook that was supposed
+  to call it, and reported success;
+- a tmux read errored and returned an **empty list**, which every caller read
+  as "no panes" rather than "no answer";
+- a watcher read a TLS timeout as a settled verdict;
+- a pull request with a merge conflict has no merge ref, so GitHub runs **no**
+  `pull_request` workflows on it at all — and a pull request with no checks
+  looks, on every screen, like one whose checks are not finished.
+
+In each case the absent signal was read as a positive one. The habit that
+catches it is cheap: **ask what the thing would look like if the mechanism had
+never run, and if that is indistinguishable from success, make it
+distinguishable.** `gh pr view --json mergeable` would have answered the last
+one in one command, and two of us went to run lists and status pages for hours
+instead of asking the pull request about itself.
+
 ## Skills
 
 Two things to get right for every new agent, and neither comes for free. See

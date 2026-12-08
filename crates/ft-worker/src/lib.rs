@@ -101,6 +101,7 @@ pub mod history;
 pub mod hooks;
 pub mod kimi;
 pub mod path;
+pub mod pi;
 pub mod plugins;
 pub mod readiness;
 pub mod runtime;
@@ -4329,7 +4330,13 @@ async fn prepare_agent_home(
     // inside it for the agents that have one, so a session with skills and an
     // API key — no credential *file* at all — still needs it made and still
     // needs the variable pointing at it.
-    if files.is_empty() && !has_key && !wanted {
+    //
+    // And for one of them none of those conditions is the point: pi keeps its
+    // project-trust decisions, its settings and its session store here, so a
+    // session that is not given a directory falls back to the one in the
+    // account's home and shares it with every other session on the machine.
+    // See [`ft_core::Agent::needs_a_home_of_its_own`].
+    if files.is_empty() && !has_key && !wanted && !agent.needs_a_home_of_its_own() {
         return Ok(());
     }
     let home = agentd::dir_for(path).join(format!("agent-home-{}", id.as_str()));
