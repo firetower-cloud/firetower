@@ -303,6 +303,50 @@ that generalise, and each of them is a thing that goes wrong without saying so.
   is open afterwards is the only check. Assume nothing an agent reports about
   its own success until a second question agrees with it.
 
+- **A gate loaded is not a gate registered, and a gate that says it is there
+  is not one either.** pi has no host-approval protocol, so a tool call is held
+  by an extension Firetower loads on the command line. A missing file and a
+  module that throws both stop pi starting, which is fail-closed; a module that
+  **loads cleanly and registers nothing** is not — a hook that throws blocks
+  the call, no hook at all lets it run, and nothing reports either way.
+  Asking the agent whether the extension registered itself does not fix this:
+  it proves a registration happened, which is a different fact, and an
+  exception or a reordering breaks the inference between them silently. Both
+  were reproduced as real unapproved execution, the second across a session
+  switch where the registration survived and the hook did not. **Make the hook
+  fire and watch it**, before the first prompt and again after every switch.
+  The general rule: where enforcement depends on something the agent loads for
+  you, prove it by observing it work, not by asking whether it is there — and
+  treat not knowing as not allowed.
+- **Startup behaviour does not generalise to a reload.** The same factory that
+  kills pi by throwing at startup merely vanishes when it throws on a session
+  switch. Anything that reasons "it would have failed loudly" is reasoning
+  about one of the two.
+- **A dialog is not cancelled by cancelling the turn.** pi's `confirm` held a
+  tool call straight through an `abort` — no turn end, no tool result, for as
+  long as it was watched. Passing the turn's own `AbortSignal` into the dialog
+  is what settles it. Anything a host blocks on needs its own answer to every
+  way a turn can end, and an agent's stop command is not automatically one.
+
+- **An agent's own home is a place it executes from, and we put it where the
+  agent can write.** Every harness here gets a per-session directory through
+  its home variable, and that directory lives inside the workspace. For pi
+  that directory is also where pi reads `settings.json`, `models.json` and
+  `mcp.json` — a package-manager command line, a shell prefix prepended to
+  every command, an `apiKey` resolved by running a command, an MCP server that
+  *is* a command. One approved file write therefore bought unapproved
+  execution on every later launch. **Ask of any new agent: what does it
+  execute out of its home, and when does it read it.** The second half is what
+  makes it fixable — if the host chooses the moments, the host can write the
+  files immediately before each, and an allow-list of what may stay beats a
+  list of what must go. See [`pi.md`](pi.md#the-directory-pi-trusts-is-one-the-agent-can-write).
+- **A control case is only as good as the setting it rests on.** "pi does not
+  trust a project's settings" was true and was load-bearing in a security
+  report — and it is one line in a file the agent can write
+  (`defaultProjectTrust: "always"`). A command-line flag is the version of a
+  policy nothing the agent writes can reach, so prefer one where the agent
+  offers both.
+
 Two smaller ones worth carrying forward:
 
 - **A price of zero is not a price.** An endpoint nobody has priced reports a
