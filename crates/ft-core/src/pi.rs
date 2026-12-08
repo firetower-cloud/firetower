@@ -298,6 +298,16 @@ pub enum Input {
         text: String,
     },
     Cancel,
+    /// Switch model, mid-session.
+    ///
+    /// `value` is `<provider>/<id>`, which is what both pickers offer — see
+    /// [`choice_for`]. The id is the caller's, so the side that asked can
+    /// find pi's answer in the journal and say what happened; pi correlates
+    /// by id rather than by order.
+    SetModel {
+        id: String,
+        value: String,
+    },
     /// What somebody said about a tool call the gate is holding.
     ///
     /// Down the same pipe a prompt takes, because pi's answer is a wire record
@@ -425,10 +435,93 @@ pub struct PiNormaliser {
     failure: Option<String>,
     /// The model pi says it is running.
     model: Option<String>,
+    /// Which provider serves it.
+    ///
+    /// Kept beside the id because the id alone does not name a model to pi:
+    /// the same `deepseek/deepseek-v3` is sold by several providers at
+    /// different prices, and `set_model` takes the pair. A `message_end`
+    /// carries only the id, so this is held from the answers that carry both
+    /// — `get_state` and `set_model` — and failing that looked up in
+    /// [`Self::available`].
+    provider: Option<String>,
+    /// What pi answered `get_available_models` with: every model this
+    /// connection can actually be switched to.
+    ///
+    /// **Not the same list as the connection's**, and that is the whole point
+    /// of asking. A connection's models come from the provider's own
+    /// catalogue at the moment the key was connected; pi resolves a model
+    /// against the catalogue *it* ships, which is pinned with the harness. A
+    /// provider that has published since is in the first list and not the
+    /// second, and picking one of those is what put a session on a model
+    /// nobody chose.
+    available: Vec<crate::controls::Choice>,
+    /// Settings pi was asked for and would not take, in its own words.
+    ///
+    /// Drained by the reader rather than turned into a turn event: a refusal
+    /// at session start happens before any turn exists, and the person who
+    /// needs to hear it is the one who picked the model.
+    refused: Vec<String>,
     /// How much room it has, off the model pi reported.
     context_window: Option<u64>,
     /// How full that is, as `get_session_stats` last said.
     context_used: Option<u64>,
+}
+
+/// One model pi listed, as a picker's choice.
+///
+/// The value is `<provider>/<id>`, which is the pair `set_model` takes and
+/// the same shape `ft_core::connections::Connection::model_choices` builds —
+/// so a model chosen before the session existed and one chosen inside it are
+/// the same string. pi's ids carry their own vendor prefix on a gateway
+/// (`qwen/qwen4-35b-a3b` on OpenRouter), which is why the split in the bridge
+/// is on the *first* slash and not the last.
+fn choice_for(model: &Value) -> Option<crate::controls::Choice> {
+    // A classifier is not something a session can be switched to. pi lists
+    // both under one command and reports the kind, so this is read rather
+    // than guessed at.
+    if model["type"].as_str().is_some_and(|t| t != "chat") {
+        return None;
+    }
+    let id = model["id"].as_str()?;
+    let provider = model["provider"].as_str()?;
+    Some(crate::controls::Choice {
+        label: model["name"].as_str().unwrap_or(id).to_string(),
+        value: format!("{provider}/{id}"),
+        note: None,
+        // pi's own list, and Firetower does not classify a list it did not
+        // write — the same rule as `Connection::model_choices`.
+        caution: None,
+    })
+}
+
+/// A refusal, in words somebody who picked a model can act on.
+///
+/// Three things, in the order they are wanted: the change did not happen, the
+/// session is still running, and here is the agent's own reason. pi's reason
+/// is kept **verbatim and quoted** — "Model not found:
+/// openrouter/qwen/qwen4-35b-a3b" names the model and says why, nothing
+/// written here could say it better, and the quotes make it pi's sentence
+/// rather than ours.
+///
+/// What it does not do is point at the picker. That the picker shows the
+/// truth is the system working, not news.
+fn refusal(command: &str, message: &Value) -> String {
+    let said = match message["error"].as_str().map(str::trim) {
+        Some(why) if !why.is_empty() => {
+            format!(" It said \u{201c}{}\u{201d}.", why.trim_end_matches('.'))
+        }
+        // Not "it gave no reason, so this is fine": the change still did not
+        // happen, and that is the whole sentence.
+        _ => String::new(),
+    };
+    match command {
+        "set_model" => {
+            format!("pi would not switch model and is still running the one it had.{said}")
+        }
+        _ => {
+            format!("pi would not change the thinking level and is still on the one it had.{said}")
+        }
+    }
 }
 
 impl PiNormaliser {
@@ -445,6 +538,41 @@ impl PiNormaliser {
     /// Which model pi says it is running.
     pub fn model(&self) -> Option<&str> {
         self.model.as_deref()
+    }
+
+    /// The same model as the picker names it — `<provider>/<id>`.
+    ///
+    /// The provider from whichever answer carried one, else looked up by id in
+    /// what pi says it has. `None` rather than a bare id: a value the picker
+    /// has no choice for is cleared anyway, and half an answer that happens to
+    /// match nothing is harder to read than no answer.
+    pub fn model_choice(&self) -> Option<String> {
+        let id = self.model.as_deref()?;
+        let provider = self.provider.as_deref().or_else(|| {
+            self.available
+                .iter()
+                .find(|c| c.value.ends_with(&format!("/{id}")))
+                .and_then(|c| c.value.strip_suffix(&format!("/{id}")))
+        })?;
+        Some(format!("{provider}/{id}"))
+    }
+
+    /// Every model this session can be switched to, as a picker's choices.
+    ///
+    /// pi's own answer, which is the only list that is certain to resolve —
+    /// see [`Self::available`].
+    pub fn models(&self) -> &[crate::controls::Choice] {
+        &self.available
+    }
+
+    /// Settings pi refused, taken once.
+    ///
+    /// **Taken, not read**, so one refusal is reported once however many lines
+    /// arrive after it. A reader rebuilt by replaying the journal raises them
+    /// again and the replay discards them, which is the same arrangement the
+    /// rest of `Read` already has — nothing is sent while replaying.
+    pub fn take_refusals(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.refused)
     }
 
     /// Whether a turn is running at all.
@@ -628,10 +756,48 @@ impl PiNormaliser {
             }
             return;
         }
+        // **What pi will actually take.** Asked once at startup by the
+        // bridge. Until this existed a pi session reported no controls at
+        // all, so nothing ever said which model was running and the picker
+        // was drawn empty over a session that had run turns.
+        if command == "get_available_models" {
+            if let Some(models) = message["data"]["models"].as_array() {
+                self.available = models.iter().filter_map(choice_for).collect();
+            }
+            return;
+        }
+        // **A setting pi would not take must never read as one it took.**
+        // `set_model` answers `success: false` with its own reason — "Model
+        // not found: openrouter/qwen/qwen4-35b-a3b" — and that answer was
+        // being thrown away, so a session carried on at whatever pi was
+        // already running while the picker showed the model nobody got. The
+        // rule is in `docs/adding-an-agent.md`: a change is confirmed by the
+        // agent, never assumed, and a refusal leaves the last accepted value
+        // showing.
+        if command == "set_model" || command == "set_thinking_level" {
+            if failed {
+                self.refused.push(refusal(command, message));
+                return;
+            }
+            let model = &message["data"];
+            if let Some(id) = model["id"].as_str() {
+                self.model = Some(id.to_string());
+            }
+            if let Some(provider) = model["provider"].as_str() {
+                self.provider = Some(provider.to_string());
+            }
+            if let Some(window) = model["contextWindow"].as_u64() {
+                self.context_window = Some(window);
+            }
+            return;
+        }
         if command == "get_state" {
             let model = &message["data"]["model"];
             if let Some(id) = model["id"].as_str() {
                 self.model = Some(id.to_string());
+            }
+            if let Some(provider) = model["provider"].as_str() {
+                self.provider = Some(provider.to_string());
             }
             if let Some(window) = model["contextWindow"].as_u64() {
                 self.context_window = Some(window);

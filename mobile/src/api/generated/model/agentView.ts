@@ -8,6 +8,7 @@
 import type { Agent } from './agent';
 import type { AgentMode } from './agentMode';
 import type { AgentOnHost } from './agentOnHost';
+import type { Provider } from './provider';
 
 /**
  * One agent kind, its configuration, and where it's actually present.
@@ -16,6 +17,18 @@ import type { AgentOnHost } from './agentOnHost';
  * kind, so it should cost one request.
  */
 export interface AgentView {
+  /**
+     * Whether this agent answers a setting change, rather than taking it on
+     * the next turn.
+     *
+     * What a picker does while a choice is in flight: an agent that confirms
+     * shows what it has confirmed and nothing sooner, and one that does not
+     * shows the pick immediately because there is no answer coming. Sent
+     * rather than left to each client — see
+     * [`ft_core::Agent::confirms_a_change`] for what a client keeping its own
+     * list of three agent names cost.
+     */
+  confirmsAChange: boolean;
   /**
      * Whether the default account holds a credential that travels: a
      * subscription token or an API key. False when nothing is connected yet.
@@ -39,6 +52,15 @@ export interface AgentView {
   /** True when nothing needs configuring, which is only the plain shell. */
   needsCredential: boolean;
   /**
+     * Which providers a connection for this agent can name.
+     *
+     * Empty for an agent that authenticates against one provider, which is
+     * every one of them but pi. The list is the harness's own — see
+     * [`ft_core::connections::PROVIDERS`] — and a connection is not limited
+     * to it: anything else is a custom endpoint and needs a base URL.
+     */
+  providers: Provider[];
+  /**
      * Whether this one uses a worker-mediated browser sign-in, with or without a short code.
      *
      * Separate from `supported`: a credential is worth having before there is
@@ -54,6 +76,8 @@ export interface AgentView {
      * somebody find out the hard way.
      */
   supported: boolean;
+  /** Whether a connection for this agent can name where to reach a provider. */
+  takesABaseUrl: boolean;
   /**
      * What to run locally to get a token, when this agent works that way.
      * @nullable

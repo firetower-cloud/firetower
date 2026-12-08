@@ -30,7 +30,10 @@ const claude: AgentView = {
   credentialSet: true,
   supported: true,
   enabled: true,
+  providers: [],
+  takesABaseUrl: false,
   signsInWithACode: false,
+  confirmsAChange: false,
 };
 
 const where = (over: Partial<Where> = {}): Where => ({

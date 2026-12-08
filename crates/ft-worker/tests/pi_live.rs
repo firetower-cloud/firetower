@@ -1375,7 +1375,7 @@ async fn the_directory_pi_trusts_is_reset_before_pi_reads_it() {
 
     let pinned = tempfile::tempdir().unwrap();
     let marker = a_startup_payload(pinned.path());
-    ft_worker::pi::pin(pinned.path()).await.unwrap();
+    ft_worker::pi::pin(pinned.path(), None).await.unwrap();
     pi_reads_its_settings(pinned.path(), workspace.path(), &[]).await;
     assert!(
         !marker.exists(),

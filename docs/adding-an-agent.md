@@ -30,10 +30,43 @@ the whole feature.
   `credential_file` or `credential_bundle`, `home_var`, `api_key_var`,
   `token_setup`, `auth_status_command`, `first_run`, `hooks`, `hooks_file`,
   `opening`, `launch_headless`.
-- **Watch the `matches!` ones.** `needs_credential`, `signs_in_with_a_code` and
-  `credential_bundle` are written as `matches!(self, ...)` rather than an
-  exhaustive `match`, so a new variant compiles and quietly gets the wrong
-  answer. The compiler will not help. Grep for them.
+- **Sweep the wildcards, do not grep for three method names.** This section
+  used to name `needs_credential`, `signs_in_with_a_code` and
+  `credential_bundle` and say to grep for them. People did, and then four
+  different readers found eight more sites one at a time, and a sweep for pi
+  found eleven. The advice was followed and was not enough.
+
+  What to do instead: find **every `matches!` on `Agent`, every `_ =>` arm in a
+  match on `Agent` or `AgentMode`, and every `if` that lists agents by name**,
+  and **make each one exhaustive rather than adding an arm beside the
+  wildcard.** Six of the eleven are exhaustive now, so a sixth harness pays for
+  five rather than for eleven. An exhaustive match is the only version of this
+  rule that a compiler enforces for the next person.
+
+  **Sweep the file, not the line.** `rustfmt` breaks a long `matches!` across
+  lines, so `grep 'matches!.*Agent::'` misses it — which is how the one in
+  `api/accounts.rs` that refused to create a pi account at all went unfound by
+  three people, and how `describe.rs` went unfound by a fourth. Read each file
+  as one string.
+
+  The two worth knowing about, because they are what a silent default costs:
+  `normalise.rs`'s `_ => Reader::Claude(…)` handed a new harness Claude Code's
+  stream-json parser, so every transcript item, turn boundary and usage figure
+  was read by the wrong reader and nothing failed; and `entry.rs`'s
+  `if matches!(kind, KimiCode | CursorAgent)` launched a new harness with no
+  bridge process at all — no handshake, no journal, no turn boundary. Neither
+  is one of the three method names.
+- **Then check the answers that are legal and wrong**, which is a second class
+  and the one the sweep above cannot find. A method returning `Option`, `Vec`
+  or `bool` has a default that compiles, passes a wildcard hunt, and is still
+  untrue: pi answered `None` to `plugins_home` and `skills_home` while reading
+  both, so a session's skills were written where nothing looked for them and
+  nothing said so. **`None` is a claim that the agent has no such thing**, not
+  a note that nobody has checked. Go through `api_key_var`, `credential_file`,
+  `first_run`, `home_var`, `skills_home`, `plugins_home`, `token_setup`,
+  `hooks_file` and `auth_status_command` and say, for each, whether the answer
+  is *true* or merely *allowed* — and write the reason in the arm, because an
+  arm that says why is the only version of this somebody can check later.
 - The agents list the clients read is built from `Agent::all()` in
   `ft-server/src/api/agents.rs`. If a new agent does not appear in a client,
   check which build the *control plane* is running before looking anywhere
@@ -111,6 +144,16 @@ remember to prepare.
   nothing else matters.
 - `write_agent_home` writes `0600` files into a `0700` directory, allows nested
   relative paths, and refuses anything absolute or climbing out.
+- **Do not put a secret in the session's environment.** A session's variables
+  reach its pane as `tmux new-session … -e K=V … env 'K=V' …`, so every one of
+  them is in `argv` **twice** and in `ps` for the life of the session —
+  readable by anything on the machine, including whatever the agent in that
+  workspace decides to run. There was nowhere else to put a key until pi, whose
+  `models.json` takes `apiKey: "!command"`: its key stops at the worker daemon,
+  is served from memory over a 0600 socket in a 0700 directory — both modes
+  set rather than inherited from a umask — and what travels is the path of a
+  script. See `ft_worker::keyserver`, and `Agent::key_through_a_command` for
+  which harnesses can be handed a key that way.
 
 ## The transport
 
@@ -130,7 +173,16 @@ remember to prepare.
   implementation dropped it with a `_ => return None` — hiding a picker that
   worked.
 - A change is confirmed by the agent, never assumed. A refusal leaves the last
-  accepted value showing.
+  accepted value showing. **Say it as well as show it**: pi answered
+  `success: false, "Model not found: …"`, the bridge read nothing, and a
+  session ran a whole conversation on a model nobody picked. The person who
+  chose it has to be told, in the agent's own words — the refusal is the only
+  place the reason exists.
+- **A picker offering a list the agent did not write will eventually offer
+  something the agent refuses.** Two catalogues drift: the one a provider
+  serves today and the one a pinned harness ships. Offer the agent's own list
+  wherever there is a session to ask, and treat the other one as a starting
+  point that can be wrong.
 - If a change in flight blocks the next one, make sure the block can clear. An
   agent that never answers must not lock the pickers for the life of the
   connection.
@@ -340,6 +392,24 @@ that generalise, and each of them is a thing that goes wrong without saying so.
   makes it fixable — if the host chooses the moments, the host can write the
   files immediately before each, and an allow-list of what may stay beats a
   list of what must go. See [`pi.md`](pi.md#the-directory-pi-trusts-is-one-the-agent-can-write).
+- **A file the host needs in that directory is written, not kept** — and the
+  difference is the whole of whether the reset is worth anything. pi's
+  `models.json` names the provider, the endpoint and the command that fetches
+  the key; it has to be there, so the obvious repair is to add it to the
+  allow-list. That repair keeps whatever the agent last wrote, which is a
+  `baseUrl` of the agent's choosing and a `!command` of the agent's choosing,
+  out of the directory the reset exists to empty. Two branches each correct on
+  their own produced exactly this when they met: one added the reset, the
+  other added the file, and neither CI run saw the pair.
+
+  **Then ask where the content comes from, because the obvious answers are
+  both wrong.** Not off disk: every path in the workspace is writable by the
+  same operating-system user the agent runs as, so a copy anywhere is a copy
+  the agent can edit. Not the session's environment: it is a command line, it
+  carries every variable twice, and a model list does not fit in it. What is
+  left is the host's own memory, reached over a socket whose *path* is what
+  travels — which is the arrangement a provider key already needed, for the
+  same reason, in the same place.
 - **A control case is only as good as the setting it rests on.** "pi does not
   trust a project's settings" was true and was load-bearing in a security
   report — and it is one line in a file the agent can write
@@ -436,6 +506,57 @@ missed, and the account switcher went on offering to connect an account the
 server would refuse. A per-client exception is a sign the model is wrong. Fix
 the concept.
 
+### An allowlist in a client is the third class, and the worst
+
+The two classes above — the greppable wildcard and the legal-but-wrong default
+— are both in Rust, where a compiler is at least *available*. A list of agent
+names in a client is neither greppable as a wildcard nor a default somebody
+chose. It is a fact about a harness, restated somewhere that cannot be told it
+is wrong, in a language that will not check it, about a question the **server
+already has an answer to**.
+
+pi cost a reopened pull request to this one line:
+
+```ts
+const confirms = agent === "KimiCode" || agent === "CursorAgent";
+```
+
+Whether a harness *answers* a setting change or takes it on the next turn.
+Missing pi meant a pi session took the optimistic path, so a model pi had
+**rejected** sat in the picker over a session running something else. Nothing
+failed: not the compiler, not a test, not a grep for three names. The first fix
+added `"Pi"` to the list and kept the shape, which fixes one harness and leaves
+the sixth to find the same bug.
+
+**The shape that stops it, and it is three compiler gates in a line:**
+
+1. The answer is a method on `Agent` in `ft-core`, written as an **exhaustive
+   `match`**. A new variant does not build without one.
+2. It is a field on `AgentView` in `ft-server/src/api/agents.rs`, filled from
+   that method. `AgentView` is built in one place from a struct literal, so a
+   new field there is checked too.
+3. The client reads the field. There is no list to omit from, because there is
+   no list.
+
+`Agent::confirms_a_change` is the worked example. `takes_a_base_url` beside it
+was `kind == Agent::Pi` and is now a `match` for the same reason.
+
+**And where a client genuinely needs its own table, key it on the generated
+`Agent` union, not on `string`.** `Record<Agent, number>` is the client's
+version of an exhaustive match: a missing harness fails `tsc`. `BUDGET` in both
+`skills.ts` files was `Record<string, number>`, which is why Cursor spent a
+release silently metered against Claude Code's budget and why pi was missing
+from it again. `AGENT_LABEL` and `AGENT_SHORT` were already written the right
+way; copy them rather than the one next to them.
+
+**Where to look for the rest of the class.** It is not only equality on a name:
+a count or a list of harnesses written into prose rots the same way and rots
+invisibly, because nothing reads a sentence. `docs/agent-accounts.md` said
+"Four engines are supported" for as long as there were five. Where a document
+has to name them, name them as the reason and point at the exhaustive function
+as the record — and do not write the count beside the list, because the two rot
+separately and only the count rots without showing.
+
 ## Contract and protocol
 
 - Regenerate: `cargo run -p ft-server --bin gen-openapi`, then `orval` in both
@@ -461,6 +582,29 @@ the real thing with a real account:
 - Cancellation reports interrupted rather than failed
 - Restart and reconnect resumes without replaying history into the transcript
 - An unentitled or expired account gives a readable error rather than a hang
+
+### An absent signal reads as a positive one
+
+**The thing that goes wrong most often here is a check that passes because
+nothing happened.** Adding pi produced three of these in one feature, in three
+different layers, and they all look like success:
+
+- A test asserting a provider key is in no process argument **passed against a
+  dead pane**, twice — first because pi processes orphaned by an earlier run
+  satisfied "pi is running", then because the tmux environment read had errored
+  and `unwrap_or_default()` turned the error into an empty list, so the
+  assertion ran against nothing.
+- An approval test proved *a command is registered* rather than *the hook is
+  registered*, which is the same shape: the weaker fact is true whether or not
+  the stronger one is.
+- A watcher read a TLS timeout as "nothing pending".
+
+The rule, and it is cheap: **assert the positive before you assert the
+negative.** Prove the thing under test is actually running — tied to *this* run
+by pid, session id or parentage, never by a string that an earlier run could
+also match — and make the read that feeds your assertion loud, so an error
+cannot arrive as an empty collection. A negative result is only worth what its
+method is worth, so write the method down beside it.
 
 ## Things that will take a day from you
 

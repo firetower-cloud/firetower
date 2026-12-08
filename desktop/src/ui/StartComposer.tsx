@@ -729,7 +729,29 @@ export function StartComposer({
      fed the choices Firetower knows for this agent before one is running. A
      fresh set each time the engine changes, since a model is one agent's. */
   const controlsQ = useAgentControls(kind ?? "", { query: { enabled: !!kind } });
-  const controls = (kind ? (controlsQ.data ?? []) : []) as Control[];
+  const served = (kind ? (controlsQ.data ?? []) : []) as Control[];
+  /* **The model comes from the connection, for the harness whose models span
+     providers.** pi lists its own models, but only once it is running — and
+     nothing can start until a model is picked, so the picker cannot wait for
+     the session. Which models a key may run is a property of the connection,
+     so the connection answers: `modelChoices` is computed on the account from
+     the list read off that provider's own endpoint when it was connected.
+
+     Prepended rather than appended, so the row sits where the approved order
+     puts it: Harness, Connection, Model.
+
+     **`current` is what will run if nobody touches this**, which the server
+     applies whether or not it is drawn here — so drawing it is the
+     difference between choosing a model and finding out from the agent which
+     one you got. Not sent with the start: `settings` carries what was
+     *chosen*, and a default that travelled as a choice would be remembered
+     as one. */
+  const controls = useMemo<Control[]>(() => {
+    const choices = account?.modelChoices ?? [];
+    if (!choices.length || served.some((c) => c.kind === "model")) return served;
+    const current = account?.startOn ?? undefined;
+    return [{ kind: "model", fallback: "Model", choices, current } as Control, ...served];
+  }, [account, served]);
   const [chosen, setChosen] = useState<Partial<Record<ControlKind, string>>>({});
   // Start from what the profile pins, when one is chosen and runs this engine —
   // the person can still change any of them before starting. Otherwise a clean

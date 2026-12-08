@@ -5,10 +5,19 @@
  * The Firetower control plane: API, scheduling, and worker transports.
  * OpenAPI spec version: 0
  */
+import type { Choice } from './choice';
 import type { Limit } from './limit';
+import type { Model } from './model';
 import type { ResourcePath } from './resourcePath';
 
 export interface Account {
+  /**
+     * Where to reach that provider, when it is not where the harness would
+     * look. Required for a provider the harness has never heard of, which is
+     * what makes a custom endpoint a custom endpoint.
+     * @nullable
+     */
+  baseUrl?: string | null;
   /**
      * Whether this engine can ever raise a limit signal.
      *
@@ -32,6 +41,29 @@ export interface Account {
   kind: string;
   limits: Limit[];
   mode: string;
+  /**
+     * The models this connection offers, as a picker's choices.
+     *
+     * **Computed here for the same reason `switchable` is**: it is derived
+     * from `provider` and `models`, and a client deriving it again is a
+     * client that can disagree with the server about what a model is called.
+     * The value is `<provider>/<id>`, which is what the harness takes back.
+     *
+     * Empty for every account that is not a pi connection, and for a pi
+     * connection nobody has asked yet.
+     */
+  modelChoices: Choice[];
+  /**
+     * What a custom endpoint said it serves, when it was connected or last
+     * tested.
+     *
+     * Absent for a provider the harness ships with — it brings its own
+     * catalogue and its own prices, and a copy here would be a second list to
+     * go stale. An empty list is an endpoint that was asked and offered
+     * nothing, which is a different thing from never having been asked.
+     * @nullable
+     */
+  models?: Model[] | null;
   name: string;
   /**
      * What to call the owner, so a list can say whose an account is.
@@ -50,7 +82,31 @@ export interface Account {
      * all.
      */
   path: ResourcePath;
+  /**
+     * Which provider this connection is for, in pi's own spelling.
+     *
+     * Only pi has one. Every other harness authenticates as one account
+     * against one provider, so the column would say the same thing its `kind`
+     * already does.
+     * @nullable
+     */
+  provider?: string | null;
   revision: number;
+  /**
+     * What a session on this connection starts on when nobody has said.
+     *
+     * Sent so the start picker can **show** it, which is the whole point:
+     * the server applies the same value whether or not a client draws it,
+     * and a default nobody can see before pressing Start is how somebody
+     * ends up on a model they did not choose and only hears about it from
+     * the agent. One of [`ft_core::connections::PROVIDERS`]'s, in the
+     * picker's own `<provider>/<id>` shape.
+     *
+     * `None` for everything that is not a pi connection to a provider
+     * Firetower ships with.
+     * @nullable
+     */
+  startOn?: string | null;
   state: string;
   /**
      * Whether a switch may land here: blocked right now, or on an engine

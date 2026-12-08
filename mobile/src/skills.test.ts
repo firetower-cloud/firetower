@@ -35,13 +35,26 @@ describe("the budget, pinned against the desk's copy", () => {
       Codex: 2000,
       KimiCode: 2250,
       CursorAgent: 2000,
+      Pi: 2000,
+      Shell: 2000,
     });
   });
 
-  it("meters an agent it does not know against the floor", () => {
+  it("has an answer for every harness, not a lookup that can miss", () => {
+    // `Record<Agent, number>` is what stops the next omission, and it stops it
+    // at compile time rather than here. This checks the other half: that the
+    // table really does cover the union, so nothing reaches the meter through
+    // a fallback. Cursor spent a release reading Claude Code's budget through
+    // exactly such a miss.
+    expect(Object.keys(BUDGET).sort()).toEqual(
+      ["ClaudeCode", "Codex", "CursorAgent", "KimiCode", "Pi", "Shell"].sort(),
+    );
+  });
+
+  it("meters against the floor, which is the smallest any harness states", () => {
     // The cliff is what the meter is for, and overstating a limit hides it.
     expect(SMALLEST_BUDGET).toBe(2000);
-    expect(BUDGET["Shell"] ?? SMALLEST_BUDGET).toBe(2000);
+    expect(BUDGET["Shell"]).toBe(2000);
   });
 });
 

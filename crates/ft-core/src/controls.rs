@@ -366,7 +366,14 @@ pub fn never_asks_as(agent: crate::Agent) -> Option<&'static str> {
     match agent {
         crate::Agent::ClaudeCode => Some("dontAsk"),
         crate::Agent::Codex => Some("never"),
-        _ => None,
+        // The ACP pair are told over their own protocol, and pi has no
+        // permission modes at all. Exhaustive rather than a wildcard: a
+        // harness whose refusing mode went unanswered would be one that
+        // quietly stops to ask somebody who is not there.
+        crate::Agent::KimiCode
+        | crate::Agent::CursorAgent
+        | crate::Agent::Pi
+        | crate::Agent::Shell => None,
     }
 }
 
@@ -443,10 +450,12 @@ pub fn offers(agent: crate::Agent, kind: ControlKind, value: &str) -> bool {
 /// is a third answer and not the same as the control being absent.
 pub fn has_control(agent: crate::Agent, kind: ControlKind) -> bool {
     match (agent, kind) {
-        // Codex lists models and efforts over its own protocol, so
-        // `for_agent` leaves them out when it has not spoken yet. The control
-        // is still that engine's.
-        (crate::Agent::Codex, ControlKind::Model | ControlKind::Effort) => true,
+        // Codex and pi list models and thinking levels over their own
+        // protocols, so `for_agent` leaves them out when the agent has not
+        // spoken yet. The control is still that engine's, and answering
+        // `false` here would refuse a remembered model for a harness that
+        // offers one.
+        (crate::Agent::Codex | crate::Agent::Pi, ControlKind::Model | ControlKind::Effort) => true,
         _ => for_agent(agent, Vec::new(), Vec::new())
             .into_iter()
             .any(|c| c.kind == kind),
@@ -511,7 +520,14 @@ pub fn can_run_unattended(agent: crate::Agent) -> bool {
 pub fn unattended_sandbox(agent: crate::Agent) -> Option<&'static str> {
     match agent {
         crate::Agent::Codex => Some(SANDBOX_WORKSPACE_NETWORK),
-        _ => None,
+        // None of the others has a sandbox control to set. Exhaustive,
+        // because a harness that gained one and was not answered here would
+        // run unattended work with no fence and nothing saying so.
+        crate::Agent::ClaudeCode
+        | crate::Agent::KimiCode
+        | crate::Agent::CursorAgent
+        | crate::Agent::Pi
+        | crate::Agent::Shell => None,
     }
 }
 
@@ -599,13 +615,25 @@ pub fn for_agent(agent: crate::Agent, models: Vec<Choice>, efforts: Vec<Choice>)
 /// it lists once running, not something known here.
 pub fn default_value(agent: crate::Agent, kind: ControlKind) -> Option<&'static str> {
     use crate::Agent;
-    match (agent, kind) {
-        (Agent::ClaudeCode, ControlKind::Model) => Some(crate::BIGGEST),
-        (Agent::ClaudeCode, ControlKind::Effort) => Some(crate::EFFORT),
-        (Agent::ClaudeCode, ControlKind::Mode) => Some(crate::ASKING_MODE),
-        (Agent::Codex, ControlKind::Mode) => Some(crate::codex::DEFAULT_MODE),
-        (Agent::Codex, ControlKind::Sandbox) => Some(SANDBOX_WORKSPACE_NETWORK),
-        _ => None,
+    // Exhaustive on the agent, so a new harness is a decision here rather
+    // than a picker that silently starts blank.
+    match agent {
+        Agent::ClaudeCode => match kind {
+            ControlKind::Model => Some(crate::BIGGEST),
+            ControlKind::Effort => Some(crate::EFFORT),
+            ControlKind::Mode => Some(crate::ASKING_MODE),
+            ControlKind::Sandbox => None,
+        },
+        Agent::Codex => match kind {
+            ControlKind::Mode => Some(crate::codex::DEFAULT_MODE),
+            ControlKind::Sandbox => Some(SANDBOX_WORKSPACE_NETWORK),
+            // Listed by Codex itself once it is running.
+            ControlKind::Model | ControlKind::Effort => None,
+        },
+        // Everything these three run on is their own answer, asked over their
+        // own protocols. pi has no permission modes and no sandbox control at
+        // all, so there is nothing here even in principle.
+        Agent::KimiCode | Agent::CursorAgent | Agent::Pi | Agent::Shell => None,
     }
 }
 

@@ -129,6 +129,18 @@ enum Command {
         /// the password.
         prompt: Vec<String>,
     },
+    /// Print this session's provider key, for a harness that asks by running
+    /// a command.
+    ///
+    /// Run by the one-line script `keyserver::Keys` writes, never by hand, and
+    /// **once per provider request** rather than once per session. The key
+    /// comes from the worker daemon over a socket, so it is never on disk, in
+    /// this process's arguments, or in the session's environment.
+    #[command(name = "pi-key", hide = true)]
+    PiKey {
+        /// Where the worker is answering. Not a secret.
+        socket: String,
+    },
     /// Report that an agent stopped.
     ///
     /// Installed into the agent's own configuration as `<this binary> hook`.
@@ -218,6 +230,16 @@ async fn main() -> Result<()> {
         Some(Command::Askpass { prompt }) => {
             let value = ft_worker::askpass::respond_as_helper(&prompt.join(" ")).await?;
             println!("{value}");
+            return Ok(());
+        }
+        Some(Command::PiKey { socket }) => {
+            // Nothing but the key on stdout: that is the whole of pi's
+            // `!command` contract, and a stray line would be read as part of
+            // the credential.
+            print!(
+                "{}",
+                ft_worker::keyserver::respond_as_helper(&socket).await?
+            );
             return Ok(());
         }
         Some(Command::Doctor { agent }) => {

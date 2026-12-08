@@ -155,6 +155,19 @@ enum Command {
         prompt: Vec<String>,
     },
 
+    /// Print this session's provider key, for a harness that asks by running
+    /// a command.
+    ///
+    /// Run by the one-line script `keyserver::Keys` writes, never by hand, and
+    /// **once per provider request** rather than once per session. The key
+    /// comes from the worker daemon over a socket, so it is never on disk, in
+    /// this process's arguments, or in the session's environment.
+    #[command(name = "pi-key", hide = true)]
+    PiKey {
+        /// Where the worker is answering. Not a secret.
+        socket: String,
+    },
+
     /// Supervise one session's agent, holding its pipes. Run by tmux.
     ///
     /// Here as well as on `firetower-worker` because localhost's worker is
@@ -232,6 +245,17 @@ async fn main() -> Result<()> {
             // No tracing: anything on stdout here is read by git as the answer.
             let value = ft_worker::askpass::respond_as_helper(&prompt.join(" ")).await?;
             println!("{value}");
+            Ok(())
+        }
+
+        Some(Command::PiKey { socket }) => {
+            // Nothing but the key on stdout: that is the whole of pi's
+            // `!command` contract, and a stray line would be read as part of
+            // the credential.
+            print!(
+                "{}",
+                ft_worker::keyserver::respond_as_helper(&socket).await?
+            );
             Ok(())
         }
 

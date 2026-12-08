@@ -163,6 +163,109 @@ Two things worth knowing about the money:
   intact, because every total on the usage page sums that column and a zero
   there claims the turn cost nothing.
 
+## Connections
+
+pi is the only harness whose models span providers rather than one plan, so an
+account here names **which** provider a key is for and, optionally, where to
+reach it. The pair is the whole of what kind of connection it is: a provider pi
+ships with and no URL is an **API key**; the same provider somewhere else is a
+**gateway**; a provider pi has never heard of is a **custom endpoint**, and is
+nothing without a URL. pi's own sign-ins are a later phase.
+
+### The key is never in the environment, and never on disk
+
+`models.json` takes `apiKey: "!command"` — pi runs a command and reads its
+standard output. So the key stops at the worker daemon: it is taken out of the
+session's environment before tmux is asked for anything, held in memory, and
+served over a 0600 socket, in a 0700 directory, by a one-line script whose
+path is what travels. Both modes are set rather than inherited: the default for
+each is `0o777 & !umask`, and connecting to a unix socket needs only the write
+bit. See `ft_worker::keyserver`, and the rule in
+[`adding-an-agent.md`](adding-an-agent.md#keep-the-credential-and-travel-it)
+about why a session's environment is the wrong place for a secret.
+
+Two things measured against v1.8.0 rather than read:
+
+- **The command runs per provider request**, not once per process. pi's
+  `providers.md` says the output is cached for the process lifetime, and that
+  paragraph is about `auth.json`, which is a different file. So the socket lives
+  as long as the session — a bridge that closed after the first answer would
+  work for one turn — and taking a key away stops the **next request** rather
+  than the next session.
+- **The command string is interpolated for `$NAME` and then split as POSIX
+  shell words.** `"!$FIRETOWER_PI_KEY_COMMAND"` is how the file names a script
+  without the control plane knowing anything about the worker's filesystem, and
+  `'a quoted path'` arrives as one argument. Anything written into one of these
+  is shell input; the one path Firetower writes is quoted the way
+  `askpass::quoted` quotes it.
+
+### `models.json` is composed by the control plane and written by `pin`
+
+The control plane composes the file from the connection and sends it in the
+`StartAgent` frame — not in the session's environment, which is a tmux command
+line carrying every variable twice, and where one OpenRouter key's 424 models
+came to 28.5 kB against a 16 kB budget.
+
+The worker does **not** put it on disk where pi reads it. That directory is
+reset immediately before each of pi's reads, so the file is held in the worker
+daemon's memory and written by `ft_worker::pi::pin` — see
+[below](#modelsjson-is-written-not-kept), which is the half of this worth
+reading before changing anything here.
+
+### A custom endpoint brings its own models, and no prices
+
+**pi lists nothing for a provider it has never heard of.** Verified against
+v1.8.0: a custom provider with `baseUrl` and `api` but no `models` reports zero
+models to `get_available_models`, and pi does not read the endpoint's `/models`
+itself. So "connect Venice by URL and see its models listed" cannot come from
+the harness — Firetower reads `GET <base>/models` when the connection is made,
+and again whenever somebody tests it, and writes the list into `models.json`.
+That is not a catalogue kept here: it is the endpoint's own answer, which is
+what Venice's documentation says to read because its models churn.
+
+A model entry must carry a cost and nobody has priced these, so the figures are
+zeroes — and a zero is not a price. The row says `unpriced — tokens only` and a
+turn on it shows tokens and no money, ever.
+
+An endpoint that answers with an empty list is a connection with no models.
+That is the finding, and nothing is invented to fill it.
+
+### Asking an endpoint is a request to a URL a stranger chose
+
+The fetch is server-side request forgery if it is not fenced, and
+`ft_server::endpoint` is the fence: HTTPS on port 443, no credentials in the
+URL, no query string, no redirects, no ambient proxy, every IANA
+special-purpose range refused in both families, the names that can only mean
+the local machine refused with them, and the request pinned to an address that
+was checked so the name cannot answer differently the second time.
+
+**A URL the fence rules out is refused when it is submitted**, not stored and
+discovered later. The two failures are different and were treated as one: an
+endpoint that could not be *reached* leaves the connection standing, because a
+self-hosted server the worker can reach is the ordinary case, but a URL the
+policy will never fetch from is permanent and is said to the person typing it.
+`https://localhost/v1` used to pass the form, store as connected, and come out
+with no models and no diagnosis.
+
+`FIRETOWER_ALLOW_LOOPBACK_ENDPOINTS` relaxes it to loopback over plain HTTP for
+local development and widens nothing else, including the name `localhost`.
+
+**It is made from the control plane, and that is the weakest part of this.** A
+worker is the machine that has to reach the endpoint at turn time and is often
+the only one that can — a self-hosted endpoint on a private network is refused
+here and works perfectly well there. Moving it needs a worker message, which is
+a `PROTOCOL_VERSION` bump.
+
+### Two connections at once
+
+`agent_accounts` refuses a duplicate with `unique(user_id, kind, fingerprint)`,
+and the fingerprint used to be a digest of the credential alone. That is right
+for a harness where one token is one account and wrong here: the same key
+against a provider and against a regional endpoint are two connections somebody
+has a reason to hold. pi digests the **provider, the base URL and the
+credential** together, so those coexist and connecting the same key to the same
+place twice is still refused.
+
 ## Resuming a session
 
 A later connection reopens the session by its file, with `switch_session`.
@@ -368,15 +471,57 @@ one of them happens again.
 The bridge is the only writer to pi's stdin and never sends `new_session`, so
 both reads that happen are ones it is about to make. So `ft_worker::pi::pin`
 resets the directory immediately before each, and **what pi reads is what
-Firetower just wrote**: a fixed, inert `settings.json`, and nothing else
-except pi's own session store.
+Firetower just wrote**: a fixed, inert `settings.json`, this session's
+`models.json`, and nothing else except pi's own session store.
 
 It is an **allow-list, not a deny-list.** Everything in the directory goes
 except what Firetower put there on purpose, because naming the dangerous files
 means the next release of pi adds one nobody here knows about. A file
-Firetower starts needing — `models.json` when connections land — has to be
-added to `KEPT` or written by `pin`, which is the review a deny-list does not
-give you.
+Firetower starts needing has to be added to `KEPT` or written by `pin`, which
+is the review a deny-list does not give you.
+
+#### `models.json` is written, not kept
+
+**It is the worked example of that choice, and the one place where keeping a
+file would have undone the whole thing.** `models.json` says which provider
+this session talks to, where to reach it, and what command fetches its key. It
+has to be in this directory, because this is where pi reads it.
+
+Adding it to `KEPT` is the repair that suggests itself and is the
+vulnerability: what is kept is whatever is on disk, which is whatever the
+agent last wrote. One approved file write then buys an `"apiKey": "!command"`
+of the agent's choosing, run on every provider request, and a `baseUrl` of the
+agent's choosing to send this session's key to — out of the same directory the
+`httpProxy` finding came from, and defeating the reset by being the one thing
+it was told to leave alone.
+
+So `pin` composes it. What it writes is what the control plane composed from
+the connection, and the `apiKey` is always the indirection —
+`!$FIRETOWER_PI_KEY_COMMAND`, never a key. `pin` refuses a configuration that
+says anything else and the session does not start, because a credential
+written into a directory the agent reads is not a thing to recover from
+quietly.
+
+**Where the content comes from is the part that is not obvious.** It cannot
+come off disk: every file in this workspace is writable by `agent`, which is
+the same operating-system user the coding agent runs as, so a copy of it
+anywhere would be a copy the agent can edit — the same hole in a different
+place. It cannot travel in the session's environment either: that is a tmux
+command line, every variable is in it twice, and a custom endpoint's model
+list would be tens of kilobytes against a 16 kB budget.
+
+It travels the way the key already does. The worker daemon holds it in memory
+for the life of the session and serves it over the 0600 socket in the 0700
+directory that `ft_worker::keyserver` already stands up for the key — the two
+halves of the same file, on one socket, answering to different names. What is
+in the session's environment is the socket's path, which is not a secret and
+is sixty bytes. The bridge asks once, before the first reset, and holds the
+answer for the connection: a configuration that could change between two of
+pi's reads would mean the session was running on something nobody chose.
+
+A session with no connection is served nothing and `pin` writes no
+`models.json`. pi then runs on whatever the host itself carries, which is how
+it ran before connections existed.
 
 `-na` is the half of it that lives on the command line, where nothing the
 agent writes can reach: a command-line trust override is decided before any
@@ -476,6 +621,93 @@ the options come from the agent, **nothing in pi's pickers is ever coloured**.
 Firetower is not in a position to classify a list it did not write. See
 [`adding-an-agent.md`](adding-an-agent.md#marking-a-choice-as-risky).
 
+### Two lists, and they are not the same list
+
+A pi model is named by a **pair**: a provider and an id. `set_model` takes them
+as separate fields, and the picker's value is the two joined with a slash, so
+`openrouter/qwen/qwen4-35b-a3b` splits on the **first** slash into
+`openrouter` and `qwen/qwen4-35b-a3b`. The id keeps its own vendor prefix — on
+a gateway that prefix is part of the id, not a second provider.
+
+pi prints a model it cannot find as `provider/modelId` joined back together:
+
+```
+{"type":"set_model","provider":"openrouter","modelId":"qwen/qwen4-35b-a3b"}
+{"command":"set_model","success":false,
+ "error":"Model not found: openrouter/qwen/qwen4-35b-a3b"}
+```
+
+That error reads like a doubled prefix and is not one. The pair is what pi's
+own reference asks for, and the same call succeeds for a model its catalogue
+holds.
+
+**The catalogue is the real constraint.** There are two lists:
+
+| | where it comes from | what it is for |
+|---|---|---|
+| The connection's | the provider's own `/models`, read when the key was connected | the **start** picker, before a session exists |
+| pi's | `get_available_models`, asked of the running session | the **in-session** picker |
+
+They differ because pi resolves a model against the catalogue it ships, and
+Firetower pins pi to one version on purpose. A model the provider published
+after that pin is in the first list and not the second. Measured on one
+OpenRouter key against v1.8.0: the key serves 424, 369 of them can call tools,
+pi ships 412, and **2 of the 369 pi cannot resolve**. That gap grows every week
+the pin holds.
+
+So the start picker can offer a model that will not run. When that happens pi
+refuses, the refusal is recorded against the session, and the picker shows what
+is actually running — never what was asked for. The in-session picker is pi's
+own answer, so everything on it resolves.
+
+Closing the gap properly means intersecting the two lists, which needs pi's
+catalogue on the control plane: it is a property of the pi *build*, and nothing
+reports it there yet.
+
+### One row per model
+
+A provider can sell the same model several times. OpenRouter lists
+`deepseek/v4.1-flash` and again as `:batch` (about half price, answers on its
+own schedule), `:tee` (an enclave, dearer) and `:free` (nothing, rate-limited).
+On one key that is **73 of 369 rows that are a second listing of something
+already there**.
+
+A row is folded away when the id before its first colon is itself on the list.
+There is no table of suffixes: that rule needs no opinion about what `batch`
+means, folds in whatever the provider invents next, and cannot drop a model,
+because it only removes a row whose base is still there. Five models on that
+key exist *only* as a `:free` variant, with no plain form to fold into, and
+they are kept — a collapse that silently deletes a model is worse than the
+duplication it fixes.
+
+The tiers do go, and that is the deliberate part. Keeping one would mean
+deciding which tier is a real choice and which is noise; the price differs in
+all three cases, so the data does not decide it, and the judgement is the
+curation this is the alternative to. A tier is a second control on a row, not
+extra rows in a list of models.
+
+### What a session starts on
+
+A pi session with nothing chosen and nothing remembered used to land on
+whatever pi picks, which is how one ran `moonshotai/kimi-k2.7-code` without
+anybody asking for it. Each provider in `PROVIDERS` now names one model to
+start on, in `start_on`.
+
+**One name, not a list.** A single default rots slowly and costs a line to
+change; a curated set of popular models is `claude_models()` again. Each was
+read out of `get_available_models` for that provider against the pinned
+binary, so it is a model `set_model` will resolve rather than one the provider
+happens to serve.
+
+It fills a gap and nothing else: `carry_preferences` writes what was chosen on
+the New page and then what this person last used, and `settle_model` runs after
+both. A custom endpoint gets none, because naming a model for an endpoint
+Firetower has never seen is guessing at somebody else's catalogue.
+
+It travels as `Preferred` rather than pi's own `settings.json` `defaultModel`,
+which would also work. A value pi will not take is refused silently there; as
+`Preferred` it goes out as `set_model`, which is the path that now says so.
+
 pi has **no permission modes**. There is no mode picker and the session reports
 an empty one — so there is no setting that waves anything through, and every
 tool call stops at the gate until somebody answers or a standing *allow always*
@@ -497,18 +729,6 @@ refusal is not a window, which is the distinction that field asks about.
 
 ## Not here yet
 
-- **Connections.** A key reaches pi through the provider's own environment
-  variable today, and `Agent::api_key_var` answers with one name —
-  `OPENROUTER_API_KEY` — because pi is the only harness whose models span
-  providers rather than one plan. Per-connection providers, gateways, custom
-  base URLs and `apiKey: "!command"` are a separate change.
-
-  **That change has to go through `ft_worker::pi::pin`.** `models.json` lives
-  in the directory pi trusts, and `pin` deletes everything there that
-  Firetower did not put there — so a `models.json` written anywhere else is
-  removed before pi reads it, and a `models.json` added to `KEPT` instead
-  would hand the agent back the `"!command"` it is the point of this to take
-  away. Write it from `pin`, beside the settings.
 - **Skills, MCP and prompt templates.** `plugins_home` answers
   `PluginsHome::Decomposed`, because every engine that runs an agent has to
   name somewhere — `every_engine_has_an_answer_for_where_a_plugin_goes` allows

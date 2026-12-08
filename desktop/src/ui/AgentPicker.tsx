@@ -38,6 +38,7 @@ import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { AgentMark } from "~/components/AgentMark";
 import { useNow } from "~/ui/clock";
 import { ControlOptions, toneOf } from "~/ui/ControlOptions";
+import { Pop } from "~/ui/Pop";
 import type { Plan } from "~/ui/limits/rules";
 import type { Agent, Choice, Control, ControlKind } from "~/api/generated/model";
 
@@ -82,11 +83,14 @@ export function AgentPicker({
   compact?: number;
 }) {
   const [open, setOpen] = useState(false);
+  const [at, setAt] = useState<HTMLButtonElement | null>(null);
   const [pane, setPane] = useState<ControlKind | null>(null);
   const now = useNow();
 
   // Escape backs out one level, then closes. Two presses to leave from inside
-  // a pane, which is what every menu on this platform does.
+  // a pane, which is what every menu on this platform does. Captured at the
+  // window so it runs before `Pop`'s own document-capture Escape, which stops
+  // propagation and would otherwise close the whole menu in one press.
   useEffect(() => {
     if (!open) return;
     const key = (e: KeyboardEvent) => {
@@ -95,8 +99,8 @@ export function AgentPicker({
       if (pane) setPane(null);
       else setOpen(false);
     };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
   }, [open, pane]);
 
   const shut = () => {
@@ -155,8 +159,9 @@ export function AgentPicker({
   }
 
   return (
-    <div className="relative">
+    <div>
       <button
+        ref={setAt}
         disabled={disabled}
         onClick={() => (open ? shut() : setOpen(true))}
         title={title}
@@ -168,59 +173,60 @@ export function AgentPicker({
         <ChevronDown className="h-3 w-3 shrink-0" strokeWidth={2} />
       </button>
 
-      {open && (
-        <>
-          <button className="catcher z-20" onClick={shut} />
-          {/* Capped and scrolling, because the lists are the agent's and not
-              ours: Codex reports a dozen models with a sentence each, which ran
-              off the top of the window with the first few unreachable. `vh` as
-              well as a fixed height — a short window is exactly where an
-              uncapped list does the most damage. */}
-          <div className="scroll-slim absolute bottom-full left-0 z-30 mb-1.5 max-h-[min(26rem,60vh)] w-[17rem] overflow-y-auto overflow-x-hidden rounded-lg border border-line lift p-1 shadow-(--shadow-float)">
-            {pane === null ? (
-              <>
-                {/* Whose settings these are. A heading and not a row: the agent
-                    is fixed for this session's life, and the one thing that
-                    looks like changing it opens a second conversation. */}
-                <div className="flex items-center gap-2 px-2.5 pt-1.5 pb-2">
-                  <AgentMark agent={agent} size={11} className="shrink-0 text-mute" />
-                  <span className="truncate text-meta text-mute">{name}</span>
-                </div>
-                {controls.map((c) => {
-                  const here = inForce(c.kind);
-                  return (
-                    <Row
-                      key={c.kind}
-                      label={c.fallback}
-                      value={here?.label}
-                      tone={toneOf(here?.caution)}
-                      onOpen={() => setPane(c.kind)}
-                    />
-                  );
-                })}
-              </>
-            ) : (
-              controls
-                .filter((c) => c.kind === pane)
-                .map((control) => (
-                  <ControlOptions
-                    key={control.kind}
-                    control={control}
-                    agent={agent}
-                    accounts={accounts}
-                    now={now}
-                    value={valueOf(control)}
-                    disabled={disabled}
-                    onBack={() => setPane(null)}
-                    onPick={(v) => {
-                      onPick(control.kind, v);
-                      shut();
-                    }}
+      {open && at && (
+        /* Capped and scrolling, because the lists are the agent's and not
+           ours: Codex reports a dozen models with a sentence each and a pi
+           connection reports hundreds, which ran off the top of the window
+           with the first few unreachable. The cap is `Pop`'s, measured from
+           the trigger to the window edge at render — a fixed height and a `vh`
+           share both guess at a gap they cannot see, and on an 800px window
+           the guess was larger than the card and never fired at all. Keyed by
+           the pane because `Pop` measures once, and the front pane's height is
+           the wrong input for where a list of models goes. See `RunPicker`. */
+        <Pop key={pane ?? "front"} anchor={at} onClose={shut} width={272} align="left">
+          {pane === null ? (
+            <>
+              {/* Whose settings these are. A heading and not a row: the agent
+                  is fixed for this session's life, and the one thing that
+                  looks like changing it opens a second conversation. */}
+              <div className="flex shrink-0 items-center gap-2 px-2.5 pt-1.5 pb-2">
+                <AgentMark agent={agent} size={11} className="shrink-0 text-mute" />
+                <span className="truncate text-meta text-mute">{name}</span>
+              </div>
+              {controls.map((c) => {
+                const here = inForce(c.kind);
+                return (
+                  <Row
+                    key={c.kind}
+                    label={c.fallback}
+                    value={here?.label}
+                    tone={toneOf(here?.caution)}
+                    onOpen={() => setPane(c.kind)}
                   />
-                ))
-            )}
-          </div>
-        </>
+                );
+              })}
+            </>
+          ) : (
+            controls
+              .filter((c) => c.kind === pane)
+              .map((control) => (
+                <ControlOptions
+                  key={control.kind}
+                  control={control}
+                  agent={agent}
+                  accounts={accounts}
+                  now={now}
+                  value={valueOf(control)}
+                  disabled={disabled}
+                  onBack={() => setPane(null)}
+                  onPick={(v) => {
+                    onPick(control.kind, v);
+                    shut();
+                  }}
+                />
+              ))
+          )}
+        </Pop>
       )}
     </div>
   );
@@ -239,7 +245,7 @@ function Row({
   onOpen: () => void;
 }) {
   return (
-    <button onClick={onOpen} className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-raise">
+    <button onClick={onOpen} className="flex w-full shrink-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-raise">
       <span className="min-w-0 flex-1 truncate text-ui text-bone">{label}</span>
       {/* Dimmer than the label it answers: the row is read left to right and
           the setting's name is what is being looked for. */}
@@ -252,7 +258,7 @@ function Row({
 /** The way back, and the name of where you are. */
 function Back({ label, onBack }: { label: string; onBack: () => void }) {
   return (
-    <button onClick={onBack} className="flex w-full items-center gap-1.5 rounded-md px-2 py-2 text-left transition-colors hover:bg-raise">
+    <button onClick={onBack} className="flex w-full shrink-0 items-center gap-1.5 rounded-md px-2 py-2 text-left transition-colors hover:bg-raise">
       <ChevronLeft className="h-3.5 w-3.5 shrink-0 text-mute" strokeWidth={2} />
       <span className="text-ui text-dim">{label}</span>
     </button>

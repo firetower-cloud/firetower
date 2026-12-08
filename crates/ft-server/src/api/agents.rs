@@ -53,10 +53,37 @@ pub(super) async fn agent_env(
         &format!("starting {session} with {}", kind.label()),
     )
     .await?;
+    // **Nothing about the connection goes in here.** It used to, and one
+    // OpenRouter key's model list made a session's environment 28.5 kB — which
+    // tmux carries twice, so no pi session started at all. What the harness
+    // needs is a file, and a file travels in the start frame: see
+    // [`agent_config`].
     Ok(carried
         .into_iter()
         .map(|(name, secret)| (name, secret.0))
         .collect())
+}
+
+/// What this session is connected *to*, as against what opens it.
+///
+/// **Not a credential**, which is why it is beside `agent_credential` rather
+/// than inside it: a provider name and a base URL are configuration, the vault
+/// is never opened for them, and they are wanted for a connection in every
+/// mode rather than only a subscription. The credential half of the same
+/// account travels as a variable the worker takes back out of the environment
+/// before the harness is started.
+///
+/// Carried in the session's environment, like
+/// [`ft_core::PREFERRED_ENV`] and for the same reason: the worker already
+/// inherits it, so there is no launch frame to version.
+pub(super) async fn agent_connection(
+    db: &crate::db::Db,
+    session: &SessionId,
+    owner: &str,
+) -> Result<Option<ft_core::connections::Connection>, ApiError> {
+    Ok(super::accounts::selected(db, owner, session)
+        .await?
+        .and_then(|account| account.connection()))
 }
 
 /// The variable this account's agent authenticates with, and its value.
@@ -138,14 +165,150 @@ pub(crate) async fn agent_credential(
 
 /// The files an agent needs in its own directory, with what goes in them.
 ///
-/// The other shape of the same thing `agent_env` returns. Which one an agent
-/// uses is the agent's business: Claude Code reads a variable, Codex reads
-/// `auth.json`, and both come from the same vault row.
+/// Two kinds, and they answer different questions. **Configuration** says what
+/// this session is pointed at and is written whatever the mode; a
+/// **credential** says who it is, and only a subscription keeps one in a file.
+/// Both land in the same per-session directory, so they are collected here.
+pub(super) async fn agent_home(
+    state: &AppState,
+    org: &crate::org::Org,
+    kind: Agent,
+    session: &SessionId,
+    owner: &str,
+) -> Result<Vec<(String, String)>, ApiError> {
+    let mut files = agent_config(&state.db, kind, session, owner).await?;
+    files.extend(credential_files(state, org, kind, session, owner).await?);
+    Ok(files)
+}
+
+/// What this session is pointed at, as the files the harness reads.
+///
+/// **Not a credential, and not gated like one.** `credential_files` below
+/// refuses anything that is not a subscription with a credential file, which
+/// is right for a secret and wrong for configuration — pi has no credential
+/// file, its mode is `ApiKey`, and it still needs to be told which provider it
+/// is talking to. This is the sibling that carries that.
+///
+/// **It travels in the start frame rather than the session's environment, and
+/// that is the whole point.** The connection used to be serialised into a
+/// variable, and a session's variables reach tmux's command line *twice* — so
+/// one OpenRouter key's 424 models came to 28.5 kB, doubled past a 16 kB
+/// budget, and no pi session would start at all. A file is sent as a field of
+/// `StartAgent`, which has no such ceiling.
+///
+/// **The worker does not write it where pi reads it, and cannot.**
+/// `models.json` lives in the directory `ft_worker::pi::pin` empties
+/// immediately before every read pi makes, because that directory is one the
+/// agent can write to and everything in it is code pi runs for itself. So the
+/// worker daemon holds this in memory and `pin` writes it from there. Nothing
+/// about the file changes here; where it lands does.
+///
+/// The key is not in here. `models.json` names `!$FIRETOWER_PI_KEY_COMMAND`,
+/// which the worker points at a script — see `ft_worker::keyserver`.
+pub(super) async fn agent_config(
+    db: &crate::db::Db,
+    kind: Agent,
+    session: &SessionId,
+    owner: &str,
+) -> Result<Vec<(String, String)>, ApiError> {
+    if kind != Agent::Pi {
+        return Ok(Vec::new());
+    }
+    let Some(connection) = agent_connection(db, session, owner).await? else {
+        return Ok(Vec::new());
+    };
+    let models = serde_json::to_string_pretty(&connection.models_json())
+        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
+    Ok(vec![(
+        ft_core::connections::MODELS_FILE.to_string(),
+        models,
+    )])
+}
+
+/// Start this session on the connection's default, if nothing else said.
+///
+/// **Last, and only into a gap.** `carry_preferences` has already written
+/// what this person chose on the New page and what they last used, in that
+/// order; this fills `model` only when both were silent. A remembered choice
+/// outranking a default is the existing rule and the one somebody would be
+/// annoyed to lose.
+///
+/// Through `Preferred` rather than pi's own `settings.json` `defaultModel`,
+/// which would also work and is worse in one way that matters: a value pi
+/// will not take is refused silently there, and through `Preferred` it goes
+/// out as `set_model` — which is the path that now says so. A default that
+/// rots should be visible the day it rots, not the day somebody wonders why
+/// a session is on the wrong model.
+pub(super) async fn settle_model(
+    db: &crate::db::Db,
+    kind: Agent,
+    session: &SessionId,
+    owner: &str,
+    env: &mut Vec<(String, String)>,
+) {
+    if kind != Agent::Pi {
+        return;
+    }
+    if settled(env).model.is_some() {
+        return;
+    }
+    // Not fatal, and not worth a failed start: a session with no default
+    // named is the session every pi session was until now.
+    let Ok(Some(connection)) = agent_connection(db, session, owner).await else {
+        return;
+    };
+    let settles_on = connection.starts_on();
+    let Some(start_on) = settles_on.model() else {
+        return;
+    };
+    // The one place per session start that knows the written-down default was
+    // not the one used. `PROVIDERS` pins a model name per provider and a
+    // provider can retire one at any time; the person sees the fallback in the
+    // start picker, and this is how we find out the line wants changing. See
+    // `ft_core::connections::StartOn`.
+    if let Some(gone) = settles_on.rotted() {
+        tracing::warn!(
+            session = %session,
+            provider = %connection.provider,
+            "{gone} is no longer in what this connection serves — starting on {start_on}. \
+             Update its `start_on` in ft_core::connections::PROVIDERS."
+        );
+    }
+    if let Some(json) = starting_on(env, &start_on) {
+        env.retain(|(name, _)| name != ft_core::PREFERRED_ENV);
+        env.push((ft_core::PREFERRED_ENV.to_string(), json));
+    }
+}
+
+/// What this environment already says a session should run on.
+fn settled(env: &[(String, String)]) -> ft_core::controls::Preferred {
+    env.iter()
+        .find(|(name, _)| name == ft_core::PREFERRED_ENV)
+        .and_then(|(_, value)| serde_json::from_str(value).ok())
+        .unwrap_or_default()
+}
+
+/// The same preferences with a model filled in, or `None` if one was already
+/// settled.
+///
+/// **Merged, not replaced.** Effort and the rest were written by
+/// `carry_preferences` from what this person last used, and a default model
+/// arriving must not take them with it.
+fn starting_on(env: &[(String, String)], start_on: &str) -> Option<String> {
+    let mut preferred = settled(env);
+    if preferred.model.is_some() {
+        return None;
+    }
+    preferred.model = Some(start_on.to_string());
+    serde_json::to_string(&preferred).ok()
+}
+
+/// The credential an agent reads out of a file, for the agents that do.
 ///
 /// Only for a subscription. An API key is a string and belongs in a variable;
 /// writing one into a file Codex expects to hold OAuth tokens would produce a
 /// worse error than not writing it at all.
-pub(super) async fn agent_home(
+async fn credential_files(
     state: &AppState,
     org: &crate::org::Org,
     kind: Agent,
@@ -249,6 +412,25 @@ pub struct AgentView {
     /// which machine is behind it. `None` means nobody has asked yet, or the
     /// publisher could not be reached — neither of which is "up to date".
     pub latest_version: Option<String>,
+    /// Which providers a connection for this agent can name.
+    ///
+    /// Empty for an agent that authenticates against one provider, which is
+    /// every one of them but pi. The list is the harness's own — see
+    /// [`ft_core::connections::PROVIDERS`] — and a connection is not limited
+    /// to it: anything else is a custom endpoint and needs a base URL.
+    pub providers: Vec<ft_core::connections::Provider>,
+    /// Whether a connection for this agent can name where to reach a provider.
+    pub takes_a_base_url: bool,
+    /// Whether this agent answers a setting change, rather than taking it on
+    /// the next turn.
+    ///
+    /// What a picker does while a choice is in flight: an agent that confirms
+    /// shows what it has confirmed and nothing sooner, and one that does not
+    /// shows the pick immediately because there is no answer coming. Sent
+    /// rather than left to each client — see
+    /// [`ft_core::Agent::confirms_a_change`] for what a client keeping its own
+    /// list of three agent names cost.
+    pub confirms_a_change: bool,
     pub hosts: Vec<AgentOnHost>,
 }
 
@@ -443,6 +625,30 @@ pub(super) async fn list_agents(
             token_command: kind.token_setup().map(|(cmd, _)| cmd.to_string()),
             signs_in_with_a_code: kind.signs_in_with_a_code(),
             latest_version: latest_version.clone(),
+            // pi's own list, and only pi's: every other harness authenticates
+            // against one provider, so offering it a choice would be offering
+            // it a choice of one.
+            providers: match kind {
+                Agent::Pi => ft_core::connections::providers(),
+                Agent::ClaudeCode
+                | Agent::Codex
+                | Agent::KimiCode
+                | Agent::CursorAgent
+                | Agent::Shell => Vec::new(),
+            },
+            // Exhaustive rather than `kind == Agent::Pi`, for the same reason
+            // `providers` above is: a harness added without an answer here
+            // would be offered a form field it cannot use, or refused one it
+            // needs, and an equality test compiles either way.
+            takes_a_base_url: match kind {
+                Agent::Pi => true,
+                Agent::ClaudeCode
+                | Agent::Codex
+                | Agent::KimiCode
+                | Agent::CursorAgent
+                | Agent::Shell => false,
+            },
+            confirms_a_change: kind.confirms_a_change(),
             hosts: hosts
                 .iter()
                 .map(|h| {
@@ -1097,4 +1303,56 @@ pub(super) async fn check_agents(
         }
     }
     list_agents(Acting(state), Extension(principal)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::starting_on;
+
+    fn preferred(json: &str) -> Vec<(String, String)> {
+        vec![(ft_core::PREFERRED_ENV.to_string(), json.to_string())]
+    }
+
+    /// **A remembered model outranks the default, and nothing else is lost.**
+    ///
+    /// The default exists for one case — nothing chosen and nothing
+    /// remembered — and the two ways it could go wrong are both silent: it
+    /// overwrites a choice somebody made, or it arrives carrying only itself
+    /// and drops the effort that was already settled.
+    #[test]
+    fn a_default_fills_a_gap_and_overwrites_nothing() {
+        // Nothing settled at all: the default is what the session starts on.
+        let filled = starting_on(&[], "openrouter/~anthropic/claude-sonnet-latest")
+            .expect("nothing was remembered, so the default applies");
+        let filled: serde_json::Value = serde_json::from_str(&filled).unwrap();
+        assert_eq!(
+            filled["model"],
+            "openrouter/~anthropic/claude-sonnet-latest"
+        );
+
+        // A model already settled — chosen on the New page, or what this
+        // person last used. The default does not get a vote.
+        assert_eq!(
+            starting_on(
+                &preferred(r#"{"model":"openrouter/z-ai/glm-5.3"}"#),
+                "openrouter/~anthropic/claude-sonnet-latest"
+            ),
+            None
+        );
+
+        // Settled, but not about the model. The default fills that one field
+        // and leaves the rest exactly as `carry_preferences` wrote them.
+        let filled = starting_on(
+            &preferred(r#"{"effort":"high","mode":"never"}"#),
+            "openrouter/~anthropic/claude-sonnet-latest",
+        )
+        .expect("no model was remembered");
+        let filled: serde_json::Value = serde_json::from_str(&filled).unwrap();
+        assert_eq!(
+            filled["model"],
+            "openrouter/~anthropic/claude-sonnet-latest"
+        );
+        assert_eq!(filled["effort"], "high", "{filled}");
+        assert_eq!(filled["mode"], "never", "{filled}");
+    }
 }

@@ -129,6 +129,13 @@ struct Read {
     /// that can report it.
     asks: Vec<AgentSpeech>,
     resolved: Vec<String>,
+    /// Something the agent would not do, in words for the person who asked.
+    ///
+    /// Not a failed session and not a failed turn: a setting pi refused
+    /// leaves everything else working, which is exactly the shape
+    /// [`trouble`] exists for. Discarded on replay like the rest of this —
+    /// nothing is sent while a reader is being rebuilt.
+    refused: Vec<String>,
     /// What the turn that just ended cost, when the agent said.
     ///
     /// Read here and written by the caller, because `read` is synchronous and
@@ -262,7 +269,15 @@ impl Progress {
             // layer down, and has since it was written.
             opening_prompt: match agent {
                 ft_core::Agent::Codex if !prompt.trim().is_empty() => Some(prompt),
-                _ => None,
+                // Exhaustive rather than a wildcard. A harness added here and
+                // not considered would get Codex's rule by omission, which is
+                // a blank message bubble from somebody who typed nothing.
+                ft_core::Agent::Codex
+                | ft_core::Agent::ClaudeCode
+                | ft_core::Agent::KimiCode
+                | ft_core::Agent::CursorAgent
+                | ft_core::Agent::Pi
+                | ft_core::Agent::Shell => None,
             },
             settings: ft_core::codex::Settings::default(),
             preferred: ft_core::controls::Preferred::default(),
@@ -275,12 +290,37 @@ impl Progress {
         if let ft_core::normalise::Reader::Acp(reader) = &self.reader {
             return reader.controls();
         }
-        // pi lists its own models too, and nothing has read them yet: the
-        // picker arrives with connections, because which models a key may run
-        // is a property of the connection rather than of the harness. Until
-        // then it has no controls rather than a catalogue somebody wrote down.
-        if let ft_core::normalise::Reader::Pi(_) = &self.reader {
-            return Vec::new();
+        // **pi lists its own models, and this is where they are read.**
+        //
+        // The connection carries a list too, and it is a different list for a
+        // good reason: the connection's comes from the provider's own
+        // catalogue when the key was connected, and pi resolves a model
+        // against the catalogue it ships, which is pinned with the harness.
+        // A model the provider published after that pin is in the first and
+        // not the second — measured at 2 of 369 on an OpenRouter key, and it
+        // grows every week pi stays pinned. The start picker has only the
+        // first list to offer, because no session exists yet to ask. This one
+        // has pi's own answer, so every choice on it resolves.
+        //
+        // Nothing until pi has answered: a picker with nothing in it is worse
+        // than no picker, and `get_available_models` lands a moment after the
+        // session opens.
+        if let ft_core::normalise::Reader::Pi(reader) = &self.reader {
+            if reader.models().is_empty() {
+                return Vec::new();
+            }
+            return vec![ft_core::controls::Control {
+                kind: ft_core::controls::ControlKind::Model,
+                fallback: "Model".into(),
+                choices: reader.models().to_vec(),
+                // **The agent's answer, and nothing else — not what somebody
+                // chose.** Everywhere above, a choice outranks the agent's
+                // report because the agent has not been told yet. pi is told
+                // immediately and answers immediately, so here the choice is
+                // the stale one: showing it is how a model pi refused came to
+                // sit in the picker over a session running something else.
+                current: reader.model_choice(),
+            }];
         }
         let (models, efforts, reported) = match &self.reader {
             ft_core::normalise::Reader::Codex(reader) => {
@@ -430,6 +470,29 @@ impl Progress {
         // shows.
         if let Some(message) = ft_core::controls::put(self.agent, kind, value) {
             return Ok(Some(message));
+        }
+
+        // pi is told over its own protocol, like the ACP pair — and unlike
+        // them it is also written down, because `Preferred` is what the *next*
+        // session starts on and a pi session is the one whose model was picked
+        // before it existed. The caller writes it; this says there is
+        // something to send as well.
+        if self.agent == ft_core::Agent::Pi {
+            anyhow::ensure!(
+                kind == ft_core::controls::ControlKind::Model,
+                "pi has no {kind:?} setting"
+            );
+            return Ok(Some(serde_json::to_value(ft_core::pi::Input::SetModel {
+                id: {
+                    // Distinct from the bridge's own `ft-<n>`, because both
+                    // run inside one connection and pi correlates by id
+                    // alone. Numbered from the same counter so a journal
+                    // still reads in order.
+                    self.next_id += 1;
+                    format!("ft-pick-{}", self.next_id)
+                },
+                value: value.to_string(),
+            })?));
         }
 
         self.remember(kind, value)?;
@@ -648,6 +711,10 @@ impl Progress {
             send,
             asks,
             resolved,
+            refused: match &mut self.reader {
+                ft_core::normalise::Reader::Pi(reader) => reader.take_refusals(),
+                _ => Vec::new(),
+            },
             spent,
         }
     }
@@ -1110,6 +1177,17 @@ const AGENT_GONE: &str = "AgentUnavailable";
 /// `PROTOCOL_VERSION` stays where it is. Spelled the same in
 /// `ft_worker::deliver_to_agent`, which is the only thing that sends it.
 const UNDELIVERED: &str = "MessageUndelivered";
+
+/// A setting the agent would not take.
+///
+/// Recorded against the session rather than held against it, like
+/// [`UNDELIVERED`] and for the same reason: nothing has stopped. What has
+/// happened is that somebody asked for a model and is not going to get it,
+/// and the only place that fact existed was a line in the journal.
+///
+/// Never sent by a worker — raised here, from the agent's own answer. See
+/// `ft_core::pi::PiNormaliser::take_refusals`.
+const CONTROL_REFUSED: &str = "ControlRefused";
 
 /// Whether this fault means a frame did not reach an agent.
 ///
@@ -2765,6 +2843,17 @@ impl Fleet {
                                 }
                             }
 
+                            // A setting the agent would not take. Said as
+                            // something that happened to the session rather
+                            // than as a verdict on it: the agent, the
+                            // workspace and the branch are all still there,
+                            // and it is still running — on the model it had,
+                            // which is the part worth telling somebody who
+                            // picked a different one.
+                            for refused in read.refused {
+                                trouble(&db, &events, &session_id, CONTROL_REFUSED, &refused).await;
+                            }
+
                             // What the agent has to be told before it will go
                             // on. Codex opens a conversation and then waits to
                             // be given work; Claude Code never sends anything
@@ -3791,9 +3880,11 @@ impl Fleet {
                 .with_context(|| format!("writing down {kind:?} for {session_id}"));
         };
 
-        // Unlike Codex's next-turn settings, ACP applies a change by RPC.
-        // Subscribe before sending so even an immediate refusal is observed.
-        let confirmation = if message["acp"] == "Configure" {
+        // Unlike Codex's next-turn settings, ACP and pi apply a change by
+        // RPC. Subscribe before sending so even an immediate refusal is
+        // observed.
+        let pi = message["pi"] == "SetModel";
+        let mut confirmation = if message["acp"] == "Configure" || pi {
             Some((
                 message["id"].clone(),
                 self.watch_agent(
@@ -3815,6 +3906,57 @@ impl Fleet {
             },
         )
         .await?;
+
+        if let (true, Some((id, mut speech))) = (pi, confirmation.take()) {
+            // **Confirmed by the agent, never assumed.** pi answers
+            // `set_model` with the model it switched to or with its own
+            // reason for not — "Model not found: openrouter/qwen/…" — and
+            // that answer used to be read by nobody. A refusal must reach the
+            // person who picked, while they are still looking at the picker.
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    match speech.recv().await? {
+                        AgentSpeech::Line { line, .. } => {
+                            let Ok(ft_core::pi::Record::Received { message }) =
+                                serde_json::from_str(&line)
+                            else {
+                                continue;
+                            };
+                            if message["type"] != "response" || message["id"] != id {
+                                continue;
+                            }
+                            anyhow::ensure!(
+                                message["success"] == true,
+                                "{}",
+                                message["error"]
+                                    .as_str()
+                                    .unwrap_or("pi would not switch model and did not say why")
+                            );
+                            return Ok(());
+                        }
+                        AgentSpeech::Closed => {
+                            anyhow::bail!("pi stopped before confirming the model")
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .context(
+                "pi did not confirm the model within 30 seconds. It may still be \
+                      running the one it had",
+            )??;
+
+            // Held for the next session as well as applied to this one. A pi
+            // session's model is picked before the session exists, from the
+            // connection's list — so what somebody chose here is what the
+            // start picker should open on next time.
+            return self
+                .db
+                .remember_control(session_id, kind, value)
+                .await
+                .with_context(|| format!("writing down {kind:?} for {session_id}"));
+        }
 
         if let Some((id, mut speech)) = confirmation {
             tokio::time::timeout(std::time::Duration::from_secs(30), async {
@@ -5363,6 +5505,100 @@ mod progress_tests {
         // And once the turn has ended there is nothing to stop again.
         progress.read(r#"{"type":"result","subtype":"success","is_error":false}"#);
         assert!(matches!(progress.stop(), Stop::Nothing));
+    }
+
+    /// **A pi session has a model picker, and it shows what is running.**
+    ///
+    /// It had neither. `controls` returned an empty list for pi, so nothing
+    /// ever recorded or showed which model a session was on — which is how a
+    /// session ran a whole conversation on a model nobody picked without the
+    /// screen saying anything. The list is pi's own answer rather than the
+    /// connection's, because that is the one that is certain to resolve.
+    #[test]
+    fn a_pi_session_says_which_model_it_is_running() {
+        let mut progress = Progress::for_agent(ft_core::Agent::Pi, String::new());
+        assert!(
+            progress.controls().is_empty(),
+            "nothing until pi has answered: an empty picker is worse than none"
+        );
+
+        let line = |record: ft_core::pi::Record| serde_json::to_string(&record).unwrap();
+        progress.read(&line(ft_core::pi::Record::Received {
+            message: serde_json::json!({"type":"response","command":"get_available_models",
+                "success":true,"data":{"models":[
+                    {"type":"chat","id":"qwen/qwen3-30b-a3b","name":"Qwen3 30B",
+                     "provider":"openrouter"},
+                    {"type":"chat","id":"moonshotai/kimi-k2.7-code","name":"Kimi K2.7 Code",
+                     "provider":"openrouter"}]}}),
+        }));
+        progress.read(&line(ft_core::pi::Record::Received {
+            message: serde_json::json!({"type":"response","command":"get_state","success":true,
+                "data":{"model":{"id":"moonshotai/kimi-k2.7-code","provider":"openrouter"}}}),
+        }));
+
+        let controls = progress.controls();
+        assert_eq!(controls.len(), 1, "{controls:?}");
+        assert_eq!(controls[0].kind, ft_core::controls::ControlKind::Model);
+        assert_eq!(controls[0].choices.len(), 2);
+        assert_eq!(
+            controls[0].current.as_deref(),
+            Some("openrouter/moonshotai/kimi-k2.7-code")
+        );
+
+        // The choice goes down pi's own pipe, under an id the side that asked
+        // can find the answer by.
+        let sent = progress
+            .choose(
+                ft_core::controls::ControlKind::Model,
+                "openrouter/qwen/qwen3-30b-a3b",
+            )
+            .unwrap()
+            .expect("pi is told, not remembered for the next turn");
+        assert_eq!(sent["pi"], "SetModel");
+        assert_eq!(sent["value"], "openrouter/qwen/qwen3-30b-a3b");
+        assert!(
+            sent["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("ft-pick-")),
+            "{sent}"
+        );
+    }
+
+    /// A model pi would not take does not become the model the picker shows.
+    ///
+    /// The whole of Kevin's complaint: `set_model` answered `success: false`,
+    /// nothing read it, and the picker went on showing the model he picked
+    /// over a session running something else.
+    #[test]
+    fn a_refused_model_is_reported_and_not_shown_as_applied() {
+        let mut progress = Progress::for_agent(ft_core::Agent::Pi, String::new());
+        let line = |record: ft_core::pi::Record| serde_json::to_string(&record).unwrap();
+        progress.read(&line(ft_core::pi::Record::Received {
+            message: serde_json::json!({"type":"response","command":"get_available_models",
+                "success":true,"data":{"models":[
+                    {"type":"chat","id":"moonshotai/kimi-k2.7-code","name":"Kimi K2.7 Code",
+                     "provider":"openrouter"}]}}),
+        }));
+        progress.read(&line(ft_core::pi::Record::Received {
+            message: serde_json::json!({"type":"response","command":"get_state","success":true,
+                "data":{"model":{"id":"moonshotai/kimi-k2.7-code","provider":"openrouter"}}}),
+        }));
+
+        let read = progress.read(&line(ft_core::pi::Record::Received {
+            message: serde_json::json!({"id":"ft-2","type":"response","command":"set_model",
+                "success":false,"error":"Model not found: openrouter/qwen/qwen4-35b-a3b"}),
+        }));
+        assert_eq!(read.refused.len(), 1, "{:?}", read.refused);
+        assert!(read.refused[0].contains("qwen/qwen4-35b-a3b"));
+        assert!(
+            read.moved.is_none(),
+            "a refused setting is not a verdict on the session"
+        );
+        assert_eq!(
+            progress.controls()[0].current.as_deref(),
+            Some("openrouter/moonshotai/kimi-k2.7-code"),
+            "the last accepted value stays showing"
+        );
     }
 
     /// Typing at a Codex session has to reach the thread it is talking in.

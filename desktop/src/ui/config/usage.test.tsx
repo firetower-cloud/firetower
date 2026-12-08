@@ -263,6 +263,7 @@ const ACCOUNTS: Account[] = [
   {
     credentialSet: true,
     enabled: true,
+    modelChoices: [],
     id: "acc_kevin",
     isDefault: true,
     kind: "claude",
@@ -281,6 +282,7 @@ const ACCOUNTS: Account[] = [
   {
     credentialSet: true,
     enabled: true,
+    modelChoices: [],
     id: "acc_ops",
     isDefault: false,
     kind: "claude",

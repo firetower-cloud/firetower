@@ -457,15 +457,24 @@ export type { Account, Agent, Limit, RankedPlan };
  *
  * Two models on one provider get the same figure, which is correct: allowance
  * is metered per plan and per window, not per model.
+ *
+ * **`null` where there is no allowance to report on**, which is not the same
+ * as none reported yet. A pi connection is an API key: it is metered and
+ * billed and has no window to run out of, so `canReportLimits` is false on it
+ * for good. Without this every one of the 369 rows in its model picker was
+ * stamped "No reading yet" — a reading that is never coming, about a limit
+ * that does not exist. Saying nothing is the honest answer, and it is the
+ * distinction that field was added to make.
  */
 export function modelReach(
   engine: string,
   engineLabel: string,
   pool: Plan[],
   now: number,
-): { note: string; tone: Tone | "mute" } {
+): { note: string; tone: Tone | "mute" } | null {
   const serves = pool.filter((a) => a.kind === engine);
   if (!serves.length) return { note: `${engineLabel}. Not in this selection.`, tone: "mute" };
+  if (!serves.some(canReportLimits)) return null;
 
   /* With room in it: not refusing, and not at the bottom of its binding
      window. A full meter is not a stop, but it is not headroom either. */

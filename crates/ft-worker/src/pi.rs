@@ -158,6 +158,12 @@ struct Saved {
 /// a file Firetower starts needing has to be added here — which is the review
 /// nobody gets from a deny-list.
 ///
+/// **A file Firetower needs is written, not kept.** `models.json` is the
+/// worked example and the reason this distinction is written down: adding it
+/// here would preserve whatever was on disk, which is an agent-written
+/// `"apiKey": "!command"` and the whole of what [`pin`] exists to take away.
+/// It is composed from the connection and written below instead.
+///
 /// `sessions` is pi's own session store, which is what a resume reopens.
 ///
 /// Nothing else needs keeping, which is worth saying because the directory is
@@ -232,7 +238,28 @@ fn settings() -> Value {
 /// Removing rather than overwriting, and `symlink_metadata` rather than
 /// `metadata`, because a planted symlink in place of one of these files would
 /// otherwise take the write somewhere else and leave the real one standing.
-pub async fn pin(home: &Path) -> Result<()> {
+///
+/// **`config` is this session's `models.json`, and it is written here rather
+/// than kept.** It is the provider configuration — which provider, where, and
+/// the `!command` that fetches the key — composed by the control plane from
+/// the connection and carried to this process in the worker daemon's memory,
+/// never on disk. See [`crate::keyserver`]. Keeping whatever was on disk
+/// instead would preserve an `"apiKey": "!command"` the agent wrote, which is
+/// the credential-taking vector this whole function exists to close; writing
+/// it from here means that what pi reads is what Firetower composed, at every
+/// one of pi's reads rather than only at the first.
+///
+/// `None` is a session with no connection, which is how pi ran before
+/// connections existed: it finds a key in the environment or it does not
+/// start a turn.
+pub async fn pin(home: &Path, config: Option<&str>) -> Result<()> {
+    let mut files = vec![("settings.json".to_string(), settings().to_string())];
+    if let Some(config) = config {
+        files.push((
+            crate::keyserver::PROVIDER_CONFIG.to_string(),
+            provider_configuration(config)?,
+        ));
+    }
     tokio::fs::create_dir_all(home)
         .await
         .with_context(|| format!("making pi's directory at {}", home.display()))?;
@@ -258,9 +285,41 @@ pub async fn pin(home: &Path) -> Result<()> {
         };
         gone.with_context(|| format!("clearing {}", path.display()))?;
     }
-    crate::write_agent_home(home, &[("settings.json".into(), settings().to_string())])
+    crate::write_agent_home(home, &files)
         .await
         .with_context(|| format!("writing pi's settings to {}", home.display()))
+}
+
+/// This session's `models.json`, checked before it is written.
+///
+/// **The key is an indirection and nothing else is accepted.** `models.json`
+/// lands in a directory the agent can read, so a literal key in it would be
+/// the credential on disk — the exact thing the `!command` arrangement exists
+/// to avoid, and the thing a hostile `httpProxy` was going to steal. The
+/// control plane composes this file and always writes the indirection
+/// ([`ft_core::connections::key_indirection`]); this refuses anything else
+/// rather than trusting that, because the check is one line and the failure
+/// it catches is silent.
+///
+/// A refusal stops the session. There is no safe half-measure: writing the
+/// file without its `apiKey` would start a session that cannot reach a
+/// provider and would report that as the provider's fault.
+fn provider_configuration(config: &str) -> Result<String> {
+    let parsed: Value = serde_json::from_str(config)
+        .context("this session's provider configuration is not JSON")?;
+    let wanted = ft_core::connections::key_indirection();
+    let providers = parsed
+        .get("providers")
+        .and_then(Value::as_object)
+        .context("this session's provider configuration names no provider")?;
+    for (name, provider) in providers {
+        let key = provider.get("apiKey").and_then(Value::as_str);
+        anyhow::ensure!(
+            key == Some(wanted.as_str()),
+            "pi's configuration for {name} carries a key rather than the command to fetch one"
+        );
+    }
+    serde_json::to_string_pretty(&parsed).context("writing pi's provider configuration")
 }
 
 /// The directory this pi will read its settings out of.
@@ -274,12 +333,74 @@ pub async fn pin(home: &Path) -> Result<()> {
 /// their own `~/.pi/agent` emptied by a test suite. [`run`] puts the
 /// directory on the command for exactly this reason.
 fn home_of(command: &Command) -> Option<PathBuf> {
-    let variable = ft_core::Agent::Pi.home_var()?;
+    named(command, ft_core::Agent::Pi.home_var()?)
+}
+
+/// Point the command at this session's directory and this session's
+/// configuration socket.
+///
+/// **Said on the command rather than left to be inherited**, so that what
+/// [`pin`] resets and what pi reads are the same string rather than two
+/// derivations of one rule — and so a test can stand a session up without
+/// being at the mercy of the environment the test runner happens to carry.
+/// [`serve`] reads both back off the command, through [`home_of`] and
+/// [`config_of`].
+///
+/// `from` is the session's environment, which is where `prepare_agent_home`
+/// and `Worker::arrange_key` put these. The home's fallback is
+/// `prepare_agent_home`'s own rule, named once, for a pi started outside a
+/// prepared session — where the alternative is pi quietly using `~/.pi/agent`
+/// and sharing it with every other session on the account. There is no
+/// fallback for the socket: a session with no connection is one pi runs on
+/// whatever the host itself carries.
+///
+/// **Every variable `serve` reads has to be put here.** The socket was in the
+/// session's environment and not on the command, so `pin` wrote no
+/// `models.json`, the session reported Ready, and the first turn came back
+/// `No API key found for the selected model` — found by running one, because
+/// every test set it on the command itself.
+fn point_at(
+    command: &mut Command,
+    session: &str,
+    workspace: &Path,
+    from: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) {
+    if let Some(variable) = ft_core::Agent::Pi.home_var() {
+        let home = from(variable)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::agentd::agent_home(workspace, session));
+        command.env(variable, home);
+    }
+    if let Some(socket) = from(crate::keyserver::SOCKET_ENV) {
+        command.env(crate::keyserver::SOCKET_ENV, socket);
+    }
+}
+
+/// What `command` says a variable is, ignoring the process environment.
+fn named(command: &Command, variable: &str) -> Option<PathBuf> {
     command
         .as_std()
         .get_envs()
         .find(|(key, _)| *key == std::ffi::OsStr::new(variable))
         .and_then(|(_, value)| value.map(PathBuf::from))
+}
+
+/// This session's provider configuration, out of the worker daemon's memory.
+///
+/// **Asked for once, and held for the connection.** [`pin`] runs again at
+/// every `switch_session`, and a configuration that could change between two
+/// of pi's reads would mean the session was running on something nobody
+/// chose. Asking once also keeps a socket that has gone — a worker daemon
+/// that restarted — from stopping a session that is already running.
+///
+/// Off the command rather than out of this process's environment, for the
+/// same reason [`home_of`] is: a developer's shell is not a session.
+async fn config_of(command: &Command) -> Result<Option<String>> {
+    let Some(socket) = named(command, crate::keyserver::SOCKET_ENV) else {
+        return Ok(None);
+    };
+    let config = crate::keyserver::provider_config(&socket.to_string_lossy()).await?;
+    Ok(Some(config).filter(|c| !c.is_empty()))
 }
 
 pub async fn run(session: &str, workspace: &Path) -> Result<()> {
@@ -323,19 +444,9 @@ pub async fn run(session: &str, workspace: &Path) -> Result<()> {
     // which is written before Claude Code starts for the same reason.
     command.arg("-e").arg(gate(session, workspace).await?);
     command.envs(agent.env().iter().copied());
-    // Said on the command rather than left to be inherited, so that the
-    // directory [`pin`] resets and the directory pi reads are the same string
-    // and not two derivations of one rule. The environment is where
-    // `prepare_agent_home` puts it; the fallback is that same rule, named
-    // once, for a pi started outside a prepared session — where the
-    // alternative is pi quietly using `~/.pi/agent` and sharing it with every
-    // other session on the account.
-    if let Some(variable) = agent.home_var() {
-        let home = std::env::var_os(variable)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| crate::agentd::agent_home(workspace, session));
-        command.env(variable, home);
-    }
+    point_at(&mut command, session, workspace, &|name| {
+        std::env::var_os(name)
+    });
     // What this person last chose for pi, off the session's own environment —
     // see `ft_core::PREFERRED_ENV`. Read here rather than inside the
     // connection so the settings are an argument like everything else, and a
@@ -422,8 +533,9 @@ where
     // **Before the process exists**, which is the one moment nothing of the
     // agent's is running. See [`pin`].
     let home = home_of(&command);
+    let config = config_of(&command).await?;
     if let Some(home) = home.as_deref() {
-        pin(home).await?;
+        pin(home, config.as_deref()).await?;
     }
     let result = async {
         let mut child = command
@@ -447,6 +559,7 @@ where
                 preferred,
                 epoch: &epoch,
                 home: home.as_deref(),
+                config: config.as_deref(),
             },
             &mut stdin,
             &mut stdout,
@@ -737,6 +850,19 @@ async fn ask<W: AsyncWrite + Unpin>(
 /// count. Nothing else is ever abridged.
 async fn journal<W: AsyncWrite + Unpin>(out: &mut W, message: &Value) -> Result<()> {
     let mut message = message.clone();
+    // 412 models with their prices, context windows and compatibility flags is
+    // 245 kB; the four fields a picker reads are 47. Abridged for the same
+    // reason `agent_end` is — the event matters and the rest of its payload is
+    // already pi's to know, not ours to keep.
+    if message["command"] == "get_available_models" {
+        if let Some(models) = message["data"]["models"].as_array_mut() {
+            for model in models {
+                if let Some(model) = model.as_object_mut() {
+                    model.retain(|k, _| matches!(k.as_str(), "id" | "name" | "provider" | "type"));
+                }
+            }
+        }
+    }
     if message["type"] == "agent_end" {
         if let Some(messages) = message["messages"].as_array() {
             let count = messages.len();
@@ -809,6 +935,9 @@ struct Opening<'a> {
     /// reset. See [`pin`]: a `switch_session` is pi's second read of it, so
     /// the reset has to happen again immediately before that command goes.
     home: Option<&'a Path>,
+    /// This session's `models.json`, which is written by the reset rather
+    /// than surviving it. See [`pin`].
+    config: Option<&'a str>,
 }
 
 async fn connection<R, W>(
@@ -828,6 +957,7 @@ where
         preferred,
         epoch,
         home,
+        config,
     } = opening;
     let dir = crate::agentd::dir_for(workspace);
     tokio::fs::create_dir_all(&dir).await?;
@@ -907,7 +1037,7 @@ where
             // so a payload written since the launch takes effect here. See
             // [`pin`]; it runs again, immediately before the command goes.
             if let Some(home) = home {
-                pin(home).await?;
+                pin(home, config).await?;
             }
             let id = command_id();
             let answer = ask(
@@ -986,6 +1116,31 @@ where
             .await?
         }
     };
+    // **What this session can actually be switched to.** pi resolves a model
+    // against the catalogue it ships, which is pinned with the harness — so it
+    // is not the connection's list, which comes from the provider and moves.
+    // Asked here because the answer is what the in-session picker is built
+    // from, and because without it a pi session reported no controls at all:
+    // nothing ever said which model was running.
+    //
+    // After the settings, so a model just switched to is the one it reports.
+    // Not fatal: a session that cannot list its models still runs the one it
+    // is on, and the picker is drawn from what arrived.
+    let id = command_id();
+    if let Err(e) = ask(
+        stdin,
+        stdout,
+        out,
+        &mut held,
+        &id,
+        json!({"id": id, "type": "get_available_models"}),
+        COMMAND_TIMEOUT,
+    )
+    .await
+    {
+        tracing::warn!(session, "pi would not list its models: {e:#}");
+    }
+
     let pi_session = state["data"]["sessionId"]
         .as_str()
         .unwrap_or_default()
@@ -1131,6 +1286,18 @@ where
                                 aborting = Some(tokio::time::Instant::now() + ABORT_TIMEOUT);
                             }
                         }
+                        // **Sent, not asked**, and that matters more beside
+                        // the gate than it did without it. `ask` holds this
+                        // loop until pi answers; a tool call that reaches the
+                        // gate in that window is taken by `Held::take` inside
+                        // `ask`, but nothing could then *answer* it, because
+                        // the arm that reads `Input::Decide` is this one. So
+                        // the command goes out and its answer arrives through
+                        // the `next(stdout)` arm below, which journals it for
+                        // the picker and takes any dialog that came with it.
+                        Input::SetModel { id, value } => {
+                            send(stdin, out, set_model(&id, &value)).await?;
+                        }
                         Input::Decide { req, decision } => {
                             if held.decide(stdin, out, req, decision).await? {
                                 saved.allowed = held.allowed.clone();
@@ -1191,12 +1358,41 @@ where
     outcome
 }
 
+/// The `set_model` for one `<provider>/<id>`.
+///
+/// **Split on the first slash, not the last.** pi takes the provider and the
+/// id as separate fields, and on a gateway the id carries its own vendor
+/// prefix — OpenRouter's `qwen/qwen4-35b-a3b` is one id, not two. Verified
+/// against pi v1.8.0: `{"provider":"openrouter","modelId":"qwen/qwen4-35b-a3b"}`
+/// is the pair it takes, and its "Model not found" message joins the two back
+/// together with a slash, which reads like a doubled prefix and is not one.
+fn set_model(id: &str, value: &str) -> Value {
+    let chosen = match value.split_once('/') {
+        Some((provider, model)) => json!({"provider": provider, "modelId": model}),
+        // A bare id, for a model pi can find without being told where. Its own
+        // defaults arrive this way.
+        None => json!({"modelId": value}),
+    };
+    let mut command = json!({"id": id, "type": "set_model"});
+    if let (Some(command), Some(chosen)) = (command.as_object_mut(), chosen.as_object()) {
+        command.extend(chosen.clone());
+    }
+    command
+}
+
 /// Put this person's remembered choices into force.
 ///
-/// Best effort, and deliberately: a model that has been retired, or an effort
-/// level the current model does not offer, must not be the reason a session
-/// will not start. A refusal is journalled like any other response and leaves
-/// pi on whatever it was already running, which is what the pickers then show.
+/// Best effort about *starting*, and deliberately: a model that has been
+/// retired, or an effort level the current model does not offer, must not be
+/// the reason a session will not start.
+///
+/// It is not best effort about *saying so*. The answer is journalled like
+/// every other response, and `PiNormaliser` raises a refusal from it — which
+/// is what turns "the session quietly ran something else" into a line the
+/// person who picked the model can read. That path was missing, and a
+/// `success: false` here was read by nobody: Kevin picked Qwen, pi refused,
+/// and the session ran Kimi for a whole conversation without anything saying
+/// a word.
 async fn apply<W: AsyncWrite + Unpin>(
     stdin: &mut ChildStdin,
     stdout: &mut Lines<BufReader<ChildStdout>>,
@@ -1206,17 +1402,8 @@ async fn apply<W: AsyncWrite + Unpin>(
     command_id: &mut impl FnMut() -> String,
 ) {
     if let Some(model) = preferred.model.as_deref() {
-        // pi names a model by provider and id together, because the same id is
-        // offered by several providers at different prices.
-        let chosen = match model.split_once('/') {
-            Some((provider, id)) => json!({"provider": provider, "modelId": id}),
-            None => json!({"modelId": model}),
-        };
         let id = command_id();
-        let mut command = json!({"id": id, "type": "set_model"});
-        if let (Some(command), Some(chosen)) = (command.as_object_mut(), chosen.as_object()) {
-            command.extend(chosen.clone());
-        }
+        let command = set_model(&id, model);
         let _ = ask(stdin, stdout, out, held, &id, command, COMMAND_TIMEOUT).await;
     }
     if let Some(effort) = preferred.effort.as_deref() {
@@ -1231,5 +1418,85 @@ async fn apply<W: AsyncWrite + Unpin>(
             COMMAND_TIMEOUT,
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{home_of, named, point_at, set_model};
+    use std::path::Path;
+
+    /// **What the launch puts on the command is what the connection reads back
+    /// off it**, for both of them.
+    ///
+    /// This is the seam a live run found and nothing else could: the socket
+    /// was in the session's environment, `pin` looked for it on the command,
+    /// and the two never met. The session started, said Ready, and failed at
+    /// its first turn with `No API key found for the selected model` — because
+    /// every test until this one set the variable on the command itself.
+    #[test]
+    fn a_launch_puts_the_directory_and_the_socket_where_the_connection_reads_them() {
+        let session = std::env::temp_dir().join("agent-home-s_live");
+        let socket = std::env::temp_dir().join("firetower-cred-x/sock");
+        let env = |name: &str| match name {
+            "PI_CODING_AGENT_DIR" => Some(session.clone().into_os_string()),
+            "FIRETOWER_PI_CONFIG" => Some(socket.clone().into_os_string()),
+            _ => None,
+        };
+
+        let mut command = tokio::process::Command::new("pi");
+        point_at(&mut command, "s_live", Path::new("/workspace"), &env);
+
+        assert_eq!(home_of(&command).as_deref(), Some(session.as_path()));
+        assert_eq!(
+            named(&command, crate::keyserver::SOCKET_ENV).as_deref(),
+            Some(socket.as_path()),
+            "`pin` would write no models.json, and the first turn would have no key"
+        );
+    }
+
+    /// A session with no connection is served nothing, and nothing is claimed
+    /// on its behalf: the directory still falls back to this session's own.
+    #[test]
+    fn no_connection_names_no_socket() {
+        let mut command = tokio::process::Command::new("pi");
+        point_at(&mut command, "s_live", Path::new("/workspace"), &|_| None);
+        assert_eq!(named(&command, crate::keyserver::SOCKET_ENV), None);
+        assert_eq!(
+            home_of(&command),
+            Some(crate::agentd::agent_home(Path::new("/workspace"), "s_live"))
+        );
+    }
+
+    /// **The pair pi takes, and the slash that is not a doubled prefix.**
+    ///
+    /// Reported as "the id is doubled on the wire": the picker's value is
+    /// `openrouter/qwen/qwen4-35b-a3b`, we send `provider: "openrouter"` with
+    /// `modelId: "qwen/qwen4-35b-a3b"`, and pi answers "Model not found:
+    /// openrouter/qwen/qwen4-35b-a3b". The pair is right — pi's own reference
+    /// gives `{"provider":"anthropic","modelId":"claude-sonnet-4-20250514"}`,
+    /// and `rpc.md` prints a not-found as `provider/modelId` joined back
+    /// together. Verified against v1.8.0: the same call succeeds for a model
+    /// its catalogue holds.
+    ///
+    /// What the split must not do is take the *last* slash. On a gateway the
+    /// vendor prefix belongs to the id, and `qwen/qwen4-35b-a3b` is one id.
+    #[test]
+    fn a_models_own_slashes_stay_with_the_model() {
+        let sent = set_model("ft-2", "openrouter/qwen/qwen4-35b-a3b");
+        assert_eq!(sent["type"], "set_model");
+        assert_eq!(sent["id"], "ft-2");
+        assert_eq!(sent["provider"], "openrouter");
+        assert_eq!(sent["modelId"], "qwen/qwen4-35b-a3b");
+
+        // A provider whose ids carry no prefix of their own.
+        let sent = set_model("ft-3", "deepseek/deepseek-chat");
+        assert_eq!(sent["provider"], "deepseek");
+        assert_eq!(sent["modelId"], "deepseek-chat");
+
+        // And a bare id, which pi resolves itself.
+        let sent = set_model("ft-4", "gpt-5.1");
+        assert_eq!(sent["modelId"], "gpt-5.1");
+        assert!(sent.get("provider").is_none(), "{sent}");
     }
 }

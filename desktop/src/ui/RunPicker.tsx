@@ -11,11 +11,13 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { AgentMark } from "~/components/AgentMark";
-import { ControlOptions, Option } from "~/ui/ControlOptions";
+import { ControlOptions, Option, PANE } from "~/ui/ControlOptions";
+import { Pop } from "~/ui/Pop";
 import { useNow } from "~/ui/clock";
 import { ExcludedGroup, PlanRow } from "~/ui/limits/PlanRow";
 import { COPY } from "~/ui/limits/copy";
 import { cannotTarget, canTarget, type Plan } from "~/ui/limits/rules";
+import { CONNECTION, HARNESS } from "~/ui/config/connections";
 import type { Agent, Choice, Control, ControlKind } from "~/api/generated/model";
 
 type AgentOpt = { kind: Agent; label: string };
@@ -56,9 +58,16 @@ export function RunPicker({
   onPickControl: (kind: ControlKind, value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [at, setAt] = useState<HTMLButtonElement | null>(null);
   const [pane, setPane] = useState<Pane>(null);
   const now = useNow();
 
+  /* **Captured at the window, which is what keeps Escape backing out one pane
+     at a time.** `Pop` listens at the *document* in capture and stops
+     propagation, so a bubble-phase listener here would never run and one press
+     would throw the whole menu away. Window capture is strictly before
+     document capture, so this gets first refusal and only lets the key through
+     when there is no pane to go back to. */
   useEffect(() => {
     if (!open) return;
     const key = (e: KeyboardEvent) => {
@@ -67,8 +76,8 @@ export function RunPicker({
       if (pane) setPane(null);
       else setOpen(false);
     };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
   }, [open, pane]);
 
   const shut = () => {
@@ -89,8 +98,10 @@ export function RunPicker({
   const account = accounts.find((a) => a.id === accountId);
 
   return (
-    <div className="relative">
+    <div>
       <button
+        ref={setAt}
+        data-testid="run-picker"
         onClick={() => (open ? shut() : setOpen(true))}
         title={`${name}${model ? ` · ${model.label}` : ""}${effort ? ` · ${effort.label}` : ""}`}
         className="control max-w-[22rem] shrink-0 overflow-hidden text-mute hover:bg-raise hover:text-bone"
@@ -101,35 +112,61 @@ export function RunPicker({
         <ChevronDown className="h-3 w-3 shrink-0" strokeWidth={2} />
       </button>
 
-      {open && (
-        <>
-          <button className="catcher z-20" onClick={shut} />
-          <div className="scroll-slim absolute bottom-full left-0 z-30 mb-1.5 max-h-[min(26rem,60vh)] w-[18rem] overflow-y-auto overflow-x-hidden rounded-lg border border-line lift p-1 shadow-(--shadow-float)">
-            {pane === null ? (
-              <>
-                {agentLocked ? (
-                  <div className="flex items-center gap-2 px-2.5 pt-1.5 pb-2">
-                    <AgentMark agent={agent} size={11} className="shrink-0 text-mute" />
-                    <span className="truncate text-meta text-mute">{name} · set by the profile</span>
-                  </div>
-                ) : (
-                  <Row label="Agent" value={name} onOpen={() => setPane("agent")} />
-                )}
-                {accounts.length > 0 && (
-                  <Row label="Account" value={account?.name} onOpen={() => setPane("account")} />
-                )}
-                {controls.map((c) => (
-                  <Row
-                    key={c.kind}
-                    label={c.fallback}
-                    value={inForce(c.kind)?.label}
-                    onOpen={() => setPane(c.kind)}
-                  />
-                ))}
-              </>
-            ) : pane === "agent" ? (
-              <div>
-                <Back label="Agent" onBack={() => setPane(null)} />
+      {open && at && (
+        /**
+         * **`Pop`, because the pane has to fit the room that is there.**
+         *
+         * This was `absolute bottom-full` with `max-h-[min(26rem,60vh)]`, and
+         * on an 800px window it rendered at `top: -35`: the cap was 416 and the
+         * card wanted 387, so the cap never fired, and 387px of menu hung off a
+         * trigger ~355px from the top of the window. The rows above the edge
+         * could not be reached, and `overflow-y-auto` had nothing to scroll
+         * because nothing had been taken away from it.
+         *
+         * A smaller constant does not fix that; it only changes which window it
+         * breaks on. `Pop` measures the gap between the trigger and the window
+         * edge at render, opens on whichever side has more of it, and caps the
+         * card at exactly that — so the card is on screen at every size and the
+         * rows inside give way instead. It is also what every other menu in the
+         * product uses. This was the third implementation.
+         *
+         * **Keyed by the pane, so each one is placed on its own.** `Pop`
+         * measures once, which is right for a menu that is one list and wrong
+         * for a menu of menus: the side it opened on was being chosen from the
+         * height of the three-row front pane, and the anchor it had been
+         * measured against was 56px stale, because changing the harness
+         * changes the composer's own height. Remounting reads both again.
+         */
+        <Pop key={pane ?? "front"} anchor={at} onClose={shut} width={288} align="left">
+          {pane === null ? (
+            <>
+              {agentLocked ? (
+                <div className="flex shrink-0 items-center gap-2 px-2.5 pt-1.5 pb-2">
+                  <AgentMark agent={agent} size={11} className="shrink-0 text-mute" />
+                  <span className="truncate text-meta text-mute">{name} · set by the profile</span>
+                </div>
+              ) : (
+                <Row label={HARNESS} value={name} onOpen={() => setPane("agent")} />
+              )}
+              {accounts.length > 0 && (
+                <Row label={CONNECTION} value={account?.name} onOpen={() => setPane("account")} />
+              )}
+              {controls.map((c) => (
+                <Row
+                  key={c.kind}
+                  label={c.fallback}
+                  value={inForce(c.kind)?.label}
+                  onOpen={() => setPane(c.kind)}
+                />
+              ))}
+            </>
+          ) : pane === "agent" ? (
+            /* The way back is pinned and the rows scroll, the same as every
+               other pane — see `PANE`. Five harnesses do not need it; the
+               sixth and the habit do. */
+            <div className="flex min-h-0 flex-col">
+              <Back label={HARNESS} onBack={() => setPane(null)} />
+              <div className={`scroll-slim min-h-0 overflow-y-auto ${PANE}`}>
                 {agents.map((a) => (
                   <AgentOption
                     key={a.kind}
@@ -143,39 +180,39 @@ export function RunPicker({
                   />
                 ))}
               </div>
-            ) : pane === "account" ? (
-              <AccountOptions
-                accounts={accounts}
-                agent={agent}
-                accountId={accountId}
-                now={now}
-                onBack={() => setPane(null)}
-                onPick={(id) => {
-                  onPickAccount(id);
-                  setPane(null);
-                }}
-              />
-            ) : (
-              controls
-                .filter((c) => c.kind === pane)
-                .map((control) => (
-                  <ControlOptions
-                    key={control.kind}
-                    control={control}
-                    agent={agent}
-                    accounts={accounts}
-                    now={now}
-                    value={valueOf(control)}
-                    onBack={() => setPane(null)}
-                    onPick={(value) => {
-                      onPickControl(control.kind, value);
-                      setPane(null);
-                    }}
-                  />
-                ))
-            )}
-          </div>
-        </>
+            </div>
+          ) : pane === "account" ? (
+            <AccountOptions
+              accounts={accounts}
+              agent={agent}
+              accountId={accountId}
+              now={now}
+              onBack={() => setPane(null)}
+              onPick={(id) => {
+                onPickAccount(id);
+                setPane(null);
+              }}
+            />
+          ) : (
+            controls
+              .filter((c) => c.kind === pane)
+              .map((control) => (
+                <ControlOptions
+                  key={control.kind}
+                  control={control}
+                  agent={agent}
+                  accounts={accounts}
+                  now={now}
+                  value={valueOf(control)}
+                  onBack={() => setPane(null)}
+                  onPick={(value) => {
+                    onPickControl(control.kind, value);
+                    setPane(null);
+                  }}
+                />
+              ))
+          )}
+        </Pop>
       )}
     </div>
   );
@@ -185,7 +222,7 @@ function Row({ label, value, onOpen }: { label: string; value?: string; onOpen: 
   return (
     <button
       onClick={onOpen}
-      className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-raise"
+      className="flex w-full shrink-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-raise"
     >
       <span className="min-w-0 flex-1 truncate text-ui text-bone">{label}</span>
       <span className="min-w-0 shrink truncate text-ui text-mute">{value ?? ""}</span>
@@ -224,7 +261,7 @@ function Back({ label, onBack }: { label: string; onBack: () => void }) {
   return (
     <button
       onClick={onBack}
-      className="flex w-full items-center gap-1.5 rounded-md px-2 py-2 text-left transition-colors hover:bg-raise"
+      className="flex w-full shrink-0 items-center gap-1.5 rounded-md px-2 py-2 text-left transition-colors hover:bg-raise"
     >
       <ChevronLeft className="h-3.5 w-3.5 shrink-0 text-mute" strokeWidth={2} />
       <span className="text-meta text-mute">{label}</span>
@@ -256,8 +293,12 @@ export function AccountOptions({
   onPick: (id: string) => void;
 }) {
   return (
-    <div data-testid="account-menu">
-      <Back label={COPY.accounts.back} onBack={onBack} />
+    /* Pinned header, scrolling rows, bounded pane — the same shape as every
+       other pane in this picker. A connection list grows with the number of
+       accounts somebody holds. */
+    <div className="flex min-h-0 flex-col" data-testid="account-menu">
+      <Back label={CONNECTION} onBack={onBack} />
+      <div className={`scroll-slim min-h-0 overflow-y-auto ${PANE}`}>
       {/* **In the order they came, not one worked out here.** This is a
           picker and not a chain: there is no session yet to ask what would
           be tried next, and a list sorted by a local guess at the sweep's
@@ -285,6 +326,7 @@ export function AccountOptions({
         testPrefix="account-row"
         onPick={(a) => onPick(a.id)}
       />
+      </div>
     </div>
   );
 }

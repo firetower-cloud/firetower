@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { fromInside, place } from "./Pop";
 
@@ -94,6 +95,73 @@ describe("where the menu lands", () => {
   it("never leaves the left edge of the window, for a menu wider than its button", () => {
     expect(place({ top: 100, bottom: 128, right: 120 }, TALL, VIEW).left).toBe(8);
   });
+
+  /**
+   * **The run picker's model pane, at the window it was reported on.**
+   *
+   * Measured in Chrome, not guessed at: the trigger sits 358px down the Home
+   * composer and the pane wants 387px, on an 800px window. The picker drew
+   * its own card — `absolute bottom-full` with `max-h-[min(26rem,60vh)]` —
+   * and that cap is 416, which is *larger than the card it was capping*, so
+   * it never fired. The card went up from the trigger and rendered at
+   * `top: -35`, with the rows past the edge unreachable and nothing for
+   * `overflow-y-auto` to take away. Three fixes went into the constant
+   * before anybody looked at where the card landed.
+   *
+   * `place` cannot produce that, because the room is measured rather than
+   * assumed: on this window there is more below, so it drops; on a shorter
+   * one it flips and is clamped to what is above. `scripts/pane.mjs` is the
+   * same two windows in a browser.
+   */
+  it("keeps the 369-model pane on screen where a constant could not", () => {
+    const trigger = { top: 358, bottom: 386, right: 954 };
+    const card = { width: 288, height: 387 };
+    const wide = place(trigger, card, { width: 1280, height: 800 });
+    expect(wide.top).toBe(390);
+    expect(wide.room).toBeGreaterThanOrEqual(card.height);
+    expect(inside(wide, { width: 1280, height: 800 })).toBe(true);
+
+    // The same trigger on a shorter window: above is roomier, so it flips —
+    // and `room` is 346, which is what makes the list scroll rather than the
+    // card run off the top.
+    const short = place(trigger, card, { width: 1280, height: 700 });
+    expect(short.top).toBeUndefined();
+    expect(short.room).toBe(346);
+    expect(inside(short, { width: 1280, height: 700 })).toBe(true);
+  });
+});
+
+/**
+ * **And that the pickers go through it.**
+ *
+ * The bug was not an arithmetic error in `place`; it was two screens that
+ * never called it. `Pop` says in its own header that it is here because the
+ * second screen to need it got it wrong in the same way as the first — and
+ * then a third and a fourth were written anyway, in the one menu somebody
+ * uses all day. The geometry above cannot protect a card that is positioned
+ * by hand, so this reads the files.
+ */
+describe("the pickers do not position their own cards", () => {
+  const files = {
+    "RunPicker.tsx": readFileSync(new URL("./RunPicker.tsx", import.meta.url), "utf8"),
+    "AgentPicker.tsx": readFileSync(new URL("./AgentPicker.tsx", import.meta.url), "utf8"),
+  };
+
+  for (const [name, source] of Object.entries(files)) {
+    it(`${name} opens its menu through Pop`, () => {
+      expect(source).toContain('from "~/ui/Pop"');
+      expect(source).toContain("<Pop");
+    });
+
+    /* `bottom-full` anchors a card to a button with no idea what is above it,
+       and a `vh` share in the same class list is the guess that went with it.
+       Matched against a `className` rather than the file, because the note
+       explaining the bug names both and should go on saying so. */
+    it(`${name} anchors nothing to the window itself`, () => {
+      expect(source).not.toMatch(/className=.*bottom-full/);
+      expect(source).not.toMatch(/className=.*\dvh/);
+    });
+  }
 });
 
 describe("telling the menu's own scrolling from an ancestor's", () => {

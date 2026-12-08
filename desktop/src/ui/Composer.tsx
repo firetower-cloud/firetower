@@ -95,12 +95,24 @@ export function Composer({
   const attach = useAttachFile();
   const interrupt = useInterruptSession();
   const choose = useChooseControl();
-  const acp = session.agent === "KimiCode" || session.agent === "CursorAgent";
-  /* Only for this agent's name. `ClaudeCode` is how it is stored and sent;
-     `Claude Code` is what this install calls it, and the menu is a place a
-     person reads. */
+  /* This agent's own answers. For its name — `ClaudeCode` is how it is stored
+     and sent, `Claude Code` is what this install calls it — and for whether it
+     confirms a setting change.
+
+     **`confirmsAChange` is the server's answer, not a list kept here.** This
+     was `agent === "KimiCode" || agent === "CursorAgent"`, pi was missing from
+     it, and a pi session took the optimistic path: a model pi had *rejected*
+     sat in the picker over a session running something else. Adding a third
+     name would have fixed that session and left the next harness to find the
+     same bug — so the question is answered once, exhaustively, in
+     `ft_core::Agent::confirms_a_change`, and a sixth harness cannot reach this
+     file without an answer because it cannot compile without one. */
   const agents = useAgents();
-  const controls = useSessionControls(session.id, { query: { refetchInterval: acp ? 2000 : false } });
+  /* Unknown until that list arrives, and unknown reads as *confirms*. Waiting
+     is wrong for a moment; claiming a value the agent may refuse is wrong
+     until something else corrects it, which is the failure above. */
+  const confirms = agents.data.find((a) => a.kind === session.agent)?.confirmsAChange ?? true;
+  const controls = useSessionControls(session.id, { query: { refetchInterval: confirms ? 2000 : false } });
 
   // What a session can be asked to change is not known when it opens: an
   // agent that lists its own models answers a moment later. Saying which model
@@ -411,7 +423,7 @@ export function Composer({
   };
 
   const set = (kind: ControlKind, value: string) => {
-    if (acp) {
+    if (confirms) {
       if (choose.isPending) return;
       setRefused(null);
       choose.mutate({ id: session.id, data: { kind, value } }, {
@@ -427,12 +439,13 @@ export function Composer({
 
   const offered: Control[] = controls.data ?? [];
   /* What a picker shows. `chosen` is the optimistic note of what was just
-     clicked and an ACP session ignores it — `current` is what the agent has
-     actually confirmed, and until that arrives the label must not claim a
-     value that may yet be refused. The conversation's own model and mode are
-     the last resort, for a control the agent has not reported on yet. */
+     clicked and an agent that confirms ignores it — `current` is what the
+     agent has actually confirmed, and until that arrives the label must not
+     claim a value that may yet be refused. The conversation's own model and
+     mode are the last resort, for a control the agent has not reported on
+     yet. */
   const shown = (c: Control) =>
-    (acp ? c.current : chosen[c.kind] ?? c.current) ??
+    (confirms ? c.current : chosen[c.kind] ?? c.current) ??
     (c.kind === "model" ? conversation.model : c.kind === "mode" ? conversation.mode : undefined) ??
     undefined;
   const usage = conversation.usage;
@@ -628,7 +641,7 @@ export function Composer({
               agentLabel={agents.data.find((a) => a.kind === session.agent)?.label}
               controls={offered}
               valueOf={shown}
-              disabled={acp && choose.isPending}
+              disabled={confirms && choose.isPending}
               onPick={set}
               compact={compact}
               /* The plans this conversation may run on, so the model pane
