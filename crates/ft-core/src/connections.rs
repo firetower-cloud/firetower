@@ -37,6 +37,17 @@ use utoipa::ToSchema;
 /// it does write the way `askpass::quoted` does.
 pub const KEY_COMMAND_ENV: &str = "FIRETOWER_PI_KEY_COMMAND";
 
+/// The only thing a provider's `apiKey` is ever allowed to be.
+///
+/// One function rather than two spellings, because two sides have to agree on
+/// it: [`Connection::models_json`] writes it, and `ft_worker::pi::pin` refuses
+/// to write a provider configuration that says anything else. A literal key
+/// reaching that file would put the credential on disk in the directory the
+/// agent writes to, which is the one thing this arrangement exists to prevent.
+pub fn key_indirection() -> String {
+    format!("!${KEY_COMMAND_ENV}")
+}
+
 /// The API a custom endpoint is assumed to speak.
 ///
 /// Every endpoint Phase 0 is for — Venice, a vLLM or llama.cpp server, an
@@ -309,7 +320,7 @@ impl Connection {
         if let Some(base) = &self.base_url {
             provider.insert("baseUrl".into(), json!(base));
         }
-        provider.insert("apiKey".into(), json!(format!("!${KEY_COMMAND_ENV}")));
+        provider.insert("apiKey".into(), json!(key_indirection()));
         if self.kind() == Kind::CustomEndpoint {
             provider.insert("api".into(), json!(CUSTOM_API));
             provider.insert(

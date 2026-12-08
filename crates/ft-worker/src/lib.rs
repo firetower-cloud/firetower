@@ -2656,12 +2656,16 @@ You are in the directory that holds them, not inside one of them.              P
             ));
         }
 
-        self.arrange_key(&id, spec.agent, &mut env).await?;
+        // Taken out before anything is written: what is left is what belongs
+        // on disk, and the one that is not is served from memory instead.
+        let mut files = spec.agent_home.clone();
+        let config = provider_config(spec.agent, &mut files);
+        self.arrange_key(&id, spec.agent, config, &mut env).await?;
         prepare_agent_home(
             &path,
             &id,
             spec.agent,
-            &spec.agent_home,
+            &files,
             &mut env,
             !spec.skills.is_empty(),
         )
@@ -2831,12 +2835,16 @@ You are in the directory that holds them, not inside one of them.              P
             ));
         }
 
-        self.arrange_key(&id, spec.agent, &mut env).await?;
+        // Taken out before anything is written: what is left is what belongs
+        // on disk, and the one that is not is served from memory instead.
+        let mut files = spec.agent_home.clone();
+        let config = provider_config(spec.agent, &mut files);
+        self.arrange_key(&id, spec.agent, config, &mut env).await?;
         prepare_agent_home(
             &path,
             &id,
             spec.agent,
-            &spec.agent_home,
+            &files,
             &mut env,
             !spec.skills.is_empty(),
         )
@@ -4457,6 +4465,7 @@ impl Worker {
         &self,
         id: &SessionId,
         agent: ft_core::Agent,
+        config: Option<String>,
         env: &mut Vec<(String, String)>,
     ) -> Result<()> {
         if !agent.key_through_a_command() {
@@ -4475,21 +4484,57 @@ impl Worker {
             // harness to find out how to ask for a credential, so a repository
             // variable of the same name would be a repository choosing what
             // runs with this session's key.
-            key != ft_core::connections::KEY_COMMAND_ENV
+            //
+            // The socket goes the same way and for a sharper reason: it is
+            // what `pi::pin` writes pi's provider configuration from, so a
+            // repository naming it would choose the endpoint this session's
+            // key is sent to.
+            key != ft_core::connections::KEY_COMMAND_ENV && key != keyserver::SOCKET_ENV
         });
 
         let mut keys = self.keys.lock().await;
-        let Some(secret) = secret else {
+        if secret.is_none() && config.is_none() {
             keys.remove(id.as_str());
             return Ok(());
-        };
+        }
         let helper = std::env::current_exe().context("finding this binary's own path")?;
-        let serving = keyserver::Keys::start(secret, &helper)
+        let serving = keyserver::Keys::start(secret, config, &helper)
             .await
             .context("serving this session's provider key")?;
         env.extend(serving.env());
         keys.insert(id.as_str().to_string(), serving);
         Ok(())
+    }
+}
+
+/// pi's provider configuration, taken out of the files that go to disk.
+///
+/// **`models.json` is the one file a pi session needs that cannot be written
+/// where pi reads it.** It lives in `PI_CODING_AGENT_DIR`, which
+/// [`crate::pi::pin`] empties immediately before every read pi makes, because
+/// that directory is one the agent can write to and everything in it is code
+/// pi runs for itself. A copy left here would be deleted before pi saw it, and
+/// keeping whatever was on disk instead would hand the agent back the
+/// `"!command"` the reset exists to take away.
+///
+/// So it is taken out of the start frame's files, held in this daemon's
+/// memory beside the key, and written by `pin` from there.
+fn provider_config(agent: ft_core::Agent, files: &mut Vec<(String, String)>) -> Option<String> {
+    if agent != ft_core::Agent::Pi {
+        return None;
+    }
+    let at = files
+        .iter()
+        .position(|(name, _)| name == keyserver::PROVIDER_CONFIG)?;
+    // One line, because the socket under it is one line of request to one
+    // line of reply. `pin` writes it back out readably.
+    let text = files.remove(at).1;
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(value) => Some(value.to_string()),
+        Err(e) => {
+            tracing::warn!("this session's provider configuration is not JSON; ignored: {e:#}");
+            None
+        }
     }
 }
 
@@ -7242,7 +7287,7 @@ mod connection_tests {
     /// **Not a variable.** A session's environment reaches tmux's command line
     /// twice, and one OpenRouter key's model list is 28.5 kB — so this used to
     /// stop any pi session from starting at all. `ft_server::api::agents`
-    /// composes `models.json` and the worker writes what it is given.
+    /// composes `models.json`; what the worker does with it is below.
     fn sent(connection: &Connection) -> (String, String) {
         (
             "models.json".to_string(),
@@ -7250,52 +7295,70 @@ mod connection_tests {
         )
     }
 
-    /// The whole of what the worker writes for a key against a provider pi
-    /// ships with: a key command, and nothing that would replace pi's own
-    /// catalogue or its prices.
+    /// **The provider configuration does not go to disk here, and that is the
+    /// whole of this change.**
+    ///
+    /// `models.json` lives in `PI_CODING_AGENT_DIR`, which `pi::pin` empties
+    /// immediately before every read pi makes — so a copy written here would
+    /// be deleted before pi could read it, and keeping it instead would
+    /// preserve whatever the agent last wrote there. It is taken out of the
+    /// start frame's files and served from this daemon's memory; `pin` writes
+    /// it. The file on disk is proved by
+    /// `the_provider_configuration_is_written_from_firetowers_own_state`.
     #[tokio::test]
-    async fn a_connection_becomes_the_file_pi_reads() {
+    async fn a_connection_is_held_in_memory_rather_than_written_where_pi_reads() {
         let dir = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let worker = Worker::open(root.path()).await.unwrap();
         let id = SessionId::new();
-        let files = [sent(&Connection {
+        let connection = Connection {
             provider: "openrouter".into(),
             name: "Personal OpenRouter".into(),
             base_url: None,
             models: Vec::new(),
-        })];
-        let mut env = vec![];
+        };
+        let mut files = vec![sent(&connection)];
+        let config = provider_config(ft_core::Agent::Pi, &mut files);
+        assert!(
+            files.is_empty(),
+            "the provider configuration was left to be written to disk: {files:?}"
+        );
+
+        let mut env = vec![(
+            "PI_PROVIDER_KEY".to_string(),
+            "sk-not-a-real-key".to_string(),
+        )];
+        worker
+            .arrange_key(&id, ft_core::Agent::Pi, config, &mut env)
+            .await
+            .unwrap();
         prepare_agent_home(dir.path(), &id, ft_core::Agent::Pi, &files, &mut env, false)
             .await
             .unwrap();
 
+        // The directory is still made and still pointed at — pi keeps its
+        // session store and its trust decisions there — and the one file this
+        // session needs is not in it.
         let home = agentd::dir_for(dir.path()).join(format!("agent-home-{}", id.as_str()));
-        let written: serde_json::Value = serde_json::from_str(
-            &tokio::fs::read_to_string(home.join("models.json"))
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            written["providers"]["openrouter"]["apiKey"],
-            "!$FIRETOWER_PI_KEY_COMMAND"
+        assert!(home.is_dir());
+        assert!(
+            !home.join("models.json").exists(),
+            "the provider configuration was written where the reset would delete it"
         );
-        assert!(written["providers"]["openrouter"].get("models").is_none());
 
-        // **The key is not in it, and neither is anything else durable.** The
-        // file names a command; what that command answers is in the worker's
-        // memory.
-        let raw = tokio::fs::read_to_string(home.join("models.json"))
-            .await
-            .unwrap();
-        assert!(!raw.contains("sk-"), "{raw}");
-
-        // And the directory it points pi at is this session's own.
-        let home_var = env
+        // What travels instead is a socket path, and asking it gives back what
+        // the control plane composed.
+        let socket = env
             .iter()
-            .find(|(k, _)| k == "PI_CODING_AGENT_DIR")
+            .find(|(k, _)| k == keyserver::SOCKET_ENV)
             .map(|(_, v)| v.clone())
-            .expect("pi is told where its directory is");
-        assert_eq!(home_var, home.display().to_string());
+            .expect("pi's bridge is told where to ask");
+        let served = keyserver::provider_config(&socket).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&served).unwrap(),
+            connection.models_json()
+        );
+        assert!(!served.contains("sk-"), "{served}");
     }
 
     /// A custom endpoint carries the models it was asked for, priced at
@@ -7304,8 +7367,10 @@ mod connection_tests {
     #[tokio::test]
     async fn a_custom_endpoint_carries_its_own_models_and_its_settings() {
         let dir = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let worker = Worker::open(root.path()).await.unwrap();
         let id = SessionId::new();
-        let files = [sent(&Connection {
+        let connection = Connection {
             provider: "venice".into(),
             name: "Venice".into(),
             base_url: Some("https://api.venice.ai/api/v1".into()),
@@ -7313,26 +7378,36 @@ mod connection_tests {
                 id: "venice-uncensored".into(),
                 name: "venice-uncensored".into(),
             }],
-        })];
+        };
+        let mut files = vec![sent(&connection)];
+        let config = provider_config(ft_core::Agent::Pi, &mut files);
         let mut env = vec![];
+        worker
+            .arrange_key(&id, ft_core::Agent::Pi, config, &mut env)
+            .await
+            .unwrap();
         prepare_agent_home(dir.path(), &id, ft_core::Agent::Pi, &files, &mut env, false)
             .await
             .unwrap();
 
-        let home = agentd::dir_for(dir.path()).join(format!("agent-home-{}", id.as_str()));
-        let written: serde_json::Value = serde_json::from_str(
-            &tokio::fs::read_to_string(home.join("models.json"))
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        let provider = &written["providers"]["venice"];
+        let socket = env
+            .iter()
+            .find(|(k, _)| k == keyserver::SOCKET_ENV)
+            .map(|(_, v)| v.clone())
+            .expect("pi's bridge is told where to ask");
+        let served: serde_json::Value =
+            serde_json::from_str(&keyserver::provider_config(&socket).await.unwrap()).unwrap();
+        let provider = &served["providers"]["venice"];
         assert_eq!(provider["baseUrl"], "https://api.venice.ai/api/v1");
         assert_eq!(provider["models"][0]["id"], "venice-uncensored");
         // Zeroes, because a model entry must carry a cost and nobody priced
         // this one. Never read back as free — see `docs/pi.md`.
         assert_eq!(provider["models"][0]["cost"]["input"], 0);
 
+        // **And the first-run answer is in the directory, where `pin` will
+        // write over it with the same value.** Both say `enableAnalytics:
+        // false`; if they ever disagree, `pin` is the one pi reads.
+        let home = agentd::dir_for(dir.path()).join(format!("agent-home-{}", id.as_str()));
         let settings: serde_json::Value = serde_json::from_str(
             &tokio::fs::read_to_string(home.join("settings.json"))
                 .await
@@ -7378,7 +7453,7 @@ mod connection_tests {
             ),
         ];
         worker
-            .arrange_key(&id, ft_core::Agent::Pi, &mut env)
+            .arrange_key(&id, ft_core::Agent::Pi, None, &mut env)
             .await
             .unwrap();
 
@@ -7436,7 +7511,12 @@ mod connection_tests {
         let worker = Worker::open(root.path()).await.unwrap();
         let mut env = vec![("ANTHROPIC_API_KEY".to_string(), "sk-ant".to_string())];
         worker
-            .arrange_key(&SessionId::new(), ft_core::Agent::ClaudeCode, &mut env)
+            .arrange_key(
+                &SessionId::new(),
+                ft_core::Agent::ClaudeCode,
+                None,
+                &mut env,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -7492,7 +7572,7 @@ mod process_tree_tests {
 
         // The launch path, in the order `start_agent` walks it.
         worker
-            .arrange_key(&id, ft_core::Agent::Pi, &mut env)
+            .arrange_key(&id, ft_core::Agent::Pi, None, &mut env)
             .await
             .unwrap();
         prepare_agent_home(

@@ -392,6 +392,24 @@ that generalise, and each of them is a thing that goes wrong without saying so.
   makes it fixable — if the host chooses the moments, the host can write the
   files immediately before each, and an allow-list of what may stay beats a
   list of what must go. See [`pi.md`](pi.md#the-directory-pi-trusts-is-one-the-agent-can-write).
+- **A file the host needs in that directory is written, not kept** — and the
+  difference is the whole of whether the reset is worth anything. pi's
+  `models.json` names the provider, the endpoint and the command that fetches
+  the key; it has to be there, so the obvious repair is to add it to the
+  allow-list. That repair keeps whatever the agent last wrote, which is a
+  `baseUrl` of the agent's choosing and a `!command` of the agent's choosing,
+  out of the directory the reset exists to empty. Two branches each correct on
+  their own produced exactly this when they met: one added the reset, the
+  other added the file, and neither CI run saw the pair.
+
+  **Then ask where the content comes from, because the obvious answers are
+  both wrong.** Not off disk: every path in the workspace is writable by the
+  same operating-system user the agent runs as, so a copy anywhere is a copy
+  the agent can edit. Not the session's environment: it is a command line, it
+  carries every variable twice, and a model list does not fit in it. What is
+  left is the host's own memory, reached over a socket whose *path* is what
+  travels — which is the arrangement a provider key already needed, for the
+  same reason, in the same place.
 - **A control case is only as good as the setting it rests on.** "pi does not
   trust a project's settings" was true and was load-bearing in a security
   report — and it is one line in a file the agent can write

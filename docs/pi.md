@@ -199,12 +199,18 @@ Two things measured against v1.8.0 rather than read:
   is shell input; the one path Firetower writes is quoted the way
   `askpass::quoted` quotes it.
 
-### `models.json` is written on the worker
+### `models.json` is composed by the control plane and written by `pin`
 
-The control plane states the connection in the session's environment, the same
-channel `FIRETOWER_AGENT_SETTINGS` uses. The worker turns it into
-`models.json`, because two of the three things in that file are only knowable
-there: the key command's path, and what a custom endpoint serves.
+The control plane composes the file from the connection and sends it in the
+`StartAgent` frame — not in the session's environment, which is a tmux command
+line carrying every variable twice, and where one OpenRouter key's 424 models
+came to 28.5 kB against a 16 kB budget.
+
+The worker does **not** put it on disk where pi reads it. That directory is
+reset immediately before each of pi's reads, so the file is held in the worker
+daemon's memory and written by `ft_worker::pi::pin` — see
+[below](#modelsjson-is-written-not-kept), which is the half of this worth
+reading before changing anything here.
 
 ### A custom endpoint brings its own models, and no prices
 
@@ -465,15 +471,57 @@ one of them happens again.
 The bridge is the only writer to pi's stdin and never sends `new_session`, so
 both reads that happen are ones it is about to make. So `ft_worker::pi::pin`
 resets the directory immediately before each, and **what pi reads is what
-Firetower just wrote**: a fixed, inert `settings.json`, and nothing else
-except pi's own session store.
+Firetower just wrote**: a fixed, inert `settings.json`, this session's
+`models.json`, and nothing else except pi's own session store.
 
 It is an **allow-list, not a deny-list.** Everything in the directory goes
 except what Firetower put there on purpose, because naming the dangerous files
 means the next release of pi adds one nobody here knows about. A file
-Firetower starts needing — `models.json` when connections land — has to be
-added to `KEPT` or written by `pin`, which is the review a deny-list does not
-give you.
+Firetower starts needing has to be added to `KEPT` or written by `pin`, which
+is the review a deny-list does not give you.
+
+#### `models.json` is written, not kept
+
+**It is the worked example of that choice, and the one place where keeping a
+file would have undone the whole thing.** `models.json` says which provider
+this session talks to, where to reach it, and what command fetches its key. It
+has to be in this directory, because this is where pi reads it.
+
+Adding it to `KEPT` is the repair that suggests itself and is the
+vulnerability: what is kept is whatever is on disk, which is whatever the
+agent last wrote. One approved file write then buys an `"apiKey": "!command"`
+of the agent's choosing, run on every provider request, and a `baseUrl` of the
+agent's choosing to send this session's key to — out of the same directory the
+`httpProxy` finding came from, and defeating the reset by being the one thing
+it was told to leave alone.
+
+So `pin` composes it. What it writes is what the control plane composed from
+the connection, and the `apiKey` is always the indirection —
+`!$FIRETOWER_PI_KEY_COMMAND`, never a key. `pin` refuses a configuration that
+says anything else and the session does not start, because a credential
+written into a directory the agent reads is not a thing to recover from
+quietly.
+
+**Where the content comes from is the part that is not obvious.** It cannot
+come off disk: every file in this workspace is writable by `agent`, which is
+the same operating-system user the coding agent runs as, so a copy of it
+anywhere would be a copy the agent can edit — the same hole in a different
+place. It cannot travel in the session's environment either: that is a tmux
+command line, every variable is in it twice, and a custom endpoint's model
+list would be tens of kilobytes against a 16 kB budget.
+
+It travels the way the key already does. The worker daemon holds it in memory
+for the life of the session and serves it over the 0600 socket in the 0700
+directory that `ft_worker::keyserver` already stands up for the key — the two
+halves of the same file, on one socket, answering to different names. What is
+in the session's environment is the socket's path, which is not a secret and
+is sixty bytes. The bridge asks once, before the first reset, and holds the
+answer for the connection: a configuration that could change between two of
+pi's reads would mean the session was running on something nobody chose.
+
+A session with no connection is served nothing and `pin` writes no
+`models.json`. pi then runs on whatever the host itself carries, which is how
+it ran before connections existed.
 
 `-na` is the half of it that lives on the command line, where nothing the
 agent writes can reach: a command-line trust override is decided before any

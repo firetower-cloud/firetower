@@ -261,7 +261,12 @@ async fn respond(stream: UnixStream, answer: Answer) -> Result<()> {
     let mut prompt = String::new();
     reader.read_line(&mut prompt).await?;
 
-    let value = answer(&prompt);
+    // **The newline is framing, not part of what was asked.** `read_line`
+    // keeps it, and an answerer that matches a name exactly — rather than git's
+    // `starts_with` — otherwise never matches anything and answers with
+    // nothing. Stripped here, symmetrically with [`ask`], which strips it from
+    // the reply.
+    let value = answer(prompt.trim_end_matches(['\n', '\r']));
     let stream = reader.get_mut();
     stream.write_all(value.as_bytes()).await?;
     stream.write_all(b"\n").await?;

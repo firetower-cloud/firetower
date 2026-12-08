@@ -1687,6 +1687,14 @@ impl Agent {
             // `InTheAgentsHome` is load-bearing: pi reads `settings.json`
             // under `PI_CODING_AGENT_DIR`, and the same file in `$HOME` is
             // somebody's dotfiles.
+            //
+            // **And `ft_worker::pi::pin` writes that file again, whole, after
+            // this does.** The two agree today — both say `enableAnalytics:
+            // false` — and if they ever stop agreeing, `pin` is the one pi
+            // reads: it runs immediately before each of pi's three reads of
+            // that directory, and it rewrites rather than merges. An answer
+            // added here and not there would be written and then silently
+            // dropped.
             Agent::Pi => Some(FirstRun {
                 file: "settings.json",
                 within: Settles::InTheAgentsHome,

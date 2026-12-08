@@ -391,11 +391,14 @@ impl Stub {
 
 /// One pi session, started the way a worker starts one for a connection.
 ///
-/// The two calls the worker makes, in the order it makes them:
-/// `keyserver::Keys::start` to hold the credential, and
-/// `Connection::models_json` to write the file that names the command. What
-/// `prepare_agent_home` does around them has its own tests in `ft_worker`;
-/// what only a real pi can answer is whether any of it works.
+/// **Both halves of `models.json` are served, and neither is written here.**
+/// `keyserver::Keys::start` holds the credential *and* the configuration
+/// `Connection::models_json` composes, because the directory pi reads that
+/// file from is one `pi::pin` empties before every read pi makes — so a copy
+/// written here would be gone before pi saw it. The bridge asks the socket
+/// and `pin` writes the file. What `prepare_agent_home` does around this has
+/// its own tests in `ft_worker`; what only a real pi can answer is whether
+/// any of it works.
 struct Connected {
     input: DuplexStream,
     journal: Arc<Mutex<Vec<String>>>,
@@ -420,15 +423,13 @@ impl Connected {
         model: &str,
     ) -> Self {
         let home = tempfile::tempdir().unwrap();
-        let keys = ft_worker::keyserver::Keys::start(secret.unwrap_or_default(), &helper_binary())
-            .await
-            .expect("serving the connection's key");
-
-        std::fs::write(
-            home.path().join("models.json"),
-            serde_json::to_string_pretty(&connection.models_json()).unwrap(),
+        let keys = ft_worker::keyserver::Keys::start(
+            secret,
+            Some(connection.models_json().to_string()),
+            &helper_binary(),
         )
-        .unwrap();
+        .await
+        .expect("serving the connection's key and configuration");
 
         let mut command = tokio::process::Command::new(pi_binary());
         command.args(["--mode", "rpc"]);

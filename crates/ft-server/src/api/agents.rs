@@ -194,7 +194,14 @@ pub(super) async fn agent_home(
 /// variable, and a session's variables reach tmux's command line *twice* — so
 /// one OpenRouter key's 424 models came to 28.5 kB, doubled past a 16 kB
 /// budget, and no pi session would start at all. A file is sent as a field of
-/// `StartAgent` and written to disk, which has no such ceiling.
+/// `StartAgent`, which has no such ceiling.
+///
+/// **The worker does not write it where pi reads it, and cannot.**
+/// `models.json` lives in the directory `ft_worker::pi::pin` empties
+/// immediately before every read pi makes, because that directory is one the
+/// agent can write to and everything in it is code pi runs for itself. So the
+/// worker daemon holds this in memory and `pin` writes it from there. Nothing
+/// about the file changes here; where it lands does.
 ///
 /// The key is not in here. `models.json` names `!$FIRETOWER_PI_KEY_COMMAND`,
 /// which the worker points at a script — see `ft_worker::keyserver`.

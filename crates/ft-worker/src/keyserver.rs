@@ -40,51 +40,110 @@ use std::path::Path;
 /// The verb this binary answers on when a harness asks for a key.
 pub const SUBCOMMAND: &str = "pi-key";
 
-/// A provider key, served for as long as this is held.
+/// The variable naming the socket, for the one reader that is not a `!command`.
+///
+/// **A path, not a value**, like the script path beside it — safe in a tmux
+/// command line, which is the whole arrangement. The pi bridge reads it to
+/// ask for this session's provider configuration; see
+/// [`crate::pi::pin`] for why that file cannot simply be written to disk.
+pub const SOCKET_ENV: &str = "FIRETOWER_PI_CONFIG";
+
+/// What the key is asked for by.
+const KEY: &str = "key";
+
+/// What the provider configuration is asked for by.
+pub const PROVIDER_CONFIG: &str = "models.json";
+
+/// This session's provider key and provider configuration, served for as long
+/// as this is held.
+///
+/// **Two things, one socket, and the same reason for both.** The key is here
+/// because a session's environment is a command line and a secret may not be
+/// in one. The configuration — pi's `models.json` — is here because the
+/// directory pi reads it from is one the agent writes to, and
+/// [`crate::pi::pin`] empties that directory before every read pi makes. What
+/// pi reads has to be what Firetower wrote, so the only copy that outlives the
+/// reset is this one, in the worker daemon's own memory.
 pub struct Keys {
     served: Served,
     /// The script the harness runs. Points at this binary, never at the key.
-    command: std::path::PathBuf,
+    /// Absent when this session has no key — a configuration can still be
+    /// served, and pi will say what it could not reach.
+    command: Option<std::path::PathBuf>,
 }
 
 impl Keys {
-    /// Start serving `secret` until dropped.
+    /// Start serving until dropped. `None` for either is nothing to serve
+    /// under that name.
     ///
     /// `helper` is this binary, which is what the script runs. The socket's
     /// path is an argument of that script rather than a variable, so there is
     /// one thing to go wrong instead of two and nothing to be dropped by a
     /// program that tidies its own environment.
-    pub async fn start(secret: String, helper: &Path) -> Result<Self> {
-        let served = Served::start(move |_| secret.clone()).await?;
-        let command = served
-            .script(
-                "provider-key",
-                &format!(
-                    "exec {} {SUBCOMMAND} {}",
-                    quoted(helper),
-                    quoted(served.socket())
-                ),
-            )
-            .await
-            .context("writing the provider key command")?;
+    pub async fn start(
+        secret: Option<String>,
+        config: Option<String>,
+        helper: &Path,
+    ) -> Result<Self> {
+        let has_key = secret.is_some();
+        // **An unknown request answers with nothing rather than with the
+        // key.** The two names are separate so that whatever runs the script
+        // cannot ask for the configuration and whatever reads the
+        // configuration cannot ask for the key, and a typo in either reaches
+        // the caller as an empty answer it will report.
+        let served = Served::start(move |asked| match asked {
+            KEY => secret.clone().unwrap_or_default(),
+            PROVIDER_CONFIG => config.clone().unwrap_or_default(),
+            _ => String::new(),
+        })
+        .await?;
+        let command = match has_key {
+            false => None,
+            true => Some(
+                served
+                    .script(
+                        "provider-key",
+                        &format!(
+                            "exec {} {SUBCOMMAND} {}",
+                            quoted(helper),
+                            quoted(served.socket())
+                        ),
+                    )
+                    .await
+                    .context("writing the provider key command")?,
+            ),
+        };
         Ok(Self { served, command })
     }
 
     /// What to put in the session's environment so the harness can ask.
     ///
-    /// A path, and only a path. This one is safe in a tmux command line, which
-    /// is the whole arrangement.
+    /// Paths, and only paths. Both are safe in a tmux command line.
     pub fn env(&self) -> Vec<(String, String)> {
-        vec![(
-            KEY_COMMAND_ENV.to_string(),
-            self.command.display().to_string(),
-        )]
+        let mut env = vec![(
+            SOCKET_ENV.to_string(),
+            self.served.socket().display().to_string(),
+        )];
+        if let Some(command) = &self.command {
+            env.push((KEY_COMMAND_ENV.to_string(), command.display().to_string()));
+        }
+        env
     }
 
     /// Where the socket lives, for a test that wants to watch it go.
     pub fn path(&self) -> &Path {
         self.served.path()
     }
+}
+
+/// Ask the socket this session's configuration is served on.
+///
+/// Read by the pi bridge rather than by pi itself, which is why it is a
+/// function and not a `!command`: pi never sees this socket.
+pub async fn provider_config(socket: &str) -> Result<String> {
+    crate::askpass::ask(socket, PROVIDER_CONFIG)
+        .await
+        .with_context(|| format!("asking {socket} for this session's provider configuration"))
 }
 
 /// The other end, run as `firetower-worker pi-key <socket>` by the harness.
@@ -94,7 +153,7 @@ impl Keys {
 /// what went wrong on stderr — pi's own report is only that a stored key did
 /// not resolve.
 pub async fn respond_as_helper(socket: &str) -> Result<String> {
-    crate::askpass::ask(socket, "key")
+    crate::askpass::ask(socket, KEY)
         .await
         .with_context(|| format!("asking {socket} for this session's provider key"))
 }
@@ -126,9 +185,15 @@ mod tests {
                 .unwrap();
         }
 
-        let keys = Keys::start("the-key".into(), &helper).await.unwrap();
-        let command = keys.env()[0].1.clone();
-        assert_eq!(keys.env()[0].0, "FIRETOWER_PI_KEY_COMMAND");
+        let keys = Keys::start(Some("the-key".into()), None, &helper)
+            .await
+            .unwrap();
+        let command = keys
+            .env()
+            .into_iter()
+            .find(|(k, _)| k == "FIRETOWER_PI_KEY_COMMAND")
+            .expect("the key command is in the environment")
+            .1;
 
         for _ in 0..3 {
             let ran = tokio::process::Command::new("/bin/sh")
@@ -150,7 +215,7 @@ mod tests {
     /// does once the script has reached it.
     #[tokio::test]
     async fn the_helper_reads_the_key_off_the_socket() {
-        let keys = Keys::start("s3cret".into(), Path::new("/nonexistent"))
+        let keys = Keys::start(Some("s3cret".into()), None, Path::new("/nonexistent"))
             .await
             .unwrap();
         let socket = keys.path().join("sock").display().to_string();
@@ -162,12 +227,47 @@ mod tests {
     async fn the_socket_goes_away_with_the_session() {
         let path;
         {
-            let keys = Keys::start("s".into(), Path::new("/nonexistent"))
+            let keys = Keys::start(Some("s".into()), None, Path::new("/nonexistent"))
                 .await
                 .unwrap();
             path = keys.path().to_path_buf();
             assert!(path.join("sock").exists());
         }
         assert!(!path.exists(), "a session's key outlived the session");
+    }
+
+    /// **The two halves of `models.json` travel on one socket and answer to
+    /// different names.** The key is asked for by the script pi runs; the
+    /// configuration by the bridge, which pi never sees.
+    #[tokio::test]
+    async fn the_configuration_and_the_key_are_served_apart() {
+        let keys = Keys::start(
+            Some("s3cret".into()),
+            Some(r#"{"providers":{}}"#.into()),
+            Path::new("/nonexistent"),
+        )
+        .await
+        .unwrap();
+        let socket = keys.path().join("sock").display().to_string();
+        assert_eq!(
+            provider_config(&socket).await.unwrap(),
+            r#"{"providers":{}}"#
+        );
+        assert_eq!(respond_as_helper(&socket).await.unwrap(), "s3cret");
+        // Neither name is a way of asking for the other, and an unknown one
+        // answers with nothing rather than with whichever is first.
+        assert_eq!(crate::askpass::ask(&socket, "apiKey").await.unwrap(), "");
+    }
+
+    /// A connection with a configuration and no key still gets a socket, and
+    /// nothing in the environment claims there is a key command.
+    #[tokio::test]
+    async fn a_configuration_without_a_key_writes_no_key_command() {
+        let keys = Keys::start(None, Some("{}".into()), Path::new("/nonexistent"))
+            .await
+            .unwrap();
+        let env = keys.env();
+        assert_eq!(env.len(), 1, "{env:?}");
+        assert_eq!(env[0].0, SOCKET_ENV);
     }
 }

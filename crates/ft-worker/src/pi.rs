@@ -158,6 +158,12 @@ struct Saved {
 /// a file Firetower starts needing has to be added here — which is the review
 /// nobody gets from a deny-list.
 ///
+/// **A file Firetower needs is written, not kept.** `models.json` is the
+/// worked example and the reason this distinction is written down: adding it
+/// here would preserve whatever was on disk, which is an agent-written
+/// `"apiKey": "!command"` and the whole of what [`pin`] exists to take away.
+/// It is composed from the connection and written below instead.
+///
 /// `sessions` is pi's own session store, which is what a resume reopens.
 ///
 /// Nothing else needs keeping, which is worth saying because the directory is
@@ -232,7 +238,28 @@ fn settings() -> Value {
 /// Removing rather than overwriting, and `symlink_metadata` rather than
 /// `metadata`, because a planted symlink in place of one of these files would
 /// otherwise take the write somewhere else and leave the real one standing.
-pub async fn pin(home: &Path) -> Result<()> {
+///
+/// **`config` is this session's `models.json`, and it is written here rather
+/// than kept.** It is the provider configuration — which provider, where, and
+/// the `!command` that fetches the key — composed by the control plane from
+/// the connection and carried to this process in the worker daemon's memory,
+/// never on disk. See [`crate::keyserver`]. Keeping whatever was on disk
+/// instead would preserve an `"apiKey": "!command"` the agent wrote, which is
+/// the credential-taking vector this whole function exists to close; writing
+/// it from here means that what pi reads is what Firetower composed, at every
+/// one of pi's reads rather than only at the first.
+///
+/// `None` is a session with no connection, which is how pi ran before
+/// connections existed: it finds a key in the environment or it does not
+/// start a turn.
+pub async fn pin(home: &Path, config: Option<&str>) -> Result<()> {
+    let mut files = vec![("settings.json".to_string(), settings().to_string())];
+    if let Some(config) = config {
+        files.push((
+            crate::keyserver::PROVIDER_CONFIG.to_string(),
+            provider_configuration(config)?,
+        ));
+    }
     tokio::fs::create_dir_all(home)
         .await
         .with_context(|| format!("making pi's directory at {}", home.display()))?;
@@ -258,9 +285,41 @@ pub async fn pin(home: &Path) -> Result<()> {
         };
         gone.with_context(|| format!("clearing {}", path.display()))?;
     }
-    crate::write_agent_home(home, &[("settings.json".into(), settings().to_string())])
+    crate::write_agent_home(home, &files)
         .await
         .with_context(|| format!("writing pi's settings to {}", home.display()))
+}
+
+/// This session's `models.json`, checked before it is written.
+///
+/// **The key is an indirection and nothing else is accepted.** `models.json`
+/// lands in a directory the agent can read, so a literal key in it would be
+/// the credential on disk — the exact thing the `!command` arrangement exists
+/// to avoid, and the thing a hostile `httpProxy` was going to steal. The
+/// control plane composes this file and always writes the indirection
+/// ([`ft_core::connections::key_indirection`]); this refuses anything else
+/// rather than trusting that, because the check is one line and the failure
+/// it catches is silent.
+///
+/// A refusal stops the session. There is no safe half-measure: writing the
+/// file without its `apiKey` would start a session that cannot reach a
+/// provider and would report that as the provider's fault.
+fn provider_configuration(config: &str) -> Result<String> {
+    let parsed: Value = serde_json::from_str(config)
+        .context("this session's provider configuration is not JSON")?;
+    let wanted = ft_core::connections::key_indirection();
+    let providers = parsed
+        .get("providers")
+        .and_then(Value::as_object)
+        .context("this session's provider configuration names no provider")?;
+    for (name, provider) in providers {
+        let key = provider.get("apiKey").and_then(Value::as_str);
+        anyhow::ensure!(
+            key == Some(wanted.as_str()),
+            "pi's configuration for {name} carries a key rather than the command to fetch one"
+        );
+    }
+    serde_json::to_string_pretty(&parsed).context("writing pi's provider configuration")
 }
 
 /// The directory this pi will read its settings out of.
@@ -274,12 +333,34 @@ pub async fn pin(home: &Path) -> Result<()> {
 /// their own `~/.pi/agent` emptied by a test suite. [`run`] puts the
 /// directory on the command for exactly this reason.
 fn home_of(command: &Command) -> Option<PathBuf> {
-    let variable = ft_core::Agent::Pi.home_var()?;
+    named(command, ft_core::Agent::Pi.home_var()?)
+}
+
+/// What `command` says a variable is, ignoring the process environment.
+fn named(command: &Command, variable: &str) -> Option<PathBuf> {
     command
         .as_std()
         .get_envs()
         .find(|(key, _)| *key == std::ffi::OsStr::new(variable))
         .and_then(|(_, value)| value.map(PathBuf::from))
+}
+
+/// This session's provider configuration, out of the worker daemon's memory.
+///
+/// **Asked for once, and held for the connection.** [`pin`] runs again at
+/// every `switch_session`, and a configuration that could change between two
+/// of pi's reads would mean the session was running on something nobody
+/// chose. Asking once also keeps a socket that has gone — a worker daemon
+/// that restarted — from stopping a session that is already running.
+///
+/// Off the command rather than out of this process's environment, for the
+/// same reason [`home_of`] is: a developer's shell is not a session.
+async fn config_of(command: &Command) -> Result<Option<String>> {
+    let Some(socket) = named(command, crate::keyserver::SOCKET_ENV) else {
+        return Ok(None);
+    };
+    let config = crate::keyserver::provider_config(&socket.to_string_lossy()).await?;
+    Ok(Some(config).filter(|c| !c.is_empty()))
 }
 
 pub async fn run(session: &str, workspace: &Path) -> Result<()> {
@@ -422,8 +503,9 @@ where
     // **Before the process exists**, which is the one moment nothing of the
     // agent's is running. See [`pin`].
     let home = home_of(&command);
+    let config = config_of(&command).await?;
     if let Some(home) = home.as_deref() {
-        pin(home).await?;
+        pin(home, config.as_deref()).await?;
     }
     let result = async {
         let mut child = command
@@ -447,6 +529,7 @@ where
                 preferred,
                 epoch: &epoch,
                 home: home.as_deref(),
+                config: config.as_deref(),
             },
             &mut stdin,
             &mut stdout,
@@ -822,6 +905,9 @@ struct Opening<'a> {
     /// reset. See [`pin`]: a `switch_session` is pi's second read of it, so
     /// the reset has to happen again immediately before that command goes.
     home: Option<&'a Path>,
+    /// This session's `models.json`, which is written by the reset rather
+    /// than surviving it. See [`pin`].
+    config: Option<&'a str>,
 }
 
 async fn connection<R, W>(
@@ -841,6 +927,7 @@ where
         preferred,
         epoch,
         home,
+        config,
     } = opening;
     let dir = crate::agentd::dir_for(workspace);
     tokio::fs::create_dir_all(&dir).await?;
@@ -920,7 +1007,7 @@ where
             // so a payload written since the launch takes effect here. See
             // [`pin`]; it runs again, immediately before the command goes.
             if let Some(home) = home {
-                pin(home).await?;
+                pin(home, config).await?;
             }
             let id = command_id();
             let answer = ask(
