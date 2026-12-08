@@ -183,27 +183,97 @@ describe("which organisation the chrome names", () => {
   });
 });
 
-/* ── 2 · One organisation draws nothing ───────────────────────────────── */
+/* ── 2 · One organisation draws the mark ──────────────────────────────── */
 
 describe("one organisation", () => {
   /**
-   * Every installation today, and most self-hosters for ever. No mark, no
-   * hairline, no space where one would be — the same claim
-   * `browser-chrome.test.tsx` makes about the title bar, and for the same
-   * reason: an emptied control is the defect, not the fix.
+   * **This reverses what shipped, and the reversal is the finding.** It used
+   * to assert *draws no control and no rule* — no mark, no hairline, no space
+   * where one would be. That was wrong in a way nothing here could see:
+   * `browser-chrome.test.tsx` records `Titlebar.tsx` as drawing nothing at
+   * all in a browser, so on the surface this bundle is actually for, the
+   * organisation you were standing in was named nowhere on screen. *Deliberate,
+   * not empty* cannot be built out of null.
+   *
+   * The assertion is converted rather than deleted, because what has to be
+   * true about this state is still a question about one render: the mark is
+   * drawn, the name is readable, and there is nothing to press.
    */
-  it("draws no control and no rule", async () => {
+  it("draws the mark and the rule, names the organisation, and opens nothing", async () => {
     const one = await rail(me([ACME], ACME));
-    expect(one).not.toContain('data-testid="org-control"');
-    expect(one).not.toContain("server-mark");
-    expect(one).not.toContain("w-[22px]");
+    expect(one).toContain('data-state="only"');
+    expect(one).toContain("server-mark");
+    /* The hairline is drawn with the control, so a rail with one
+       organisation has a rule under something rather than across nothing. */
+    expect(one).toContain("w-[22px]");
+    /* The name is on the page, which is the whole of what this state gained.
+       A `title` for a pointer and an `sr-only` span for a screen reader. */
+    expect(name(one)).toBe("Acme");
+    expect(one).toContain('title="Acme"');
+    expect(one).toContain('aria-label="Which organisation you are in"');
+    /* **And nothing says it can be opened.** A card with one organisation in
+       it and nothing to choose was drawn and rejected: a press that produces
+       no choice teaches people the control is not worth pressing.
+
+       Asked of the control's own tag rather than of the rail: the account
+       button at the foot has `aria-haspopup` of its own, so a whole-rail
+       assertion here would be a test of the wrong element. */
+    expect(control(one)).toMatch(/^<span /);
+    expect(control(one)).not.toContain("aria-haspopup");
+    expect(one).not.toContain('data-testid="org-menu"');
   });
 
-  it("gains both the moment there is a second", async () => {
+  /**
+   * **What arrives at two is the affordance, not the control.** The control
+   * was already there. It becomes a button, gains `aria-haspopup`, and gains
+   * the stacked edge — a sliver of a second mark behind the first, which is
+   * the one thing this redesign draws that was not here before.
+   */
+  it("gains a press and a stacked edge the moment there is a second", async () => {
+    const one = await rail(me([ACME], ACME));
     const two = await rail(me([ACME, NORTHWIND], ACME));
-    expect(two).toContain('data-testid="org-control"');
+
+    expect(two).toContain('data-state="here"');
+    expect(control(two)).toMatch(/^<button /);
+    expect(control(two)).toContain('aria-haspopup="menu"');
     expect(two).toContain("server-mark");
     expect(two).toContain("w-[22px]");
+
+    /* The edge, and the fact that it is a shape rather than a hue:
+       `--color-line` is the hairline's own colour and is already in the
+       rail. `STYLE.md` — "anything new is identified by shape, weight, or
+       position — never by a new hue." */
+    expect(two).toContain("border-line");
+    expect(two).toContain("translate(2.5px,-2.5px)");
+    expect(one).not.toContain("translate(2.5px,-2.5px)");
+  });
+
+  /**
+   * **The decision itself, so the title bar's half is anchored too.**
+   *
+   * `OrgProvider` sets `setSeveralOrganisations(chrome.at === "here")`, and
+   * §8 below asserts what the bar does with that flag. What connects the two
+   * is this: one membership is `only` and is **not** `here`, so the bar goes
+   * on naming the organisation where the rail is the only thing saying it.
+   * Making `only` a kind of `here` would take the name off the bar on every
+   * installation that exists.
+   */
+  it("is its own state, and is not the one the title bar reads", () => {
+    const read = (orgs: Org[], current: Org | null) => ({
+      me: me(orgs, current),
+      answered: true,
+      lastSeen: null,
+      reach: "live" as const,
+    });
+    expect(orgChrome(read([ACME], ACME))).toEqual({ at: "only", here: ACME });
+    expect(orgChrome(read([ACME, NORTHWIND], ACME))).toEqual({
+      at: "here",
+      here: ACME,
+      orgs: [ACME, NORTHWIND],
+    });
+    /* And no account is still nothing: the mark says where you are, and
+       there is nowhere. */
+    expect(orgChrome(read([], null))).toEqual({ at: "nothing" });
   });
 
   /* The rail is otherwise untouched: eight destinations and the avatar,
@@ -378,7 +448,27 @@ function mark(html: string): string {
   return html.match(/class="server-mark[^"]*"[^>]*>([^<]*)</)?.[1] ?? "";
 }
 
+/**
+ * The control's own opening tag.
+ *
+ * Whether it is a button and whether it offers to open something are facts
+ * about **this** element, and the rail has eight other buttons in it — one of
+ * which, the account, legitimately carries `aria-haspopup`. A whole-rail
+ * assertion about that attribute is a test of the wrong element that happens
+ * to pass.
+ */
+function control(html: string): string {
+  return html.match(/<[a-z]+ data-testid="org-control"[^>]*>/)?.[0] ?? "";
+}
+
 /* ── 6 · The popover, in each of its states ───────────────────────────── */
+
+/** Nine memberships: you, and eight others. One short of the filter. */
+const nine = (): Org[] =>
+  Array.from({ length: 9 }, (_, i) => ({ id: `o_${i}`, name: `Org ${i}`, role: "member" }));
+
+/** Ten: you, and the nine others that bring the field. */
+const ten = (): Org[] => [...nine(), { id: "o_9", name: "Org 9", role: "member" }];
 
 /** The menu, handed a state outright, as the window would draw it. */
 async function menu(
@@ -404,7 +494,7 @@ async function menu(
           switchTo: () => {},
         }}
       >
-        <OrgMenu here={here} orgs={orgs} onClose={() => {}} />
+        <OrgMenu here={here} orgs={orgs} />
       </OrgsGiven>
     </QueryClientProvider>,
   );
@@ -422,16 +512,34 @@ describe("the organisations it offers", () => {
     const html = await menu({});
     expect(html).toContain('data-testid="org-menu"');
     expect(html).toContain('data-testid="org-menu-note"');
-    expect(html).toContain('data-testid="org-menu-row-o_acme"');
-    const many = Array.from({ length: 9 }, (_, i) => ({ id: `o_${i}`, name: `Org ${i}`, role: "member" }));
-    expect(await menu({ orgs: many, here: many[0] })).toContain('data-testid="org-menu-filter"');
+    /* The two the redesign adds: where you are, and the label over the rest. */
+    expect(html).toContain('data-testid="org-menu-here"');
+    expect(html).toContain('data-testid="org-menu-others"');
+    expect(html).toContain("Your other organisations");
+    /* A row is somewhere you are not. `o_acme` is the head in this fixture. */
+    expect(html).toContain('data-testid="org-menu-row-o_north"');
+    expect(await menu({ orgs: ten(), here: ten()[0] })).toContain('data-testid="org-menu-filter"');
     expect(await menu({ trouble: { kind: "gone", org: "Northwind" } })).toContain('data-testid="org-menu-error"');
   });
 
-  it("names every one, with your role in it and where you are", async () => {
+  /**
+   * **Where you are is a head, and is not in the list of places you are not.**
+   *
+   * This used to assert *— you are here* as a grey suffix on one of four
+   * otherwise identical rows, which is the finding the redesign is answering:
+   * every open cost a scan to find yourself, and the organisation you were in
+   * took a slot that should have been a destination. Converted rather than
+   * deleted — the claim it was making, *the card names every organisation and
+   * your role in each*, is still true and is still worth pinning. What
+   * changed is where the one you are in is drawn.
+   *
+   * `YOU_ARE_HERE` is still exported, because the phone still draws it and
+   * `org-copy-port.test.ts` holds the two modules to the same names. That it
+   * is no longer drawn **here** is a third deliberate difference between the
+   * clients and is written into both files.
+   */
+  it("names every one with your role in it, and puts where you are above the list", async () => {
     const html = await menu({});
-    expect(html).toContain('data-testid="org-menu-row-o_acme"');
-    expect(html).toContain('data-testid="org-menu-row-o_north"');
     expect(html).toContain("Acme");
     expect(html).toContain("Northwind");
     expect(html).toContain("Ledger Ops");
@@ -439,7 +547,40 @@ describe("the organisations it offers", () => {
        look like information that is missing. */
     expect(html).toContain("Administrator");
     expect(html).toContain("Member");
-    expect(html).toContain("— you are here");
+
+    /* The one you are in is the head and nothing else. A row for it would be
+       the old defect wearing the new drawing. */
+    const head = html.slice(html.indexOf("org-menu-here"), html.indexOf("org-menu-others"));
+    expect(head).toContain("Acme");
+    expect(head).toContain("Administrator");
+    expect(html).not.toContain('data-testid="org-menu-row-o_acme"');
+    expect(html).not.toContain("— you are here");
+  });
+
+  /**
+   * **The head is not a button and is not in the tab order.** There is
+   * nothing to do to the organisation you are already in, and a control that
+   * does nothing is the degraded list one size smaller.
+   */
+  it("offers nothing to press on the organisation you are in", async () => {
+    const html = await menu({});
+    const head = html.slice(html.indexOf("org-menu-here"), html.indexOf("org-menu-others"));
+    expect(head).not.toContain("<button");
+    expect(head).not.toContain("tabindex");
+    expect(head).not.toContain("role=\"menuitem\"");
+  });
+
+  /**
+   * **The role is read, so it passes.** It moved off the sub-line and onto
+   * the row, which also moved it from `text-mute` at 2.93:1 to `text-dim` at
+   * 4.58:1 — the second of those is a contrast ratio somebody can actually
+   * read a word at.
+   */
+  it("draws the role at a contrast a word can be read at", async () => {
+    const html = await menu({});
+    const row = html.slice(html.indexOf("org-menu-row-o_north"), html.indexOf("org-menu-row-o_ledger"));
+    expect(row).toContain("text-dim");
+    expect(row).not.toContain("text-mute");
   });
 
   /**
@@ -450,11 +591,21 @@ describe("the organisations it offers", () => {
    */
   it("gives each organisation its own role rather than the account's", async () => {
     const html = await menu({});
-    const acme = html.slice(html.indexOf("org-menu-row-o_acme"), html.indexOf("org-menu-row-o_north"));
+    /* The head carries one too, and it is the role in *that* organisation —
+       `user.role` is one scalar and says `admin` for this person everywhere. */
+    const acme = html.slice(html.indexOf("org-menu-here"), html.indexOf("org-menu-others"));
     const northwind = html.slice(html.indexOf("org-menu-row-o_north"), html.indexOf("org-menu-row-o_ledger"));
     expect(acme).toContain("Administrator");
     expect(northwind).toContain("Member");
     expect(northwind).not.toContain("Administrator");
+
+    /* And the head follows where you are, not where the account was filed:
+       standing in Northwind, the head says Member. */
+    const inNorthwind = await menu({ here: NORTHWIND });
+    const head = inNorthwind.slice(inNorthwind.indexOf("org-menu-here"), inNorthwind.indexOf("org-menu-others"));
+    expect(head).toContain("Northwind");
+    expect(head).toContain("Member");
+    expect(head).not.toContain("Administrator");
   });
 
   /* The row's sub-line becomes *Switching…* and every other row dims. The
@@ -481,7 +632,11 @@ describe("the organisations it offers", () => {
     expect(html).toContain('data-testid="org-menu-error"');
     expect(html).toContain("You are no longer a member of Northwind.");
     expect(html).not.toContain('data-testid="org-menu-row-o_north"');
-    expect(html).toContain('data-testid="org-menu-row-o_acme"');
+    /* The rest of the list stays. The refused row is the only thing that
+       goes — and the organisation you are in is above the list either way. */
+    expect(html).toContain('data-testid="org-menu-row-o_ledger"');
+    expect(html).toContain('data-testid="org-menu-here"');
+    expect(html).toContain("Acme");
   });
 
   /* Dimmed, never red: nothing failed. The rows are last known and cannot be
@@ -509,10 +664,21 @@ describe("the organisations it offers", () => {
     expect(refused).not.toContain("Agents keep running");
   });
 
-  /* Above eight the list scrolls and gains a field. */
-  it("offers a filter once there are more than eight", async () => {
-    const many = Array.from({ length: 9 }, (_, i) => ({ id: `o_${i}`, name: `Org ${i}`, role: "member" }));
-    expect(await menu({ orgs: many, here: many[0] })).toContain('data-testid="org-menu-filter"');
+  /**
+   * Above eight the list scrolls and gains a field.
+   *
+   * **The threshold counts the others, not the memberships**, which is what
+   * moved: the organisation you are in is no longer one of the rows, so a
+   * person in nine of them is choosing between eight and does not need a
+   * field to do it. The boundary is asserted from both sides, because a
+   * threshold tested only on the side that passes is a threshold nobody has
+   * tested.
+   */
+  it("offers a filter once there are more than eight to choose between", async () => {
+    expect(await menu({ orgs: nine(), here: nine()[0] })).not.toContain(
+      'data-testid="org-menu-filter"',
+    );
+    expect(await menu({ orgs: ten(), here: ten()[0] })).toContain('data-testid="org-menu-filter"');
     expect(await menu({})).not.toContain('data-testid="org-menu-filter"');
   });
 });

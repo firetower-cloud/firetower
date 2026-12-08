@@ -46,6 +46,13 @@ on:
       # fixture is the string somebody is actually handed. A grouped code was
       # the bug; a test fed a copy of the old format would not have found it.
       - "crates/ft-server/src/mail/copy.rs"
+      # And the invitation refusals, because `invite-copy-port.test.ts` holds
+      # three of them character for character. The invite sheet has one slot
+      # for a refusal and two places to put it, and nothing on the wire tells
+      # the two door refusals apart from *already here* — same status, same
+      # `ErrorCode` — so the sheet places them by their words. A reword there
+      # is a silent placement bug here, and this is what makes it a red suite.
+      - "crates/ft-server/src/invitations/copy.rs"
 
 permissions:
   contents: read

@@ -154,6 +154,87 @@ pub struct NewOrganization {
     pub password: String,
 }
 
+/// An organisation created for an account that **already existed**, and who
+/// administers it.
+///
+/// Returned by [`Accounts::adopt_organization`] and answered whole by
+/// `POST /api/v1/organizations/for-existing-account`.
+///
+/// ## Why this is a second type rather than an optional `password`
+///
+/// **Because the absence has to be in the type.** There is no password here
+/// and there never can be: the account existed before the call and holds a
+/// credential this deployment cannot read. A nullable field would say *there
+/// may or may not be one*, which is false in both directions — it is never
+/// present on this path and always present on the other.
+///
+/// It is also what `.github/scripts/additive-only.mjs` requires. Dropping
+/// `password` from `NewOrganization`'s `required` list narrows a guarantee a
+/// client is already reading, and that check exists because independent
+/// release channels let a desktop copy and a control plane drift arbitrarily
+/// far apart: there is no version window in which a client is known to have
+/// caught up. So the promise is that nothing a client may already read is
+/// taken away, and a new path with a new type keeps it.
+///
+/// ## What this type's absence of a password implies about the transaction
+///
+/// **Nothing is written to `users`.** Not the password, not
+/// `must_change_password`, not `email`, not `disabled`. That is the security
+/// property the shape is arranged around, and it is stronger than "role is
+/// per-membership": the provisioning credential can create an organisation
+/// and name its administrator, and it cannot alter the account's own row.
+/// The transaction touches `organizations`, `principals` and `memberships`
+/// and nothing else, which
+/// `api::organizations::tests::adopting_writes_no_row_of_users` holds as
+/// `before ⊆ after` over every row of every table.
+///
+/// **The precise claim is about the row, not about the person, and an
+/// independent review was right to make the distinction.** An earlier
+/// version of this sentence said the credential *cannot reach into an account
+/// that already exists*, which is true of the row and false of the account's
+/// standing elsewhere: adoption leaves them in two organisations, and
+/// [`Accounts::delete_user_in`] then refuses to remove them from **either**,
+/// because it will not delete an account belonging to more than one. So an
+/// adopted administrator cannot be offboarded until there is a way to leave
+/// one organisation.
+///
+/// That lock is **not this endpoint's to own** — the same review established
+/// it is already reachable on `main` by any organisation administrator
+/// through `POST /api/v1/invitations` against any proven address, which is a
+/// cheaper attacker than one holding the provisioning credential. This widens
+/// an existing limitation rather than creating one, and the fix is the
+/// *remove somebody from one organisation* ticket `docs/offboarding.md`
+/// already names.
+///
+/// So every field of `administrator` below describes the account as it
+/// already was, except `role` and `viewedIn`, which are about the new
+/// membership. It is read back through [`Accounts::user_of`] rather than
+/// constructed, so the response cannot claim a role that `memberships` does
+/// not say.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptedOrganization {
+    pub organization: Organization,
+    /// The account that now administers it, as it stands after the call.
+    ///
+    /// `role` is `admin` **in this organisation**, which is what
+    /// `memberships` says and nothing more. Whatever they are in any other
+    /// organisation is untouched — see
+    /// `api::organizations::tests::adopting_somebody_changes_no_other_organisation`,
+    /// which is the assertion that would catch a future change making role
+    /// global again.
+    pub administrator: User,
+    /// Whether they had already proven they can read that address.
+    ///
+    /// **Repeated from `administrator.email_proven` on purpose**, because it
+    /// is the one fact an operator automating this needs at the top level: an
+    /// unproven address on a deployment configured for `password+code` is an
+    /// administrator who cannot sign in yet. The other endpoint's answer is
+    /// always `false` — it has just invented the address — so there was
+    /// nothing to surface there.
+    pub email_already_proven: bool,
+}
+
 /// An organisation somebody belongs to, and what they are in it.
 ///
 /// An [`Organization`] with the one fact that is about the *pair* rather than
@@ -782,6 +863,218 @@ impl Accounts {
                 email_proven: false,
             },
             password,
+        })
+    }
+
+    /// **Create an organisation for somebody who already has an account
+    /// here**, and make them its administrator.
+    ///
+    /// The sibling of [`Self::create_organization`], which mints its
+    /// administrator. That one refuses an address that already has an account
+    /// because it has nothing to mint and no password to say; this one
+    /// refuses an address that has *none*, so the two are exhaustive and
+    /// unambiguous. Both are gated on the deployment's provisioning
+    /// credential and neither is reachable without it.
+    ///
+    /// ## The security property, and why it is structural
+    ///
+    /// The requirement is that this must never become a way to gain or grant
+    /// administration of an **existing** organisation. That is arranged
+    /// rather than checked, and the arrangement is visible in the signature:
+    ///
+    /// **There is no organisation parameter.** `name` is a display name with
+    /// no uniqueness constraint behind it, and `email` identifies a *person*.
+    /// The organisation is [`OrgId::new`], minted below, so there is no input
+    /// to this function that can name an organisation that already exists —
+    /// not a slug, not an id, not a name that resolves to one. A caller who
+    /// wants to escalate has nothing to put anywhere.
+    ///
+    /// **It writes no row of `users`.** The three statements are
+    /// `organizations`, `principals` (through
+    /// [`crate::access::Access::provision_principal`]) and `memberships`.
+    /// Nothing updates the account's password, `must_change_password`,
+    /// `email` or `disabled`. So the provisioning credential can create an
+    /// organisation and name its administrator and cannot touch an account
+    /// that exists — which is a stronger statement than "role is
+    /// per-membership", and the one the response type's documentation rests
+    /// on.
+    ///
+    /// **Role is per membership, and that is what makes the first two
+    /// enough.** `20261213120200_users_carry_no_organisation.sql` dropped
+    /// `users.role` and `users.org_id`; `memberships (user_id, org_id, role)`
+    /// is where a role lives, so the `admin` written below is `admin` *in the
+    /// organisation this call created* and says nothing about any other.
+    /// `api::organizations::tests::adopting_somebody_changes_no_other_organisation`
+    /// is the assertion that would go red if that stopped being true.
+    ///
+    /// ## Why `Whose::PersonAlsoIn`
+    ///
+    /// Their first principal already holds their account id as
+    /// `principals.id`, which is a primary key, so a second one needs an id
+    /// of its own. That variant mints it inside
+    /// [`crate::access::Access::provision_principal_on`] so no caller picks
+    /// it, and it is idempotent — a second call for an organisation they are
+    /// already in answers with the slug they already have rather than
+    /// writing a row `principals_person_per_org` would refuse. Here the
+    /// organisation is always new, so the idempotence is a property rather
+    /// than a path, and it is the reason this is `provision_principal` and
+    /// not hand-written SQL.
+    ///
+    /// ## Whether they are told
+    ///
+    /// **They are not, in this release, and the place to do it is named.**
+    /// Nothing is emailed: adding somebody to an organisation is not
+    /// something the product notifies about anywhere else — an invitation is
+    /// an offer the person accepts, and this is not an offer. Whether an
+    /// adopted administrator should hear about it is a product question, and
+    /// the shape here does not prejudge it: this method commits and returns,
+    /// and the notification belongs beside
+    /// `api::organizations::furnish` — after the commit, best effort, with
+    /// the organisation and the person already in hand. Adding one is a call
+    /// in that function and a `mail::copy` string, not a change to this
+    /// transaction or to [`AdoptedOrganization`].
+    ///
+    /// `unguarded`, for [`Self::create_organization`]'s reason: the
+    /// organisation does not exist when the transaction opens, so there is
+    /// nothing to key a guarded handle to. The reads afterwards go through
+    /// [`Self::user_of`], which keys itself to the organisation just written.
+    pub async fn adopt_organization(&self, name: &str, email: &str) -> Result<AdoptedOrganization> {
+        use crate::provisioning::copy;
+
+        let name = name.trim();
+        anyhow::ensure!(!name.is_empty(), copy::NEEDS_A_NAME);
+        anyhow::ensure!(name.chars().count() <= 80, copy::NAME_IS_TOO_LONG);
+
+        anyhow::ensure!(!email.trim().is_empty(), copy::NEEDS_AN_ADDRESS);
+        // The same validator the other endpoint uses, so an address this one
+        // accepts is one that one would have, and the pair cannot disagree
+        // about what an address is.
+        let email = check_address(email)?;
+
+        let org_id = OrgId::new();
+
+        // `unguarded` — see the doc comment.
+        let pool = self.pool.unguarded();
+        let mut tx = pool.begin().await?;
+
+        // Inside the transaction, for `create_organization`'s reason: this
+        // cannot race the first boot that is writing the row.
+        let claimed: bool = sqlx::query("SELECT EXISTS (SELECT 1 FROM installation) AS present")
+            .fetch_one(&mut *tx)
+            .await?
+            .get("present");
+        if !claimed {
+            bail!("{}", copy::NOT_SET_UP_YET);
+        }
+
+        // **The account, inside the transaction and under a row lock.**
+        //
+        // Inside the transaction was not enough and an independent review
+        // proved it: `READ COMMITTED` lets a concurrent
+        // `UPDATE users SET disabled = true` commit between this `SELECT`
+        // and this transaction's own commit, so the review raced it and got
+        // an organisation whose only administrator was switched off — the
+        // dead tenant this check exists to prevent, created *by* the check
+        // passing. A statement being in the transaction says when it runs,
+        // not that what it read is still true.
+        //
+        // **`FOR SHARE`, not `FOR UPDATE`.** The lock has to block a writer
+        // and nothing else: this call reads one `users` row and writes none,
+        // which is the guarantee [`AdoptedOrganization`] documents, so
+        // claiming an exclusive lock would assert an intent to write that
+        // does not exist and would needlessly serialise two adoptions of
+        // different people. A share lock is a read — it takes no row
+        // version, so the whole-database diff that pins the no-write
+        // guarantee is unaffected.
+        //
+        // The precedent is `Self::set_role` and `Self::delete_user_in`,
+        // which take the row lock in the same transaction as the decision
+        // that rests on it. Their mode is `FOR UPDATE OF u` because both go
+        // on to write the row; this is the read-only half of the same idea.
+        //
+        // `lower(email)` matches `Self::account_at` and
+        // `users_by_email`, so the address that identifies somebody here is
+        // the same address that is unique there.
+        let found = sqlx::query(
+            "SELECT id, username, disabled FROM users WHERE lower(email) = lower($1) FOR SHARE",
+        )
+        .bind(email)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("looking for the account at that address")?;
+        let Some(found) = found else {
+            bail!("{}", copy::NO_ACCOUNT_AT_THAT_ADDRESS);
+        };
+        if found.get::<bool, _>("disabled") {
+            bail!("{}", copy::ACCOUNT_IS_DISABLED);
+        }
+        let who = UserId::from_stored(found.get::<String, _>("id"));
+        let username: String = found.get("username");
+
+        sqlx::query("INSERT INTO organizations (id, name) VALUES ($1, $2)")
+            .bind(org_id.as_str())
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+
+        // The identity before the membership, which is `invitations::seat`'s
+        // order and now the product's rule: a membership whose organisation
+        // the person has no principal in resolves to no row in
+        // `user_row_by_id`, so `auth::admit` would refuse them outright
+        // rather than show them an empty organisation.
+        //
+        // The name is their existing username, read above. Nothing here
+        // invents one, and nothing changes the one they have.
+        crate::access::Access::provision_principal(
+            tx.tx(),
+            &org_id,
+            crate::access::Whose::PersonAlsoIn(&who),
+            &username,
+        )
+        .await
+        .context("writing the identity the new organisation needs")?;
+
+        // `admin`, not a default and not a parameter, for
+        // `create_organization`'s reason: the only account in a new
+        // organisation has to be able to administer it.
+        //
+        // **`ON CONFLICT` is deliberately absent.** `org_id` was minted in
+        // this function, so a conflict on `(user_id, org_id)` is impossible —
+        // and if one ever happened it would mean the id was not new, which is
+        // the one thing this endpoint's safety rests on. Let it raise.
+        sqlx::query("INSERT INTO memberships (user_id, org_id, role) VALUES ($1, $2, 'admin')")
+            .bind(who.as_str())
+            .bind(org_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+
+        // **Nothing writes `installation`**, for `create_organization`'s
+        // reason: that row is which organisation *this Firetower* is, and a
+        // second organisation moving it would repoint the deployment at a
+        // tenant that has just been created.
+        crate::access::Access::provision_organization(tx.tx(), &org_id).await?;
+
+        tx.commit().await?;
+
+        // **Read back rather than constructed.** Every other field of this
+        // response is a fact about an account this call did not write, so
+        // building a `User` by hand here would be this function asserting
+        // things it did not do. `user_of` joins `principals` on
+        // `(user_id, org_id)` and resolves the role out of `memberships`, so
+        // what comes back is what the database says.
+        let org = crate::org::Org::resolved(org_id.as_str());
+        let administrator = self
+            .user_of(&org, &who)
+            .await?
+            .context("the organisation was created but its administrator does not read back")?;
+
+        Ok(AdoptedOrganization {
+            organization: Organization {
+                id: org_id,
+                name: name.to_string(),
+            },
+            email_already_proven: administrator.email_proven,
+            administrator,
         })
     }
 

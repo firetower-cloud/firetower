@@ -70,7 +70,20 @@ export const switchOrganisationFrom = (org: string) => `${org} — switch organi
 /** The same, where there is one organisation and the axis is the Firetower. */
 export const switchFiretowerFrom = (org: string) => `${org} — switch Firetower`;
 
-/** After the name of the organisation you are in. From `FiretowerSwitcher`. */
+/**
+ * After the name of the organisation you are in. From `FiretowerSwitcher`.
+ *
+ * **Declared here and no longer drawn here.** The desk's popover puts the
+ * organisation you are in above the list rather than in it, so there is no
+ * row left to append this to; the phone's sheet still draws it, and
+ * `org-copy-port.test.ts` requires both modules to declare the same names.
+ *
+ * So it keeps its export. That is a third deliberate difference between the
+ * two clients and a different kind from the two that file already lists —
+ * theirs are about which module *declares* a name, and this is about which
+ * client *draws* one. Nothing can check it, which is why it is written down
+ * in both places.
+ */
 export const YOU_ARE_HERE = " — you are here";
 
 /** Your role in an organisation. Both words are shown; neither is the

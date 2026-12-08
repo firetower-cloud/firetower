@@ -493,6 +493,16 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
     // `provisioning::Provisioning::permits`, and a deployment that set none
     // refuses every call. Only `POST` reaches a handler — there is no `GET`
     // on this path, so nothing here lists or reads anything.
+    //
+    // **`organizations/for-existing-account` is listed separately**, which is
+    // the right way round: this matcher compares whole paths, so the entry
+    // above does not cover anything under it. A second door needs a second
+    // line, deliberately — a prefix match here would open every future
+    // sub-path of `organizations` without anybody deciding to. It takes an
+    // address that already has an account and makes that person the new
+    // organisation's administrator; it carries no organisation identifier, so
+    // it cannot reach an organisation that already exists, and it is behind
+    // the same credential through `api::organizations::permitted`.
     if matches!(
         request.uri().path(),
         "/api/v1/auth/login"
@@ -504,6 +514,7 @@ pub async fn require(State(gate): State<Gate>, mut request: Request, next: Next)
             | "/api/v1/bootstrap"
             | "/api/v1/connectors/callback"
             | "/api/v1/organizations"
+            | "/api/v1/organizations/for-existing-account"
     ) {
         return next.run(request).await;
     }
